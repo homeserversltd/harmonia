@@ -75,6 +75,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const OUTPUT_LIMIT: usize = 16 * 1024;
+/// Bounds a door's honest reply.
+pub(crate) const DOOR_REPLY_LIMIT: usize = 4 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(crate) fn file(path: &Path) -> Result<FileObservation, String> {

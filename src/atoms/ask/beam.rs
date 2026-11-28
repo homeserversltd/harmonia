@@ -250,10 +250,11 @@ pub(crate) fn delete(url: &str) -> Result<(String, u16), String> {
 
 pub(crate) fn fetch_door(url: &str) -> Result<BeamDoor, String> {
     let args = vec!["-fsS".into(), "--max-time".into(), "3".into(), url.into()];
-    let result = crate::atoms::ask::read_only_command_with_timeout(
+    let result = crate::atoms::ask::read_only_command_with_timeout_and_limit(
         "/usr/bin/curl",
         &args,
         Duration::from_secs(4),
+        crate::atoms::ask::DOOR_REPLY_LIMIT,
     );
     if !result.ok {
         return Err("beam-door-unreachable".into());
