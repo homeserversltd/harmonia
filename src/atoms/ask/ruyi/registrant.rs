@@ -930,10 +930,11 @@ fn caduceus_http_at(
         ]);
     }
     args.push(format!("{}{path}", base.trim_end_matches('/')));
-    let observed = crate::atoms::ask::read_only_command_with_timeout(
+    let observed = crate::atoms::ask::read_only_command_with_timeout_and_limit(
         "/usr/bin/curl",
         &args,
         Duration::from_secs(4),
+        crate::atoms::ask::DOOR_REPLY_LIMIT,
     );
     if !observed.ok {
         return Err(format!(

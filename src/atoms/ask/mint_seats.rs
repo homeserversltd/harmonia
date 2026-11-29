@@ -18,10 +18,11 @@ impl Seat {
     /// Shared transport/JSON primitive; each reader owns its admission policy.
     fn load_declaration(id: &'static str, base: &str) -> Result<Value, String> {
         let url = format!("{base}/api/v1/schema/{id}");
-        let observed = super::read_only_command_with_timeout(
+        let observed = super::read_only_command_with_timeout_and_limit(
             "/usr/bin/curl",
             &["-fsS".into(), "--max-time".into(), "3".into(), url],
             Duration::from_secs(4),
+            super::DOOR_REPLY_LIMIT,
         );
         if !observed.ok {
             return Err(format!("schema-seat-unreachable {id}"));
@@ -39,12 +40,13 @@ impl Seat {
     /// Reporting must work without a running control plane. Only a served
     /// declaration that actually names a foreign ID is a refusal.
     pub(crate) fn load_if_present(id: &'static str, base: &str) -> Result<Option<Self>, String> {
-        let observed = super::read_only_command_with_timeout(
+        let observed = super::read_only_command_with_timeout_and_limit(
             "/usr/bin/curl",
             &["-sS".into(), "--max-time".into(), "3".into(),
                 "--write-out".into(), "\nharmonia-schema-http-status:%{http_code}".into(),
                 format!("{base}/api/v1/schema/{id}")],
             Duration::from_secs(4),
+            super::DOOR_REPLY_LIMIT,
         );
         if !observed.ok {
             return Ok(None);
