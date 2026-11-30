@@ -974,7 +974,20 @@ pub(crate) fn post_household_trust_fetch(
     if renew {
         body["renew"] = json!(true);
     }
-    local_caduceus_json("POST", HOUSEHOLD_TRUST_FETCH, Some(&body))
+    let base = crate::atoms::ask::caduceus_door::base_url()
+        .map_err(|signal| format!("household-trust-caduceus-base-unavailable: {signal}"))?;
+    let (status, response) = caduceus_http_at(
+        base,
+        "POST",
+        "/api/v1/network/house-ca/install-the-house-ca-trust-bundle-fetched-from-a-named-peer-by-its-server-for-the-local-engine",
+        Some(&body),
+    )?;
+    if status == 404 || status == 405 {
+        return local_caduceus_json("POST", HOUSEHOLD_TRUST_FETCH, Some(&body));
+    }
+    let value = serde_json::from_str(response.trim_end())
+        .map_err(|_| "household-trust-response-json-invalid".to_string())?;
+    Ok((status, value))
 }
 
 fn fingerprint_from(value: &Value, keys: &[&str]) -> Value {
