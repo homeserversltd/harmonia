@@ -9,6 +9,7 @@ Type=simple
 Environment=XDG_RUNTIME_DIR=%t
 ExecCondition=/usr/bin/test -n "${WAYLAND_DISPLAY}"
 ExecStartPre=/usr/bin/swaymsg --quiet --socket=${SWAYSOCK} --type=get_version
+ExecStartPre=-/usr/bin/gdbus wait --session --timeout 10 org.kde.StatusNotifierWatcher
 ExecStart=/usr/bin/sunshine /home/owner/.config/sunshine/sunshine.conf
 Restart=on-failure
 RestartSec=2
