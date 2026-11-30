@@ -1503,40 +1503,12 @@ fn accumulate(
         if !entry.is_object() {
             return Err("ruyi-peer-entry-malformed".into());
         }
-        let mut lineage = match old.get("lineage") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(lineage)) => lineage.clone(),
-            _ => return Err("ruyi-peer-lineage-malformed".into()),
-        };
         let peer_perspective = roster.get("perspectives").and_then(|p| p.get(peer_mac));
-        if moved {
-            let flags = peer
-                .get("member_flags")
-                .or_else(|| peer_perspective.and_then(|p| p.pointer("/self/member_flags")));
-            let source = |name: &str| {
-                flags
-                    .and_then(|f| f.get(name))
-                    .and_then(|f| f.get("source_sha"))
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            };
-            let gui = peer
-                .get("gui_face")
-                .and_then(Value::as_str)
-                .map(str::to_ascii_lowercase);
-            lineage.push(json!({"syzygy_sha": peer.get("syzygy_sha"),
-                "stamp_sha": peer_stamp_sha,
-                "release_flags": {"caduceus": peer.get("caduceus_sha"), "sbin": source("sbin"),
-                    "keyman": source("keyman"),
-                    "gui": gui.as_deref().map(source).unwrap_or(Value::Null)},
-                "seen_at": now()?}));
-        }
         merge_fields(
             &mut entry,
             json!({"mac": peer_mac, "hostname": peer.get("hostname"),
             "canonical_name": peer.get("canonical_name"), "beam_pair": pair,
             "syzygy_sha": peer.get("syzygy_sha"), "stamp_sha": peer_stamp_sha,
-            "lineage": lineage,
             "last_checked_in_at": peer.get("last_seen"), "seen_via": "gateway-roster"}),
         );
         perspective["seen"][peer_mac] = entry;
@@ -1545,9 +1517,11 @@ fn accumulate(
             .and_then(|seen| seen.get(mac))
         {
             if reflection.is_object() {
+                let mut current_reflection = reflection.clone();
+                current_reflection.as_object_mut().unwrap().remove("lineage");
                 merge_fields(
                     &mut perspective["their_view_of_me"][peer_mac],
-                    reflection.clone(),
+                    current_reflection,
                 );
                 merge_fields(
                     &mut perspective["their_view_of_me"][peer_mac],
@@ -1570,6 +1544,11 @@ fn accumulate(
             .as_object_mut()
             .expect("validated perspective object")
             .retain(|peer_mac, _| roster_macs.contains(peer_mac));
+        for entry in perspective[field].as_object_mut().unwrap().values_mut() {
+            if let Some(entry) = entry.as_object_mut() {
+                entry.remove("lineage");
+            }
+        }
     }
     Ok(())
 }
