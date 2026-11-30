@@ -233,6 +233,65 @@ fn run_owner_command(
     })
 }
 
+// Only names are observed; the upstream process owns the record and its bytes.
+fn restart_obligation_stands(dir: &Path) -> Result<bool, ()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(()),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|_| ())?;
+        let name = entry.file_name();
+        let bytes = name.as_bytes();
+        if bytes.starts_with(b"host-update-restart") && bytes.ends_with(b".json") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn settle_restart_obligation(
+    owner: &OwnerContext,
+    launcher: &Path,
+    cwd: &Path,
+    updater_env: &BTreeMap<String, String>,
+) -> String {
+    let mut env = owner_environment(owner);
+    env.extend(updater_env.clone());
+    let dir = if let Some(dir) = env.get("HERMES_GATEWAY_LOCK_DIR").filter(|s| !s.is_empty()) {
+        PathBuf::from(dir)
+    } else {
+        let state = env.get("XDG_STATE_HOME").map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| owner.home.join(".local/state"));
+        state.join("hermes/gateway-locks")
+    };
+    match restart_obligation_stands(&dir) {
+        Ok(false) => "stood=false launch=false".into(),
+        Err(()) => "stood=unknown launch=false".into(),
+        Ok(true) => {
+            let result = run_owner_command(
+                &launcher.to_string_lossy(),
+                &["gateway", "--help"],
+                Some(cwd),
+                updater_env.clone(),
+                60,
+            );
+            let exit = match result {
+                Ok(output) => output.status.code().map(|code| code.to_string()).unwrap_or_else(|| "signal".into()),
+                Err(_) => "error-or-timeout".into(),
+            };
+            let after = match restart_obligation_stands(&dir) {
+                Ok(true) => "true",
+                Ok(false) => "false",
+                Err(()) => "unknown",
+            };
+            format!("stood=true launch=true exit={exit} after={after}")
+        }
+    }
+}
+
 struct UpdaterOutput {
     status: CapturedStatus,
     stdout_tail: String,
@@ -405,6 +464,7 @@ pub(crate) struct Movement {
     pub(crate) movement: String,
     pub(crate) stage: String,
     pub(crate) updater_exit_code: Option<i32>,
+    pub(crate) restart_obligation_settle: Option<String>,
     pub(crate) updater_stdout_tail: String,
     pub(crate) updater_stderr_tail: String,
     restored_launchers: Vec<RestoredLauncher>,
@@ -447,6 +507,7 @@ struct RunReceipt {
     movement: String,
     stage: String,
     updater_exit_code: Option<i32>,
+    restart_obligation_settle: Option<String>,
     updater_stdout_tail: String,
     updater_stderr_tail: String,
     restored_launchers: Vec<RestoredLauncher>,
@@ -1124,6 +1185,7 @@ pub(crate) fn apply(
         movement: "not-started".into(),
         stage: "pre-action".into(),
         updater_exit_code: None,
+        restart_obligation_settle: None,
         updater_stdout_tail: String::new(),
         updater_stderr_tail: String::new(),
         restored_launchers: Vec::new(),
@@ -1249,7 +1311,17 @@ pub(crate) fn apply(
         ];
         let mut updater_env = source::git_environment(&observed.source_selection.candidate)?;
         updater_env.insert("TMPDIR".into(), action_scratch.path.to_string_lossy().into_owned());
+        #[cfg(feature = "test-facade")]
+        if let Ok(dir) = std::env::var("HARMONIA_TEST_HERMES_GATEWAY_LOCK_DIR") {
+            updater_env.insert("HERMES_GATEWAY_LOCK_DIR".into(), dir);
+        }
         let authenticated = updater_env.contains_key("HARMONIA_FORGEJO_TOKEN");
+        movement.restart_obligation_settle = Some(settle_restart_obligation(
+            &owner,
+            &observed.launcher,
+            &observed.source_root,
+            &updater_env,
+        ));
         let result = run_owner_updater(
             &observed.launcher.to_string_lossy(),
             &args,
@@ -2130,6 +2202,7 @@ pub(crate) fn receipt(
             movement: movement.movement.clone(),
             stage: movement.stage.clone(),
             updater_exit_code: movement.updater_exit_code,
+            restart_obligation_settle: movement.restart_obligation_settle.clone(),
             updater_stdout_tail: movement.updater_stdout_tail.clone(),
             updater_stderr_tail: movement.updater_stderr_tail.clone(),
             restored_launchers: movement.restored_launchers.clone(),
@@ -2174,6 +2247,7 @@ pub(crate) fn receipt(
             movement: "none".into(),
             stage: "observe".into(),
             updater_exit_code: None,
+            restart_obligation_settle: None,
             updater_stdout_tail: String::new(),
             updater_stderr_tail: String::new(),
             restored_launchers: Vec::new(),
@@ -2235,6 +2309,7 @@ pub(crate) fn failure(
         movement: "none".into(),
         stage: stage.into(),
         updater_exit_code: None,
+        restart_obligation_settle: None,
         updater_stdout_tail: String::new(),
         updater_stderr_tail: String::new(),
         restored_launchers: Vec::new(),
