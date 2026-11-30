@@ -242,6 +242,12 @@
       "tool": "files.source-shelf-sweep"
     },
     {
+      "module": "gtk-theme",
+      "path": "/usr/share/glib-2.0/schemas/90_homeserver-defaults.gschema.override",
+      "step": "schema-defaults-files",
+      "tool": "files.converge"
+    },
+    {
       "module": "sbin",
       "path": "/var/lib/caduceus/venv",
       "step": "caduceus-venv-converge",

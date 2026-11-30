@@ -2,10 +2,10 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "gtk-theme",
   "title": "App appearance",
-  "summary": "Keeps desktop apps visually consistent.",
+  "summary": "Keeps GTK theme settings and the system default for the colour scheme.",
   "category": "interactable",
-  "version": "1.0.0",
-  "description": "TV GTK theme settings are converged from this module into the owner home.",
+  "version": "1.1.0",
+  "description": "Keeps GTK theme settings and the system default for the colour scheme.",
   "optional": false,
   "constants": {
     "target_dir": "/home/owner",
@@ -34,6 +34,22 @@
         "owner": "owner",
         "group": "owner",
         "receipt_name": "hometv-gtk-theme-files"
+      }
+    },
+    {
+      "step_id": "schema-defaults-files",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "usr/share/glib-2.0/schemas/90_homeserver-defaults.gschema.override"
+        ],
+        "backup_existing": true,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "gtk-theme-schema-defaults-files"
       }
     }
   ]
