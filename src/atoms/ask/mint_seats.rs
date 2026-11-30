@@ -14,9 +14,46 @@ pub(crate) struct Seat {
     raw: Value,
 }
 
+/// Ask the named registry first. A malformed or refused reply leaves the old
+/// schema door to the caller; admission of the returned seat remains its own.
+fn named_declaration(id: &str, base: &str) -> Option<Value> {
+    let body = serde_json::json!({"id": id}).to_string();
+    let observed = super::read_only_command_with_timeout_and_limit(
+        "/usr/bin/curl",
+        &[
+            "-sS".into(), "--max-time".into(), "3".into(),
+            "--header".into(), "Content-Type: application/json".into(),
+            "--data".into(), body,
+            "--write-out".into(), "\nharmonia-schema-http-status:%{http_code}".into(),
+            format!("{base}/api/v1/appliance/caduceus-schema-registry/read-one-schema-seat-by-its-id"),
+        ],
+        Duration::from_secs(4),
+        super::DOOR_REPLY_LIMIT,
+    );
+    if !observed.ok {
+        return None;
+    }
+    let (body, status) = observed.stdout.rsplit_once("harmonia-schema-http-status:")?;
+    if !(200..300).contains(&status.trim().parse::<u16>().ok()?) {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(body).ok()?;
+    if answer.get("ok").and_then(Value::as_bool) != Some(true)
+        || answer.get("id").and_then(Value::as_str) != Some(id)
+    {
+        return None;
+    }
+    let seat = answer.get("seat")?;
+    seat.as_object()?;
+    Some(seat.clone())
+}
+
 impl Seat {
     /// Shared transport/JSON primitive; each reader owns its admission policy.
     fn load_declaration(id: &'static str, base: &str) -> Result<Value, String> {
+        if let Some(raw) = named_declaration(id, base) {
+            return Ok(raw);
+        }
         let url = format!("{base}/api/v1/schema/{id}");
         let observed = super::read_only_command_with_timeout_and_limit(
             "/usr/bin/curl",
@@ -40,6 +77,13 @@ impl Seat {
     /// Reporting must work without a running control plane. Only a served
     /// declaration that actually names a foreign ID is a refusal.
     pub(crate) fn load_if_present(id: &'static str, base: &str) -> Result<Option<Self>, String> {
+        if let Some(raw) = named_declaration(id, base) {
+            return match raw.get("schema").and_then(Value::as_str) {
+                Some(declared) if declared != id => Err(format!("schema-seat-desync {id}: foreign schema {declared}; reload through Make Modern")),
+                Some(_) => Ok(Some(Self { id, raw })),
+                None => Ok(None),
+            };
+        }
         let observed = super::read_only_command_with_timeout_and_limit(
             "/usr/bin/curl",
             &["-sS".into(), "--max-time".into(), "3".into(),
