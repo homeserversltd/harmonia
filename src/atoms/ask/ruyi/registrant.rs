@@ -1494,11 +1494,6 @@ fn accumulate(
             .cloned()
             .unwrap_or_else(|| json!({}));
         let peer_stamp_sha = peer.get("stamp_sha").cloned().unwrap_or(Value::Null);
-        let old_stamp_sha = old.get("stamp_sha").cloned().unwrap_or(Value::Null);
-        let moved = old.get("syzygy_sha").unwrap_or(&Value::Null)
-            != peer.get("syzygy_sha").unwrap_or(&Value::Null)
-            || old.get("beam_pair") != Some(&pair)
-            || old_stamp_sha != peer_stamp_sha;
         let mut entry = old.clone();
         if !entry.is_object() {
             return Err("ruyi-peer-entry-malformed".into());
