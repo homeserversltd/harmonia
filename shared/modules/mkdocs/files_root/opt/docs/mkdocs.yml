@@ -18,6 +18,8 @@ nav:
           - Network Troubleshooting: admin/network-troubleshooting.md
           - VPN Setup: admin/vpn-setup.md
           - Printer Setup: admin/printer-setup.md
+      - Portals:
+          - Add or Remove a Portal: admin/portals.md
       - Storage & Drives:
           - Drive Management: admin/drive-management.md
           - NAS Configuration: admin/nas-config.md
