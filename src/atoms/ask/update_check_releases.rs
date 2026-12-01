@@ -101,7 +101,16 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str) -> Result<bool, String
     flags.sort_by(|a, b| b.0.cmp(&a.0));
     let newest = flags.first().ok_or("update-check-release-flag-unavailable")?;
     if newest.2 == installed { return Ok(false); }
-    let worn = flags.iter().find(|flag| flag.2 == installed).map(|flag| flag.1.as_str()).unwrap_or("unknown-build");
+    let matched = flags.iter().find(|flag| flag.2 == installed).map(|flag| flag.1.as_str());
+    let door_sha = if matched.is_none() && component == "caduceus" {
+        crate::atoms::ask::beam::door_url().ok()
+            .and_then(|url| crate::atoms::ask::beam::fetch_door(&url).ok())
+            .map(|door| door.caduceus_sha)
+    } else {
+        None
+    };
+    if door_sha.as_deref() == Some(newest.1.as_str()) { return Ok(false); }
+    let worn = matched.or(door_sha.as_deref()).unwrap_or("unknown-build");
     record(surface, worn, &newest.1);
     Ok(true)
 }
