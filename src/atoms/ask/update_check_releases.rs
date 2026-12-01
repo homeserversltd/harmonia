@@ -109,7 +109,7 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str) -> Result<bool, String
     } else {
         None
     };
-    if door_sha.as_deref() == Some(newest.1.as_str()) { return Ok(false); }
+    if door_sha.as_deref().is_some_and(|sha| sha.eq_ignore_ascii_case(&newest.1)) { return Ok(false); }
     let worn = matched.or(door_sha.as_deref()).unwrap_or("unknown-build");
     record(surface, worn, &newest.1);
     Ok(true)
