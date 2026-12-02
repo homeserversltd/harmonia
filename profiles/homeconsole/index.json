@@ -35,6 +35,7 @@
     "sbin",
     "documentation",
     "mkdocs",
+    "manual-profile",
     "sudoers",
     "sunshine",
     "retroarch-input",

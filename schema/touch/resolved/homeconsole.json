@@ -182,6 +182,12 @@
       "tool": "files.source-shelf-sweep"
     },
     {
+      "module": "manual-profile",
+      "path": "/opt/docs/mkdocs.yml",
+      "step": "manual-profile-config",
+      "tool": "files.converge"
+    },
+    {
       "module": "documentation",
       "path": "/opt/docs/source",
       "step": "documentation-source-sync",
