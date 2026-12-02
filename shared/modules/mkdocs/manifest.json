@@ -4,8 +4,8 @@
   "title": "Documentation site",
   "summary": "Keeps the household's documentation site configured and available.",
   "category": "interactable",
-  "version": "1.0.3",
-  "description": "The shared documentation module owns the documentation bytes; this module keeps the whole MkDocs hub serving at loopback 127.0.0.1:8005 on every sold appliance. Only HomeServer nginx publishes it to the LAN.",
+  "version": "1.0.4",
+  "description": "The shared documentation module owns the documentation bytes; this module keeps the MkDocs unit configured on every sold appliance. Each profile's manual-profile module keeps the profile-specific MkDocs configuration.",
   "constants": {},
   "files_root": "files_root",
   "ladder": [
@@ -17,7 +17,6 @@
         "source_root": "files_root",
         "target_root": "/",
         "files": [
-          "opt/docs/mkdocs.yml",
           "etc/systemd/system/mkdocs.service"
         ],
         "backup_existing": true,

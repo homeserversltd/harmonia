@@ -32,6 +32,7 @@
     "sudoers",
     "documentation",
     "mkdocs",
+    "manual-profile",
     "root-profile",
     "dot-files",
     "journal-vacuum"

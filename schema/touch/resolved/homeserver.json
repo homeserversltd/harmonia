@@ -182,9 +182,9 @@
       "tool": "files.source-shelf-sweep"
     },
     {
-      "module": "mkdocs",
+      "module": "manual-profile",
       "path": "/opt/docs/mkdocs.yml",
-      "step": "mkdocs-product-config",
+      "step": "manual-profile-config",
       "tool": "files.converge"
     },
     {

@@ -1,0 +1,30 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "manual-profile",
+  "title": "Manual profile",
+  "summary": "Keeps the homesi manual configuration current.",
+  "category": "interactable",
+  "version": "1.0.0",
+  "description": "Keep the birth-provided MkDocs configuration pointed at the homesi profile in the documentation checkout.",
+  "optional": false,
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "manual-profile-config",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "opt/docs/mkdocs.yml"
+        ],
+        "backup_existing": true,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "manual-profile-config"
+      },
+      "on_failure": "stop"
+    }
+  ]
+}

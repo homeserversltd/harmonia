@@ -182,12 +182,6 @@
       "tool": "files.source-shelf-sweep"
     },
     {
-      "module": "mkdocs",
-      "path": "/opt/docs/mkdocs.yml",
-      "step": "mkdocs-product-config",
-      "tool": "files.converge"
-    },
-    {
       "module": "documentation",
       "path": "/opt/docs/source",
       "step": "documentation-source-sync",

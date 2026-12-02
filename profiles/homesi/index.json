@@ -24,6 +24,7 @@
     "sbin",
     "documentation",
     "mkdocs",
+    "manual-profile",
     "web-front",
     "woodpecker-agent",
     "sudoers",
