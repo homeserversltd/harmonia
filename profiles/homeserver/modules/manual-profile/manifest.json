@@ -19,6 +19,7 @@
         "files": [
           "opt/docs/mkdocs.yml"
         ],
+        "mode": 420,
         "backup_existing": true,
         "owner": "root",
         "group": "root",
