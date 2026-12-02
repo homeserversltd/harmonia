@@ -515,6 +515,16 @@ fn http(
     Ok((status, value))
 }
 
+fn xenia_status(base: &str, id: &str) -> Result<(u16, Value), String> {
+    let named_path = "/api/v1/appliance/xenia-guest-register/status-one-guest-xenos-runtime-census-by-its-id";
+    let response = http("POST", &format!("{base}{named_path}"), Some(&json!({"id": id})), Duration::from_secs(3))?;
+    if matches!(response.0, 404 | 405) {
+        http("GET", &format!("{base}/api/v1/xenia/status/{id}"), None, Duration::from_secs(3))
+    } else {
+        Ok(response)
+    }
+}
+
 fn open_xenia_seat_parent(path: &Path) -> Result<(File, CString), String> {
     if !path.is_absolute() || path == Path::new("/") {
         return Err("xenia-seat-path-invalid".into());
@@ -765,21 +775,32 @@ pub(crate) fn execute_routine_child(
             installed["proved_at"] = json!(proved_at);
             discovered["at"] = json!(proved_at);
             let base = crate::atoms::ask::caduceus_door::base_url().map_err(str::to_owned)?;
-            let observe_path = format!("/api/v1/xenia/{id}/observe");
+            let legacy_path = format!("/api/v1/xenia/{id}/observe");
+            let named_path = "/api/v1/appliance/xenia-guest-register/set-one-guest-xenos-installed-or-discovered-snapshot-by-its-id";
             let post_observation = |payload: &Value| -> Result<bool, String> {
-                let (status, value) = http(
+                let mut named_payload = payload.clone();
+                named_payload.as_object_mut().ok_or("xenia-observe-payload-invalid")?
+                    .insert("id".into(), json!(id));
+                let response = http(
                     "POST",
-                    &format!("{base}{observe_path}"),
-                    Some(payload),
+                    &format!("{base}{named_path}"),
+                    Some(&named_payload),
                     Duration::from_secs(5),
                 )
                 .map_err(|_| "xenia-observe-unreachable".to_string())?;
+                let (status, value, answered_path) = if matches!(response.0, 404 | 405) {
+                    let (status, value) = http("POST", &format!("{base}{legacy_path}"), Some(payload), Duration::from_secs(5))
+                        .map_err(|_| "xenia-observe-unreachable".to_string())?;
+                    (status, value, legacy_path.as_str())
+                } else {
+                    (response.0, response.1, named_path)
+                };
                 if status >= 500 {
                     return Err("xenia-observe-unreachable".into());
                 }
                 let schema_matches = value.get("schema").and_then(Value::as_str)
                     == Some("caduceus.xenia.verdict.v1")
-                    || crate::atoms::ask::beam::staff_receipt_matches_path(&value, &observe_path);
+                    || crate::atoms::ask::beam::staff_receipt_matches_path(&value, answered_path);
                 if (400..500).contains(&status)
                     || !schema_matches
                     || value.get("ok").and_then(Value::as_bool) != Some(true)
@@ -880,7 +901,7 @@ pub(crate) fn execute_health_read(
 ) -> Result<(OperationOutcome, BTreeMap<String, Value>), String> {
     let id = args.get("id").and_then(Value::as_str).ok_or("xenia-id-missing")?;
     let endpoint = base_url(None).ok().and_then(|base| {
-        http("GET", &format!("{base}/api/v1/xenia/status/{id}"), None, Duration::from_secs(3))
+        xenia_status(&base, id)
             .ok().filter(|(status, _)| *status == 200).and_then(|(_, value)| {
                 value.pointer("/runtime/listeners/0/endpoint").and_then(Value::as_str)
                     .filter(|endpoint| !endpoint.trim().is_empty())
@@ -936,12 +957,7 @@ fn execute_status_door_at_base(
     let mut endpoint_seen = false;
     let mut last_health_error = None;
     for attempt in 0..retries {
-        if let Ok((200, value)) = http(
-            "GET",
-            &format!("{base}/api/v1/xenia/status/{id}"),
-            None,
-            Duration::from_secs(3),
-        ) {
+        if let Ok((200, value)) = xenia_status(base, id) {
             status_seen = true;
             if value.pointer("/runtime/state").and_then(Value::as_str) == Some("active") {
                 active_seen = true;
