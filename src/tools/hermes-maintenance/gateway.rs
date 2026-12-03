@@ -236,7 +236,9 @@ fn classify(line: &[u8]) -> Option<Hold> {
     {
         return None;
     }
-    if let (true, Some(1), Some(work)) = (reply.ok, reply.protocol, reply.result) {
+    // The current gateway echoes the request id. An uncorrelated success
+    // cannot clear the hold, even when it claims there is no work.
+    if let (true, Some(1), Some(1), Some(work)) = (reply.ok, reply.id, reply.protocol, reply.result) {
         if work.pid != 0 {
             let units = work.active_work.len();
             if units != 0 {
