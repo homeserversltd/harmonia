@@ -25,6 +25,7 @@
       "provider": "qdrant",
       "config": {
         "url": "http://127.0.0.1:6333",
+        "embedding_model_dims": 768,
         "collection_name": "mem0"
       }
     }
