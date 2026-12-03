@@ -155,6 +155,17 @@
       "on_failure": "stop"
     },
     {
+      "step_id": "compile-omp",
+      "tool": "files",
+      "permutation": "compile-fragments",
+      "args": {
+        "source_root": "files_root/omp",
+        "target_path": "/home/owner/.config/omp.json",
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
       "step_id": "observe-login-shell",
       "tool": "command",
       "permutation": "propose",

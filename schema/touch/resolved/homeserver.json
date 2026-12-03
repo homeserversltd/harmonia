@@ -1025,6 +1025,12 @@
     },
     {
       "module": "dot-files",
+      "path": "/home/owner/.config/omp.json",
+      "step": "compile-omp",
+      "tool": "files.compile-fragments"
+    },
+    {
+      "module": "dot-files",
       "path": "/home/owner/.enhanced_less_config",
       "step": "compile-enhanced-less-config",
       "tool": "files.compile-fragments"

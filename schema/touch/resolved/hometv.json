@@ -580,6 +580,12 @@
       "tool": "files.converge"
     },
     {
+      "module": "dot-files",
+      "path": "/home/owner/.config/omp.json",
+      "step": "compile-omp",
+      "tool": "files.compile-fragments"
+    },
+    {
       "module": "screenshot",
       "path": "/home/owner/.config/satty/config.toml",
       "step": "managed-files",

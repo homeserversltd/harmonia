@@ -538,6 +538,12 @@
       "tool": "files.compile-fragments"
     },
     {
+      "module": "dot-files",
+      "path": "/home/owner/.config/omp.json",
+      "step": "compile-omp",
+      "tool": "files.compile-fragments"
+    },
+    {
       "module": "retroarch-input",
       "path": "/home/owner/.config/retroarch/autoconfig/udev/Sony Interactive Entertainment DualSense Wireless Controller.cfg",
       "step": "retroarch-input-mappings",
