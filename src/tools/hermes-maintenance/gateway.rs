@@ -60,7 +60,8 @@ fn socket_path(home: &Path) -> io::Result<PathBuf> {
     if bytes.len() as u64 == POINTER_BOUND {
         return Err(ErrorKind::InvalidData.into());
     }
-    let path = Path::new(std::str::from_utf8(&bytes).map_err(|_| ErrorKind::InvalidData)?.trim());
+    let text = std::str::from_utf8(&bytes).map_err(|_| ErrorKind::InvalidData)?;
+    let path = Path::new(text.trim());
     if !path.is_absolute() {
         return Err(ErrorKind::InvalidData.into());
     }
@@ -104,9 +105,7 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
     {
         return Err(io::Error::last_os_error());
     }
-    let socket = UnixStream::from(fd);
-    socket.set_nonblocking(false)?;
-    Ok(socket)
+    Ok(UnixStream::from(fd))
 }
 
 fn is_owner_peer(socket: &UnixStream, owner_uid: u32) -> bool {
@@ -135,14 +134,43 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
     }
 }
 
+fn wait_ready(socket: &UnixStream, events: libc::c_short, deadline: Instant) -> io::Result<()> {
+    let mut fd = libc::pollfd {
+        fd: socket.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    loop {
+        let left = remaining(deadline)?;
+        let timeout = libc::timespec {
+            tv_sec: left.as_secs() as libc::time_t,
+            tv_nsec: left.subsec_nanos() as libc::c_long,
+        };
+        // SAFETY: both arguments point to initialized data for this call.
+        match unsafe { libc::ppoll(&mut fd, 1, &timeout, std::ptr::null()) } {
+            0 => return Err(ErrorKind::TimedOut.into()),
+            n if n > 0 => return Ok(()),
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
 fn ask(socket: &mut UnixStream, deadline: Instant) -> io::Result<Option<Hold>> {
     let mut request = REQUEST;
     while !request.is_empty() {
-        socket.set_write_timeout(Some(remaining(deadline)?))?;
+        remaining(deadline)?;
         match socket.write(request) {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
             Ok(count) => request = &request[count..],
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                wait_ready(socket, libc::POLLOUT, deadline)?;
+            }
             Err(error) => return Err(error),
         }
     }
@@ -152,11 +180,15 @@ fn ask(socket: &mut UnixStream, deadline: Instant) -> io::Result<Option<Hold>> {
     let mut line = Vec::new();
     let mut chunk = [0; 8192];
     loop {
-        socket.set_read_timeout(Some(remaining(deadline)?))?;
+        remaining(deadline)?;
         let read = match socket.read(&mut chunk) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(count) => &chunk[..count],
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                wait_ready(socket, libc::POLLIN, deadline)?;
+                continue;
+            }
             Err(error) => return Err(error),
         };
         let newline = read.iter().position(|&byte| byte == b'\n');
@@ -207,11 +239,13 @@ fn classify(line: &[u8]) -> Option<Hold> {
     if let (true, Some(1), Some(work)) = (reply.ok, reply.protocol, reply.result) {
         if work.pid != 0 {
             let units = work.active_work.len();
-            // The list and the aggregate may overlap. Do not add them.
-            return match units.max(work.active_agents) {
-                0 => None,
-                count => Some(Hold::Working(count)),
-            };
+            if units != 0 {
+                return Some(Hold::Working(units));
+            }
+            if work.active_agents != 0 {
+                return Some(Hold::Working(work.active_agents));
+            }
+            return None;
         }
     }
     Some(Hold::Silent)
