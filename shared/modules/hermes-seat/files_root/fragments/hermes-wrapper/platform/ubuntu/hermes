@@ -1,3 +1,21 @@
 #!/bin/sh
 set -eu
+if [ "$(id -un)" != "hermes" ]; then
+    exec /usr/bin/sudo -n -H -u hermes -- /usr/local/bin/hermes "$@"
+fi
+if [ ! -r . ] || [ ! -x . ]; then
+    cd "$HOME"
+fi
+uid="$(id -u)"
+if [ -d "/run/user/$uid" ]; then
+    export XDG_RUNTIME_DIR="/run/user/$uid"
+    if [ -S "/run/user/$uid/bus" ]; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
+    else
+        unset DBUS_SESSION_BUS_ADDRESS || true
+    fi
+fi
+if [ -x /home/hermes/.local/bin/hermes ]; then
+    exec /home/hermes/.local/bin/hermes "$@"
+fi
 exec /opt/hermes/venv/bin/hermes "$@"
