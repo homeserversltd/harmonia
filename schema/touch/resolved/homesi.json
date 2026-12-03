@@ -1321,6 +1321,12 @@
     },
     {
       "kind": "unit",
+      "match": "model-slot@rerank.service",
+      "module": "model-slots",
+      "step": "model-slots-converge"
+    },
+    {
+      "kind": "unit",
       "match": "nginx.service",
       "module": "web-front",
       "step": "web-front-nginx-restart"

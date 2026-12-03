@@ -1411,10 +1411,10 @@
       "permutations": [
         {
           "name": "model-slots",
-          "description": "converge the one model-slot template and brain/embed/ear instances from the read-only local_ai declaration",
+          "description": "converge the one model-slot template and brain/embed/ear/rerank instances from the read-only local_ai declaration",
           "args": [],
           "placement": "RestartServices",
-          "touches": {"paths": [{"fixed": "/etc/systemd/system/model-slot@.service"}], "operations": [{"kind": "unit", "fixed": "model-slot@brain.service"}, {"kind": "unit", "fixed": "model-slot@embed.service"}, {"kind": "unit", "fixed": "model-slot@ear.service"}]}
+          "touches": {"paths": [{"fixed": "/etc/systemd/system/model-slot@.service"}], "operations": [{"kind": "unit", "fixed": "model-slot@brain.service"}, {"kind": "unit", "fixed": "model-slot@embed.service"}, {"kind": "unit", "fixed": "model-slot@ear.service"}, {"kind": "unit", "fixed": "model-slot@rerank.service"}]}
         },
         {
           "name": "daemon-reload",
