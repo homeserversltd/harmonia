@@ -1,5 +1,6 @@
 //! Observe and repair the declared Hermes installation through its native updater.
 mod daily_window;
+mod gateway;
 mod source;
 use crate::atoms::comparison::{ActionAuthorization, DiffDecision};
 use crate::atoms::projectio::{self, EngineStateWitness};
@@ -665,6 +666,13 @@ pub(crate) fn execute_step_with_outputs(
                 let mut binding = binding_slot.borrow_mut();
                 crate::atoms::ask::hermes_maintenance::observe(&request, &mut binding, &mut source_skipped.borrow_mut())?
             };
+            // Only an applying, differing step needs this final observation
+            // before it can authorize movement. A hold is neither Current nor Moved.
+            if apply && observation.changed {
+                if let Some(hold) = gateway::active_work_hold(&owner.hermes_home, owner.uid) {
+                    return Err(StepStop::Held(hold));
+                }
+            }
             if initial_slot.borrow().is_none() {
                 *initial_slot.borrow_mut() = Some(observation.clone());
             }
@@ -724,7 +732,7 @@ pub(crate) fn execute_step_with_outputs(
                     }
                 }
                 *movement_slot.borrow_mut() = Some(movement);
-                return Err(error);
+                return Err(error.into());
             }
             *movement_slot.borrow_mut() = Some(movement.clone());
             Ok(movement)
@@ -833,7 +841,24 @@ pub(crate) fn execute_step_with_outputs(
                 outputs,
             ))
         }
-        Err(original_error) => {
+        Err(StepStop::Held(hold)) => Ok((
+            OperationOutcome {
+                ok: true,
+                changed: false,
+                skipped: true,
+                message: match hold {
+                    gateway::Hold::Working(units) => {
+                        format!("hermes-maintenance-held-hermes-working reason=working units={units}")
+                    }
+                    gateway::Hold::Silent => {
+                        "hermes-maintenance-held-hermes-working reason=silent".into()
+                    }
+                },
+                command: None,
+            },
+            BTreeMap::new(),
+        )),
+        Err(StepStop::Failed(original_error)) => {
             let initial = initial_slot.borrow().clone();
             let mut movement = movement_slot.borrow().clone();
             let error = original_error;
@@ -856,6 +881,17 @@ pub(crate) fn execute_step_with_outputs(
             }
             Err(error)
         }
+    }
+}
+
+enum StepStop {
+    Held(gateway::Hold),
+    Failed(String),
+}
+
+impl From<String> for StepStop {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
     }
 }
 
