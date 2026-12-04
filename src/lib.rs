@@ -316,7 +316,7 @@ mod invocation_face {
                     "capsule" | "acquire-source" | "install-timer" | "uninstall-timer"
                 )
             })
-            || matches!(args, [command, action, ..] if matches!(command.as_str(), "interactable" | "config-proposal") && matches!(action.as_str(), "run" | "accept"));
+            || matches!(args, [command, action, ..] if matches!(command.as_str(), "interactable" | "config-proposal") && matches!(action.as_str(), "run" | "accept" | "swap"));
         let key = super::atoms::r#do::InvocationKey::from_apply_or_timer(applies, Mint(()));
         let context = key.as_ref().map(|_| super::RunContext {
             run_id: super::run_id_from_stamp(),
@@ -1044,17 +1044,18 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
                 return Err(reason);
             }
             let _proposal_observation = crate::receipts::ProposalObservationGuard::enter();
-            crate::interactables::homeserver_clock_utc::reconcile_for_update(&profile);
-            crate::interactables::household_zone::reconcile_for_update(&profile);
-            if profile.id == "homeserver" && profile.identity == "homeserver" {
-                homeserver_update(&profile, &module_root, &receipt_dir, mode)
-            } else if profile.id == "homeconsole" && profile.identity == "homeconsole" {
-                homeconsole_update(&profile, &module_root, &receipt_dir, mode)
-            } else if is_hometv_update_profile(&profile) {
-                hometv_update(&profile, &module_root, &receipt_dir, mode)
-            } else {
-                run_profile_engine(&profile, &module_root, &receipt_dir, mode)
-            }
+            let run_rolling: fn(&Profile, &Path, &Path, UpdateMode<'_>) -> Result<(), String> =
+                if profile.id == "homeserver" && profile.identity == "homeserver" {
+                    homeserver_update
+                } else if profile.id == "homeconsole" && profile.identity == "homeconsole" {
+                    homeconsole_update
+                } else if is_hometv_update_profile(&profile) {
+                    hometv_update
+                } else {
+                    return run_profile_engine(&profile, &module_root, &receipt_dir, mode);
+                };
+            crate::interactables::reconcile_for_profile_run(&profile);
+            run_rolling(&profile, &module_root, &receipt_dir, mode)
         }
         Some("capsule") => {
             let action = args
@@ -1731,6 +1732,9 @@ fn update_module_command(
         .receipt_dir
         .unwrap_or_else(|| PathBuf::from("/var/lib/harmonia/receipts/update-module-latest"));
     let mode = UpdateMode::from_apply_flag_with_invocation(parsed.apply, invocation);
+    if mode.is_software_apply() {
+        crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
+    }
     let harmonia_root = harmonia_root_from_module_root(&module_root);
     let execution = match &projected.loaded {
         LoadedModule::Sidecar(module) => execute_profile_module(

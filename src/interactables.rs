@@ -373,6 +373,11 @@ pub(crate) fn pending_config_proposal_count() -> usize {
         .unwrap_or(0)
 }
 
+pub(crate) fn reconcile_for_profile_run(profile: &crate::Profile) {
+    homeserver_clock_utc::reconcile_for_update(profile);
+    household_zone::reconcile_for_update(profile);
+}
+
 pub(crate) fn interactable_command(
     args: &[String],
     invocation: Option<&crate::Invocation>,
@@ -509,29 +514,37 @@ fn interactable_run(
     invocation: Option<&crate::Invocation>,
 ) -> Result<(), String> {
     crate::atoms::touch::start();
-    let profile_error = match crate::device_profile::resolve_certificate_profile() {
+    let (profile_id, profile_error) = match crate::device_profile::resolve_certificate_profile() {
         Ok((profile, _)) => {
             crate::atoms::touch::attach(crate::atoms::touch::load(
                 &crate::bands::renew_self::engine_source_root(), &profile.id,
             ));
-            None
+            (profile.id, None)
         }
-        Err(error) => Some(error),
+        Err(error) => ("interactable".to_owned(), Some(error)),
+    };
+    let proposal_id = match args {
+        [id] => {
+            crate::atoms::r#do::ritual::guard_unarmed_act(
+                invocation.and_then(crate::Invocation::key),
+                &profile_id,
+            )?;
+            Ok(id)
+        }
+        _ => Err("config-proposal accept requires exactly one <id>".to_string()),
     };
     let mut pressed_kind = None;
     let result = (|| {
-    if args.len() != 1 {
-        return Err("config-proposal accept requires exactly one <id>".to_string());
-    }
+    let id = proposal_id?;
     // Run is a mutation: import a pre-molt feed before the first keyed lookup.
     drop(crate::ledger::writer()?);
     let path = crate::ledger::database_path();
-    let Some(item) = crate::ledger::load_proposal(&args[0])? else {
+    let Some(item) = crate::ledger::load_proposal(id)? else {
         let feed = make_feed(Vec::new());
-        if crate::tools::hermes_appearance::has_current_successful_completion(&feed, &args[0])? {
+        if crate::tools::hermes_appearance::has_current_successful_completion(&feed, id)? {
             return Ok(());
         }
-        return Err(format!("interactable-unknown-id {}", args[0]));
+        return Err(format!("interactable-unknown-id {id}"));
     };
     pressed_kind = Some(item.kind.clone());
     if let Some(target) = item.target_path.as_deref() {

@@ -263,6 +263,11 @@ pub(crate) fn run_profile_engine(
     receipt_dir: &Path,
     mode: UpdateMode,
 ) -> Result<(), String> {
+    if mode.is_software_apply() {
+        crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
+    }
+    // Reconciliation can write proposal rows, so it follows the generic apply guard.
+    crate::interactables::reconcile_for_profile_run(profile);
     let run_id = run_id_from_stamp();
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&run_id);
     let receipt_dir = if receipt_dir.is_absolute() { receipt_dir.to_path_buf() }

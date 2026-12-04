@@ -404,6 +404,14 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
     Err("rollback-recovery-contended".into())
 }
 
+pub(crate) fn guard_unarmed_act(key: Option<&InvocationKey>, profile_id: &str) -> Result<(), String> {
+    recover_dead_shadow(key, profile_id)?;
+    if crate::ledger::rollback_read()?.is_some() {
+        return Err("rollback-shadow-record-present".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn close_shadow() -> Result<(), String> {
     let old = SHADOW.with(|state| std::mem::replace(&mut *state.borrow_mut(), ShadowState::Idle));
     if let Some(armed) = old.into_armed().filter(|armed| armed.press_recorded && !armed.cleanup_pending && !armed.owed) {
