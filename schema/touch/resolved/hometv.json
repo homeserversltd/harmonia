@@ -340,6 +340,12 @@
       "tool": "command.propose"
     },
     {
+      "module": "sshd-pq-kex",
+      "path": "/etc/ssh/sshd_config.d/90-homeserver-pq-kex.conf",
+      "step": "sshd-pq-kex-config",
+      "tool": "files.converge"
+    },
+    {
       "module": "sudoers",
       "path": "/etc/sudoers.d/caduceus-*",
       "step": "sudoers-converge",
