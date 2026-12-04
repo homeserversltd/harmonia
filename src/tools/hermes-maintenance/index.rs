@@ -841,23 +841,25 @@ pub(crate) fn execute_step_with_outputs(
                 outputs,
             ))
         }
-        Err(StepStop::Held(hold)) => Ok((
-            OperationOutcome {
-                ok: true,
-                changed: false,
-                skipped: true,
-                message: match hold {
-                    gateway::Hold::Working(units) => {
-                        format!("hermes-maintenance-held-hermes-working reason=working units={units}")
-                    }
-                    gateway::Hold::Silent => {
-                        "hermes-maintenance-held-hermes-working reason=silent".into()
-                    }
+        Err(StepStop::Held(hold)) => {
+            let message = match hold {
+                gateway::Hold::Working(units) => {
+                    format!("hermes-maintenance-held-hermes-working reason=working units={units}")
+                }
+                gateway::Hold::Silent => "hermes-maintenance-held-hermes-working reason=silent".into(),
+            };
+            let stillness = crate::atoms::ask::caduceus_http::hermes_stillness_message();
+            Ok((
+                OperationOutcome {
+                    ok: true,
+                    changed: false,
+                    skipped: true,
+                    message: format!("{message} {stillness}"),
+                    command: None,
                 },
-                command: None,
-            },
-            BTreeMap::new(),
-        )),
+                BTreeMap::new(),
+            ))
+        }
         Err(StepStop::Failed(original_error)) => {
             let initial = initial_slot.borrow().clone();
             let mut movement = movement_slot.borrow().clone();

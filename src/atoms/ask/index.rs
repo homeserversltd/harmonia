@@ -32,6 +32,7 @@ pub(crate) mod member_flag;
 pub(crate) mod collective_stamp;
 #[path = "caduceus_door.rs"]
 pub(crate) mod caduceus_door;
+pub(crate) mod caduceus_http;
 #[path = "mint_seats.rs"]
 pub(crate) mod mint_seats;
 #[path = "ruyi.rs"]

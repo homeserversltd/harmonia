@@ -911,46 +911,21 @@ fn caduceus_http_at(
     path: &str,
     body: Option<&Value>,
 ) -> Result<(u16, String), String> {
-    let mut args = vec![
-        "-sS".to_string(),
-        "--connect-timeout".to_string(),
-        "2".to_string(),
-        "--max-time".to_string(),
-        "3".to_string(),
-        "--write-out".to_string(),
-        "\\n%{http_code}".to_string(),
-    ];
-    if method == "POST" {
+    use crate::atoms::ask::caduceus_http::{self, HttpError};
+
+    let body = if method == "POST" {
         let body = body.ok_or_else(|| "household-trust-request-body-absent".to_string())?;
-        args.extend([
-            "-H".into(),
-            "Content-Type: application/json".into(),
-            "--data-raw".into(),
-            serde_json::to_string(body).map_err(|error| error.to_string())?,
-        ]);
-    }
-    args.push(format!("{}{path}", base.trim_end_matches('/')));
-    let observed = crate::atoms::ask::read_only_command_with_timeout_and_limit(
-        "/usr/bin/curl",
-        &args,
-        Duration::from_secs(4),
-        crate::atoms::ask::DOOR_REPLY_LIMIT,
-    );
-    if !observed.ok {
-        return Err(format!(
-            "household-trust-http-transport-failed: {}",
-            observed.stderr.trim()
-        ));
-    }
-    let (body, status) = observed
-        .stdout
-        .rsplit_once('\n')
-        .ok_or_else(|| "household-trust-http-status-absent".to_string())?;
-    let status = status
-        .trim()
-        .parse::<u16>()
-        .map_err(|_| "household-trust-http-status-invalid".to_string())?;
-    Ok((status, body.to_owned()))
+        Some(serde_json::to_string(body).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    caduceus_http::caduceus_http_at(base, path, body.as_deref(), &[]).map_err(|error| match error {
+        HttpError::Transport(stderr) => {
+            format!("household-trust-http-transport-failed: {}", stderr.trim())
+        }
+        HttpError::MissingStatus => "household-trust-http-status-absent".into(),
+        HttpError::InvalidStatus => "household-trust-http-status-invalid".into(),
+    })
 }
 
 fn local_caduceus_json(
