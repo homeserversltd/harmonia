@@ -50,6 +50,7 @@
     "model-shelf",
     "model-slots",
     "sunshine-homesi",
-    "journal-vacuum"
+    "journal-vacuum",
+    "sshd-pq-kex"
   ]
 }

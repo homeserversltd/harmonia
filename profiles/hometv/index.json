@@ -35,7 +35,8 @@
     "manual-profile",
     "root-profile",
     "dot-files",
-    "journal-vacuum"
+    "journal-vacuum",
+    "sshd-pq-kex"
   ],
   "identity": "hometv",
   "module_spine_entered": "profiles/hometv/modules"
