@@ -50,7 +50,7 @@ enum ShadowState {
 
 struct ArmedShadow {
     snapshot: Snapshot,
-    services: Vec<ServiceStateSnapshot>,
+    services: SealedServices,
     shadowed_roots: BTreeSet<PathBuf>,
     press_recorded: bool,
     owed: bool, // until commit, skipped rollback, or clean rollback
@@ -79,11 +79,11 @@ fn shadow_name(root: &Path, building: bool) -> Result<PathBuf, String> {
     Ok(root.parent().ok_or_else(|| format!("rollback-shadow-invalid {}", root.display()))?.join(sibling))
 }
 
-pub(crate) fn arm_shadow(snapshot: &Snapshot, services: &[ServiceStateSnapshot]) {
-    if !snapshot.roots.is_empty() {
+pub(crate) fn arm_shadow(snapshot: &Snapshot, services: &SealedServices) {
+    if !snapshot.roots.is_empty() || !services.states.is_empty() {
         SHADOW.with(|state| *state.borrow_mut() = ShadowState::Armed(ArmedShadow {
             snapshot: snapshot.clone(),
-            services: services.to_vec(),
+            services: services.clone(),
             shadowed_roots: BTreeSet::new(),
             press_recorded: false,
             owed: true,
@@ -219,24 +219,31 @@ impl ArmedShadow {
             !self.shadowed_roots.contains(&root.path)
                 && active_module.is_none_or(|module| root.module == module)
         }).collect();
-        if selected.is_empty() { return Ok(()); }
+        // An unrelated module's act must not open even a services-only press.
+        let acts_for_held_service = !self.services.states.is_empty()
+            && active_module.is_none_or(|module| self.services.modules.contains(module));
+        if selected.is_empty() && (self.press_recorded || !acts_for_held_service) {
+            return Ok(());
+        }
 
         let run_id = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())?;
         let append = self.press_recorded;
         if !append && crate::ledger::rollback_read()?.is_some() {
             return Err("rollback-shadow-record-present".into());
         }
-        if let Err(error) = check_shadows(&self.snapshot, &selected) {
-            if !append && crate::ledger::rollback_read()?.is_some() {
-                return Err("rollback-shadow-record-present".into());
+        if !selected.is_empty() {
+            if let Err(error) = check_shadows(&self.snapshot, &selected) {
+                if !append && crate::ledger::rollback_read()?.is_some() {
+                    return Err("rollback-shadow-record-present".into());
+                }
+                return Err(error);
             }
-            return Err(error);
         }
         let rows = snapshot_rows(&self.snapshot, &selected)?;
         if append {
             crate::ledger::rollback_append_roots(&run_id, &rows)?;
         } else {
-            crate::ledger::rollback_begin(&run_id, &rows, &self.services)?;
+            crate::ledger::rollback_begin(&run_id, &rows, &self.services.states)?;
             self.press_recorded = true;
         }
 
@@ -285,19 +292,37 @@ pub(crate) fn authorize_shadow() -> Result<(), String> {
     })
 }
 
-pub(crate) fn shadow_not_owed() {
+pub(crate) fn record_shadow_pointer_move(
+    integration_root: &Path,
+    surface: &str,
+    from: Option<&str>,
+    to: &str,
+) -> Result<(), String> {
+    SHADOW.with(|state| {
+        if !matches!(&*state.borrow(), ShadowState::Armed(armed) if armed.press_recorded) {
+            return Ok(());
+        }
+        let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
+        crate::ledger::rollback_record_pointer(&run_id, integration_root, surface, from, to)
+            .map_err(|error| format!("rollback-shadow-pointer-record-failed surface={surface}: {error}"))
+    })
+}
+
+pub(crate) fn mark_shadow_closing() -> Result<(), String> {
     SHADOW.with(|state| {
         let mut state = state.borrow_mut();
         let armed = match &mut *state {
             ShadowState::Armed(armed) | ShadowState::Refused(_, Some(armed)) => armed,
-            _ => return,
+            _ => return Ok(()),
         };
-        if !armed.press_recorded || armed.cleanup_pending { return; }
+        if armed.cleanup_pending { return Err("rollback-shadow-cleanup-pending".into()); }
+        if !armed.press_recorded || !armed.owed { return Ok(()); }
+        let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
+        crate::ledger::rollback_mark(&run_id, "closing")
+            .map_err(|error| format!("rollback-shadow-mark-failed: {error}"))?;
         armed.owed = false;
-        let result = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())
-            .and_then(|id| crate::ledger::rollback_mark(&id, "closing"));
-        if let Err(error) = result { eprintln!("rollback-shadow-mark-failed: {error}"); }
-    });
+        Ok(())
+    })
 }
 
 pub(crate) fn remove_shadow_roots(roots: &[PathBuf]) -> Result<(), String> {
@@ -338,12 +363,29 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
                 let claimed = crate::ledger::rollback_read().map_err(&incomplete)?
                     .filter(|current| current.run_id == press.run_id && current.state == "held" && current.pid == std::process::id())
                     .ok_or_else(|| incomplete("claimed press absent".into()))?;
-                let (snapshot, services) = snapshot_from_rows(&claimed).map_err(&incomplete)?;
+                let (rows, services, pointers) = crate::ledger::rollback_rows(&claimed.run_id).map_err(&incomplete)?;
+                let snapshot = snapshot_from_rows(&claimed, rows).map_err(&incomplete)?;
                 let mut restored = Vec::new();
                 let mut errors = Vec::new();
                 SHADOW.with(|state| *state.borrow_mut() = ShadowState::Restoring);
                 if let Err(error) = restore(&snapshot, key, &mut restored, None) { errors.push(error); }
                 if let Err(error) = restore_services(&services, key) { errors.push(format!("rollback-service-restore-failed: {error}")); }
+                for row in pointers {
+                    let from = row.from_run_id.as_deref();
+                    // A previous partial recovery may already have restored this surface.
+                    if crate::known_good_ledger::read_current(&row.integration_root, &row.surface)
+                        .is_ok_and(|current| current.as_ref().map(|rung| rung.identity.as_str()) == from)
+                    {
+                        continue;
+                    }
+                    let restore = crate::known_good_ledger::restore_run_pointer(
+                        &row.integration_root, &row.surface, &row.to_run_id, from,
+                    );
+                    if let Some(blocker) = restore.blocker {
+                        errors.push(format!("known-good-pointer-restore-failed {} surface={}: {blocker}",
+                            row.integration_root.display(), row.surface));
+                    }
+                }
                 SHADOW.with(|state| *state.borrow_mut() = ShadowState::Idle);
                 if !errors.is_empty() { return Err(incomplete(errors.join("; "))); }
                 remove_shadow_roots(&claimed.roots)?;
@@ -366,7 +408,6 @@ pub(crate) fn close_shadow() -> Result<(), String> {
     let old = SHADOW.with(|state| std::mem::replace(&mut *state.borrow_mut(), ShadowState::Idle));
     if let Some(armed) = old.into_armed().filter(|armed| armed.press_recorded && !armed.cleanup_pending && !armed.owed) {
         let run_id = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())?;
-        crate::ledger::rollback_mark(&run_id, "closing")?;
         let roots = armed.shadowed_roots.into_iter().collect::<Vec<_>>();
         remove_shadow_roots(&roots)?;
         crate::ledger::rollback_delete(&run_id)?;
@@ -411,9 +452,8 @@ fn snapshot_rows(snapshot: &Snapshot, selected: &[&Target]) -> Result<crate::led
     Ok(crate::ledger::RollbackRows { roots, nodes })
 }
 
-fn snapshot_from_rows(press: &crate::ledger::RollbackPress) -> Result<(Snapshot, Vec<ServiceStateSnapshot>), String> {
+fn snapshot_from_rows(press: &crate::ledger::RollbackPress, rows: crate::ledger::RollbackRows) -> Result<Snapshot, String> {
     use std::os::unix::ffi::OsStringExt;
-    let (rows, services) = crate::ledger::rollback_rows(&press.run_id)?;
     // Appended roots are not authorized to act until their building bits clear.
     // Their names still belong to the dead press and are removed at its close.
     let roots = rows.roots.into_iter().map(|(path, member)| Target { path: PathBuf::from(std::ffi::OsString::from_vec(path)), member, module: String::new() })
@@ -431,7 +471,7 @@ fn snapshot_from_rows(press: &crate::ledger::RollbackPress) -> Result<(Snapshot,
         };
         Ok(Node { path: PathBuf::from(std::ffi::OsString::from_vec(row.path)), kind, mode: row.mode, uid: row.uid, gid: row.gid })
     }).collect::<Result<Vec<_>, String>>()?;
-    Ok((Snapshot { roots, nodes }, services))
+    Ok(Snapshot { roots, nodes })
 }
 
 pub(crate) fn validate_member_scoped_target(path: &Path, member: &str) -> Result<(), String> {
@@ -1387,13 +1427,19 @@ pub(crate) struct ProjectionChild {
     pub source_sha: Option<String>,
 }
 #[derive(Clone, Debug)]
+pub(crate) struct SealedServices {
+    states: Vec<ServiceStateSnapshot>,
+    modules: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct SealedProjection {
     pub profile_id: String,
     pub profile_identity: String,
     pub source_head: String,
     pub children: Vec<ProjectionChild>,
     pub snapshot: Snapshot,
-    pub services: Vec<ServiceStateSnapshot>,
+    pub services: SealedServices,
     pub gui_face: Option<String>,
     pub gui_member: Option<String>,
     pub caduceus_count: usize,
@@ -1504,7 +1550,10 @@ pub(crate) fn seal_projection(
     } else {
         snapshot(&rollback_plan.targets)?
     };
-    let services = snapshot_services(&rollback_plan)?;
+    let services = SealedServices {
+        states: snapshot_services(&rollback_plan)?,
+        modules: rollback_plan.services.iter().map(|service| service.module.clone()).collect(),
+    };
     let members = if let Some(members) = &plan.pinned_members {
         members.clone()
     } else {
@@ -1630,7 +1679,7 @@ fn receipt_for(t: &ProjectionTransaction) -> TransactionReceipt {
         rollback_ran: matches!(t.state, TransactionState::RolledBack | TransactionState::RollbackIncomplete),
         children: t.sealed.children.clone(),
         target_count: t.sealed.snapshot.roots.len(),
-        service_count: t.sealed.services.len(),
+        service_count: t.sealed.services.states.len(),
         caduceus_count: t.sealed.caduceus_count,
     }
 }
@@ -1648,6 +1697,9 @@ pub(crate) fn commit_projection(
     {
         return Err("transaction-not-applied".into());
     }
+    // All applies and preconditions are complete. A dead press beyond this
+    // point only owes cleanup, even if no committed receipt has been written.
+    mark_shadow_closing()?;
     t.state = TransactionState::Committed;
     Ok(receipt_for(t))
 }
@@ -1671,13 +1723,12 @@ pub(crate) fn rollback_projection(
     if let Err(error) = restore(&t.sealed.snapshot, key, &mut t.restored_paths, shadowed_roots) {
         t.rollback_errors.push(error);
     }
-    if let Err(error) = restore_services(&t.sealed.services, key) {
+    if let Err(error) = restore_services(&t.sealed.services.states, key) {
         t.rollback_errors
             .push(format!("rollback-service-restore-failed: {error}"));
     }
     SHADOW.with(|state| *state.borrow_mut() = prior_shadow);
     if t.rollback_errors.is_empty() {
-        shadow_not_owed();
         t.state = TransactionState::RolledBack;
         Ok(receipt_for(t))
     } else {

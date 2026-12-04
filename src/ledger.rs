@@ -2,7 +2,7 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -748,6 +748,20 @@ pub(crate) struct RollbackRows {
     pub roots: Vec<(Vec<u8>, String)>, pub nodes: Vec<RollbackNodeRow>,
 }
 
+pub(crate) struct RollbackPointerRow {
+    pub(crate) integration_root: PathBuf,
+    pub(crate) surface: String,
+    pub(crate) from_run_id: Option<String>,
+    pub(crate) to_run_id: String,
+}
+
+fn rollback_table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [table], |row| row.get(0),
+    ).map_err(database_error)
+}
+
 fn rollback_has_building_column(connection: &Connection) -> Result<bool, String> {
     connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('rollback_root') WHERE name='building')",
         [], |row| row.get(0)).map_err(database_error)
@@ -775,12 +789,13 @@ pub(crate) fn rollback_begin(run_id: &str, rows: &RollbackRows, services: &[crat
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS rollback_root (run_id TEXT NOT NULL, path BLOB NOT NULL, member TEXT NOT NULL, building INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,path));
             CREATE TABLE IF NOT EXISTS rollback_node (run_id TEXT NOT NULL, path BLOB NOT NULL, kind TEXT NOT NULL, mode INTEGER NOT NULL, uid INTEGER NOT NULL, gid INTEGER NOT NULL, sha256 BLOB, link BLOB, PRIMARY KEY(run_id,path));
-            CREATE TABLE IF NOT EXISTS rollback_service (run_id TEXT NOT NULL, name TEXT NOT NULL, user INTEGER NOT NULL, target_user TEXT, enabled INTEGER NOT NULL, active INTEGER NOT NULL);").map_err(database_error)?;
+            CREATE TABLE IF NOT EXISTS rollback_service (run_id TEXT NOT NULL, name TEXT NOT NULL, user INTEGER NOT NULL, target_user TEXT, enabled INTEGER NOT NULL, active INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS rollback_pointer (run_id TEXT NOT NULL, integration_root BLOB NOT NULL, surface TEXT NOT NULL, from_run_id TEXT, to_run_id TEXT NOT NULL, PRIMARY KEY(run_id,integration_root,surface));").map_err(database_error)?;
         if !rollback_has_building_column(connection)? {
             connection.execute_batch("ALTER TABLE rollback_root ADD COLUMN building INTEGER NOT NULL DEFAULT 0;").map_err(database_error)?;
         }
         // With no press, these can only be orphaned rows. Leave the table pages and schema in place.
-        for table in ["rollback_root", "rollback_node", "rollback_service"] {
+        for table in ["rollback_root", "rollback_node", "rollback_service", "rollback_pointer"] {
             connection.execute(&format!("DELETE FROM {table} WHERE EXISTS(SELECT 1 FROM {table})"), []).map_err(database_error)?;
         }
         connection.execute("INSERT INTO rollback_press(run_id,pid,start_ticks,state) VALUES (?1,?2,?3,'building')",
@@ -839,6 +854,25 @@ pub(crate) fn rollback_mark(run_id: &str, state: &str) -> Result<(), String> {
     })
 }
 
+pub(crate) fn rollback_record_pointer(
+    run_id: &str,
+    integration_root: &Path,
+    surface: &str,
+    from_run_id: Option<&str>,
+    to_run_id: &str,
+) -> Result<(), String> {
+    with_proposal_transaction(|connection| {
+        let changed = connection.execute(
+            "INSERT INTO rollback_pointer(run_id,integration_root,surface,from_run_id,to_run_id)
+             SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM rollback_press WHERE run_id=?1 AND state='held')
+             ON CONFLICT(run_id,integration_root,surface) DO UPDATE SET to_run_id=excluded.to_run_id",
+            params![run_id,integration_root.as_os_str().as_bytes(),surface,from_run_id,to_run_id],
+        ).map_err(database_error)?;
+        if changed != 1 { return Err("harmonia-state-database-failed: rollback press not held".into()); }
+        Ok(())
+    })
+}
+
 pub(crate) fn rollback_delete(run_id: &str) -> Result<(), String> {
     with_proposal_transaction(|connection| {
         rollback_delete_on(connection, run_id)?;
@@ -847,9 +881,10 @@ pub(crate) fn rollback_delete(run_id: &str) -> Result<(), String> {
 }
 
 fn rollback_delete_on(connection: &Connection, run_id: &str) -> Result<(), String> {
-    for table in ["rollback_node", "rollback_service", "rollback_root", "rollback_press"] {
-        let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |row| row.get(0)).map_err(database_error)?;
-        if exists { connection.execute(&format!("DELETE FROM {table} WHERE run_id=?1"), [run_id]).map_err(database_error)?; }
+    for table in ["rollback_node", "rollback_service", "rollback_pointer", "rollback_root", "rollback_press"] {
+        if rollback_table_exists(connection, table)? {
+            connection.execute(&format!("DELETE FROM {table} WHERE run_id=?1"), [run_id]).map_err(database_error)?;
+        }
     }
     Ok(())
 }
@@ -858,16 +893,27 @@ pub(crate) fn rollback_takeover(observed: &RollbackPress) -> Result<Option<bool>
     with_proposal_transaction(|connection| {
         let same: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM rollback_press WHERE run_id=?1 AND pid=?2 AND start_ticks IS ?3 AND state='held')", params![observed.run_id,observed.pid,observed.start_ticks], |r| r.get(0)).map_err(database_error)?;
         if !same { return Ok(None); }
-        let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='rollback_node')", [], |r| r.get(0)).map_err(database_error)?;
-        if !exists { return Ok(Some(false)); }
-        let nodes: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM rollback_node WHERE run_id=?1)", [&observed.run_id], |r| r.get(0)).map_err(database_error)?;
-        if !nodes { return Ok(Some(false)); }
+        let mut recoverable = false;
+        for table in ["rollback_node", "rollback_service", "rollback_pointer"] {
+            if rollback_table_exists(connection, table)? && connection.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE run_id=?1)"),
+                [&observed.run_id], |row| row.get(0),
+            ).map_err(database_error)? {
+                recoverable = true;
+                break;
+            }
+        }
+        if !recoverable { return Ok(Some(false)); }
         connection.execute("UPDATE rollback_press SET pid=?1,start_ticks=?2 WHERE run_id=?3", params![std::process::id(),crate::atoms::attest::convergence_receipts::current_process_start_ticks(),observed.run_id]).map_err(database_error)?;
         Ok(Some(true))
     })
 }
 
-pub(crate) fn rollback_rows(run_id: &str) -> Result<(RollbackRows, Vec<crate::atoms::ask::change_unit::ServiceStateSnapshot>), String> {
+pub(crate) fn rollback_rows(run_id: &str) -> Result<(
+    RollbackRows,
+    Vec<crate::atoms::ask::change_unit::ServiceStateSnapshot>,
+    Vec<RollbackPointerRow>,
+), String> {
     let connection = reader()?.ok_or_else(|| "rollback database absent".to_string())?;
     let mut query = connection.prepare("SELECT path,member FROM rollback_root WHERE run_id=?1").map_err(database_error)?;
     let roots = query.query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
@@ -875,13 +921,26 @@ pub(crate) fn rollback_rows(run_id: &str) -> Result<(RollbackRows, Vec<crate::at
     let nodes = query.query_map([run_id], |r| Ok(RollbackNodeRow { path:r.get(0)?,kind:r.get(1)?,mode:r.get(2)?,uid:r.get(3)?,gid:r.get(4)?,sha256:r.get(5)?,link:r.get(6)? })).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
     let mut query = connection.prepare("SELECT name,user,target_user,enabled,active FROM rollback_service WHERE run_id=?1").map_err(database_error)?;
     let services = query.query_map([run_id], |r| Ok(crate::atoms::ask::change_unit::ServiceStateSnapshot { name:r.get(0)?,user:r.get(1)?,target_user:r.get(2)?,enabled:r.get(3)?,active:r.get(4)? })).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
-    Ok((RollbackRows { roots, nodes }, services))
+    let pointers = if rollback_table_exists(&connection, "rollback_pointer")? {
+        let mut query = connection.prepare(
+            "SELECT integration_root,surface,from_run_id,to_run_id FROM rollback_pointer WHERE run_id=?1",
+        ).map_err(database_error)?;
+        let rows = query.query_map([run_id], |row| Ok(RollbackPointerRow {
+            integration_root: PathBuf::from(std::ffi::OsString::from_vec(row.get(0)?)),
+            surface: row.get(1)?,
+            from_run_id: row.get(2)?,
+            to_run_id: row.get(3)?,
+        })).map_err(database_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(database_error)?
+    } else {
+        Vec::new()
+    };
+    Ok((RollbackRows { roots, nodes }, services, pointers))
 }
 
 pub(crate) fn rollback_clear_dead(
     observed: &RollbackPress, remove: impl FnOnce(&[PathBuf]) -> Result<(), String>,
 ) -> Result<(), String> {
-    use std::os::unix::ffi::OsStringExt;
     with_proposal_transaction(|connection| {
         let still_clearable: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM rollback_press WHERE run_id=?1 AND pid=?2 AND start_ticks IS ?3 AND state=?4 AND state IN ('building','closing'))",
@@ -900,7 +959,6 @@ pub(crate) fn rollback_clear_dead(
 }
 
 pub(crate) fn rollback_read() -> Result<Option<RollbackPress>, String> {
-    use std::os::unix::ffi::OsStringExt;
     let Some(connection) = reader()? else { return Ok(None); };
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='rollback_press')", [], |row| row.get(0)).map_err(database_error)?;
     if !exists { return Ok(None); }

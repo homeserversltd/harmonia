@@ -108,8 +108,11 @@ fn band_boundary_ledger_gate_inner(
                                     to: to.clone(),
                                 }
                             });
-                        movement.to = to;
+                        movement.to = to.clone();
                     }
+                    crate::atoms::r#do::ritual::record_shadow_pointer_move(
+                        &ledger_root, ledger_surface, from.as_deref(), &to,
+                    )?;
                     pointer_from = Some(from);
                     movement_surface = Some(ledger_surface.to_owned());
                 }

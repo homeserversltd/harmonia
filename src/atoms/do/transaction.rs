@@ -188,6 +188,14 @@ fn pointer_restore_errors(
         .collect()
 }
 
+fn finish_shadow_rollback(rollback_error: &mut Option<String>, pointer_errors: &[String]) {
+    // Files and services are not the last rollback obligation. Keep the
+    // press held if a pointer could not be restored, so recovery can retry.
+    if rollback_error.is_none() && pointer_errors.is_empty() {
+        *rollback_error = super::ritual::mark_shadow_closing().err();
+    }
+}
+
 fn attach_pointer_rollback_to_run_receipt(
     receipt_dir: &Path,
     transaction_error: &str,
@@ -715,8 +723,7 @@ pub(crate) fn rolling_update_run(
                     _ => false,
                 }
             };
-            let (receipt, rollback_error) = if skip_rollback {
-                crate::atoms::r#do::ritual::shadow_not_owed();
+            let (receipt, mut rollback_error) = if skip_rollback {
                 (crate::atoms::r#do::transaction::transaction_receipt(&txn), None)
             } else if let Some(key) = mode.invocation() {
                 let rollback = crate::atoms::r#do::transaction::rollback_projection(&mut txn, key);
@@ -734,10 +741,11 @@ pub(crate) fn rolling_update_run(
                 )
             };
             let restores = restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
+            let pointer_errors = pointer_restore_errors(&restores);
+            finish_shadow_rollback(&mut rollback_error, &pointer_errors);
             if let Some(rollback_error) = rollback_error.as_ref() {
                 return_error.push_str(&format!("; {rollback_error}"));
             }
-            let pointer_errors = pointer_restore_errors(&restores);
             append_errors(&mut return_error, &pointer_errors);
             let failed_step = std::iter::once(error.as_str())
                 .chain(rollback_error.as_deref())
@@ -819,7 +827,7 @@ pub(crate) fn rolling_update_run(
                     );
                     let rollback =
                         crate::atoms::r#do::transaction::rollback_projection(&mut txn, key);
-                    let (receipt, rollback_error) = match rollback {
+                    let (receipt, mut rollback_error) = match rollback {
                         Ok(receipt) => (receipt, None),
                         Err(rollback_error) => (
                             crate::atoms::r#do::transaction::transaction_receipt(&txn),
@@ -828,11 +836,12 @@ pub(crate) fn rolling_update_run(
                     };
                     let restores =
                         restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
+                    let pointer_errors = pointer_restore_errors(&restores);
+                    finish_shadow_rollback(&mut rollback_error, &pointer_errors);
                     let mut return_error = error.clone();
                     if let Some(rollback_error) = rollback_error.as_ref() {
                         return_error.push_str(&format!("; {rollback_error}"));
                     }
-                    let pointer_errors = pointer_restore_errors(&restores);
                     append_errors(&mut return_error, &pointer_errors);
                     let failed_step = std::iter::once(error.as_str())
                         .chain(rollback_error.as_deref())
@@ -900,10 +909,7 @@ pub(crate) fn rolling_update_run(
             return Err(return_error);
         }
         let receipt = match crate::atoms::r#do::transaction::commit_projection(&mut txn) {
-            Ok(receipt) => {
-                crate::atoms::r#do::ritual::shadow_not_owed();
-                receipt
-            },
+            Ok(receipt) => receipt,
             Err(error) => {
                 let failure_receipt = write_transaction_failure_run_receipt(
                     &effective_receipt_dir,
@@ -917,7 +923,7 @@ pub(crate) fn rolling_update_run(
                     &carrier,
                     run_started,
                 );
-                let (receipt, rollback_error) = if let Some(key) = mode.invocation() {
+                let (receipt, mut rollback_error) = if let Some(key) = mode.invocation() {
                     match crate::atoms::r#do::transaction::rollback_projection(&mut txn, key) {
                         Ok(receipt) => (receipt, None),
                         Err(rollback_error) => (
@@ -933,6 +939,7 @@ pub(crate) fn rolling_update_run(
                 };
                 let restores = restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
                 let pointer_errors = pointer_restore_errors(&restores);
+                finish_shadow_rollback(&mut rollback_error, &pointer_errors);
                 let mut return_error = error.clone();
                 if let Some(rollback_error) = rollback_error.as_ref() {
                     return_error.push_str(&format!("; {rollback_error}"));
