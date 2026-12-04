@@ -2083,6 +2083,29 @@ fn probe_engine_release_candidates(
     );
     let stamp = crate::atoms::ask::collective_stamp::current();
     let stamp_target = stamp.target(component).map(str::to_owned);
+    if stamp.member_mode(component) == "safe"
+        && stamp_target.is_none()
+        && pinned_release_sha.is_none()
+    {
+        let signal = crate::bands::pull_source::safe_member_pin_blocker(&stamp, component);
+        return ReleaseCandidateProbe {
+            download: None,
+            selected_flag: None,
+            receipts: Vec::new(),
+            refusals: vec![json!({
+                "candidate_locator": null,
+                "provider": null,
+                "tag": null,
+                "url": null,
+                "signal": signal,
+                "flag": null,
+                "credential": "absent",
+            })],
+            malformed_flags: 0,
+            credential: "absent",
+            had_unresolvable_refusal: true,
+        };
+    }
     let effective_pinned_sha = stamp_target.as_deref().or(pinned_release_sha);
     let requested_assets = if member_flag_mode {
         let mut requested = vec![json!({"asset_name":"release.flag"})];

@@ -988,6 +988,22 @@ pub(crate) fn resolve_source(
     }
 }
 
+pub(crate) fn safe_member_pin_blocker(
+    observation: &crate::atoms::ask::collective_stamp::StampObservation,
+    component: &str,
+) -> String {
+    if observation.fire_seal.as_ref().is_some_and(|seal| seal.status == "VALID")
+        || observation.verdict.as_deref() == Some("VALID")
+    {
+        format!("wukong-safe-member-term-absent component={component}")
+    } else {
+        format!(
+            "wukong-safe-member-stamp-unavailable component={component} signal={}",
+            observation.signal
+        )
+    }
+}
+
 fn resolve_appliance_config_source(
     authority: SourceAuthority<'_>,
     config_path: &Path,
@@ -1101,6 +1117,20 @@ fn resolve_appliance_config_source(
     // A stamp selects artifact provenance, never the developer build source.
     let observation = crate::atoms::ask::collective_stamp::current_with_fire_seal();
     let stamped_ref = observation.target(component).map(str::to_owned);
+    let mode = observation.member_mode(component);
+    if source_policy != "developer" && mode == "safe" && stamped_ref.is_none() {
+        let mut result = blocker_receipt(
+            authority,
+            schema,
+            source_policy,
+            component,
+            owning_module,
+            step_id,
+            safe_member_pin_blocker(&observation, component),
+        );
+        result.mode = Some(mode);
+        return result;
+    }
     let requested_ref = if source_policy == "developer" {
         "main".to_owned()
     } else {
@@ -1167,7 +1197,7 @@ fn resolve_appliance_config_source(
     } else {
         result.followed = Some("newest");
     }
-    result.mode = Some(observation.member_mode(component));
+    result.mode = Some(mode);
     result
 }
 
@@ -1474,15 +1504,15 @@ pub(crate) fn resolve_source_json(
     schema_base: Option<&str>,
     xenia_probe: Option<XeniaReleaseProbe<'_>>,
 ) -> Value {
-    serde_json::to_value(resolve_source(
+    let receipt = resolve_source(
         authority,
         component,
         owning_module,
         step_id,
         schema_base,
         xenia_probe,
-    ))
-    .unwrap_or_else(|err| {
+    );
+    let mut value = serde_json::to_value(receipt).unwrap_or_else(|err| {
         json!({
             "schema": SOURCE_RECEIPT_SCHEMA,
             "ok": false,
@@ -1497,7 +1527,12 @@ pub(crate) fn resolve_source_json(
             "digest": null,
             "blocker": format!("source-receipt-serialize-failed: {err}"),
         })
-    })
+    });
+    // A known safe member can refuse without following a source. Keep other omissions as-is.
+    if value["mode"] == "safe" && value.get("followed").is_none() {
+        value["followed"] = Value::Null;
+    }
+    value
 }
 
 fn string_arg<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
