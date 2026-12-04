@@ -542,19 +542,22 @@ pub(crate) fn execute_manifest_modules(
         );
         *module_count = profile.modules.len();
         let result = match &projected.loaded {
-            LoadedModule::Ladder(manifest) => execute_files(
-                manifest,
-                &receipt_dir.join("modules").join(module_id),
-                mode.software_authorization(),
-                profile.package_authority.as_ref(),
-                mode.invocation(),
-                mode_apply,
-                states.get(module_id).map(|s| s.changed).unwrap_or(false),
-                routines.entry(module_id.clone()).or_default(),
-                &projected.steps,
-                &projected.routines,
-                halted_steps,
-            ),
+            LoadedModule::Ladder(manifest) => {
+                let _shadow_module = crate::atoms::r#do::ritual::scope_shadow_module(&manifest.id);
+                execute_files(
+                    manifest,
+                    &receipt_dir.join("modules").join(module_id),
+                    mode.software_authorization(),
+                    profile.package_authority.as_ref(),
+                    mode.invocation(),
+                    mode_apply,
+                    states.get(module_id).map(|s| s.changed).unwrap_or(false),
+                    routines.entry(module_id.clone()).or_default(),
+                    &projected.steps,
+                    &projected.routines,
+                    halted_steps,
+                )
+            }
             LoadedModule::Sidecar(_) => Err("module-sidecar-not-band-executable".to_string()),
         };
         let state = states.entry(module_id.clone()).or_insert(ModuleExecution {

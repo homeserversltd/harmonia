@@ -758,21 +758,24 @@ pub(crate) fn execute_manifest_modules(
         *module_count = profile.modules.len();
         let module_changed_before_band = states.get(module_id).is_some_and(|state| state.changed);
         let result = match &projected.loaded {
-            LoadedModule::Ladder(manifest) => execute_manifest_band_with_prior(
-                manifest,
-                &receipt_dir.join("modules").join(module_id),
-                mode.software_authorization(),
-                profile.package_authority.as_ref(),
-                mode.invocation(),
-                mode_apply,
-                projection.beam_finalization.as_ref(),
-                module_changed_before_band,
-                routines.entry(module_id.clone()).or_default(),
-                &projected.steps,
-                &projected.routines,
-                halted_steps,
-                states.get(module_id).map(|state| state.placements.as_slice()).unwrap_or(&[]),
-            ),
+            LoadedModule::Ladder(manifest) => {
+                let _shadow_module = crate::atoms::r#do::ritual::scope_shadow_module(&manifest.id);
+                execute_manifest_band_with_prior(
+                    manifest,
+                    &receipt_dir.join("modules").join(module_id),
+                    mode.software_authorization(),
+                    profile.package_authority.as_ref(),
+                    mode.invocation(),
+                    mode_apply,
+                    projection.beam_finalization.as_ref(),
+                    module_changed_before_band,
+                    routines.entry(module_id.clone()).or_default(),
+                    &projected.steps,
+                    &projected.routines,
+                    halted_steps,
+                    states.get(module_id).map(|state| state.placements.as_slice()).unwrap_or(&[]),
+                )
+            }
             LoadedModule::Sidecar(_) => Err("module-sidecar-not-band-executable".to_string()),
         };
         let state = states.entry(module_id.clone()).or_insert(ModuleExecution {

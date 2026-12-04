@@ -419,19 +419,22 @@ pub(crate) fn execute_manifest_modules(
         );
         *module_count = profile.modules.len();
         let result = match &projected.loaded {
-            LoadedModule::Ladder(manifest) => execute_manifest_band(
-                manifest,
-                &receipt_dir.join("modules").join(module_id),
-                mode.software_authorization(),
-                profile.package_authority.as_ref(),
-                mode.invocation(),
-                mode_apply,
-                routines.entry(module_id.clone()).or_default(),
-                &projected.steps,
-                &projected.routines,
-                halted_steps,
-                carrier,
-            ),
+            LoadedModule::Ladder(manifest) => {
+                let _shadow_module = crate::atoms::r#do::ritual::scope_shadow_module(&manifest.id);
+                execute_manifest_band(
+                    manifest,
+                    &receipt_dir.join("modules").join(module_id),
+                    mode.software_authorization(),
+                    profile.package_authority.as_ref(),
+                    mode.invocation(),
+                    mode_apply,
+                    routines.entry(module_id.clone()).or_default(),
+                    &projected.steps,
+                    &projected.routines,
+                    halted_steps,
+                    carrier,
+                )
+            }
             LoadedModule::Sidecar(_) => Err("module-sidecar-not-band-executable".to_string()),
         };
         let module_artifact_debt_signal = routines.get(module_id).and_then(|routine_states| {

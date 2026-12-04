@@ -7,25 +7,68 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
+    marker::PhantomData,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 thread_local! {
-    static SHADOW: std::cell::RefCell<ShadowState> = const { std::cell::RefCell::new(ShadowState::Idle) };
+    static SHADOW: RefCell<ShadowState> = const { RefCell::new(ShadowState::Idle) };
+    static ACTIVE_SHADOW_MODULE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-#[derive(Clone)]
+#[must_use = "the guard keeps the module active until dropped"]
+pub(crate) struct ShadowModuleGuard {
+    previous: Option<String>,
+    _thread_bound: PhantomData<Rc<()>>,
+}
+
+pub(crate) fn scope_shadow_module(module_id: &str) -> ShadowModuleGuard {
+    ShadowModuleGuard {
+        previous: ACTIVE_SHADOW_MODULE.with(|active| active.replace(Some(module_id.to_owned()))),
+        _thread_bound: PhantomData,
+    }
+}
+
+impl Drop for ShadowModuleGuard {
+    fn drop(&mut self) {
+        ACTIVE_SHADOW_MODULE.with(|active| *active.borrow_mut() = self.previous.take());
+    }
+}
+
 enum ShadowState {
     Idle,
-    Armed(Snapshot, Vec<ServiceStateSnapshot>),
-    Building,
-    Built(Snapshot, bool), // owed until commit, skipped rollback, or clean rollback
-    Refused(String),
+    Armed(ArmedShadow),
+    Refused(String, Option<ArmedShadow>),
     Restoring,
+}
+
+struct ArmedShadow {
+    snapshot: Snapshot,
+    services: Vec<ServiceStateSnapshot>,
+    shadowed_roots: BTreeSet<PathBuf>,
+    press_recorded: bool,
+    owed: bool, // until commit, skipped rollback, or clean rollback
+    cleanup_pending: bool, // a failed build left names or rows for dead-press recovery
+}
+
+impl ShadowState {
+    fn into_armed(self) -> Option<ArmedShadow> {
+        match self {
+            Self::Armed(armed) | Self::Refused(_, Some(armed)) => Some(armed),
+            _ => None,
+        }
+    }
+
+    fn refuse(&mut self, signal: String) {
+        let armed = std::mem::replace(self, Self::Idle).into_armed();
+        *self = Self::Refused(signal, armed);
+    }
 }
 
 fn shadow_name(root: &Path, building: bool) -> Result<PathBuf, String> {
@@ -38,12 +81,19 @@ fn shadow_name(root: &Path, building: bool) -> Result<PathBuf, String> {
 
 pub(crate) fn arm_shadow(snapshot: &Snapshot, services: &[ServiceStateSnapshot]) {
     if !snapshot.roots.is_empty() {
-        SHADOW.with(|state| *state.borrow_mut() = ShadowState::Armed(snapshot.clone(), services.to_vec()));
+        SHADOW.with(|state| *state.borrow_mut() = ShadowState::Armed(ArmedShadow {
+            snapshot: snapshot.clone(),
+            services: services.to_vec(),
+            shadowed_roots: BTreeSet::new(),
+            press_recorded: false,
+            owed: true,
+            cleanup_pending: false,
+        }));
     }
 }
 
 pub(crate) fn refuse_shadow(signal: String) {
-    SHADOW.with(|state| *state.borrow_mut() = ShadowState::Refused(signal));
+    SHADOW.with(|state| state.borrow_mut().refuse(signal));
 }
 
 fn hard_link_nofollow(root: &Path, source: &Path, destination: &Path) -> Result<(), String> {
@@ -60,8 +110,13 @@ fn hard_link_nofollow(root: &Path, source: &Path, destination: &Path) -> Result<
     Ok(())
 }
 
-fn check_shadows(snapshot: &Snapshot) -> Result<(), String> {
+fn check_shadows(snapshot: &Snapshot, selected: &[&Target]) -> Result<(), String> {
     for root in &snapshot.roots {
+        if snapshot.roots.iter().any(|other| other.path != root.path && root.path.starts_with(&other.path)) {
+            return Err(format!("rollback-shadow-nested-root {}", root.path.display()));
+        }
+    }
+    for root in selected {
         for building in [false, true] {
             let path = shadow_name(&root.path, building)?;
             for target in snapshot.roots.iter().map(|r| &r.path).chain(snapshot.nodes.iter().map(|n| &n.path)) {
@@ -71,10 +126,7 @@ fn check_shadows(snapshot: &Snapshot) -> Result<(), String> {
             }
         }
     }
-    for root in &snapshot.roots {
-        if snapshot.roots.iter().any(|other| other.path != root.path && root.path.starts_with(&other.path)) {
-            return Err(format!("rollback-shadow-nested-root {}", root.path.display()));
-        }
+    for root in selected {
         for building in [false, true] {
             let path = shadow_name(&root.path, building)?;
             match fs::symlink_metadata(&path) {
@@ -87,135 +139,161 @@ fn check_shadows(snapshot: &Snapshot) -> Result<(), String> {
     Ok(())
 }
 
-fn build_shadows(snapshot: &Snapshot) -> Result<(), (String, bool)> {
+fn build_shadows(
+    snapshot: &Snapshot,
+    selected: &[&Target],
+    made: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<(), String> {
     let witness = crate::atoms::projectio::engine_state_witness();
-    let mut made = Vec::new();
-    let result = (|| {
-        for root in &snapshot.roots {
-            let building = shadow_name(&root.path, true)?;
-            let final_path = shadow_name(&root.path, false)?;
-            let mut nodes = snapshot.nodes.iter().filter(|n| n.path == root.path || n.path.starts_with(&root.path)).collect::<Vec<_>>();
-            nodes.sort_by_key(|n| n.path.components().count());
-            let mut directories = Vec::new();
-            for node in nodes {
-                if matches!(node.kind, Kind::Missing) { continue; }
-                let relative = node.path.strip_prefix(&root.path).map_err(|e| e.to_string())?;
-                let destination = if relative.as_os_str().is_empty() { building.clone() } else { building.join(relative) };
-                match &node.kind {
-                    Kind::Dir => {
-                        crate::atoms::projectio::act_scratch_make_dir_new_mode(&witness, &destination, 0o700).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
-                        if node.path == root.path { made.push((root.path.clone(), building.clone())); }
-                        let directory = open_dir_nofollow(&root.path, &destination).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
-                        directories.push((directory, node, destination));
-                    },
-                    Kind::Symlink(target) => {
-                        crate::atoms::projectio::act_scratch_symlink(&witness, target, &destination).map_err(|e| e.to_string())?;
-                        if node.path == root.path { made.push((root.path.clone(), building.clone())); }
-                        crate::atoms::projectio::act_scratch_link_owner(&witness, &destination, node.uid, node.gid).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
-                    },
-                    Kind::File(hash) => {
-                        hard_link_nofollow(&root.path, &node.path, &destination).map_err(|e| format!("rollback-shadow-link-failed {}: {e}", node.path.display()))?;
-                        if node.path == root.path { made.push((root.path.clone(), building.clone())); }
-                        if hash_regular_nofollow(&destination).map_err(|e| format!("rollback-shadow-seal-mismatch {}: {e}", node.path.display()))? != *hash {
-                            return Err(format!("rollback-shadow-seal-mismatch {}", node.path.display()));
-                        }
-                    },
-                    Kind::Special => return Err(format!("rollback-shadow-special-file {}", node.path.display())),
-                    Kind::Missing => {},
-                }
-            }
-            for (directory, node, destination) in directories.into_iter().rev() {
-                let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-                if unsafe { libc::fstat(directory.as_raw_fd(), stat.as_mut_ptr()) } != 0 { return Err(std::io::Error::last_os_error().to_string()); }
-                let stat = unsafe { stat.assume_init() };
-                let directory = fs::File::from(directory);
-                if stat.st_uid != node.uid || stat.st_gid != node.gid {
-                    crate::atoms::projectio::act_fd_owner(&witness, &directory, node.uid, node.gid, None).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
-                }
-                crate::atoms::projectio::act_fd_mode(&witness, &directory, node.mode & 0o7777, None).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
-            }
-            if made.last().is_some_and(|(_, path)| path == &building) {
-                if let Err(error) = crate::atoms::projectio::act_scratch_rename_new(&witness, &building, &final_path) {
-                    if error.kind() == std::io::ErrorKind::AlreadyExists {
-                        return Err(format!("rollback-shadow-left-standing {}", final_path.display()));
+    for root in selected {
+        let building = shadow_name(&root.path, true)?;
+        let final_path = shadow_name(&root.path, false)?;
+        let mut nodes = snapshot.nodes.iter().filter(|n| n.path == root.path || n.path.starts_with(&root.path)).collect::<Vec<_>>();
+        nodes.sort_by_key(|n| n.path.components().count());
+        let mut directories = Vec::new();
+        for node in nodes {
+            if matches!(node.kind, Kind::Missing) { continue; }
+            let relative = node.path.strip_prefix(&root.path).map_err(|e| e.to_string())?;
+            let destination = if relative.as_os_str().is_empty() { building.clone() } else { building.join(relative) };
+            match &node.kind {
+                Kind::Dir => {
+                    crate::atoms::projectio::act_scratch_make_dir_new_mode(&witness, &destination, 0o700).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
+                    if node.path == root.path { made.push((root.path.clone(), building.clone())); }
+                    let directory = open_dir_nofollow(&root.path, &destination).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
+                    directories.push((directory, node, destination));
+                },
+                Kind::Symlink(target) => {
+                    crate::atoms::projectio::act_scratch_symlink(&witness, target, &destination).map_err(|e| e.to_string())?;
+                    if node.path == root.path { made.push((root.path.clone(), building.clone())); }
+                    crate::atoms::projectio::act_scratch_link_owner(&witness, &destination, node.uid, node.gid).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
+                },
+                Kind::File(hash) => {
+                    hard_link_nofollow(&root.path, &node.path, &destination).map_err(|e| format!("rollback-shadow-link-failed {}: {e}", node.path.display()))?;
+                    if node.path == root.path { made.push((root.path.clone(), building.clone())); }
+                    if hash_regular_nofollow(&destination).map_err(|e| format!("rollback-shadow-seal-mismatch {}: {e}", node.path.display()))? != *hash {
+                        return Err(format!("rollback-shadow-seal-mismatch {}", node.path.display()));
                     }
-                    return Err(format!("rollback-shadow-build-failed {}: {error}", final_path.display()));
-                }
-                made.last_mut().unwrap().1 = final_path;
+                },
+                Kind::Special => return Err(format!("rollback-shadow-special-file {}", node.path.display())),
+                Kind::Missing => {},
             }
         }
-        Ok(())
-    })();
-    if let Err(mut error) = result {
-        let mut survives = false;
-        for (root, path) in made.iter().rev() {
-            if let Err(cleanup) = rm(root, path, (&witness).into(), true) {
-                survives = true;
-                error.push_str(&format!("; rollback-shadow-cleanup-failed {}: {cleanup}", path.display()));
+        for (directory, node, destination) in directories.into_iter().rev() {
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            if unsafe { libc::fstat(directory.as_raw_fd(), stat.as_mut_ptr()) } != 0 { return Err(std::io::Error::last_os_error().to_string()); }
+            let stat = unsafe { stat.assume_init() };
+            let directory = fs::File::from(directory);
+            if stat.st_uid != node.uid || stat.st_gid != node.gid {
+                crate::atoms::projectio::act_fd_owner(&witness, &directory, node.uid, node.gid, None).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
             }
+            crate::atoms::projectio::act_fd_mode(&witness, &directory, node.mode & 0o7777, None).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
         }
-        Err((error, survives))
-    } else {
-        Ok(())
-    }
-}
-
-pub(crate) fn authorize_shadow() -> Result<(), String> {
-    let snapshot = SHADOW.with(|state| {
-        let mut state = state.borrow_mut();
-        match &*state {
-            ShadowState::Refused(signal) => Err(signal.clone()),
-            ShadowState::Armed(_, _) => match std::mem::replace(&mut *state, ShadowState::Building) {
-                ShadowState::Armed(snapshot, services) => Ok(Some((snapshot, services))),
-                _ => unreachable!(),
-            },
-            _ => Ok(None),
-        }
-    })?;
-    if let Some((snapshot, services)) = snapshot {
-        let result = (|| {
-            let run_id = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())?;
-            let roots = snapshot.roots.iter().map(|root| root.path.clone()).collect::<Vec<_>>();
-            if crate::ledger::rollback_read()?.is_some() { return Err("rollback-shadow-record-present".into()); }
-            if let Err(error) = check_shadows(&snapshot) {
-                if crate::ledger::rollback_read()?.is_some() { return Err("rollback-shadow-record-present".into()); }
-                return Err(error);
-            }
-            let rows = snapshot_rows(&snapshot)?;
-            crate::ledger::rollback_begin(&run_id, &rows, &services)?;
-            if let Err((mut error, survives)) = build_shadows(&snapshot) {
-                if !survives {
-                    if let Err(cleanup) = crate::ledger::rollback_delete(&run_id) {
-                        error.push_str(&format!("; rollback-shadow-cleanup-failed run_id={run_id}: {cleanup}"));
-                    }
+        if made.last().is_some_and(|(_, path)| path == &building) {
+            if let Err(error) = crate::atoms::projectio::act_scratch_rename_new(&witness, &building, &final_path) {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    return Err(format!("rollback-shadow-left-standing {}", final_path.display()));
                 }
-                return Err(error);
+                return Err(format!("rollback-shadow-build-failed {}: {error}", final_path.display()));
             }
-            if let Err(mut error) = crate::ledger::rollback_mark(&run_id, "held") {
-                match remove_shadow_roots(&roots) {
-                    Err(cleanup) => error.push_str(&format!("; {cleanup}")),
-                    Ok(()) => if let Err(cleanup) = crate::ledger::rollback_delete(&run_id) {
-                        error.push_str(&format!("; rollback-shadow-cleanup-failed run_id={run_id}: {cleanup}"));
-                    },
-                }
-                return Err(error);
-            }
-            Ok(())
-        })();
-        match result {
-            Ok(()) => SHADOW.with(|state| *state.borrow_mut() = ShadowState::Built(snapshot, true)),
-            Err(error) => {
-                SHADOW.with(|state| *state.borrow_mut() = ShadowState::Refused(error.clone()));
-                return Err(error);
-            }
+            made.last_mut().unwrap().1 = final_path;
         }
     }
     Ok(())
 }
 
+fn remove_made_shadows(made: &[(PathBuf, PathBuf)], error: &mut String) -> bool {
+    let witness = crate::atoms::projectio::engine_state_witness();
+    let mut clean = true;
+    for (root, path) in made.iter().rev() {
+        if let Err(cleanup) = rm(root, path, (&witness).into(), true) {
+            clean = false;
+            error.push_str(&format!("; rollback-shadow-cleanup-failed {}: {cleanup}", path.display()));
+        }
+    }
+    clean
+}
+
+impl ArmedShadow {
+    fn authorize(&mut self, active_module: Option<&str>) -> Result<(), String> {
+        let selected: Vec<_> = self.snapshot.roots.iter().filter(|root| {
+            !self.shadowed_roots.contains(&root.path)
+                && active_module.is_none_or(|module| root.module == module)
+        }).collect();
+        if selected.is_empty() { return Ok(()); }
+
+        let run_id = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())?;
+        let append = self.press_recorded;
+        if !append && crate::ledger::rollback_read()?.is_some() {
+            return Err("rollback-shadow-record-present".into());
+        }
+        if let Err(error) = check_shadows(&self.snapshot, &selected) {
+            if !append && crate::ledger::rollback_read()?.is_some() {
+                return Err("rollback-shadow-record-present".into());
+            }
+            return Err(error);
+        }
+        let rows = snapshot_rows(&self.snapshot, &selected)?;
+        if append {
+            crate::ledger::rollback_append_roots(&run_id, &rows)?;
+        } else {
+            crate::ledger::rollback_begin(&run_id, &rows, &self.services)?;
+            self.press_recorded = true;
+        }
+
+        let mut made = Vec::new();
+        let result = build_shadows(&self.snapshot, &selected, &mut made).and_then(|()| {
+            if append {
+                crate::ledger::rollback_hold_appended_roots(&run_id, &rows)
+            } else {
+                crate::ledger::rollback_mark(&run_id, "held")
+            }
+        });
+        if let Err(mut error) = result {
+            self.cleanup_pending = true;
+            if remove_made_shadows(&made, &mut error) {
+                let result = if append {
+                    crate::ledger::rollback_abort_appended_roots(&run_id, &rows)
+                } else {
+                    crate::ledger::rollback_delete(&run_id)
+                };
+                match result {
+                    Ok(()) => {
+                        self.cleanup_pending = false;
+                        self.press_recorded = append;
+                    }
+                    Err(cleanup) => error.push_str(&format!("; rollback-shadow-cleanup-failed run_id={run_id}: {cleanup}")),
+                }
+            }
+            return Err(error);
+        }
+
+        self.shadowed_roots.extend(selected.into_iter().map(|root| root.path.clone()));
+        Ok(())
+    }
+}
+
+pub(crate) fn authorize_shadow() -> Result<(), String> {
+    SHADOW.with(|state| {
+        let mut state = state.borrow_mut();
+        let result = match &mut *state {
+            ShadowState::Armed(armed) => ACTIVE_SHADOW_MODULE.with(|module| armed.authorize(module.borrow().as_deref())),
+            ShadowState::Refused(signal, _) => return Err(signal.clone()),
+            ShadowState::Idle | ShadowState::Restoring => return Ok(()),
+        };
+        if let Err(error) = &result { state.refuse(error.clone()); }
+        result
+    })
+}
+
 pub(crate) fn shadow_not_owed() {
-    SHADOW.with(|state| if let ShadowState::Built(_, owed) = &mut *state.borrow_mut() {
-        *owed = false;
+    SHADOW.with(|state| {
+        let mut state = state.borrow_mut();
+        let armed = match &mut *state {
+            ShadowState::Armed(armed) | ShadowState::Refused(_, Some(armed)) => armed,
+            _ => return,
+        };
+        if !armed.press_recorded || armed.cleanup_pending { return; }
+        armed.owed = false;
         let result = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())
             .and_then(|id| crate::ledger::rollback_mark(&id, "closing"));
         if let Err(error) = result { eprintln!("rollback-shadow-mark-failed: {error}"); }
@@ -255,17 +333,22 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
                     Some(true) => {},
                 }
                 let incomplete = |error: String| format!("rollback-recovery-incomplete run_id={}: {error}", press.run_id);
-                let (snapshot, services) = snapshot_from_rows(&press.run_id).map_err(&incomplete)?;
+                // A root could have become held between the original read and the
+                // owner's exit. Re-read the root phases only after taking custody.
+                let claimed = crate::ledger::rollback_read().map_err(&incomplete)?
+                    .filter(|current| current.run_id == press.run_id && current.state == "held" && current.pid == std::process::id())
+                    .ok_or_else(|| incomplete("claimed press absent".into()))?;
+                let (snapshot, services) = snapshot_from_rows(&claimed).map_err(&incomplete)?;
                 let mut restored = Vec::new();
                 let mut errors = Vec::new();
                 SHADOW.with(|state| *state.borrow_mut() = ShadowState::Restoring);
-                if let Err(error) = restore(&snapshot, key, &mut restored) { errors.push(error); }
+                if let Err(error) = restore(&snapshot, key, &mut restored, None) { errors.push(error); }
                 if let Err(error) = restore_services(&services, key) { errors.push(format!("rollback-service-restore-failed: {error}")); }
                 SHADOW.with(|state| *state.borrow_mut() = ShadowState::Idle);
                 if !errors.is_empty() { return Err(incomplete(errors.join("; "))); }
-                remove_shadow_roots(&press.roots)?;
-                crate::ledger::rollback_delete(&press.run_id).map_err(&incomplete)?;
-                let _ = crate::deeds::record("transaction", profile_id, false, !restored.is_empty(), None, Some(&press.run_id), None, Some("transaction-killed-rolled-back"), Some(restored.len() as u64));
+                remove_shadow_roots(&claimed.roots)?;
+                crate::ledger::rollback_delete(&claimed.run_id).map_err(&incomplete)?;
+                let _ = crate::deeds::record("transaction", profile_id, false, !restored.is_empty(), None, Some(&claimed.run_id), None, Some("transaction-killed-rolled-back"), Some(restored.len() as u64));
                 Ok(())
             },
             "building" | "closing" => {
@@ -281,10 +364,10 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
 
 pub(crate) fn close_shadow() -> Result<(), String> {
     let old = SHADOW.with(|state| std::mem::replace(&mut *state.borrow_mut(), ShadowState::Idle));
-    if let ShadowState::Built(snapshot, false) = old {
+    if let Some(armed) = old.into_armed().filter(|armed| armed.press_recorded && !armed.cleanup_pending && !armed.owed) {
         let run_id = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())?;
         crate::ledger::rollback_mark(&run_id, "closing")?;
-        let roots = snapshot.roots.into_iter().map(|root| root.path).collect::<Vec<_>>();
+        let roots = armed.shadowed_roots.into_iter().collect::<Vec<_>>();
         remove_shadow_roots(&roots)?;
         crate::ledger::rollback_delete(&run_id)?;
     }
@@ -313,9 +396,9 @@ pub(crate) struct Snapshot {
     pub(crate) roots: Vec<Target>,
     nodes: Vec<Node>,
 }
-fn snapshot_rows(snapshot: &Snapshot) -> Result<crate::ledger::RollbackRows, String> {
-    let roots = snapshot.roots.iter().map(|root| (root.path.as_os_str().as_bytes().to_vec(), root.member.clone())).collect();
-    let nodes = snapshot.nodes.iter().map(|node| {
+fn snapshot_rows(snapshot: &Snapshot, selected: &[&Target]) -> Result<crate::ledger::RollbackRows, String> {
+    let roots = selected.iter().map(|root| (root.path.as_os_str().as_bytes().to_vec(), root.member.clone())).collect();
+    let nodes = snapshot.nodes.iter().filter(|node| selected.iter().any(|root| node.path.starts_with(&root.path))).map(|node| {
         let (kind, sha256, link) = match &node.kind {
             Kind::Missing => ("missing", None, None),
             Kind::Dir => ("dir", None, None),
@@ -328,11 +411,17 @@ fn snapshot_rows(snapshot: &Snapshot) -> Result<crate::ledger::RollbackRows, Str
     Ok(crate::ledger::RollbackRows { roots, nodes })
 }
 
-fn snapshot_from_rows(run_id: &str) -> Result<(Snapshot, Vec<ServiceStateSnapshot>), String> {
+fn snapshot_from_rows(press: &crate::ledger::RollbackPress) -> Result<(Snapshot, Vec<ServiceStateSnapshot>), String> {
     use std::os::unix::ffi::OsStringExt;
-    let (rows, services) = crate::ledger::rollback_rows(run_id)?;
-    let roots = rows.roots.into_iter().map(|(path, member)| Target { path: PathBuf::from(std::ffi::OsString::from_vec(path)), member, module: String::new() }).collect();
-    let nodes = rows.nodes.into_iter().map(|row| {
+    let (rows, services) = crate::ledger::rollback_rows(&press.run_id)?;
+    // Appended roots are not authorized to act until their building bits clear.
+    // Their names still belong to the dead press and are removed at its close.
+    let roots = rows.roots.into_iter().map(|(path, member)| Target { path: PathBuf::from(std::ffi::OsString::from_vec(path)), member, module: String::new() })
+        .filter(|root| !press.building_roots.contains(&root.path)).collect();
+    let nodes = rows.nodes.into_iter().filter(|row| {
+        let path = Path::new(std::ffi::OsStr::from_bytes(&row.path));
+        !press.building_roots.iter().any(|root| path.starts_with(root))
+    }).map(|row| {
         let kind = match row.kind.as_str() {
             "missing" => Kind::Missing,
             "dir" => Kind::Dir,
@@ -1095,6 +1184,7 @@ pub(crate) fn restore(
     s: &Snapshot,
     key: &InvocationKey,
     restored_paths: &mut Vec<String>,
+    shadowed_roots: Option<&BTreeSet<PathBuf>>,
 ) -> Result<(), String> {
     let witness = crate::atoms::projectio::rollback_witness(s, key);
     let mut changed = Vec::new();
@@ -1111,6 +1201,9 @@ pub(crate) fn restore(
         }
         match root_matches_snapshot(&root.path, &s.nodes) {
             Ok(true) => {}
+            _ if shadowed_roots.is_some_and(|roots| !roots.contains(&root.path)) => {
+                errors.push(format!("rollback-root-not-shadowed {}", root.path.display()));
+            }
             Ok(false) => changed.push(root.path.clone()),
             Err(error) => {
                 observations.push((root.path.clone(), format!("rollback-observe-failed {}: {error}", root.path.display())));
@@ -1571,7 +1664,11 @@ pub(crate) fn rollback_projection(
     t.restored_paths.clear();
     t.rollback_errors.clear();
     let prior_shadow = SHADOW.with(|state| std::mem::replace(&mut *state.borrow_mut(), ShadowState::Restoring));
-    if let Err(error) = restore(&t.sealed.snapshot, key, &mut t.restored_paths) {
+    let shadowed_roots = match &prior_shadow {
+        ShadowState::Armed(armed) | ShadowState::Refused(_, Some(armed)) => Some(&armed.shadowed_roots),
+        _ => None,
+    };
+    if let Err(error) = restore(&t.sealed.snapshot, key, &mut t.restored_paths, shadowed_roots) {
         t.rollback_errors.push(error);
     }
     if let Err(error) = restore_services(&t.sealed.services, key) {
