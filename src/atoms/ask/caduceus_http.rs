@@ -95,6 +95,11 @@ fn ask_for_hermes_stillness() -> Result<(), String> {
     if !declared("entry_state", state) || !declared("firstMissingSignal", signal) {
         return Err(UNANSWERED.into());
     }
+    // The seat reserves a null state for the absence of a waiting entry.
+    let state_present = !state.is_null();
+    if present != state_present {
+        return Err(UNANSWERED.into());
+    }
     // Report whether an entry stands, not whether this ask changed the queue.
     // Only a signal declared by the seat may leave the transient reply.
     if present {
