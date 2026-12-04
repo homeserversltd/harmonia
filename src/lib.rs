@@ -486,6 +486,46 @@ fn touch_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn rollback_dismiss_command(args: &[String]) -> Result<(), String> {
+    let mut run_id = None;
+    let mut json_requested = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--run-id" if run_id.is_none() => {
+                run_id = Some(
+                    args.next()
+                        .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                        .ok_or("rollback-dismiss requires --run-id <id>")?,
+                );
+            }
+            "--json" if !json_requested => json_requested = true,
+            "--run-id" | "--json" => return Err(format!("rollback-dismiss duplicate flag: {arg}")),
+            _ => return Err(format!("rollback-dismiss unexpected argument: {arg}")),
+        }
+    }
+    let run_id = run_id.ok_or("rollback-dismiss requires --run-id <id>")?;
+    let profile_id = crate::device_profile::resolve_certificate_profile()
+        .map(|(profile, _)| profile.id)
+        .unwrap_or_else(|_| "rollback-dismiss".to_owned());
+    let count = crate::atoms::r#do::ritual::dismiss_dead_shadow(run_id, &profile_id)?;
+    if json_requested {
+        println!(
+            "{}",
+            json!({
+                "ok": true,
+                "run_id": run_id,
+                "dismissed": true,
+                "removed_shadows": count,
+                "firstMissingSignal": "none",
+            })
+        );
+    } else {
+        println!("ok=true\nrun_id={run_id}\ndismissed=true\nremoved_shadows={count}");
+    }
+    Ok(())
+}
+
 pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
     // Read routes share one invocation-local boundary, including their helpers.
     // Mixed command families are classified by their subcommand instead.
@@ -511,6 +551,7 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
     match args.first().map(String::as_str) {
         Some("touch") => touch_command(&args[1..]),
         Some("ledger") => ledger::command(&args[1..]),
+        Some("rollback-dismiss") => rollback_dismiss_command(&args[1..]),
         Some("interactable") | Some("config-proposal") => {
             interactable_command(&args[1..], Some(&invocation))
         }
@@ -1596,6 +1637,7 @@ pub(crate) fn usage() -> Result<(), String> {
     println!("  harmonia renew-self (--plan|--apply) --receipt-dir <path> [--module-root <path>]");
     println!("  harmonia update --check");
     println!("  harmonia update [--apply] [--receipt-dir <path>]");
+    println!("  harmonia rollback-dismiss --run-id <id> [--json]");
     println!("  harmonia run-profile <profiles/<id>/index.json> [--apply] [--receipt-dir <path>]");
     println!("  harmonia subscription show");
     println!("  harmonia molt <profile-id> --out <path> [--harmonia-root <path>] [--mode copy|symlink] [--receipt-dir <path>]");

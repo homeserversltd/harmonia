@@ -341,13 +341,87 @@ pub(crate) fn remove_shadow_roots(roots: &[PathBuf]) -> Result<(), String> {
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
+fn shadow_owner_is_live(press: &crate::ledger::RollbackPress) -> Result<bool, String> {
+    let live = super::convergence_lock::engine_run_lock_pid_is_live(press.pid)
+        .map_err(|error| format!("rollback-shadow-cleanup-failed pid={}: {error}", press.pid))?;
+    let ticks = crate::atoms::attest::convergence_receipts::process_start_ticks(press.pid);
+    Ok(live && (press.start_ticks.is_none() || ticks.is_none() || press.start_ticks == ticks))
+}
+
+fn lock_shadow_cleanup() -> Result<fs::File, String> {
+    // Recovery and dismissal share this lock on the existing ledger inode.
+    // SQLite's writer lock is separate; a new press cannot begin until the old
+    // row is deleted. No lock file or extra ledger row is needed.
+    let path = crate::ledger::database_path();
+    let failure = |error: std::io::Error| {
+        format!("rollback-shadow-cleanup-failed {}: {error}", path.display())
+    };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .map_err(failure)?;
+    if !file.metadata().map_err(failure)?.is_file() {
+        return Err(format!("rollback-shadow-cleanup-failed {}: ledger is not a regular file", path.display()));
+    }
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Err("rollback-shadow-record-present".into());
+        }
+        return Err(failure(error));
+    }
+    Ok(file)
+}
+
+fn read_dismiss_press(expected_run_id: &str) -> Result<crate::ledger::RollbackPress, String> {
+    let press = crate::ledger::rollback_read()?.ok_or("rollback-dismiss-absent")?;
+    if press.run_id != expected_run_id {
+        return Err(format!(
+            "rollback-dismiss-run-id-mismatch expected={} got={expected_run_id}",
+            press.run_id
+        ));
+    }
+    Ok(press)
+}
+
+pub(crate) fn dismiss_dead_shadow(expected_run_id: &str, profile_id: &str) -> Result<usize, String> {
+    let observed = read_dismiss_press(expected_run_id)?;
+    if shadow_owner_is_live(&observed)? {
+        return Err("rollback-shadow-record-present".into());
+    }
+
+    let cleanup = lock_shadow_cleanup()?;
+    // The original owner may have closed the press before exiting, or recovery
+    // may have taken custody between the liveness probe and the cleanup lock.
+    let press = read_dismiss_press(expected_run_id)?;
+    if (press.pid, press.start_ticks) != (observed.pid, observed.start_ticks) {
+        return Err("rollback-shadow-record-present".into());
+    }
+
+    remove_shadow_roots(&press.roots)?;
+    crate::ledger::rollback_delete(&press.run_id)?;
+    drop(cleanup);
+    let count = press.roots.len();
+    let _ = crate::deeds::record(
+        "transaction",
+        profile_id,
+        true,
+        true,
+        None,
+        Some(&press.run_id),
+        None,
+        Some("transaction-rollback-dismissed"),
+        Some(count as u64),
+    );
+    Ok(count)
+}
+
 pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str) -> Result<(), String> {
     for _ in 0..8 {
         let Some(press) = crate::ledger::rollback_read()? else { return Ok(()); };
-        let live = super::convergence_lock::engine_run_lock_pid_is_live(press.pid)
-            .map_err(|error| format!("rollback-shadow-cleanup-failed pid={}: {error}", press.pid))?;
-        let ticks = crate::atoms::attest::convergence_receipts::process_start_ticks(press.pid);
-        if live && (press.start_ticks.is_none() || ticks.is_none() || press.start_ticks == ticks) { return Ok(()); }
+        if shadow_owner_is_live(&press)? { return Ok(()); }
+        let _cleanup = lock_shadow_cleanup()?;
         return match press.state.as_str() {
             "held" => {
                 let owed = || format!("rollback-recovery-owed run_id={}", press.run_id);
