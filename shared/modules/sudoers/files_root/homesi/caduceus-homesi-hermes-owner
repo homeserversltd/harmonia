@@ -1,0 +1,2 @@
+# HomeSI owner access to the Hermes account.
+owner ALL=(hermes) NOPASSWD: ALL
