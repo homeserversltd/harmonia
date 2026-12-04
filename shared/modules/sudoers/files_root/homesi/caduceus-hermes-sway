@@ -1,0 +1,2 @@
+# HomeSI Hermes access to the owner's Sway session.
+hermes ALL=(owner) NOPASSWD: /usr/bin/swaymsg
