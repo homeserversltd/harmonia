@@ -1057,7 +1057,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             Some(locator),
         );
     }
-    let parsed = match parse_mgla(&response.body) {
+    let (parsed, grant) = match parse_mgla(&response.body) {
         Ok(parsed) => parsed,
         Err((status, signal)) => {
             return FireSealObservation {
@@ -1069,19 +1069,14 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             };
         }
     };
-    // Both eight-term and nine-term fire seals remain readable without re-signing.
-    if parsed.ordered_terms.len() != MEMBERS.len() - 1
-        && parsed.ordered_terms.len() != MEMBERS.len()
-    {
-        return FireSealObservation {
-            profile: profile.to_owned(),
-            status: "UNKNOWN".into(),
-            source: Some(safe_source_label(&locator)),
-            signal: "stamp-grant-term-count-foreign".into(),
-            ..FireSealObservation::default()
-        };
-    }
-    if parsed.ordered_terms.iter().zip(MEMBERS).any(|((name, _), member)| name != member) {
+    // An eight-term seal can be E2 or legacy; only the exact collective order is legacy.
+    let legacy = matches!(parsed.ordered_terms.len(), 8 | 9)
+        && parsed
+            .ordered_terms
+            .iter()
+            .zip(MEMBERS)
+            .all(|((name, value), member)| name == member && lower_hex(value, 40));
+    if !legacy && !valid_e2_fire_terms(profile, &parsed.ordered_terms) {
         return FireSealObservation {
             profile: profile.to_owned(),
             status: "INVALID".into(),
@@ -1100,6 +1095,18 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             issued: Some(parsed.issued),
             source: Some(safe_source_label(&locator)),
             signal: "wukong-fire-product-invalid".into(),
+            ..FireSealObservation::default()
+        };
+    }
+    if !legacy && parsed.stamp_sha != format!("{:x}", Sha256::digest(grant.as_bytes())) {
+        return FireSealObservation {
+            profile: profile.to_owned(),
+            status: "INVALID".into(),
+            band: Some(parsed.stamp_sha),
+            licensee: Some(parsed.licensee),
+            issued: Some(parsed.issued),
+            source: Some(safe_source_label(&locator)),
+            signal: "wukong-fire-band-mismatch".into(),
             ..FireSealObservation::default()
         };
     }
@@ -1129,7 +1136,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
         match read_key_candidate(&key_candidate) {
             Ok(key_line) => match verify_collective_stamp(&parsed, &key_line) {
                 Ok((_, _, _)) => {
-                    if parsed.stamp_sha != fetched.parsed.stamp_sha {
+                    if legacy && parsed.stamp_sha != fetched.parsed.stamp_sha {
                         return FireSealObservation {
                             profile: profile.to_owned(),
                             status: "INVALID".into(),
@@ -1144,6 +1151,13 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
                             ..FireSealObservation::default()
                         };
                     }
+                    let mut terms = parsed.terms;
+                    if !legacy {
+                        // The OS and floating programs bind the band, but are not Release targets.
+                        terms.remove("debian");
+                        terms.remove("yarr");
+                        terms.remove("hermes-agent");
+                    }
                     return FireSealObservation {
                         profile: profile.to_owned(),
                         status: "VALID".into(),
@@ -1152,7 +1166,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
                         issued: Some(parsed.issued),
                         source: Some(safe_source_label(&locator)),
                         signal: "none".into(),
-                        terms: parsed.terms,
+                        terms,
                     };
                 }
                 Err((verdict, signal)) if verdict == "INVALID" => last_invalid = Some(signal),
@@ -1182,6 +1196,53 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             .unwrap_or(last_unavailable),
         ..FireSealObservation::default()
     }
+}
+
+fn valid_e2_fire_terms(profile: &str, terms: &[(String, String)]) -> bool {
+    let expected: &[&str] = match profile {
+        "hometv" => &[
+            "harmonia", "caduceus", "sbin", "documentation", "keyman", "debian",
+        ],
+        "homeserver" => &[
+            "harmonia", "caduceus", "sbin", "documentation", "keyman", "coronatio", "debian", "yarr",
+        ],
+        "homesi" => &[
+            "harmonia", "caduceus", "sbin", "documentation", "keyman", "noesis", "debian", "hermes-agent",
+        ],
+        _ => return false,
+    };
+    terms.len() == expected.len()
+        && terms
+            .iter()
+            .zip(expected)
+            .all(|((name, value), &expected_name)| {
+                name == expected_name
+                    && match expected_name {
+                        "debian" => valid_debian_term(value),
+                        "yarr" => valid_fire_version(value),
+                        _ => lower_hex(value, 40),
+                    }
+            })
+}
+
+fn valid_debian_term(value: &str) -> bool {
+    let mut parts = value.split('+');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(version), Some(count), Some(packages), None) => {
+            valid_fire_version(version)
+                && count.bytes().all(|byte| byte.is_ascii_digit())
+                && !count.trim_start_matches('0').is_empty()
+                && lower_hex(packages, 64)
+        }
+        _ => false,
+    }
+}
+
+fn valid_fire_version(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'|' | b',' | b'='))
 }
 
 pub(crate) fn safe_source_label(locator: &str) -> String {
@@ -1761,8 +1822,12 @@ fn trim_extraction_padding(bytes: &[u8]) -> Option<&str> {
 }
 
 fn parse_collective_stamp(bytes: &[u8]) -> Result<ParsedStamp, (String, String)> {
-    let parsed = parse_mgla(bytes)?;
-    if parsed.product != "wukong-staff" {
+    let (parsed, _) = parse_mgla(bytes)?;
+    if parsed.product != "wukong-staff"
+        || parsed.ordered_terms.iter().any(|(name, value)| {
+            matches!(name.as_str(), "debian" | "yarr") || !lower_hex(value, 40)
+        })
+    {
         return Err(("INVALID".into(), "wukong-staff-stamp-terms-invalid".into()));
     }
     let concatenated = parsed.ordered_terms
@@ -1856,7 +1921,7 @@ fn issued_order_key(value: &str) -> Option<(i64, i64, &str)> {
     Some((utc_minutes, second, fraction))
 }
 
-fn parse_mgla(bytes: &[u8]) -> Result<ParsedStamp, (String, String)> {
+fn parse_mgla(bytes: &[u8]) -> Result<(ParsedStamp, &str), (String, String)> {
     let line = trim_extraction_padding(bytes)
         .ok_or_else(|| ("INVALID".into(), "wukong-staff-stamp-encoding-invalid".into()))?;
     if !line.starts_with("MGLA1|") {
@@ -1893,13 +1958,12 @@ fn parse_mgla(bytes: &[u8]) -> Result<ParsedStamp, (String, String)> {
         {
             return Err(("INVALID".into(), "wukong-staff-stamp-invalid".into()));
         }
-        values.insert(name.to_owned(), value.to_owned());
+        values.insert(name, value);
     }
-    let grant = values.get("grant").map(String::as_str).unwrap_or_default();
+    let grant = values.get("grant").copied().unwrap_or_default();
 
-
-    let key_id = values.get("key").cloned().unwrap_or_default();
-    if !lower_hex(&key_id, 16) {
+    let key_id = values.get("key").copied().unwrap_or_default();
+    if !lower_hex(key_id, 16) {
         return Err(("INVALID".into(), "wukong-staff-key-id-invalid".into()));
     }
     let signature_bytes = decode_base64url(encoded_signature)
@@ -1911,29 +1975,32 @@ fn parse_mgla(bytes: &[u8]) -> Result<ParsedStamp, (String, String)> {
     let mut terms = std::collections::BTreeMap::new();
     let mut ordered_terms = Vec::new();
     for item in grant.split(',') {
-        let Some((name, sha)) = item.split_once(':') else {
+        let Some((name, value)) = item.split_once(':') else {
             return Err(("INVALID".into(), "wukong-staff-stamp-terms-invalid".into()));
         };
-        if !safe_repo_segment(name) || !lower_hex(sha, 40) || terms.contains_key(name) {
+        if !safe_repo_segment(name) || terms.contains_key(name) {
             return Err(("INVALID".into(), "wukong-staff-stamp-terms-invalid".into()));
         }
-        terms.insert(name.to_owned(), sha.to_owned());
-        ordered_terms.push((name.to_owned(), sha.to_owned()));
+        terms.insert(name.to_owned(), value.to_owned());
+        ordered_terms.push((name.to_owned(), value.to_owned()));
     }
-    if values.get("expiry").map(String::as_str) != Some("never") {
+    if values.get("expiry").copied() != Some("never") {
         return Err(("INVALID".into(), "wukong-staff-stamp-terms-invalid".into()));
     }
-    Ok(ParsedStamp {
-        body: body.to_owned(),
-        signature,
-        key_id,
-        stamp_sha: values.get("band").cloned().unwrap_or_default(),
-        terms,
-        ordered_terms,
-        licensee: values.get("licensee").cloned().unwrap_or_default(),
-        issued: values.get("issued").cloned().unwrap_or_default(),
-        product: values.get("product").cloned().unwrap_or_default(),
-    })
+    Ok((
+        ParsedStamp {
+            body: body.to_owned(),
+            signature,
+            key_id: key_id.to_owned(),
+            stamp_sha: values.get("band").copied().unwrap_or_default().to_owned(),
+            terms,
+            ordered_terms,
+            licensee: values.get("licensee").copied().unwrap_or_default().to_owned(),
+            issued: values.get("issued").copied().unwrap_or_default().to_owned(),
+            product: values.get("product").copied().unwrap_or_default().to_owned(),
+        },
+        grant,
+    ))
 }
 
 fn verify_collective_stamp(
