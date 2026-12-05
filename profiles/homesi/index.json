@@ -1,7 +1,7 @@
 {
   "schema": "harmonia.profile.v1",
   "id": "homesi",
-  "version": "1.2.11",
+  "version": "1.2.12",
   "package_authority": {
     "os_family": "debian",
     "package_manager": "apt"
@@ -43,6 +43,7 @@
     "screen-supervisor",
     "hermes-seat",
     "hermes-agent",
+    "hermes-household-profile",
     "hermes-gateway-service",
     "hermes-dashboard-service",
     "qdrant",

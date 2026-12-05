@@ -550,6 +550,18 @@
       "tool": "files.compile-fragments"
     },
     {
+      "module": "hermes-household-profile",
+      "path": "/home/hermes/.hermes/AGENTS.md",
+      "step": "assistant-manual-guidance",
+      "tool": "files.compile-fragments"
+    },
+    {
+      "module": "hermes-household-profile",
+      "path": "/home/hermes/.hermes/SOUL.md",
+      "step": "assistant-guidance",
+      "tool": "files.compile-fragments"
+    },
+    {
       "module": "mem0",
       "path": "/home/hermes/.hermes/mem0.json",
       "step": "mem0-configuration",

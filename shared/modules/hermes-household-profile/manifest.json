@@ -1,0 +1,48 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "hermes-household-profile",
+  "title": "Your assistant's profile",
+  "summary": "Review changes to how your assistant helps at home.",
+  "category": "interactable",
+  "version": "1.0.0",
+  "description": "Updates the existing files that guide your assistant and point it to the manual, only when you choose to apply them.",
+  "optional": false,
+  "config_deploy": "interactable",
+  "constants": {},
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "assistant-home-exists",
+      "tool": "ask",
+      "permutation": "path-exists",
+      "args": {
+        "path": "/home/hermes/.hermes"
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "assistant-guidance",
+      "tool": "files",
+      "permutation": "compile-fragments",
+      "args": {
+        "source_root": "files_root/soul",
+        "target_path": "/home/hermes/.hermes/SOUL.md",
+        "mode": 416,
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "assistant-manual-guidance",
+      "tool": "files",
+      "permutation": "compile-fragments",
+      "args": {
+        "source_root": "files_root/agents",
+        "target_path": "/home/hermes/.hermes/AGENTS.md",
+        "mode": 416,
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    }
+  ]
+}
