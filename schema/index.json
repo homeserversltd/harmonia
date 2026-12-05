@@ -9,6 +9,10 @@
       "file": "schema/caduceus.staff.v1.json",
       "schema_version": null
     },
+    "caduceus.staff.receipt.v1": {
+      "file": "schema/caduceus.staff.receipt.v1.json",
+      "schema_version": "1.1.0"
+    },
     "harmonia.module.ladder.v1": {
       "file": "schema/harmonia.module.ladder.v1.json",
       "schema_version": null
@@ -24,6 +28,10 @@
     "harmonia.touch.resolved.v1": {
       "file": "schema/harmonia.touch.resolved.v1.json",
       "schema_version": "1.0.0"
+    },
+    "harmonia.update-set.v1": {
+      "file": "schema/harmonia.update-set.v1.json",
+      "schema_version": "1.2.0"
     },
     "intents/": {
       "folder": "schema/intents",
