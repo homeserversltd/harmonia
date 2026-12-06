@@ -511,6 +511,86 @@ pub(crate) fn emit_transaction_failure(
     });
 }
 
+pub(crate) fn legacy_stdout(args: std::fmt::Arguments<'_>) {
+    if !crate::receipts::json_run_stdout() {
+        std::println!("{args}");
+    }
+}
+
+fn read_current_cli_receipt(path: &Path) -> Option<serde_json::Value> {
+    crate::atoms::attest::convergence_receipts::read_regular_json(path)
+        .ok()
+        .flatten()
+        .filter(|receipt| {
+            receipt["schema"].as_str() == Some("harmonia.run_profile.v1")
+                && receipt["ok"].is_boolean()
+                && crate::receipts::is_current_run_receipt(receipt)
+        })
+}
+
+pub(crate) fn finish_cli_run_receipt(
+    receipt_dir: &Path,
+    apply: bool,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    let path = receipt_dir.join("run.json");
+    let mut receipt = read_current_cli_receipt(&path);
+    // Some early transaction refusals bypass report-home and its intent stamp.
+    // Bind only this press's receipt, holding the run and fixed-writer locks.
+    let bind_result = (|| -> Result<(), String> {
+        let Some(intent_id) = crate::receipts::active_intent_id() else {
+            return Ok(());
+        };
+        if receipt.as_ref().is_none_or(|value| value["intent_id"].as_str() == Some(intent_id.as_str())) {
+            return Ok(());
+        }
+        let absolute_dir = if receipt_dir.is_absolute() {
+            receipt_dir.to_path_buf()
+        } else {
+            std::env::current_dir().map_err(|error| error.to_string())?.join(receipt_dir)
+        };
+        let _run_lock = crate::lock_receipt_directory(&absolute_dir)?;
+        let _parent_lock = crate::lock_receipt_parent_exclusive(&absolute_dir, "run-intent")?;
+        receipt = read_current_cli_receipt(&path);
+        if let Some(value) = receipt.as_mut() {
+            crate::receipts::bind_run_intent(value);
+            write_json(&path, value)?;
+        }
+        Ok(())
+    })();
+    let result = match (result, bind_result) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(error)) => {
+            receipt = None;
+            Err(error)
+        }
+        (Err(prior), Err(error)) => {
+            receipt = None;
+            Err(format!("{prior}; {error}"))
+        }
+    };
+    if !crate::receipts::json_run_stdout() {
+        return result;
+    }
+    // Wait for rollback, stamp and lifecycle projections before reading stdout's
+    // receipt. Failures before a writer ran still answer once, without touching
+    // a shared receipt directory or returning another press's run.json.
+    let (receipt, result) = match receipt {
+        Some(receipt) => (receipt, result),
+        None => {
+            let reason = result.err().unwrap_or_else(|| "run-receipt-unavailable".into());
+            let mut receipt = json!({
+                "schema": "harmonia.run_profile.v1", "run_id": crate::receipts::run_id_from_stamp(),
+                "ok": false, "mutation": apply, "mode": "refused", "first_missing_signal": reason,
+            });
+            crate::receipts::bind_run_intent(&mut receipt);
+            (receipt, Err(reason))
+        }
+    };
+    std::println!("{receipt}");
+    result
+}
+
 pub(crate) fn settle(
     state: RunState,
     profile: &Profile,

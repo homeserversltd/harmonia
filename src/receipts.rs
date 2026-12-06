@@ -1,6 +1,6 @@
 use crate::*;
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 thread_local! {
     static ACTIVE_RUN_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    static ACTIVE_INTENT_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    static JSON_RUN_STDOUT: Cell<bool> = const { Cell::new(false) };
     static ACTIVE_RECEIPT_DIRECTORY: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     // Outer Option marks an active press; inner Option is the observation result.
     static ACTIVE_PROPOSAL_OBSERVATION: RefCell<Option<Option<usize>>> = const { RefCell::new(None) };
@@ -55,6 +57,48 @@ impl Drop for RunIdGuard {
             active.replace(previous);
         });
     }
+}
+
+pub(crate) struct IntentIdGuard(Option<String>);
+
+impl IntentIdGuard {
+    pub(crate) fn enter(intent_id: Option<&str>) -> Self {
+        Self(ACTIVE_INTENT_ID.with(|active| active.replace(intent_id.map(str::to_owned))))
+    }
+}
+
+impl Drop for IntentIdGuard {
+    fn drop(&mut self) {
+        ACTIVE_INTENT_ID.with(|active| active.replace(self.0.take()));
+    }
+}
+
+pub(crate) fn active_intent_id() -> Option<String> {
+    ACTIVE_INTENT_ID.with(|active| active.borrow().clone())
+}
+
+pub(crate) fn bind_run_intent(receipt: &mut serde_json::Value) {
+    if let Some(intent_id) = active_intent_id() {
+        receipt["intent_id"] = json!(intent_id);
+    }
+}
+
+pub(crate) struct JsonRunStdoutGuard(bool);
+
+impl JsonRunStdoutGuard {
+    pub(crate) fn enter(enabled: bool) -> Self {
+        Self(JSON_RUN_STDOUT.with(|active| active.replace(enabled)))
+    }
+}
+
+impl Drop for JsonRunStdoutGuard {
+    fn drop(&mut self) {
+        JSON_RUN_STDOUT.with(|active| active.set(self.0));
+    }
+}
+
+pub(crate) fn json_run_stdout() -> bool {
+    JSON_RUN_STDOUT.with(Cell::get)
 }
 
 pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
@@ -341,6 +385,64 @@ pub(crate) fn write_engine_run_receipt_with_duration_and_steps(
     )
 }
 
+fn valid_member_sha(value: Option<&serde_json::Value>) -> Option<&str> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn face_member(update_set: &serde_json::Value) -> Option<&str> {
+    let is_face = |name: &str| !name.is_empty() && !matches!(name, "caduceus" | "sbin" | "harmonia");
+    if let Some(member) = update_set["gui_member"].as_str() {
+        return is_face(member).then_some(member);
+    }
+    // Without the explicit GUI identity, don't guess between distinct members.
+    let mut names = update_set["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["member"].as_str())
+        .chain(
+            update_set["wukong_staff_member_sources"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, _)| name.as_str()),
+        )
+        .filter(|name| is_face(name));
+    let face = names.next()?;
+    names.all(|name| name == face).then_some(face)
+}
+
+fn member_commits<'a>(
+    update_set: &'a serde_json::Value,
+    name: &str,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let members = update_set["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["member"].as_str() == Some(name));
+    let staff = update_set["wukong_staff_member_sources"].get(name);
+    let member_source = members.clone().find_map(|row| valid_member_sha(row.get("source_sha")));
+    let release_source = valid_member_sha(update_set["member_flags"][name].get("source_sha"))
+        .or_else(|| valid_member_sha(update_set["member_flag_observations"][name]["selected"].get("source_sha")));
+    // The transaction writer also puts its selected Release SHA in members[].
+    // Do not report that echo as an observation of the member's actual commit.
+    let observed = match staff.and_then(|row| row.get("source_sha")) {
+        Some(source) => valid_member_sha(Some(source)),
+        None => member_source.filter(|sha| !release_source.is_some_and(|flag| flag.eq_ignore_ascii_case(sha))),
+    };
+    let candidate = ["effective_target", "stamp_sha"]
+        .into_iter()
+        .find_map(|field| {
+            valid_member_sha(staff.and_then(|row| row.get(field)))
+                .or_else(|| members.clone().find_map(|row| valid_member_sha(row.get(field))))
+        })
+        .or(release_source);
+    (observed, candidate)
+}
+
 /// Add run-level evidence without replacing any existing receipt fields.
 /// `committed` is unknown until the rolling transaction reaches its commit.
 pub(crate) fn project_run_alkahest(
@@ -404,15 +506,10 @@ pub(crate) fn project_run_alkahest(
             Ok(value) => (Some(value), None),
         },
     };
-    let valid_sha = |value: Option<&serde_json::Value>| -> Option<String> {
-        value.and_then(serde_json::Value::as_str)
-            .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-            .map(str::to_owned)
-    };
     // The comparison's door projection exists only after BeamDoor validation;
     // it does not carry the original door's `ok` field.
-    let observed_caduceus = beam.as_ref().and_then(|beam| valid_sha(beam.pointer("/door/caduceus_sha")));
-    let candidate_caduceus = beam.as_ref().and_then(|beam| valid_sha(beam.pointer("/lock/caduceus_sha")));
+    let observed_caduceus = beam.as_ref().and_then(|beam| valid_member_sha(beam.pointer("/door/caduceus_sha")));
+    let candidate_caduceus = beam.as_ref().and_then(|beam| valid_member_sha(beam.pointer("/lock/caduceus_sha")));
     let missing_beam_signal = beam_error.or_else(|| beam.as_ref()
         .and_then(|value| value.get("first_missing_signal"))
         .and_then(serde_json::Value::as_str).filter(|signal| *signal != "none"));
@@ -422,15 +519,36 @@ pub(crate) fn project_run_alkahest(
     let candidate_signal = if candidate_caduceus.is_some() { None } else {
         Some(missing_beam_signal.unwrap_or("beam-lock-unobserved"))
     };
-    let caduceus_diff = observed_caduceus.as_ref().zip(candidate_caduceus.as_ref())
-        .map(|(a,b)| !a.eq_ignore_ascii_case(b));
-    receipt["observed"] = json!({"set":{"caduceus":observed_caduceus,"sbin":null,"face":null},
-        "set_signal":{"caduceus":observed_signal,"sbin":"member-not-observed","face":"member-not-observed"},
+    let update_set = crate::atoms::attest::convergence_receipts::read_regular_json(
+        &receipt_dir.join("update-set.json"),
+    )
+    .ok()
+    .flatten()
+    .filter(|value| {
+        value["schema"].as_str() == Some("harmonia.update-set.v1") && is_current_run_receipt(value)
+    });
+    let (observed_sbin, candidate_sbin) = update_set
+        .as_ref()
+        .map(|set| member_commits(set, "sbin"))
+        .unwrap_or_default();
+    let (observed_face, candidate_face) = update_set
+        .as_ref()
+        .and_then(|set| face_member(set).map(|member| member_commits(set, member)))
+        .unwrap_or_default();
+    fn diff(observed: Option<&str>, candidate: Option<&str>) -> Option<bool> {
+        observed.zip(candidate).map(|(a, b)| !a.eq_ignore_ascii_case(b))
+    }
+    bind_run_intent(receipt);
+    receipt["observed"] = json!({"set":{"caduceus":observed_caduceus,"sbin":observed_sbin,"face":observed_face},
+        "set_signal":{"caduceus":observed_signal,"sbin":observed_sbin.is_none().then_some("member-not-observed"),
+            "face":observed_face.is_none().then_some("member-not-observed")},
         "timer":null,"proposals_pending":pending,
         "proposal_signal":if pending.is_none() { Some("proposal-observation-failed") } else { None }});
-    receipt["could_change_to"] = json!({"set":{"caduceus":candidate_caduceus,"sbin":null,"face":null},
-        "set_signal":{"caduceus":candidate_signal,"sbin":"candidate-not-observed","face":"candidate-not-observed"},
-        "diff":{"caduceus":caduceus_diff,"sbin":null,"face":null}});
+    receipt["could_change_to"] = json!({"set":{"caduceus":candidate_caduceus,"sbin":candidate_sbin,"face":candidate_face},
+        "set_signal":{"caduceus":candidate_signal,"sbin":candidate_sbin.is_none().then_some("candidate-not-observed"),
+            "face":candidate_face.is_none().then_some("candidate-not-observed")},
+        "diff":{"caduceus":diff(observed_caduceus,candidate_caduceus),"sbin":diff(observed_sbin,candidate_sbin),
+            "face":diff(observed_face,candidate_face)}});
     receipt["attempt"] = json!(attempts);
     receipt["touch"] = crate::atoms::touch::receipt();
     receipt["final_receipt"] = json!({"ok":ok && converged != Some(false) && pending.is_some(),

@@ -1,3 +1,10 @@
+// Nested update bands still speak the human format. Give JSON presses one
+// stdout owner without redirecting a file descriptor a renewed engine inherits.
+macro_rules! println {
+    () => { $crate::bands::report_home::legacy_stdout(format_args!("")) };
+    ($($arg:tt)+) => { $crate::bands::report_home::legacy_stdout(format_args!($($arg)+)) };
+}
+
 mod atoms;
 #[path = "tools/backfill-file/index.rs"]
 mod backfill_file;
@@ -361,10 +368,92 @@ pub fn invoke(mut args: Vec<String>) -> Result<(), String> {
     invoke_command(args)
 }
 
+#[derive(Default)]
+struct CliRunReceiptOptions<'a> {
+    json: bool,
+    intent_id: Option<&'a str>,
+    error: Option<&'static str>,
+}
+
+impl<'a> CliRunReceiptOptions<'a> {
+    fn from_args(args: &'a [String]) -> Self {
+        let mut options = Self::default();
+        let Some((command, tail)) = args.split_first() else {
+            return options;
+        };
+        let allow_json = matches!(command.as_str(), "update" | "update-module");
+        if !allow_json && !matches!(command.as_str(), "run-profile" | "homeconsole-update") {
+            return options;
+        }
+        let mut args = tail.iter().map(String::as_str).peekable();
+        while let Some(arg) = args.next() {
+            match arg {
+                "--receipt-dir" if command == "update-module" => {
+                    args.next_if(|value| !value.is_empty() && !value.starts_with('-'));
+                }
+                "--receipt-dir" => {
+                    args.next();
+                }
+                "--module" if command == "update-module" => {
+                    args.next_if(|value| !value.is_empty() && !value.starts_with('-'));
+                }
+                "--json" if allow_json => {
+                    if std::mem::replace(&mut options.json, true) {
+                        options.error.get_or_insert("duplicate --json");
+                    }
+                }
+                "--intent-id" => {
+                    match args.next_if(|value| !value.is_empty() && !value.starts_with('-')) {
+                        Some(value) if options.intent_id.is_none() => options.intent_id = Some(value),
+                        Some(_) => {
+                            options.error.get_or_insert("duplicate --intent-id");
+                        }
+                        None => {
+                            options.error.get_or_insert("--intent-id requires <id>");
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        options
+    }
+}
+
 fn invoke_command(args: Vec<String>) -> Result<(), String> {
     // Each actual consumer loads its seat lazily. Quiet commands ask no doors.
     let invocation = invocation_face::mint(&args);
-    run(args, invocation)
+    let options = CliRunReceiptOptions::from_args(&args);
+    if !options.json && options.intent_id.is_none() {
+        return match options.error {
+            Some(error) => Err(error.into()),
+            None => run(args, invocation),
+        };
+    }
+
+    let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| match args[0].as_str() {
+        "update" => PathBuf::from("/var/lib/harmonia/receipts/update-latest"),
+        "update-module" => PathBuf::from("/var/lib/harmonia/receipts/update-module-latest"),
+        "homeconsole-update" => homeconsole_update_receipt_latest(),
+        _ => PathBuf::from("target/harmonia-run-profile"),
+    });
+    let run_id = invocation
+        .context()
+        .map(|context| context.run_id.clone())
+        .unwrap_or_else(run_id_from_stamp);
+    let _run_id = RunIdGuard::enter(&run_id);
+    let _intent_id = IntentIdGuard::enter(options.intent_id);
+    let _json_stdout = JsonRunStdoutGuard::enter(options.json);
+    let apply = if args[0] == "update" {
+        update_apply_requested(&args, &invocation)
+    } else {
+        invocation.key().is_some()
+    };
+    let result = match options.error {
+        Some(error) => Err(error.into()),
+        None => run(args, invocation),
+    };
+    bands::report_home::finish_cli_run_receipt(&receipt_dir, apply, result)
 }
 
 /// Validate a member-scoped update target without touching the filesystem.
@@ -408,22 +497,9 @@ fn xenia_command(args: &[String]) -> Result<(), String> {
 }
 
 fn update_apply_requested(args: &[String], invocation: &Invocation) -> bool {
-    if invocation.key().is_none() {
-        return false;
-    }
-    let mut apply = false;
-    let mut index = 1;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--apply" if !apply => {
-                apply = true;
-                index += 1;
-            }
-            "--receipt-dir" if index + 1 < args.len() => index += 2,
-            _ => return false,
-        }
-    }
-    apply
+    invocation.key().is_some()
+        && device_profile::parse_update_mode(&args[1..], invocation.key())
+            .is_ok_and(|mode| mode.is_software_apply())
 }
 
 fn write_cli_run_refusal(
@@ -1636,19 +1712,19 @@ pub(crate) fn usage() -> Result<(), String> {
     println!("  harmonia plan-run <profiles/<id>/index.json> [--receipt-dir <path>]");
     println!("  harmonia renew-self (--plan|--apply) --receipt-dir <path> [--module-root <path>]");
     println!("  harmonia update --check");
-    println!("  harmonia update [--apply] [--receipt-dir <path>]");
+    println!("  harmonia update [--apply] [--receipt-dir <path>] [--json] [--intent-id <id>]");
     println!("  harmonia rollback-dismiss --run-id <id> [--json]");
-    println!("  harmonia run-profile <profiles/<id>/index.json> [--apply] [--receipt-dir <path>]");
+    println!("  harmonia run-profile <profiles/<id>/index.json> [--apply] [--receipt-dir <path>] [--intent-id <id>]");
     println!("  harmonia subscription show");
     println!("  harmonia molt <profile-id> --out <path> [--harmonia-root <path>] [--mode copy|symlink] [--receipt-dir <path>]");
     println!("  harmonia pinned-artifacts check <profiles/<id>/index.json> [--lock <path>] [--receipt-dir <path>]");
     println!("  harmonia pinned-artifacts nudge <profiles/<id>/index.json> --lock <path> --artifact <name> --candidate <path> --version <version> --sha256 <sha256> [--receipt-dir <path>]");
     println!("  harmonia pinned-artifacts bless <profiles/<id>/index.json> --lock <path> --artifact <name> --candidate <path> --version <version> --sha256 <sha256> [--install-path <path>] [--apply] [--receipt-dir <path>]");
     println!("  harmonia homeserver-update <profiles/homeserver/index.json> [--apply] [--receipt-dir <path>]");
-    println!("  harmonia homeconsole-update <profiles/homeconsole/index.json> [--apply] [--receipt-dir <path>]");
+    println!("  harmonia homeconsole-update <profiles/homeconsole/index.json> [--apply] [--receipt-dir <path>] [--intent-id <id>]");
     println!("  harmonia hometv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");
     println!("  harmonia homeconsole-local-ai-update <profiles/homeconsole/index.json> [--apply] [--receipt-dir <path>]");
-    println!("  harmonia update-module <profiles/<id>/index.json> --module <id> [--apply] [--receipt-dir <path>]");
+    println!("  harmonia update-module <profiles/<id>/index.json> --module <id> [--apply] [--receipt-dir <path>] [--json] [--intent-id <id>]");
     println!("  harmonia homeconsole-sync <profiles/homeconsole/index.json> --module <path> [--apply] [--receipt-dir <path>]");
     println!("  harmonia homeconsole-arcadia-check <profiles/homeconsole/index.json> [--repo <url>] [--branch main] [--current-sha-file <path>] [--upstream-sha-file <path>] [--insecure-tls] [--receipt-dir <path>]");
     Ok(())
@@ -1676,6 +1752,13 @@ fn parse_update_module_args(args: &[String]) -> Result<UpdateModuleArgs, String>
                 }
                 apply = true;
                 index += 1;
+            }
+            "--json" => index += 1,
+            "--intent-id" => {
+                args.get(index + 1)
+                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                    .ok_or("--intent-id requires <id>")?;
+                index += 2;
             }
             "--module" => {
                 if module_id.is_some() {
@@ -1751,7 +1834,23 @@ fn update_module_command(
         return Err(format!("module-disabled-{}", parsed.module_id));
     }
 
+    let receipt_dir = parsed
+        .receipt_dir
+        .as_deref()
+        .unwrap_or_else(|| Path::new("/var/lib/harmonia/receipts/update-module-latest"));
+    let profile_receipt = json_run_stdout() || active_intent_id().is_some();
     if projection.authority_excluded.contains(&parsed.module_id) {
+        if profile_receipt {
+            let mut receipt = json!({
+                "schema": "harmonia.run_profile.v1", "run_id": run_id_from_stamp(),
+                "ok": true, "changed": false, "module_id": parsed.module_id,
+                "profile_id": profile.id, "identity": profile.identity,
+                "mutation": false, "mode": "skipped", "status": "authority-excluded",
+                "first_missing_signal": "none",
+            });
+            bind_run_intent(&mut receipt);
+            write_json(&receipt_dir.join("run.json"), &receipt)?;
+        }
         println!("ok=true");
         println!("module_id={}", parsed.module_id);
         println!("status=authority-excluded");
@@ -1770,9 +1869,6 @@ fn update_module_command(
     let module_dir =
         crate::bands::stage_profile::resolve_module_dir(&module_root, &parsed.module_id)?;
     let execution_module_root = module_dir.parent().unwrap_or(module_root.as_path());
-    let receipt_dir = parsed
-        .receipt_dir
-        .unwrap_or_else(|| PathBuf::from("/var/lib/harmonia/receipts/update-module-latest"));
     let mode = UpdateMode::from_apply_flag_with_invocation(parsed.apply, invocation);
     if mode.is_software_apply() {
         crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
@@ -1782,7 +1878,7 @@ fn update_module_command(
         LoadedModule::Sidecar(module) => execute_profile_module(
             module,
             execution_module_root,
-            &receipt_dir,
+            receipt_dir,
             mode.software_authorization(),
             &harmonia_root,
             mode.invocation(),
@@ -1843,19 +1939,30 @@ fn update_module_command(
         }
     }?;
     let first_missing_signal = execution.first_missing_signal.as_deref().unwrap_or("none");
-    write_json(
-        &receipt_dir.join("run.json"),
-        &json!({
-            "schema": "harmonia.update_module.v1",
-            "module_id": parsed.module_id.clone(),
-            "profile_id": profile.id.clone(),
-            "identity": profile.identity.clone(),
-            "ok": execution.ok,
-            "changed": execution.changed,
-            "operation_count": execution.operation_count,
-            "first_missing_signal": first_missing_signal,
-        }),
-    )?;
+    let mut receipt = json!({
+        "schema": "harmonia.update_module.v1",
+        "module_id": parsed.module_id,
+        "profile_id": profile.id,
+        "identity": profile.identity,
+        "ok": execution.ok,
+        "changed": execution.changed,
+        "operation_count": execution.operation_count,
+        "first_missing_signal": first_missing_signal,
+    });
+    if profile_receipt {
+        receipt["schema"] = json!("harmonia.run_profile.v1");
+        receipt["run_id"] = json!(run_id_from_stamp());
+        receipt["identity_source"] = json!(device_profile::run_identity_source());
+        receipt["mutation"] = json!(mode.is_software_apply());
+        receipt["mode"] = json!(if mode.is_software_apply() {
+            "apply"
+        } else {
+            "report-only"
+        });
+        receipt["module_count"] = json!(1);
+        bind_run_intent(&mut receipt);
+    }
+    write_json(&receipt_dir.join("run.json"), &receipt)?;
     println!("schema=harmonia.update_module.v1");
     hyalos::forward_receipt(
         "schema=harmonia.update_module.v1",

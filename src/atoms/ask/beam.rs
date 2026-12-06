@@ -28,7 +28,7 @@ pub(crate) fn door_url() -> Result<String, &'static str> {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(untagged)]
 pub(crate) enum BeamLock {
     Legacy {
         schema: String,
@@ -90,7 +90,6 @@ struct ReleaseFlag {
     rustc_version: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct MintedFrom {
     pub harmonia_sha: String,
     pub caduceus_release_tag: String,

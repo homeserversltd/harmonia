@@ -98,12 +98,14 @@ pub(crate) fn persist_fixed_refusal(
 ) -> Result<(), String> {
     let run_id = crate::receipts::run_id_from_stamp();
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&run_id);
+    let mut receipt = receipt.clone();
+    crate::receipts::bind_run_intent(&mut receipt);
     let write_result = crate::atoms::attest::convergence_receipts::write_fixed_refusal_receipt(
         receipt_dir,
         fallback_stem,
-        receipt,
+        &receipt,
     );
-    emit_fixed_refusal_stdout(receipt, &run_id);
+    emit_fixed_refusal_stdout(&receipt, &run_id);
     match write_result {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -474,7 +476,7 @@ impl<'a> UpdateMode<'a> {
     }
 }
 
-fn parse_update_mode<'a>(
+pub(crate) fn parse_update_mode<'a>(
     args: &[String],
     invocation: Option<&'a crate::atoms::r#do::InvocationKey>,
 ) -> Result<UpdateMode<'a>, String> {
@@ -487,6 +489,13 @@ fn parse_update_mode<'a>(
                 index += 1;
             }
             "--receipt-dir" if index + 1 < args.len() => index += 2,
+            "--json" => index += 1,
+            "--intent-id" => {
+                args.get(index + 1)
+                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                    .ok_or("--intent-id requires <id>")?;
+                index += 2;
+            }
             _ => return Err("update accepts [--apply] and --receipt-dir only".to_string()),
         }
     }
