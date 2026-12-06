@@ -8,17 +8,19 @@
   "ladder": [
     {
       "step_id": "adblock-blocklist-current",
-      "tool": "command",
-      "permutation": "act",
+      "tool": "staff",
+      "permutation": "ask",
       "args": {
-        "program": "/usr/bin/python3",
-        "args": ["/usr/local/sbin/agathodaimon/cli.py", "network", "dns", "blocklist", "converge"],
-        "timeout_secs": 300,
-        "observation": {
-          "program": "/usr/bin/python3",
-          "args": ["/usr/local/sbin/agathodaimon/cli.py", "network", "dns", "blocklist", "verify"],
-          "expected_exit_code": 0
-        }
+        "observe_intent": "network/dns/blocklist/verify",
+        "act_intent": "network/dns/blocklist/converge",
+        "observe": {},
+        "act": {},
+        "converged": {
+          "receipt": {"ok": true, "outcome": "current", "firstMissingSignal": "none"},
+          "different_receipt": {"outcome": "stale"},
+          "different_signals": ["blocklist-stale"]
+        },
+        "timeout_secs": 300
       },
       "on_failure": "stop"
     }

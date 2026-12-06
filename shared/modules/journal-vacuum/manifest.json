@@ -8,17 +8,18 @@
   "ladder": [
     {
       "step_id": "journal-vacuum-current",
-      "tool": "command",
-      "permutation": "act",
+      "tool": "staff",
+      "permutation": "ask",
       "args": {
-        "program": "/usr/bin/python3",
-        "args": ["/usr/local/sbin/agathodaimon/cli.py", "appliance", "journal-vacuum", "converge"],
-        "timeout_secs": 120,
-        "observation": {
-          "program": "/usr/bin/python3",
-          "args": ["/usr/local/sbin/agathodaimon/cli.py", "appliance", "journal-vacuum", "verify"],
-          "expected_exit_code": 0
-        }
+        "observe_intent": "appliance/journal-vacuum/verify",
+        "act_intent": "appliance/journal-vacuum/converge",
+        "observe": {},
+        "act": {},
+        "converged": {
+          "receipt": {"ok": true, "outcome": "current", "firstMissingSignal": "none"},
+          "different_receipt": {"outcome": "over", "firstMissingSignal": "none"}
+        },
+        "timeout_secs": 120
       },
       "on_failure": "stop"
     }

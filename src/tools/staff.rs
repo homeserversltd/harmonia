@@ -5,11 +5,13 @@ use crate::tools::ladder::ValidatedStep;
 use crate::{CmdResult, OperationOutcome};
 use serde_json::{Map, Value};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const STAFF_SCHEMA: &str = include_str!("../../schema/caduceus.staff.v1.json");
+const STAFF_RECEIPT_SCHEMA: &str = include_str!("../../schema/caduceus.staff.receipt.v1.json");
 const DOOR: &str = "/usr/local/sbin/agathodaimon/cli.py";
 const PYTHON: &str = "/usr/bin/python3";
 static SEND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -50,9 +52,137 @@ fn envelope(intent: &str, id: &str, payload: &Value) -> Option<String> {
     serde_json::to_string(&object).ok()
 }
 
-fn send_id(step: &ValidatedStep, phase: &str) -> String {
+pub(crate) fn send_id(step_id: &str, phase: &str) -> String {
     let seq = SEND_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{}-{}-{}", crate::receipts::run_id_from_stamp(), step.step_id, phase, seq)
+    format!("{}-{step_id}-{phase}-{seq}", crate::receipts::run_id_from_stamp())
+}
+
+pub(crate) fn resolve_ladder_args(args: &mut BTreeMap<String, Value>) -> Result<(), String> {
+    for key in ["observe_intent", "act_intent"] {
+        if args.get(key).is_some_and(|value| {
+            !value.is_null() && !value.as_str().is_some_and(|path| !path.trim().is_empty())
+        }) {
+            return Err(format!("staff-ask-{key}-invalid"));
+        }
+    }
+    // The tool registry still requires the legacy step identity. For a split
+    // pair it can be derived from the real observe path, not a dummy intent.
+    if args.get("intent").is_none_or(Value::is_null) {
+        if let (Some(observe), Some(_)) = (
+            args.get("observe_intent").filter(|v| v.is_string()),
+            args.get("act_intent").filter(|v| v.is_string()),
+        ) {
+            args.insert("intent".into(), observe.clone());
+        }
+    }
+    Ok(())
+}
+
+enum Convergence<'a> {
+    Stdout(&'a str),
+    Receipt { expected: &'a Value, spec: &'a Value },
+}
+
+impl<'a> Convergence<'a> {
+    fn from_spec(spec: &'a Value) -> Option<Self> {
+        if let Some(expected) = spec.get("receipt").filter(|v| !v.is_null()) {
+            expected.as_object().filter(|fields| !fields.is_empty())?;
+            Some(Self::Receipt { expected, spec })
+        } else {
+            spec.get("stdout").and_then(Value::as_str).map(Self::Stdout)
+        }
+    }
+
+    fn compare(&self, cmd: Option<&CmdResult>, intent: &str) -> Option<DiffDecision> {
+        // Transport failure is never drift, even when stdout names a stale state.
+        let cmd = cmd.filter(|r| r.ok && r.code == 0)?;
+        match self {
+            Self::Stdout(expected) => Some(if cmd.stdout == *expected {
+                DiffDecision::Empty
+            } else {
+                DiffDecision::Different
+            }),
+            Self::Receipt { expected, spec } => {
+                let value = serde_json::from_str(&cmd.stdout).ok()?;
+                let receipt = staff_receipt(&value, intent)?;
+                let signal = &receipt["firstMissingSignal"];
+                if receipt["ok"] == true && unblocked(signal) && matches_fields(receipt, expected) {
+                    return Some(DiffDecision::Empty);
+                }
+                // A stop can declare drift by an exact signal, by fields with
+                // no missing signal (e.g. journal usage "over"), or by both.
+                let drift_fields = spec.get("different_receipt").filter(|v| !v.is_null());
+                let matches_drift = drift_fields.is_none_or(|fields| {
+                    fields.as_object().is_some_and(|map| !map.is_empty())
+                        && matches_fields(receipt, fields)
+                });
+                let drift = match spec.get("different_signals").filter(|v| !v.is_null()) {
+                    Some(signals) => signal.as_str().is_some_and(|name| {
+                        !name.is_empty() && name != "none"
+                            && signals.as_array().is_some_and(|list| list.contains(signal))
+                    }),
+                    None => drift_fields.is_some() && unblocked(signal),
+                };
+                (matches_drift && drift).then_some(DiffDecision::Different)
+            }
+        }
+    }
+
+    fn act_succeeded(&self, cmd: &CmdResult, intent: &str) -> bool {
+        if !cmd.ok || cmd.code != 0 {
+            return false;
+        }
+        if matches!(self, Self::Stdout(_)) {
+            return true;
+        }
+        serde_json::from_str(&cmd.stdout).ok().is_some_and(|value| {
+            staff_receipt(&value, intent).is_some_and(|receipt| {
+                receipt["ok"] == true && unblocked(&receipt["firstMissingSignal"])
+            })
+        })
+    }
+}
+
+fn unblocked(signal: &Value) -> bool {
+    signal.is_null() || signal.as_str() == Some("none")
+}
+
+fn matches_fields(value: &Value, expected: &Value) -> bool {
+    match (value, expected) {
+        (Value::Object(actual), Value::Object(fields)) => fields.iter().all(|(key, value)| {
+            matches_fields(actual.get(key).unwrap_or(&Value::Null), value)
+        }),
+        (Value::Array(actual), Value::Array(expected)) => actual.len() == expected.len()
+            && actual.iter().zip(expected).all(|(a, e)| matches_fields(a, e)),
+        _ => value == expected,
+    }
+}
+
+fn matches_stop(receipt: &Value, intent: &str) -> bool {
+    let (noun, verb) = intent.rsplit_once('/').unwrap_or((intent, ""));
+    let stop = &receipt["stop"];
+    stop.is_null() || (stop["noun"].as_str() == Some(noun) && stop["verb"].as_str() == Some(verb))
+}
+
+fn staff_receipt<'a>(value: &'a Value, intent: &str) -> Option<&'a Value> {
+    let seat: Value = serde_json::from_str(STAFF_RECEIPT_SCHEMA).ok()?;
+    let schema = seat["schema"].as_str()?;
+    let ok = value.get("ok")?.as_bool()?;
+    if !matches_stop(value, intent) {
+        return None;
+    }
+    if value["schema"].as_str() == Some(schema) {
+        return Some(value);
+    }
+    // Keep the envelope whole. If the door wrapped the canonical receipt,
+    // classify the inner return, never an independent outer success bit.
+    let inner = value.get("receipt")?;
+    let outer_signal = &value["firstMissingSignal"];
+    (inner["schema"].as_str() == Some(schema)
+        && inner["ok"].as_bool() == Some(ok)
+        && matches_stop(inner, intent)
+        && (unblocked(outer_signal) || outer_signal == &inner["firstMissingSignal"]))
+        .then_some(inner)
 }
 
 fn result(intent: &str, diff: &str, executed: bool, id: &str, signal: Option<&str>,
@@ -62,49 +192,55 @@ fn result(intent: &str, diff: &str, executed: bool, id: &str, signal: Option<&st
     OperationOutcome { ok: signal.is_none(), changed, skipped, message, command }
 }
 
-fn observe(step: &ValidatedStep, door: &str, intent: &str, phase: &str, timeout: u64)
-    -> (String, Option<CmdResult>) {
-    let id = send_id(step, phase);
-    let Some(json) = envelope(intent, &id, &step.args["observe"]) else { return (id, None); };
-    let mut cmd = capture_with_options(PYTHON, &["-B", door, intent, &json],
-        CaptureOptions::new().timeout_secs(timeout).output_limit(usize::MAX));
+pub(crate) fn capture_intent(intent: &str, id: &str, payload: &Value, options: CaptureOptions<'_>)
+    -> Option<CmdResult> {
+    let json = envelope(intent, id, payload)?;
+    let door = door();
+    let mut cmd = capture_with_options(PYTHON, &["-B", &door.to_string_lossy(), intent, &json], options);
     // A spawn error can contain argv, including the envelope.
     cmd.stderr = cmd.stderr.replace(&json, "[redacted]");
-    (id, Some(cmd))
+    Some(cmd)
+}
+
+fn observe(step: &ValidatedStep, intent: &str, phase: &str, timeout: u64)
+    -> (String, Option<CmdResult>) {
+    let id = send_id(&step.step_id, phase);
+    let command = capture_intent(intent, &id, &step.args["observe"],
+        CaptureOptions::new().timeout_secs(timeout).output_limit(usize::MAX));
+    (id, command)
 }
 
 pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_lane: Option<&str>,
     invocation: Option<&InvocationKey>) -> Result<OperationOutcome, String> {
     let intent = step.args.get("intent").and_then(Value::as_str).unwrap_or("");
+    let observe_intent = step.args.get("observe_intent").and_then(Value::as_str).unwrap_or(intent);
+    let act_intent = step.args.get("act_intent").and_then(Value::as_str).unwrap_or(intent);
     let door = door();
     if !door.exists() {
-        return Ok(result(intent, "Empty", false, "none", None, true, false, None));
+        return Ok(result(observe_intent, "Empty", false, "none", None, true, false, None));
     }
-    let expected = step.args.get("converged").and_then(|v| v.get("stdout")).and_then(Value::as_str);
-    let Some(expected) = expected else {
-        return Ok(result(intent, "Blocked", false, "none", Some("staff-ask-receipt-form-unread"), false, false, None));
+    let Some(convergence) = step.args.get("converged").and_then(Convergence::from_spec) else {
+        return Ok(result(observe_intent, "Blocked", false, "none", Some("staff-ask-receipt-form-unread"), false, false, None));
     };
-    let door = door.to_string_lossy();
     let timeout = step.args.get("timeout_secs").and_then(Value::as_u64)
         .filter(|seconds| *seconds != 0).unwrap_or(DEFAULT_TIMEOUT_SECS);
-    let (mut id, mut last) = observe(step, &door, intent, "observe", timeout);
-    if !last.as_ref().is_some_and(|r| r.ok && r.code == 0) {
-        return Ok(result(intent, "Blocked", false, &id, Some("staff-ask-observation-failed"), false, false, last));
-    }
-    let same = last.as_ref().is_some_and(|r| r.stdout == expected);
-    let diff = if same { "Empty" } else { "Different" };
-    let lane = step.args.get("lane").and_then(Value::as_str);
-    if same || !apply || (lane.is_some() && lane != active_lane) {
-        return Ok(result(intent, diff, false, &id, None, false, false, last));
-    }
-    id = send_id(step, "act");
-    let Some(json) = envelope(intent, &id, &step.args["act"]) else {
-        return Ok(result(intent, diff, false, &id, Some("staff-ask-act-failed"), false, false, last));
+    let (id, last) = observe(step, observe_intent, "observe", timeout);
+    let Some(decision) = convergence.compare(last.as_ref(), observe_intent) else {
+        return Ok(result(observe_intent, "Blocked", false, &id, Some("staff-ask-observation-failed"), false, false, last));
     };
-    let argv = vec!["-B".to_string(), door.to_string(), intent.to_string(), json.clone()];
+    let diff = match decision { DiffDecision::Empty => "Empty", DiffDecision::Different => "Different" };
+    let lane = step.args.get("lane").and_then(Value::as_str);
+    if decision == DiffDecision::Empty || !apply || (lane.is_some() && lane != active_lane) {
+        return Ok(result(observe_intent, diff, false, &id, None, false, false, last));
+    }
+    let id = send_id(&step.step_id, "act");
+    let Some(json) = envelope(act_intent, &id, &step.args["act"]) else {
+        return Ok(result(act_intent, diff, false, &id, Some("staff-ask-act-failed"), false, false, last));
+    };
+    let argv = vec!["-B".into(), door.to_string_lossy().into_owned(), act_intent.into(), json.clone()];
     let attempted = Cell::new(false);
-    let action = comparison::execute_once("staff-ask", || Ok::<_, String>(same),
-        |same| if *same { DiffDecision::Empty } else { DiffDecision::Different },
+    let action = comparison::execute_once("staff-ask", || Ok::<_, String>(decision),
+        |decision| *decision,
         |authorization, _| {
             let key = invocation.ok_or("invocation-key-missing")?;
             attempted.set(true);
@@ -113,21 +249,21 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
         });
     let movement = match action {
         Ok(ComparisonRun::Moved { movement, .. }) => movement,
-        _ => return Ok(result(intent, diff, attempted.get(), &id, Some("staff-ask-act-failed"), false, false,
+        _ => return Ok(result(act_intent, diff, attempted.get(), &id, Some("staff-ask-act-failed"), false, false,
             if attempted.get() { None } else { last })),
     };
-    last = Some(CmdResult { ok: movement.ok, code: movement.code.unwrap_or(-1),
-        stdout: movement.stdout.replace(&json, "[redacted]"),
-        stderr: movement.stderr.replace(&json, "[redacted]") });
-    if !last.as_ref().is_some_and(|r| r.ok && r.code == 0) {
-        return Ok(result(intent, diff, true, &id, Some("staff-ask-act-failed"), false, false, last));
+    let mut act = CmdResult { ok: movement.ok, code: movement.code.unwrap_or(-1),
+        stdout: movement.stdout,
+        stderr: movement.stderr.replace(&json, "[redacted]") };
+    if !convergence.act_succeeded(&act, act_intent) {
+        act.stdout = act.stdout.replace(&json, "[redacted]");
+        return Ok(result(act_intent, diff, true, &id, Some("staff-ask-act-failed"), false, false, Some(act)));
     }
-    (id, last) = observe(step, &door, intent, "read-back", timeout);
-    if !last.as_ref().is_some_and(|r| r.ok && r.code == 0) {
-        return Ok(result(intent, diff, true, &id, Some("staff-ask-observation-failed"), false, false, last));
-    }
-    if !last.as_ref().is_some_and(|r| r.stdout == expected) {
-        return Ok(result(intent, diff, true, &id, Some("staff-ask-act-did-not-converge"), false, false, last));
-    }
-    Ok(result(intent, diff, true, &id, None, false, true, last))
+    let (id, last) = observe(step, observe_intent, "read-back", timeout);
+    let signal = match convergence.compare(last.as_ref(), observe_intent) {
+        Some(DiffDecision::Empty) => None,
+        Some(DiffDecision::Different) => Some("staff-ask-act-did-not-converge"),
+        None => Some("staff-ask-observation-failed"),
+    };
+    Ok(result(observe_intent, diff, true, &id, signal, false, signal.is_none(), last))
 }

@@ -743,7 +743,7 @@ pub(crate) fn validate_ladder(
                 defect: format!("undeclared-permutation-{}", step.permutation),
             });
         };
-        let resolved = resolve_args(&step.args, &manifest.constants).map_err(|defect| {
+        let mut resolved = resolve_args(&step.args, &manifest.constants).map_err(|defect| {
             LadderValidationError {
                 step_id: step.step_id.clone(),
                 defect,
@@ -762,6 +762,11 @@ pub(crate) fn validate_ladder(
                 step_id: step.step_id.clone(),
                 defect: "legacy-source-ref-forbidden".into(),
             });
+        }
+        if step.tool == "staff" && step.permutation == "ask" {
+            tools::staff::resolve_ladder_args(&mut resolved).map_err(|defect| LadderValidationError {
+                step_id: step.step_id.clone(), defect,
+            })?;
         }
         validate_args(&step.step_id, permutation, &resolved)?;
         validate_tool_semantics(&step.step_id, &step.tool, &step.permutation, &resolved)?;

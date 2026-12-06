@@ -1,5 +1,7 @@
 // Owned ask atom for set-clock
 use crate::atoms;
+use crate::atoms::command::CaptureOptions;
+use crate::tools::staff;
 use crate::CmdResult;
 use std::time::Duration;
 
@@ -57,22 +59,19 @@ fn backend_query(request: &crate::set_clock::Request<'_>) -> CmdResult {
             Duration::from_secs(request.timeout_secs),
         ),
         "staff" => {
-            let mut args =
-                vec!["PYTHONPATH=/usr/local/sbin".into()];
+            let intent = "settings/datetime/household-time/state";
+            let id = staff::send_id("set-clock", "observe");
+            let mut options = CaptureOptions::new().timeout_secs(request.timeout_secs);
             if let Some(path) = request.state_path {
-                args.push(format!("CADUCEUS_HOUSEHOLD_TIME_STATE_PATH={path}"));
+                options.env.insert("CADUCEUS_HOUSEHOLD_TIME_STATE_PATH".into(), path.into());
             }
-            args.extend([
-                "/usr/bin/python3".into(),
-                "-m".into(),
-                "agathodaimon.household_time".into(),
-                "state".into(),
-            ]);
-            atoms::ask::read_only_command_with_timeout(
-                "/usr/bin/env",
-                &args,
-                Duration::from_secs(request.timeout_secs),
-            )
+            return staff::capture_intent(intent, &id, &serde_json::json!({}), options)
+                .unwrap_or_else(|| CmdResult {
+                    ok: false,
+                    code: -1,
+                    stdout: String::new(),
+                    stderr: "household-time-staff-envelope-unavailable".into(),
+                });
         }
         _ => {
             return CmdResult {
