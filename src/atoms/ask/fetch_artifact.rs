@@ -252,6 +252,8 @@ pub(crate) struct ReleaseObservation {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReleaseFlagCandidate {
+    // Stamped member reads expose the pin selector here; metadata_url is the
+    // actual Release locator and may use a different tag.
     pub tag_name: String,
     pub target_commitish: String,
     pub metadata_url: String,
@@ -469,8 +471,8 @@ fn decode_release_flag(bytes: Vec<u8>, provider: &str, tag: &str) -> Result<Valu
         .map_err(|_| format!("release-flag-json-malformed provider={provider} tag={tag}"))
 }
 
-/// Read one exact SHA-tagged release.flag without consulting a newest-release
-/// listing. The caller still performs the normal member-seat validation.
+/// Read the pinned member's flag without consulting a release listing.
+/// The caller still performs the normal member-seat validation.
 pub(crate) fn read_pinned_member_release_flag(
     provider: &str,
     component: &str,
@@ -514,7 +516,7 @@ pub(crate) fn read_pinned_member_release_flag(
             unique_temp_suffix()
         )),
     };
-    let tag = format!("sha-{pinned_source_sha}");
+    let tag = pinned_release_lookup_tag(&request, pinned_source_sha);
     let target_url = release_metadata_url_for_request(
         &release_api(&request),
         &request.owner,
@@ -522,7 +524,7 @@ pub(crate) fn read_pinned_member_release_flag(
         &tag,
     );
     let result = (|| {
-        let Some(metadata) = lookup_release_metadata_single(&request, &tag, true)? else {
+        let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, &tag, true, true)? else {
             return Ok(Vec::new());
         };
         if metadata.tag_name.as_deref() != Some(tag.as_str()) {
@@ -533,10 +535,22 @@ pub(crate) fn read_pinned_member_release_flag(
         let metadata_url = metadata.url.clone();
         let flag = if metadata.draft {
             Err(format!("release-flag-release-draft provider={provider} tag={tag}"))
+        } else if provider == "github" && metadata.target_commitish != pinned_source_sha {
+            Err(format!(
+                "release-flag-target-commit-mismatch provider={provider} tag={tag} url={metadata_url}"
+            ))
         } else {
             match optional_release_asset_url(&metadata, "release.flag") {
                 Some(url) => download_release_identity(&request, &url, "release.flag", true)
                     .and_then(|bytes| decode_release_flag(bytes, provider, &tag))
+                    .and_then(|flag| {
+                        if provider == "github"
+                            && flag.get("source_sha").and_then(Value::as_str) != Some(pinned_source_sha)
+                        {
+                            return Err("release-flag-source-sha-mismatch".into());
+                        }
+                        Ok(flag)
+                    })
                     .map_err(|reason| {
                         format!(
                             "{} url={metadata_url}",
@@ -547,7 +561,7 @@ pub(crate) fn read_pinned_member_release_flag(
             }
         };
         Ok(vec![ReleaseFlagCandidate {
-            tag_name: tag,
+            tag_name: format!("sha-{pinned_source_sha}"),
             target_commitish: metadata.target_commitish,
             metadata_url,
             created_at: metadata.created_at,
@@ -967,6 +981,14 @@ pub(crate) fn fetch_release_asset(
 }
 fn release_metadata_url_for_request(api: &str, owner: &str, repo: &str, tag: &str) -> String {
     format!("{api}/repos/{owner}/{repo}/releases/tags/{tag}")
+}
+
+fn pinned_release_lookup_tag(request: &ReleaseRequest, source_sha: &str) -> String {
+    if request.kind == "github-release" {
+        "latest".into()
+    } else {
+        format!("sha-{source_sha}")
+    }
 }
 
 pub(crate) fn release_tag_for_source_sha(source_sha: &str) -> Option<String> {
@@ -2199,10 +2221,12 @@ const CADUCEUS_RELEASE_PROFILES: [&str; 5] = ["homeserver", "homeconsole", "home
 
 fn fetch_exact_pinned_asset_set(
     request: &ReleaseRequest,
-    tag: &str,
+    source_sha: &str,
     asset_set: &[(String, String)],
     observation: Option<&ReleaseObservation>,
 ) -> Result<Option<(Vec<ReleaseAssets>, Option<String>)>, String> {
+    let tag = pinned_release_lookup_tag(request, source_sha);
+    let tag = tag.as_str();
     if asset_set.is_empty()
         || !matches!(request.kind.as_str(), "forgejo-release" | "github-release")
         || !safe_release_segment(tag)
@@ -2214,8 +2238,12 @@ fn fetch_exact_pinned_asset_set(
         projectio::act_scratch_make_dir(&projectio::engine_state_witness(), &request.cache_dir)
             .map_err(|error| format!("release-cache-create-failed: {error}"))?;
     }
-    let metadata = if let Some(seen) = observation { seen.metadata.clone() } else {
-        let Some(metadata) = lookup_release_metadata_single(request, tag, true)? else { return Ok(None); };
+    let metadata = if let Some(seen) = observation {
+        seen.metadata.clone()
+    } else {
+        let Some(metadata) = lookup_release_metadata_with_tag_mode(request, tag, true, true)? else {
+            return Ok(None);
+        };
         metadata
     };
     if metadata.tag_name.as_deref() != Some(tag) {
@@ -2223,6 +2251,11 @@ fn fetch_exact_pinned_asset_set(
     }
     if metadata.draft {
         return Err("fetch-artifact-release-draft".into());
+    }
+    // Unlike Forgejo's immutable SHA tag, GitHub's locator alone binds no SHA.
+    // The caller still verifies the flag's source and the downloaded digests.
+    if request.kind == "github-release" && metadata.target_commitish != source_sha {
+        return Err("fetch-artifact-release-commit-mismatch".into());
     }
     if asset_set.iter().any(|(asset_name, sidecar_name)| {
         optional_release_asset_url(&metadata, asset_name).is_none()
@@ -2235,6 +2268,13 @@ fn fetch_exact_pinned_asset_set(
     let flag = if let Some(seen) = observation { seen.flag.clone() } else {
         download_release_identity(request, &flag_url, "release.flag", true)?
     };
+    if request.kind == "github-release" {
+        let flag: Value = serde_json::from_slice(&flag)
+            .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
+        if flag.get("source_sha").and_then(Value::as_str) != Some(source_sha) {
+            return Err("fetch-artifact-release-source-mismatch".into());
+        }
+    }
     let mut assets = Vec::with_capacity(asset_set.len());
     for (asset_name, sidecar_name) in asset_set {
         if !safe_asset_name(asset_name) || !safe_asset_name(sidecar_name) {
@@ -2367,9 +2407,10 @@ pub(crate) fn download_pinned_engine_release_for_provider(
         cache_dir: std::env::temp_dir().join(format!("harmonia-pinned-engine-{}", unique_temp_suffix())),
     };
     let asset_set = vec![("harmonia-x86_64".to_owned(), "harmonia-x86_64.sha256".to_owned())];
-    let tag = format!("sha-{source_sha}");
     let result = (|| {
-        let Some((assets, created_at)) = fetch_exact_pinned_asset_set(&request, &tag, &asset_set, observation)? else {
+        let Some((assets, created_at)) =
+            fetch_exact_pinned_asset_set(&request, source_sha, &asset_set, observation)?
+        else {
             return Ok(None);
         };
         let (download, _) = verify_exact_pinned_module_release(
@@ -2425,9 +2466,13 @@ pub(crate) fn observe_module_release_identity(
         let asset_set = module_release_asset_set(component, asset_name, sidecar_name, profile);
         let mut observed_releases = None;
         let metadata = if let Some(sha) = pin {
-            let tag = format!("sha-{sha}");
-            let Some(metadata) = lookup_release_metadata_single(&request, &tag, true)? else { return Ok(None); };
-            if metadata.tag_name.as_deref() != Some(tag.as_str()) { return Err("release-tag-mismatch".into()); }
+            let tag = pinned_release_lookup_tag(&request, sha);
+            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, &tag, true, true)? else {
+                return Ok(None);
+            };
+            if metadata.tag_name.as_deref() != Some(tag.as_str()) {
+                return Err("release-tag-mismatch".into());
+            }
             metadata
         } else if provider == "github" {
             let Some(metadata) = lookup_release_metadata_single(&request, "latest", true)? else { return Ok(None); };
@@ -2529,9 +2574,8 @@ pub(crate) fn download_latest_engine_release_for_assets(
     };
     let result = (|| {
         if let Some(source_sha) = pinned_release_sha {
-            let tag = format!("sha-{source_sha}");
             let Some((assets, created_at)) =
-                fetch_exact_pinned_asset_set(&request, &tag, &asset_set, observation)?
+                fetch_exact_pinned_asset_set(&request, source_sha, &asset_set, observation)?
             else {
                 return Err("fetch-artifact-pinned-release-missing".into());
             };
@@ -2681,9 +2725,8 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
     };
     let result = (|| {
         if let Some(source_sha) = pinned_release_sha {
-            let tag = format!("sha-{source_sha}");
             let Some((assets, created_at)) =
-                fetch_exact_pinned_asset_set(&request, &tag, &asset_set, observation)?
+                fetch_exact_pinned_asset_set(&request, source_sha, &asset_set, observation)?
             else {
                 return Err("fetch-artifact-pinned-release-missing".into());
             };
@@ -2921,11 +2964,14 @@ pub(crate) fn download_member_release_binary(
         let stamped_exact_pin = crate::atoms::ask::collective_stamp::target_sha(component)
             .as_deref()
             == Some(expected_source_sha);
-        if stamped_exact_pin && expected_tag == format!("sha-{expected_source_sha}") {
+        if stamped_exact_pin
+            && (expected_tag == format!("sha-{expected_source_sha}")
+                || (provider == "github" && expected_tag == "latest"))
+        {
             let sidecar_name = format!("{asset_name}.sha256");
             let asset_set = module_release_asset_set(component, asset_name, &sidecar_name, None);
             let Some((assets, created_at)) =
-                fetch_exact_pinned_asset_set(&request, expected_tag, &asset_set, None)?
+                fetch_exact_pinned_asset_set(&request, expected_source_sha, &asset_set, None)?
             else {
                 return Ok(None);
             };
