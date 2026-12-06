@@ -1628,15 +1628,34 @@ fn demo_command(args: &[String], _invocation: Invocation) -> Result<(), String> 
 }
 
 fn ruyi_command(args: &[String]) -> Result<(), String> {
-    let row = match args.first().map(String::as_str) {
-        None | Some("show") if args.len() <= 1 => crate::atoms::ask::ruyi::read_perspective()?,
-        Some("announce") if args.len() == 1 => crate::atoms::ask::ruyi::announce()?,
+    let output = match args.first().map(String::as_str) {
+        None | Some("show") if args.len() <= 1 => {
+            let row = crate::atoms::ask::ruyi::read_perspective()?;
+            serde_json::to_string_pretty(&row)
+        }
+        Some("announce") if args.len() == 1 => {
+            let row = crate::atoms::ask::ruyi::announce()?;
+            let mut deed = serde_json::Map::new();
+            // Encoded string budgets leave room for keys, a u64 wait, and the newline.
+            for (key, budget) in [
+                ("event", 64),
+                ("state", 64),
+                ("first_missing_signal", 256),
+                ("detail", 512),
+            ] {
+                if let Some(text) = row.get(key).and_then(serde_json::Value::as_str) {
+                    deed.insert(key.into(), json!(hyalos::bounded_json_string(text, budget)));
+                }
+            }
+            if let Some(wait_ms) = row["staff_start_wait_ms"].as_u64() {
+                deed.insert("staff_start_wait_ms".into(), json!(wait_ms));
+            }
+            serde_json::to_string(&deed)
+        }
         _ => return Err("usage: harmonia ruyi [show|announce]".into()),
-    };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&row).map_err(|e| e.to_string())?
-    );
+    }
+    .map_err(|e| e.to_string())?;
+    println!("{output}");
     Ok(())
 }
 
