@@ -1,0 +1,16 @@
+[Unit]
+Description=Replay last Rebis posture after boot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+Environment=REBIS_STATE_DIR=/var/lib/rebis
+ExecStart=/usr/local/bin/rebus boot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=multi-user.target

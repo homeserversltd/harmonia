@@ -1,0 +1,40 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "rebis",
+  "title": "Rebis boot posture",
+  "summary": "Keeps the Rebus command and its boot posture service current on HomeTV.",
+  "category": "known-good",
+  "version": "1.0.0",
+  "description": "Maintain the birth-placed Rebus binary from its own release and keep the boot posture unit current.",
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "rebis-rust-release",
+      "tool": "release-binary",
+      "permutation": "install",
+      "args": {
+        "component": "rebis",
+        "asset": "rebus-x86_64",
+        "path": "/usr/local/bin/rebus",
+        "mode": 493
+      }
+    },
+    {
+      "step_id": "rebis-boot-unit",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "etc/systemd/system/rebis-boot.service"
+        ],
+        "mode": 420,
+        "backup_existing": true,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "rebis-boot-unit"
+      }
+    }
+  ]
+}

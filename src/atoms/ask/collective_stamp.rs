@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-const MEMBERS: [&str; 9] = [
+const MEMBERS: [&str; 10] = [
     "harmonia",
     "caduceus",
     "sbin",
@@ -18,6 +18,7 @@ const MEMBERS: [&str; 9] = [
     "keyman",
     "noesis",
     "hermes-agent",
+    "rebis",
 ];
 const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
 const MAX_STAMP_BYTES: usize = 16 * 1024;
@@ -91,7 +92,7 @@ impl StampObservation {
     }
 
     pub(crate) fn member_mode(&self, member: &str) -> &'static str {
-        if member != MEMBERS[8] && self.safe_modules.iter().any(|name| name == member) {
+        if member != "hermes-agent" && self.safe_modules.iter().any(|name| name == member) {
             "safe"
         } else {
             "developer"
@@ -99,7 +100,7 @@ impl StampObservation {
     }
 
     pub(crate) fn stamp_target(&self, member: &str) -> Option<&str> {
-        if member == MEMBERS[8]
+        if member == "hermes-agent"
             || self.member_mode(member) != "safe"
             || self.verdict.as_deref() != Some("VALID")
             || !self
@@ -118,7 +119,7 @@ impl StampObservation {
 
     pub(crate) fn seal_target(&self, member: &str) -> Option<&str> {
         let seal = self.fire_seal.as_ref()?;
-        if member == MEMBERS[8]
+        if member == "hermes-agent"
             || self.member_mode(member) != "safe"
             || seal.status != "VALID"
             || !self
@@ -1200,6 +1201,10 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
 
 fn valid_e2_fire_terms(profile: &str, terms: &[(String, String)]) -> bool {
     let expected: &[&str] = match profile {
+        // Keep accepting HomeTV seals minted before Rebis joined the Release members.
+        "hometv" if terms.len() == 7 => &[
+            "harmonia", "caduceus", "sbin", "documentation", "keyman", "rebis", "debian",
+        ],
         "hometv" => &[
             "harmonia", "caduceus", "sbin", "documentation", "keyman", "debian",
         ],
@@ -1840,8 +1845,16 @@ fn parse_collective_stamp(bytes: &[u8]) -> Result<ParsedStamp, (String, String)>
     }
     // Signed historical prefixes predate later members; future terms stay carried.
     let historical_prefix = (5..=MEMBERS.len()).contains(&parsed.ordered_terms.len())
-        && parsed.ordered_terms.iter().zip(MEMBERS).all(|((name, _), member)| name == member);
-    if !historical_prefix && MEMBERS[..MEMBERS.len() - 1].iter().any(|member| !parsed.terms.contains_key(*member)) {
+        && parsed
+            .ordered_terms
+            .iter()
+            .zip(MEMBERS)
+            .all(|((name, _), member)| name == member);
+    if !historical_prefix
+        && MEMBERS
+            .into_iter()
+            .any(|member| member != "hermes-agent" && !parsed.terms.contains_key(member))
+    {
         return Err(("UNKNOWN".into(), "wukong-staff-stamp-member-missing".into()));
     }
     Ok(parsed)

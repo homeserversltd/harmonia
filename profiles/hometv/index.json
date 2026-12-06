@@ -36,7 +36,8 @@
     "root-profile",
     "dot-files",
     "journal-vacuum",
-    "sshd-pq-kex"
+    "sshd-pq-kex",
+    "rebis"
   ],
   "identity": "hometv",
   "module_spine_entered": "profiles/hometv/modules"
