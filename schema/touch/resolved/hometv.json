@@ -230,6 +230,12 @@
       "tool": "service-runtime.converge"
     },
     {
+      "module": "rebis",
+      "path": "/usr/local/bin/rebus",
+      "step": "rebis-rust-release",
+      "tool": "release-binary.install"
+    },
+    {
       "module": "sbin",
       "path": "/usr/local/sbin/agathodaimon",
       "step": "sbin-source-shelf-sweep",
@@ -355,6 +361,12 @@
       "module": "mkdocs",
       "path": "/etc/systemd/system/mkdocs.service",
       "step": "mkdocs-product-config",
+      "tool": "files.converge"
+    },
+    {
+      "module": "rebis",
+      "path": "/etc/systemd/system/rebis-boot.service",
+      "step": "rebis-boot-unit",
       "tool": "files.converge"
     },
     {
