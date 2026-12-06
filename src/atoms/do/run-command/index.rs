@@ -200,7 +200,11 @@ fn run_with_input(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    if stdin.is_some() { command.stdin(Stdio::piped()); }
+    if stdin.is_some() {
+        command.stdin(Stdio::piped());
+    } else {
+        command.stdin(Stdio::null());
+    }
     let mut child = match command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
