@@ -106,16 +106,13 @@ impl<'a> Convergence<'a> {
                 let value = serde_json::from_str(&cmd.stdout).ok()?;
                 let receipt = staff_receipt(&value, intent)?;
                 let signal = &receipt["firstMissingSignal"];
-                if receipt["ok"] == true && unblocked(signal) && matches_fields(receipt, expected) {
+                if unblocked(signal) && matches_receipt_fields(receipt, expected) {
                     return Some(DiffDecision::Empty);
                 }
                 // A stop can declare drift by an exact signal, by fields with
                 // no missing signal (e.g. journal usage "over"), or by both.
                 let drift_fields = spec.get("different_receipt").filter(|v| !v.is_null());
-                let matches_drift = drift_fields.is_none_or(|fields| {
-                    fields.as_object().is_some_and(|map| !map.is_empty())
-                        && matches_fields(receipt, fields)
-                });
+                let matches_drift = drift_fields.is_none_or(|fields| matches_receipt_fields(receipt, fields));
                 let drift = match spec.get("different_signals").filter(|v| !v.is_null()) {
                     Some(signals) => signal.as_str().is_some_and(|name| {
                         !name.is_empty() && name != "none"
@@ -136,15 +133,23 @@ impl<'a> Convergence<'a> {
             return true;
         }
         serde_json::from_str(&cmd.stdout).ok().is_some_and(|value| {
-            staff_receipt(&value, intent).is_some_and(|receipt| {
-                receipt["ok"] == true && unblocked(&receipt["firstMissingSignal"])
-            })
+            staff_receipt(&value, intent)
+                .is_some_and(|receipt| unblocked(&receipt["firstMissingSignal"]))
         })
     }
 }
 
 fn unblocked(signal: &Value) -> bool {
     signal.is_null() || signal.as_str() == Some("none")
+}
+
+fn matches_receipt_fields(receipt: &Value, expected: &Value) -> bool {
+    expected.as_object().is_some_and(|fields| {
+        !fields.is_empty() && fields.iter().all(|(path, expected)| {
+            let actual = path.split('.').try_fold(receipt, |value, key| value.get(key));
+            matches_fields(actual.unwrap_or(&Value::Null), expected)
+        })
+    })
 }
 
 fn matches_fields(value: &Value, expected: &Value) -> bool {
@@ -161,25 +166,27 @@ fn matches_fields(value: &Value, expected: &Value) -> bool {
 fn matches_stop(receipt: &Value, intent: &str) -> bool {
     let (noun, verb) = intent.rsplit_once('/').unwrap_or((intent, ""));
     let stop = &receipt["stop"];
-    stop.is_null() || (stop["noun"].as_str() == Some(noun) && stop["verb"].as_str() == Some(verb))
+    stop["noun"].as_str() == Some(noun) && stop["verb"].as_str() == Some(verb)
 }
 
 fn staff_receipt<'a>(value: &'a Value, intent: &str) -> Option<&'a Value> {
     let seat: Value = serde_json::from_str(STAFF_RECEIPT_SCHEMA).ok()?;
     let schema = seat["schema"].as_str()?;
-    let ok = value.get("ok")?.as_bool()?;
-    if !matches_stop(value, intent) {
+    // Successful observation is distinct from current state: a failed read
+    // can report the same outcome and signal as genuine, readable drift.
+    if value.get("ok").and_then(Value::as_bool) != Some(true) {
         return None;
     }
     if value["schema"].as_str() == Some(schema) {
-        return Some(value);
+        return matches_stop(value, intent).then_some(value);
     }
     // Keep the envelope whole. If the door wrapped the canonical receipt,
     // classify the inner return, never an independent outer success bit.
     let inner = value.get("receipt")?;
     let outer_signal = &value["firstMissingSignal"];
     (inner["schema"].as_str() == Some(schema)
-        && inner["ok"].as_bool() == Some(ok)
+        && inner["ok"].as_bool() == Some(true)
+        && (value["stop"].is_null() || matches_stop(value, intent))
         && matches_stop(inner, intent)
         && (unblocked(outer_signal) || outer_signal == &inner["firstMissingSignal"]))
         .then_some(inner)
