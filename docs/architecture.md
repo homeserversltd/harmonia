@@ -10,8 +10,11 @@ The direct-atom exception is intentional and narrow: `renew-self` uses the `repl
 
 ## Bands
 
-The eleven bands run in literal walk order: `renew-self`, `migrations`, `stage-profile`, `pull-source`, `compare`, `install-packages`, `ratchet-binaries`, `backfill-files`, `restart-services`, `propose-edits`, and `report-home`. Profile staging precedes source routines; managed-file backfill precedes service activation. These order corrections follow `3ad8d13c` (“Order managed files before service activation”) and `0e97c8e4` (“Order profile staging before source routines”). Rolling-update source acquisition is a prelude outside this band walk; it does not move the `pull-source` band ahead of profile staging.
-
+The eleven stages run in this order: engine renewal, migrations, profile
+staging, source routines, comparison, package and module work, binary updates,
+managed-file updates, service actions, configuration proposals, and reporting.
+Rolling-update source acquisition runs in a prelude and does not change this
+order.
 
 ## Checkable sources
 

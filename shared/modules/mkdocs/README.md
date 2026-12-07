@@ -1,13 +1,5 @@
 # MkDocs
 
-This shared module configures the MkDocs unit on an already-born appliance. The shared `documentation` module owns the documentation bytes in `/opt/docs/docs`. Each profile's `manual-profile` module keeps `/opt/docs/mkdocs.yml` pointed at that profile's configuration in the documentation checkout. MkDocs serves the manual at loopback `127.0.0.1:8005`; only the HomeServer nginx concern publishes it to the LAN.
+Harmonia maintains `mkdocs.service`, backing up a replaced unit, validating it with `systemd-analyze verify` when the module changes, and running the systemd reload step. The `documentation` module maintains the manual content under `/opt/docs/docs`; each profile's `manual-profile` module selects the appropriate configuration in `/opt/docs/mkdocs.yml`.
 
-Harmonia does not install Python or other packages, create or install a virtual environment, install MkDocs, or acquire documentation source. Birth supplies these prerequisites.
-
-The ladder:
-
-- converges `files_root`'s `mkdocs.service`, backing up a replaced file;
-- validates the systemd unit with `systemd-analyze verify` when the module has moved;
-- reloads systemd after file convergence.
-
-Generated site output under `/opt/docs/site`, the virtual environment under `/opt/docs/venv`, logs under `/var/log/mkdocs`, and runtime systemd state are instance artifacts, not carried by this module. The separate nginx concern owns the LAN reverse proxy and certificate paths; only its HomeServer configuration publishes the hub to the LAN.
+MkDocs serves the manual on `127.0.0.1:8005`. The HomeServer Nginx configuration provides LAN access. Generated site files, the Python environment, logs, and certificates are outside this module's write set.

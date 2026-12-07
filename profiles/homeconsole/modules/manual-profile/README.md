@@ -1,3 +1,3 @@
 # Manual profile
 
-This homeconsole module keeps the birth-provided `/opt/docs/mkdocs.yml` pointed at `source/mkdocs.yml`, the whole manual in the documentation checkout. It converges that one existing file as root, backing it up when replaced. It does not create a missing target or restart MkDocs.
+This module keeps the existing `/opt/docs/mkdocs.yml` pointed at `source/mkdocs.yml` for the HomeConsole manual. Harmonia compares and updates that file as root, with a backup if replaced. The module does not create a missing target or restart MkDocs.

@@ -1,13 +1,3 @@
 # Navidrome
 
-This module carries the HOMESERVER product Navidrome desired state lifted from the private initialization quarry. Harmonia maintains configuration and service flags on an already-born appliance; it does not install Navidrome or FFmpeg, create users or directories, download releases, initialize an administrator, or own music and runtime data.
-
-The ladder:
-
-- converges the quarry `navidrome.service` unit with a backup of any replaced file;
-- reloads systemd after file convergence;
-- validates the unit when the module has moved.
-
-The public TOML is a user-editable birth seed, not a maintenance overwrite. Its quarry `${PORT}` placeholder is resolved to the product port `4533`; `${ADMIN_PASSWORD}` remains an unfilled birth-owned placeholder. The quarry installer fills that value from `/root/key/skeleton.key` for first launch and then removes the entire `DevAutoCreateAdminPassword` line, so Harmonia does not restore or replace the appliance copy. Both carried files otherwise preserve quarry text; the public copies only remove trailing spaces and add final newlines for repository-safe module form.
-
-Navidrome owns mutable database state under `/var/lib/navidrome` and transcoding cache under `/var/cache/navidrome`; those instance artifacts are not carried. Music under `/mnt/nas/music` crosses into the NAS concern, and the service starts only while `/mnt/nas` is an active mount point. Port `4533` comes from the nginx concern's port registry. The module carries no files from those concerns. The Navidrome binary under `/opt/navidrome`, FFmpeg, service account, directories, logs, credentials, and filled secrets remain birth or runtime material.
+Harmonia maintains `navidrome.service` and its Nginx site. The ladder backs up replaced files, validates the unit when the module changes, and reloads systemd after the file steps. The service depends on an active `/mnt/nas` mount; the module does not change the owner-edited TOML, music under `/mnt/nas/music`, or Navidrome's mutable data.

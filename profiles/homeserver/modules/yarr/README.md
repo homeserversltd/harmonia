@@ -1,17 +1,5 @@
 # Yarr
 
-This module maintains Yarr on an already-born appliance. It does not build Yarr, create users or directories, or own feed data.
+Harmonia selects a release from the configured Yarr sources, verifies the ZIP checksum, and extracts only the `yarr` executable. It leaves identical bytes alone. On a binary change it replaces the executable atomically, restarts `yarr.service`, and checks the running process image.
 
-The ladder:
-
-- reads the appliance's ordered Yarr release sources, verifies the ZIP digest, and extracts only its `yarr` executable;
-- leaves an identical executable alone; for a changed executable, atomically replaces it, restarts `yarr.service`, and checks the running process image;
-- converges the quarry `yarr.service` unit with a backup of any replaced file;
-- reloads systemd after file convergence;
-- validates the unit when the module has moved.
-
-The unit runs `/opt/yarr/yarr` directly. Root `config.json` confirms Yarr's product port is `7070`; the unit relies on Yarr's matching default and requires no substituted value.
-
-The public payload contains no credentials or filled secrets. `/var/lib/yarr/yarr.db` contains instance feed and application state and is not carried. `/home/yarr/.cache`, build output, temporary downloads, and logs are generated runtime or birth artifacts and are also excluded.
-
-Birth supplies the initial Yarr executable, the `yarr` account and directories, and SQLite/package dependencies. The `yarr.home.arpa` virtual host belongs to the nginx concern. This module references those surfaces but does not absorb them.
+The ladder compares the service unit and Nginx site with the declared files, backs up replacements, validates the unit when the module changes, and runs a systemd reload step. The feed database at `/var/lib/yarr/yarr.db`, logs, and other application data remain untouched.

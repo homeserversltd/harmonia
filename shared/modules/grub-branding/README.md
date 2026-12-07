@@ -1,5 +1,3 @@
 # GRUB branding
 
-This shared Harmonia module converges the HOMESERVER boot theme where GRUB is installed. It validates `theme.txt` and its background image, atomically converges `GRUB_THEME` and `GRUB_GFXMODE=auto`, regenerates GRUB configuration only after material change on the actual root, and readbacks the result. On hosts without `/etc/default/grub` and without GRUB installed, it records an observed skip and does not install packages or write files. Fake roots never call a host GRUB generator.
-
-The theme source is at `files_root/boot/grub/themes/homeserver/`. Harmonia maintains the appliance's installed boot theme from this payload.
+Harmonia maintains the HomeServer GRUB theme. It validates the declared theme and background image, reconciles `GRUB_THEME` and `GRUB_GFXMODE=auto` in the existing GRUB defaults, and verifies the result. On the appliance root it regenerates GRUB configuration only after a change. If GRUB is absent, the module reports a skip without writing files.

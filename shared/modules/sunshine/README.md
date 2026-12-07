@@ -1,5 +1,5 @@
 # Shared owner desktop streaming
 
-HomeConsole selects this shared job. Its pool renders the original `gamepad = ds5` configuration byte-for-byte and selects no owner-unit or service action; the console's null service values are a no-op even if an operator has a local Sunshine unit. Birth supplies the binaries.
+HomeConsole selects this module to maintain the owner's Sunshine preferences, including `gamepad = ds5`, and compare the device-access rule. The profile selects no owner-unit or service action, so those steps leave any local Sunshine service alone.
 
-HomeSI instead selects the distinct profile-local `sunshine-homesi` job. It keeps wlroots capture, disabled UPnP and a LAN-origin Web UI and maintains the `sunshine@.service` template without starting or enabling it. Caduceus PID 2 selects the owner's screen or headless seat; the Sway session handoff brings up the session services. HomeSI has no Sway seat under the hermes account; Hermes has its own headless screen that starts when needed. The household owns its router; this configuration makes no claim about a household-created port forward.
+HomeSI uses its separate `sunshine-homesi` module. That module maintains the owner's wlroots capture settings, keeps UPnP disabled, and maintains the owner unit template and session wiring without starting or enabling Sunshine. The Web UI is scoped to LAN origins; router forwarding is outside the module's scope.

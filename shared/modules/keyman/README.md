@@ -1,18 +1,5 @@
 # Keyman runtime updates
 
-HomeServer, HomeSI, HomeTV and the private HomeConsole link this one module.
+Harmonia synchronizes the declared Keyman source for compatibility readers and checks `sources.keyman` for a binary update. It verifies the release flag, asset, and checksum sidecar before promoting changed bytes or metadata to the existing `/vault/keyman/keyman` target.
 
-The source synchronization remains for compatibility readers and Keyman member
-census. The binary update uses the existing `release-binary/install` tool:
-it follows the Keyman release flag through `sources.keyman`, as HomeServer
-already did, verifies the selected release's asset, checksum sidecar and flag
-digest, and promotes
-only differing bytes or metadata to `/vault/keyman/keyman`.
-
-An unchanged binary is not replaced. A closed vault is skipped, and the
-runtime parent must already exist from birth. No source installer is invoked.
-
-Runtime support files and permissions, vault/key directory creation, temporary
-exchange setup and credential seeding belong to birth or their named custody
-tools. This module neither provisions nor changes keys, PINs or accounts, and
-leaves existing compatibility runtime files untouched.
+An unchanged binary is not replaced, and a closed vault is skipped. The module leaves keys, PINs, accounts, and runtime support files untouched.

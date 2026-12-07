@@ -1,13 +1,5 @@
 # Coronatio
 
-This module carries the HOMESERVER product crown configuration lifted from the original website configuration. Harmonia converges the native Coronatio service runtime from the repository's own Forgejo Release on an already-born appliance.
+Harmonia keeps the HomeServer web front end current from Coronatio's own verified Release. The service-runtime ladder promotes the verified binary, reconciles `coronatio.service`, and checks the updated runtime.
 
-Harmonia owns only Coronatio service runtime convergence. The appliance ships with a sealed `/etc/appliance/config.factory` and an initial `/etc/appliance/config.json` based on this module's `files_root` payload, including `sources.wukong-staff` with the public attestations candidate. Harmonia does not write either file. Live changes to `/etc/appliance/config.json` belong to Caduceus.
-
-The ladder:
-
-- fetches and verifies the native Forgejo Release, atomically installs it, restarts Coronatio, and health-checks the runtime.
-
-The factory baseline preserves the quarry tab, portal, upload, mount, permissions, theme and visibility shape. The admin PIN and site-specific remote URLs are empty for birth-owned fill. Generated release timestamps/build identity and instance network notes are not carried.
-
-The file names services, local portal URLs, NAS paths, mount labels, users and groups owned by other concerns. Their binaries, units, certificates, keys, storage, permissions and runtime state remain outside this module. Premium-tab patches, logs, browser state and generated backups are also outside this module.
+This module does not write live appliance settings. Caduceus owns changes to `/etc/appliance/config.json`.

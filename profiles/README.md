@@ -4,12 +4,11 @@ Profiles declare one appliance identity and an ordered module spine. The selecte
 
 Profile modules resolve their tool usage through `src/tools/index.json`. Mutating work is admitted only through the twenty transactional do atoms and both keys: diff-minted `Authorization` plus `--apply-or-timer`.
 
-The ten execution bands are entered in charter order, with `restart-services` before `backfill-files`. A closing census with zero missing signals is reported as `first_missing_signal=none`.
+See [Harmonia architecture](../docs/architecture.md) for the execution order. A run with no missing signals reports `first_missing_signal=none`.
 
 The profile and module paths are checkable in the repository, for example `profiles/homeconsole/index.json` and `profiles/homeconsole/modules/`.
 
-HomeConsole selects an exact `debian`/`apt`, `ubuntu`/`apt`, or `arch`/`pacman` authority from the body's OS identity. Debian platform payloads sit beside their preserved Ubuntu twins; Netplan is `authority-excluded` outside Ubuntu. The TV profile uses `debian`/`apt` with its `hometv` dotfile pool.
-HomeSI wears the TV's shared Sway bindings, output, and Waybar face files.
+HomeConsole selects a `debian`/`apt`, `ubuntu`/`apt`, or `arch`/`pacman` package backend from the appliance's OS identity. Netplan is `authority-excluded` outside Ubuntu. HomeTV uses `debian`/`apt` and the `hometv` dotfile pool. HomeSI and HomeTV share Sway and Waybar modules, with profile-specific desktop inputs.
 
 ## One-level overlays
 

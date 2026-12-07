@@ -1,13 +1,3 @@
 # Samba
 
-This module carries the HOMESERVER product Samba and LAN discovery desired state lifted from the private initialization quarry. Harmonia maintains configuration and service flags on an already-born appliance; it does not install Samba, Avahi, or WSDD, create Samba users, set passwords, or own NAS mounts and data.
-
-The ladder:
-
-- converges the quarry Avahi host map and Samba discovery service with backups of replaced files.
-
-The public `smb.conf` and `hosts` copies are user-editable birth seeds, not maintenance overwrites. The Samba seed resolves the quarry `${ADMIN_USER}` placeholder to root `config.json`'s product administrator `owner`. The literal `192.168.123.1`, `home`, `home.local`, and `home.arpa` values are the quarry product values. All four carried files otherwise preserve quarry text; the public copies only remove trailing spaces and add final newlines for repository-safe module form. This is the conservative candidate policy pending operator verdict on the per-file table in publication.
-
-Initial package installation is separate from maintenance. System name resolution in `/etc/nsswitch.conf`, storage ownership under `/mnt/nas`, and systemd service activation retain their own owners. The module carries only the Samba tree's own four configuration files and does not absorb configuration from those concerns.
-
-The installer reads `/root/key/skeleton.key` and writes Samba's private password database for `owner` and `root`. Those filled secrets and generated instance records are excluded. Samba databases, locks, PID files, caches, logs, NAS contents, and Avahi/WSDD runtime state are also excluded.
+Harmonia compares `/etc/avahi/hosts` and `/etc/avahi/services/homeserver.service` with the declared LAN discovery files, backing up replaced files. The appliance's Samba configuration, credentials, and data under `/mnt/nas` remain unchanged by this module.

@@ -1,3 +1,3 @@
-# install-packages
+# Package and module work
 
-`install-packages` is band 5 of 10. It calls tools for its execution work; those tools call atom primitives. It does not call atoms directly.
+This stage dispatches package upgrades and other declared module work to the owning tools. It preserves module order and relies on those tools for comparison, changes, and receipts rather than calling atoms directly.

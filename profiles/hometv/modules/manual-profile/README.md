@@ -1,3 +1,3 @@
 # Manual profile
 
-This hometv module keeps the birth-provided `/opt/docs/mkdocs.yml` pointed at `source/mkdocs.hometv.yml` in the documentation checkout. It converges that one existing file as root, backing it up when replaced. It does not create a missing target or restart MkDocs.
+This module keeps the existing `/opt/docs/mkdocs.yml` pointed at `source/mkdocs.hometv.yml` for the HomeTV manual. Harmonia compares and updates that file as root, with a backup if replaced. The module does not create a missing target or restart MkDocs.

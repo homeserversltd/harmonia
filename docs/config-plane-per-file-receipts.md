@@ -13,7 +13,7 @@ The closed disposition vocabulary is:
 - `interactable-offered`: drift was recognized and presented without writing
   the ConfigPlane target;
 - `interactable-converged`: an interactable declaration is already converged;
-- `owner-kept`: the target drifts, but the slice law offers no change, so the
+- `owner-kept`: the target drifts, but Harmonia offers no change, so the
   owner's file remains untouched;
 - `refused-unrecognized`: an observed target's recognition score was below the
   interactable threshold;
@@ -42,12 +42,10 @@ array, avoiding a duplicate `config_surfaces` record. Unmatched legacy sidecars
 remain standalone records. Raw sidecar fields, including unknown additions, are
 preserved, and both standalone and typed projections use deterministic ordering.
 
-For emitted typed witnesses, the central `managed-files.attest.jsonl` line and
-best-effort Hyalos `attributes_redacted` object carry `schema`, `path`,
-`module_id`, `category`, and `disposition` as structural fields. Its message
-uses the same witness values in the shape
-`state=<disposition> category=<category> path=...`; best-effort Hyalos forwarding
-keeps that message aligned with the typed attributes. An absent-target failure
+For emitted typed witnesses, the central `managed-files.attest.jsonl` line
+carries `schema`, `path`, `module_id`, `category`, and `disposition` as
+structural fields. Its message uses the same witness values in the shape
+`state=<disposition> category=<category> path=...`. An absent-target failure
 carries `managed-file-target-absent:<path>` without a typed disposition. A
 per-module `config-plane-witnesses.jsonl` supplies the typed records to the root
 receipt collector; collection and run-start cleanup walk at most eight
@@ -71,8 +69,6 @@ before either the held-file or proposal loop observes targets or writes proposal
 sources. An explicit `interactable` SoftwarePlane entry in `args.files`
 still returns the same named error. A `known-good` declaration
 on a SoftwarePlane path remains the ordinary held software file, and an omitted
-category still defaults to `known-good`. This contract still does not infer a
-category or create witnesses for other file/converge permutations, compiled
-fragments, or arbitrary ConfigPlane paths lacking that managed-file category
-declaration; those surfaces require a separate contract rather than a manifest
-grammar expansion here.
+category still defaults to `known-good`. These rules do not infer a category or
+create witnesses for other file convergence operations, compiled fragments, or
+ConfigPlane paths outside the managed-file category declaration.

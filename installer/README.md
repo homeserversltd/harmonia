@@ -1,23 +1,5 @@
-# Harmonia control surface
+# Harmonia timer and service status
 
-Harmonia does not install or uninstall itself. Appliance installation and
-removal are separate from its runtime control surface.
+Harmonia uses `harmonia.timer` to schedule convergence through `harmonia.service`. On an appliance, check the units with `systemctl status harmonia.timer harmonia.service`.
 
-Harmonia retains the narrow systemd control surface for its own units:
-
-```text
-./cli.py
-./cli.py build
-./cli.py status
-./cli.py install-timer
-sudo ./cli.py install-timer --apply
-sudo ./cli.py uninstall-timer --apply
-```
-
-The timer commands install, enable, disable, and remove only `harmonia.service`
-and `harmonia.timer`. They do not install the binary, configuration, profiles,
-state, logs, or receipts.
-
-The appliance installer places and removes those installation
-surfaces. Harmonia owns runtime convergence and its own systemd unit control;
-these responsibilities are intentionally separate.
+A report-only `harmonia update` reports whether the timer differs from the appliance's declared schedule. Applying an update can reconcile the timer file; it does not change whether the timer is enabled or running. See [Harmonia update cadence](../docs/harmonia-update-cadence.md) for schedule syntax, drift handling, and receipt details.
