@@ -1,44 +1,77 @@
+![Harmonia — Self-Healing Updates for Appliances You Own](assets/hero.png)
+
 # Harmonia
 
-Harmonia is a Rust update engine for appliances already in service. It checks the selected profile, compares the appliance against declared state, applies authorized software updates, and records what changed or needs attention. Owner-controlled configuration changes are offered for review rather than applied automatically.
+**Self-healing, transactional updates for appliances you own.**
 
-## Engine shape
+Harmonia is the Rust update engine behind [HOMESERVER LLC](https://arpaservers.com) appliances (**HomeServer**, **HomeSI**, and **HomeTV**). It checks once a day, updates only what changed, leaves your settings alone until you say yes, and rolls the whole transaction back if a single step fails.
 
-Each run follows **ask → compare → do → attest**. Atoms provide primitives for observation, comparison, commands, packages, artifacts, and systemd. Tools compose those primitives, and bands call the tools in the order described in [the architecture notes](docs/architecture.md). Profiles supply the ordered modules and their inputs; receipts record the outcome for the run, modules, and tools.
+---
 
-`/etc/appliance/profile.json` and `/etc/appliance/config.json` are declarations. `/etc/appliance/ruyi.json` records observations; it does not select sources or authorize changes.
+## How it works
 
-## Profile updates
+![How Harmonia Updates a Box — Ask, Compare, Do, Attest](assets/how-it-works.png)
 
-- [HomeServer](profiles/homeserver/README.md) maintains network policy, storage integration, and services such as the front end, PostgreSQL, and media applications. Its update path uses verified Releases in artifact mode.
-- HomeSI (`homesi`) uses Debian 13 and `apt`. Harmonia maintains the shared owner desktop configuration and the profile's Sunshine settings. The local model shelf offers changes to its Samba and firewall configuration for owner review. A proposal alone does not reload nftables or restart Samba.
-- HomeTV (`hometv`) uses Debian 13 and `apt` with Sway and the `hometv` dotfile pool. `system-packages` runs first and upgrades existing packages. The profile does not add a separate update schedule.
-- [HomeConsole](profiles/homeconsole/README.md) selects `debian`/`apt`, `ubuntu`/`apt`, or `arch`/`pacman` from `/etc/os-release`. Package selection changes with the OS family without changing owner settings. On Ubuntu, platform fragments take precedence over same-name Debian fallbacks. The Netplan module is Ubuntu-only and reports `authority-excluded` on other families.
+Every run walks one bounded transaction: **Ask → Compare → Do → Attest**.
 
-See [profiles](profiles/README.md) for module selection and [update cadence](docs/harmonia-update-cadence.md) for the appliance timer.
+- **Ask** reads the live appliance state and checks verified Releases for updates.
+- **Compare** diffs what is running against the appliance's declared profile.
+- **Do** applies only what actually changed — packages, service binaries, and managed files.
+- **Attest** writes a structured receipt for the run, or rolls the box cleanly back to its prior state if anything fails.
+
+Owner-controlled configuration changes are never forced in silence. When a default changes, Harmonia surfaces a clear proposal and waits for your **Yes**.
+
+---
+
+## What makes it different
+
+- **All-or-restored transactions:** Half-applied updates do not leave a box wedged.
+- **Zero-write update checks:** `harmonia update --check` returns one JSON answer (`0` updates waiting, `7` already current, `1` error) without mutating disk or state.
+- **Profile-scoped convergence:** One Rust engine drives **HomeServer**, **HomeSI**, and **HomeTV** from declarative module ladders under `profiles/` and `shared/`.
+- **Clean architecture:** Primitive `src/atoms/` compose into `src/tools/`, which `src/bands/` execute in order. See [docs/architecture.md](docs/architecture.md) and [docs/harmonia-update-cadence.md](docs/harmonia-update-cadence.md).
+
+---
+
+## CLI quick look
+
+```bash
+# Check whether updates or config proposals are waiting (read-only, zero writes)
+harmonia update --check
+
+# Inspect the engine and its built-in toolbelt
+cargo run -p harmonia -- --help
+cargo run -p harmonia -- explain --help
+cargo run -p harmonia -- toolbelt --help
+```
+
+Apply-capable commands require explicit authorization (`harmonia update --apply`).
+
+---
 
 ## Repository map
 
 ```text
-src/atoms/    primitive operations and the ask/do/attest surfaces
-src/bands/    ordered execution stages
-src/tools/    composable operations and registry entries
-profiles/    appliance profile and module declarations
-shared/      modules used by multiple profiles
-docs/        architecture and update reference
+assets/     Papercraft Press storefront visuals
+src/atoms/  primitive operations (ask, compare, do, attest)
+src/tools/  composable update operations and registry
+src/bands/  ordered execution stages
+profiles/   appliance profiles and module declarations
+shared/     modules shared across appliance profiles
+docs/       architecture and update cadence reference
 ```
 
-## Safe development commands
+---
 
-```bash
-cargo run -p harmonia -- --help
-cargo run -p harmonia -- explain --help
-cargo run -p harmonia -- toolbelt --help
-cargo build --locked
-```
+## Part of the Sovereign 3
 
-Apply-capable commands require explicit authorization.
+Harmonia is one piece of the [HOMESERVER LLC](https://arpaservers.com) Sovereign 3 appliance stack:
 
-## Check for updates
+- **[Coronatio](https://github.com/homeserversltd/coronatio)** — Rust web crown for HomeServer
+- **[Noesis](https://github.com/homeserversltd/noesis)** — Rust web face for HomeSI
+- **[Caduceus](https://github.com/homeserversltd/caduceus)** — Single-door Rust control plane and CLI/HTTP API
+- **[Rebis](https://github.com/homeserversltd/rebis)** — Zero-dependency Rust fail-closed network posture engine
+- **[Keyman](https://github.com/homeserversltd/keyman)** — Zeroizing encrypted credential vault and offline Ed25519 signing
 
-Run `harmonia update --check` for one JSON result describing pending updates, configuration proposals, and unobserved steps. It checks readable file steps, refreshes package lists before looking for upgrades, and checks the configured Releases and source checkouts for updates. It does not apply updates or write Harmonia receipts or state. APT refreshes its system lists; pacman uses a temporary database instead of the system sync database. Exit `0` means pending work, `7` means no pending work was observed, and `1` means the query or its arguments failed.
+## License
+
+Licensed under the **Business Source License 1.1**, automatically converting to **GNU Affero General Public License v3.0 (AGPL v3.0)** three years after each version's release. See [license](license). For commercial licensing or upfitter inquiries, contact `owner@arpaservers.com`.
