@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 Environment=REBIS_STATE_DIR=/var/lib/rebis
-ExecStart=/usr/local/bin/rebus boot
+ExecStart=/usr/local/bin/rebis boot
 RemainAfterExit=yes
 Restart=on-failure
 RestartSec=15s

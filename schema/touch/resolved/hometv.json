@@ -231,7 +231,7 @@
     },
     {
       "module": "rebis",
-      "path": "/usr/local/bin/rebus",
+      "path": "/usr/local/bin/rebis",
       "step": "rebis-rust-release",
       "tool": "release-binary.install"
     },

@@ -2,10 +2,10 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "rebis",
   "title": "Rebis boot posture",
-  "summary": "Keeps the Rebus command and its boot posture service current on HomeTV.",
+  "summary": "Keeps the Rebis command and its boot posture service current on HomeTV.",
   "category": "known-good",
   "version": "1.0.0",
-  "description": "Maintain the birth-placed Rebus binary from its own release and keep the boot posture unit current.",
+  "description": "Maintain the birth-placed Rebis binary from its own release and keep the boot posture unit current.",
   "files_root": "files_root",
   "ladder": [
     {
@@ -14,8 +14,8 @@
       "permutation": "install",
       "args": {
         "component": "rebis",
-        "asset": "rebus-x86_64",
-        "path": "/usr/local/bin/rebus",
+        "asset": "rebis-x86_64",
+        "path": "/usr/local/bin/rebis",
         "mode": 493
       }
     },
