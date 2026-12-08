@@ -4,8 +4,8 @@
   "title": "Website access",
   "summary": "Keeps this box's website, manual, and Hermes dashboard at /dashboard/ available.",
   "category": "interactable",
-  "version": "1.1.0",
-  "description": "Maintain HomeSI's nginx web front for noesis at /, this box's own MkDocs manual at /manual/, and the Hermes dashboard at /dashboard/, using the birth-provided nginx service.",
+  "version": "1.2.0",
+  "description": "Maintain HomeSI's nginx web front for noesis at /, this box's own MkDocs manual at /manual/, and the Hermes dashboard at /dashboard/, using the birth-provided nginx service with a bounded nginx.service restart-on-failure policy.",
   "optional": false,
   "files_root": "files_root",
   "ladder": [
@@ -17,13 +17,21 @@
         "source_root": "files_root",
         "target_root": "/",
         "files": [
-          "etc/nginx/sites-enabled/homesi-face"
+          "etc/nginx/sites-enabled/homesi-face",
+          "etc/systemd/system/nginx.service.d/restart-policy.conf"
         ],
         "backup_existing": true,
         "owner": "root",
         "group": "root",
         "receipt_name": "web-front-nginx-managed-files"
       },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "web-front-nginx-daemon-reload",
+      "tool": "systemd",
+      "permutation": "daemon-reload",
+      "args": {},
       "on_failure": "stop"
     },
     {
