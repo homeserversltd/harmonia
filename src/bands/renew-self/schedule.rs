@@ -1,146 +1,31 @@
-use crate::atoms::r#do::{run_command, InvocationKey};
+use crate::atoms::comparison::ActionAuthorization;
+use crate::atoms::r#do::{
+    run_command,
+    write_file::{file_write, FileWriteOptions},
+    InvocationKey,
+};
 use crate::tools::comparison::{self, DiffDecision};
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 
-const INSTALLER_ENV: &str = "HARMONIA_INSTALLER";
+const SYSTEMD_ROOT: &str = "/etc/systemd/system";
+const SERVICE_NAME: &str = "harmonia.service";
+const TIMER_NAME: &str = "harmonia.timer";
 const TIMER_FILE: &str = "/etc/systemd/system/harmonia.timer";
+const SERVICE_UNIT: &str = "[Unit]
+Description=Run Harmonia convergence for the selected profile
+Documentation=file:/var/lib/harmonia/receipts/update-latest/run.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/harmonia update --apply --receipt-dir /var/lib/harmonia/receipts/update-latest
+Nice=10
+IOSchedulingClass=idle
+";
 const TIMER_TEMPLATE: &str = "[Unit]\nDescription=Run Harmonia selected-profile convergence on schedule\n\n[Timer]\nOnBootSec=2min\nOnCalendar={calendar}\nAccuracySec=30s\nPersistent=true\nUnit=harmonia.service\n\n[Install]\nWantedBy=timers.target\n";
-
-fn installer_candidate() -> Result<PathBuf, String> {
-    if let Ok(value) = env::var(INSTALLER_ENV) {
-        let path = PathBuf::from(value);
-        return if path.is_file() {
-            Ok(path)
-        } else {
-            Err(format!("harmonia-installer-not-found env={INSTALLER_ENV}"))
-        };
-    }
-    let mut candidates =
-        vec![Path::new(crate::SOURCE_ROOT).join("installer/harmonia_installer.py")];
-    if let Ok(cwd) = env::current_dir() {
-        candidates.push(cwd.join("installer/harmonia_installer.py"));
-    }
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-        .ok_or_else(|| format!("harmonia-installer-not-found env={INSTALLER_ENV}"))
-}
-
-fn installer_diagnostic() -> Option<String> {
-    let path = match installer_candidate() {
-        Ok(path) => path,
-        Err(_) if env::var_os(INSTALLER_ENV).is_some() => {
-            return Some("helper_gap=harmonia-installer-missing".into());
-        }
-        Err(_) => return Some("helper_gap=harmonia-installer-missing".into()),
-    };
-    match fs::read_to_string(&path) {
-        Ok(text) if text.contains("converge-timer") => None,
-        Ok(_) => Some(format!(
-            "helper_gap=harmonia-installer-stale path={}",
-            path.display()
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Some("helper_gap=harmonia-installer-missing".into())
-        }
-        Err(_) => Some(format!(
-            "helper_gap=harmonia-installer-unreadable path={}",
-            path.display()
-        )),
-    }
-}
-
-fn invoke(action: &str, args: &[String], invocation: &InvocationKey) -> Result<(), String> {
-    let script = installer_candidate()?;
-    let cwd = script
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
-    let mut child_args = vec![script.to_string_lossy().into_owned(), action.to_string()];
-    child_args.extend(args.iter().cloned());
-    let systemd_root = args
-        .windows(2)
-        .find(|pair| pair[0] == "--systemd-root")
-        .map(|pair| PathBuf::from(&pair[1]))
-        .unwrap_or_else(|| PathBuf::from("/etc/systemd/system"));
-    let installing = action == "install-timer";
-    let dry_run =
-        args.iter().any(|arg| arg == "--dry-run") || !args.iter().any(|arg| arg == "--apply");
-    let observe = || {
-        Ok::<_, String>((
-            systemd_root.join("harmonia.service").is_file(),
-            systemd_root.join("harmonia.timer").is_file(),
-        ))
-    };
-    let compare = |observed: &(bool, bool)| {
-        let current = if installing {
-            observed.0 && observed.1
-        } else {
-            !observed.0 && !observed.1
-        };
-        if current {
-            DiffDecision::Empty
-        } else {
-            DiffDecision::Different
-        }
-    };
-    let owned = if dry_run {
-        comparison::execute_once("harmonia-schedule", observe, compare, |authorization, _| {
-            run_command::command_with_timeout_in_dir(
-                &authorization,
-                invocation,
-                "python3",
-                &child_args,
-                Some(cwd.as_path()),
-                std::time::Duration::from_secs(30),
-            )
-        })?
-    } else {
-        comparison::execute("harmonia-schedule", observe, compare, |authorization, _| {
-            run_command::command_with_timeout_in_dir(
-                &authorization,
-                invocation,
-                "python3",
-                &child_args,
-                Some(cwd.as_path()),
-                std::time::Duration::from_secs(30),
-            )
-        })?
-    };
-    let result = match owned {
-        comparison::ComparisonRun::Moved { movement, .. } => movement,
-        comparison::ComparisonRun::Current { .. } => return Ok(()),
-    };
-    crate::hyalos::forward_receipt(
-        "harmonia.schedule.command",
-        &format!("action={action} argv={child_args:?} ok={}", result.ok),
-        Some(
-            serde_json::json!({"action": action, "argv": child_args, "ok": result.ok, "code": result.code, "attest_owner": "hyalos"}),
-        ),
-        Some(result.ok),
-            None,
-);
-    if !result.stdout.is_empty() {
-        print!("{}", result.stdout);
-        if !result.stdout.ends_with('\n') {
-            println!();
-        }
-    }
-    if !result.stderr.is_empty() {
-        eprint!("{}", result.stderr);
-        if !result.stderr.ends_with('\n') {
-            eprintln!();
-        }
-    }
-    if result.ok {
-        Ok(())
-    } else {
-        Err(format!("installer-exit={:?} action={action}", result.code))
-    }
-}
 
 #[cfg(any(test, feature = "test-facade"))]
 fn timer_file_path() -> PathBuf {
@@ -165,11 +50,7 @@ fn cadence_receipt(
     ok: bool,
     failed_signal: Option<&str>,
 ) -> serde_json::Value {
-    let mut receipt = serde_json::json!({"schema":"harmonia.timer.cadence.v1","ok":ok,"calendar":calendar,"source":source,"file":file.display().to_string(),"drift":drift,"movement":movement,"daemon_reload":daemon_reload,"arming":false,"first_missing_signal":failed_signal});
-    if let Some(diagnostic) = installer_diagnostic() {
-        receipt["helper_diagnostic"] = serde_json::Value::String(diagnostic);
-    }
-    receipt
+    serde_json::json!({"schema":"harmonia.timer.cadence.v1","ok":ok,"calendar":calendar,"source":source,"file":file.display().to_string(),"drift":drift,"movement":movement,"daemon_reload":daemon_reload,"arming":false,"first_missing_signal":failed_signal})
 }
 
 pub(crate) fn reconcile_update_timer(
@@ -280,11 +161,319 @@ fn forward_cadence_receipt(receipt: &serde_json::Value) {
     );
 }
 
-pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
-    invoke("install-timer", args, invocation)
+struct TimerOptions {
+    root: PathBuf,
+    calendar: Option<String>,
+    config: Option<PathBuf>,
+    apply: bool,
+    host: bool,
+    enable: bool,
+    reload: bool,
 }
+
+impl TimerOptions {
+    fn parse(args: &[String], installing: bool) -> Result<Option<Self>, String> {
+        let action = if installing { "install-timer" } else { "uninstall-timer" };
+        let (mut root, mut config, mut calendar) = (None, None, None);
+        let (mut apply, mut dry_run, mut enable, mut reload) = (false, false, true, true);
+        let mut args = args.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            let (flag, inline) = arg
+                .split_once('=')
+                .map_or((arg, None), |(key, value)| (key, Some(value)));
+            let mut value = || {
+                inline
+                    .or_else(|| args.next().filter(|value| !value.starts_with('-')))
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| format!("{action}: {flag} requires a value"))
+            };
+            match flag {
+                "--systemd-root" | "--systemd-dir" => root = Some(PathBuf::from(value()?)),
+                "--config" if installing => config = Some(PathBuf::from(value()?)),
+                "--calendar" if installing => calendar = Some(value()?.to_owned()),
+                _ if inline.is_some() => {
+                    return Err(format!("{action}: unexpected argument {arg}"));
+                }
+                "--apply" => apply = true,
+                "--dry-run" => dry_run = true,
+                "--no-enable" if installing => enable = false,
+                // Installation enables the timer without starting it. Never turn
+                // an existing --apply invocation into an immediate update.
+                "--no-start" if installing => {}
+                "--no-reload" => reload = false,
+                "-h" | "--help" => {
+                    let install_flags = if installing {
+                        " [--calendar <expr> | --config <path>] [--no-enable] [--no-start]"
+                    } else { "" };
+                    println!("harmonia {action} [--systemd-root <dir>] [--apply | --dry-run] [--no-reload]{install_flags}");
+                    println!("The host unit directory requires --apply. An explicitly selected alternate directory changes files only.");
+                    if installing {
+                        println!("Installing never starts the timer.");
+                    }
+                    return Ok(None);
+                }
+                _ => return Err(format!("{action}: unexpected argument {arg}")),
+            }
+        }
+        let explicit_root = root.is_some();
+        let root = root
+            .or_else(|| env::var_os("HARMONIA_SYSTEMD_ROOT").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from(SYSTEMD_ROOT));
+        if root.as_os_str().is_empty()
+            || root.components().any(|part| part == Component::ParentDir)
+        {
+            return Err(format!("{action}: invalid systemd root {}", root.display()));
+        }
+        let host = is_host_systemd_root(&root)?;
+        let apply = !dry_run && (apply || (explicit_root && !host));
+        if host && apply && unsafe { libc::geteuid() } != 0 {
+            return Err(format!("{action}: apply requires root for the host systemd directory"));
+        }
+        Ok(Some(Self {
+            root,
+            calendar,
+            config: config.or_else(|| env::var_os("HARMONIA_APPLIANCE_CONFIG").map(PathBuf::from)),
+            apply,
+            host,
+            enable,
+            reload,
+        }))
+    }
+}
+
+fn is_host_systemd_root(root: &Path) -> Result<bool, String> {
+    let host = Path::new(SYSTEMD_ROOT);
+    if root == host {
+        return Ok(true);
+    }
+    let metadata = |path: &Path| match fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(Some(meta)),
+        Ok(_) => Err(format!("harmonia-timer-root-not-directory {}", path.display())),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("harmonia-timer-root-stat-failed {}: {err}", path.display())),
+    };
+    // Aliases of the real systemd directory must not bypass the apply gate.
+    let Some(root) = metadata(root)? else {
+        return Ok(false);
+    };
+    Ok(metadata(host)?.is_some_and(|host| root.dev() == host.dev() && root.ino() == host.ino()))
+}
+
+fn install_calendar(options: &TimerOptions) -> Result<String, String> {
+    let calendar = if let Some(value) = &options.calendar {
+        value.clone()
+    } else if let Some(path) = &options.config {
+        config_calendar(path)?
+    } else {
+        crate::bands::stage_profile::groups::read_device_update_cadence()?.calendar
+    };
+    // Do not let a calendar become another unit directive or continue a line.
+    if calendar.is_empty()
+        || calendar.trim() != calendar
+        || calendar
+            .chars()
+            .any(|ch| ch == '\\' || (ch.is_control() && ch != '\t'))
+    {
+        return Err("harmonia-timer-invalid-calendar: expected a single systemd calendar expression".into());
+    }
+    Ok(calendar)
+}
+
+fn config_calendar(path: &Path) -> Result<String, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok("hourly".into()),
+        Err(err) => return Err(format!("appliance-config-read-failed {}: {err}", path.display())),
+    };
+    let config: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|err| format!("appliance-config-parse-failed {}: {err}", path.display()))?;
+    match config.get("harmonia").and_then(|entry| entry.get("update_interval")) {
+        None => Ok("hourly".into()),
+        Some(value) => value.as_str().map(str::to_owned)
+            .ok_or_else(|| "invalid-config-key harmonia.update_interval: expected a systemd calendar expression".into()),
+    }
+}
+
+fn unit_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("harmonia-timer-unit-stat-failed {}: {err}", path.display())),
+    }
+}
+
+fn unit_needs_write(path: &Path, desired: &[u8]) -> Result<bool, String> {
+    let Some(meta) = unit_metadata(path)? else {
+        return Ok(true);
+    };
+    if !meta.is_file() {
+        return Err(format!("harmonia-timer-unit-not-regular {}", path.display()));
+    }
+    let observed = fs::read(path)
+        .map_err(|err| format!("harmonia-timer-unit-read-failed {}: {err}", path.display()))?;
+    Ok(observed != desired)
+}
+
+fn unit_diff(changes: &[bool; 2]) -> DiffDecision {
+    if changes.contains(&true) {
+        DiffDecision::Different
+    } else {
+        DiffDecision::Empty
+    }
+}
+
+fn systemctl(
+    authorization: &ActionAuthorization,
+    invocation: &InvocationKey,
+    args: &[&str],
+) -> Result<(), String> {
+    let result = run_command::command_with_timeout(
+        authorization,
+        invocation,
+        "/usr/bin/systemctl",
+        &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(),
+        std::time::Duration::from_secs(30),
+    )?;
+    if !result.ok {
+        return Err(format!(
+            "harmonia-timer-systemctl-failed operation={} code={:?}: {}",
+            args.join(" "),
+            result.code,
+            result.stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
+fn emit_timer_plan(apply: bool) {
+    println!("schema=harmonia.installer.timer_plan.v1\nok=true\napply={apply}");
+}
+
+pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
+    let Some(options) = TimerOptions::parse(args, true)? else {
+        return Ok(());
+    };
+    let service = options.root.join(SERVICE_NAME);
+    let timer = options.root.join(TIMER_NAME);
+    let enable = options.host && options.enable;
+    let reload = options.host && options.reload;
+    emit_timer_plan(options.apply);
+    println!(
+        "plan=install unit -> {}\nplan=install unit -> {}",
+        service.display(),
+        timer.display()
+    );
+    if enable {
+        println!("plan=enable {TIMER_NAME}");
+    }
+    if reload {
+        println!("plan=daemon-reload");
+    }
+    if !options.apply {
+        return Ok(());
+    }
+
+    let rendered_timer = TIMER_TEMPLATE.replace("{calendar}", &install_calendar(&options)?);
+    let service_bytes = SERVICE_UNIT.as_bytes();
+    let timer_bytes = rendered_timer.as_bytes();
+    comparison::execute(
+        "harmonia-timer-install",
+        || {
+            Ok::<_, String>([
+                unit_needs_write(&service, service_bytes)?,
+                unit_needs_write(&timer, timer_bytes)?,
+            ])
+        },
+        unit_diff,
+        |authorization, changes| {
+            crate::atoms::projectio::act_make_dir(&authorization, &options.root)
+                .map_err(|err| format!("harmonia-timer-root-create-failed {}: {err}", options.root.display()))?;
+            for ((path, bytes), changed) in [(&service, service_bytes), (&timer, timer_bytes)]
+                .into_iter()
+                .zip(changes)
+            {
+                if *changed {
+                    file_write(
+                        &authorization,
+                        invocation,
+                        path,
+                        bytes,
+                        FileWriteOptions {
+                            write_bytes: true,
+                            mode: Some(0o644),
+                            uid: None,
+                            gid: None,
+                            backup_to: None,
+                        },
+                    )?;
+                }
+            }
+            if enable {
+                systemctl(&authorization, invocation, &["--no-reload", "enable", TIMER_NAME])?;
+            }
+            if reload {
+                systemctl(&authorization, invocation, &["daemon-reload"])?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
 pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
-    invoke("uninstall-timer", args, invocation)
+    let Some(options) = TimerOptions::parse(args, false)? else {
+        return Ok(());
+    };
+    let timer = options.root.join(TIMER_NAME);
+    let service = options.root.join(SERVICE_NAME);
+    emit_timer_plan(options.apply);
+    if options.host {
+        println!("plan=disable --now {TIMER_NAME}");
+    }
+    println!(
+        "plan=remove unit -> {}\nplan=remove unit -> {}",
+        timer.display(),
+        service.display()
+    );
+    if options.host && options.reload {
+        println!("plan=daemon-reload");
+    }
+    if !options.apply {
+        return Ok(());
+    }
+    comparison::execute(
+        "harmonia-timer-uninstall",
+        || {
+            Ok::<_, String>([
+                unit_metadata(&timer)?.is_some(),
+                unit_metadata(&service)?.is_some(),
+            ])
+        },
+        unit_diff,
+        |authorization, _| {
+            if options.host {
+                systemctl(
+                    &authorization,
+                    invocation,
+                    &["--no-reload", "disable", "--now", TIMER_NAME],
+                )?;
+            }
+            for path in [&timer, &service] {
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(format!("harmonia-timer-unit-remove-failed {}: {err}", path.display()));
+                    }
+                }
+            }
+            if options.host && options.reload {
+                systemctl(&authorization, invocation, &["daemon-reload"])?;
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -314,9 +503,6 @@ mod cadence_tests {
         env::remove_var("HARMONIA_TEST_SYSTEMD_ROOT");
         assert_eq!(timer_file_path(), PathBuf::from(TIMER_FILE));
         env::set_var("HARMONIA_TEST_SYSTEMD_ROOT", &systemd);
-        let helper = root.path().join("installer.py");
-        fs::write(&helper, "converge-timer").unwrap();
-        env::set_var(INSTALLER_ENV, &helper);
         let receipt = reconcile_update_timer(false, None).unwrap();
         let after = fs::read(systemd.join("harmonia.timer")).unwrap();
         assert_eq!(after, initial);
@@ -330,37 +516,7 @@ mod cadence_tests {
         assert_eq!(receipt["arming"], false);
         assert_eq!(receipt["movement"], "none");
         assert_eq!(receipt["first_missing_signal"], serde_json::Value::Null);
-        assert!(receipt.get("helper_diagnostic").is_none());
-        fs::remove_file(&helper).unwrap();
-        let missing = reconcile_update_timer(false, None).unwrap();
-        assert_eq!(missing["first_missing_signal"], serde_json::Value::Null);
-        assert_eq!(
-            missing["helper_diagnostic"],
-            "helper_gap=harmonia-installer-missing"
-        );
-        assert_eq!(fs::read(systemd.join("harmonia.timer")).unwrap(), initial);
         env::remove_var(crate::bands::stage_profile::groups::TEST_APPLIANCE_CONFIG_PATH_ENV);
         env::remove_var("HARMONIA_TEST_SYSTEMD_ROOT");
-        env::remove_var(INSTALLER_ENV);
-    }
-
-    #[test]
-    fn helper_diagnostics_distinguish_missing_stale_and_current() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let helper = root.path().join("installer.py");
-        env::set_var(INSTALLER_ENV, &helper);
-        assert_eq!(
-            installer_diagnostic().as_deref(),
-            Some("helper_gap=harmonia-installer-missing")
-        );
-        fs::write(&helper, "help menu build install uninstall status").unwrap();
-        assert!(installer_diagnostic()
-            .as_deref()
-            .unwrap()
-            .contains("harmonia-installer-stale"));
-        fs::write(&helper, "converge-timer").unwrap();
-        assert!(installer_diagnostic().is_none());
-        env::remove_var(INSTALLER_ENV);
     }
 }
