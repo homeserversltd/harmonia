@@ -466,6 +466,12 @@
       "tool": "files.converge"
     },
     {
+      "module": "nginx",
+      "path": "/etc/nginx/conf.d/01-hestia-http-redirect.conf",
+      "step": "nginx-product-config",
+      "tool": "files.converge"
+    },
+    {
       "module": "element",
       "path": "/etc/nginx/conf.d/agathodaimon-agora-home-arpa.conf",
       "step": "element-hestia-config",
@@ -692,96 +698,6 @@
       "path": "/etc/nginx/sites-available/homeserver-yarr",
       "step": "nginx-product-config",
       "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-calibre-web",
-      "step": "enable-homeserver-calibre-web",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-element",
-      "step": "enable-homeserver-element",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-filebrowser",
-      "step": "enable-homeserver-filebrowser",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-forgejo",
-      "step": "enable-homeserver-forgejo",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-jellyfin",
-      "step": "enable-homeserver-jellyfin",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-main",
-      "step": "enable-homeserver-main",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-matrix",
-      "step": "enable-homeserver-matrix",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-mkdocs",
-      "step": "enable-homeserver-mkdocs",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-navidrome",
-      "step": "enable-homeserver-navidrome",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-piwigo",
-      "step": "enable-homeserver-piwigo",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-searxng",
-      "step": "enable-homeserver-searxng",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-transmission",
-      "step": "enable-homeserver-transmission",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-vaultwarden",
-      "step": "enable-homeserver-vaultwarden",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-woodpecker",
-      "step": "enable-homeserver-woodpecker",
-      "tool": "files.validated-symlink"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-enabled/homeserver-yarr",
-      "step": "enable-homeserver-yarr",
-      "tool": "files.validated-symlink"
     },
     {
       "module": "nginx",
