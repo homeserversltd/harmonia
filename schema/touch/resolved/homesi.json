@@ -490,6 +490,12 @@
       "tool": "systemd.model-slots"
     },
     {
+      "module": "web-front",
+      "path": "/etc/systemd/system/nginx.service.d/restart-policy.conf",
+      "step": "web-front-nginx-managed-files",
+      "tool": "files.converge"
+    },
+    {
       "module": "noesis",
       "path": "/etc/systemd/system/noesis.service",
       "step": "noesis-service-runtime",
@@ -1186,6 +1192,12 @@
       "match": "/usr/bin/systemctl",
       "module": "waybar",
       "step": "user-daemon-reload"
+    },
+    {
+      "kind": "command",
+      "match": "/usr/bin/systemctl",
+      "module": "web-front",
+      "step": "web-front-nginx-daemon-reload"
     },
     {
       "kind": "command",
