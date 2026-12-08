@@ -260,23 +260,61 @@ fn is_host_systemd_root(root: &Path) -> Result<bool, String> {
 }
 
 fn install_calendar(options: &TimerOptions) -> Result<String, String> {
-    let calendar = if let Some(value) = &options.calendar {
-        value.clone()
+    if let Some(value) = &options.calendar {
+        if !valid_calendar_shape(value) {
+            return Err("harmonia-timer-invalid-calendar: expected a supported systemd calendar expression".into());
+        }
+        Ok(value.clone())
     } else if let Some(path) = &options.config {
-        config_calendar(path)?
+        config_calendar(path)
     } else {
-        crate::bands::stage_profile::groups::read_device_update_cadence()?.calendar
-    };
-    // Do not let a calendar become another unit directive or continue a line.
-    if calendar.is_empty()
-        || calendar.trim() != calendar
-        || calendar
-            .chars()
-            .any(|ch| ch == '\\' || (ch.is_control() && ch != '\t'))
-    {
-        return Err("harmonia-timer-invalid-calendar: expected a single systemd calendar expression".into());
+        Ok(crate::bands::stage_profile::groups::read_device_update_cadence()?.calendar)
     }
-    Ok(calendar)
+}
+
+// Explicit overrides follow the same calendar shapes as device cadence.
+// Keep the original expression so the rendered unit does not normalize it.
+fn valid_calendar_shape(value: &str) -> bool {
+    if value.trim() != value
+        || !value.bytes().all(|b| b.is_ascii_graphic() || b == b' ' || b == b'\t')
+    {
+        return false;
+    }
+    if matches!(
+        value,
+        "hourly" | "daily" | "weekly" | "monthly" | "quarterly" | "yearly" | "annually"
+    ) {
+        return true;
+    }
+    if let Some(interval) = value.strip_prefix("*:") {
+        let (minute, step) = interval
+            .split_once('/')
+            .map_or((interval, None), |(m, s)| (m, Some(s)));
+        return minute.len() <= 2
+            && minute.bytes().all(|b| b.is_ascii_digit())
+            && minute.parse::<u8>().is_ok_and(|m| m < 60)
+            && step.is_none_or(|s| {
+                matches!(s.as_bytes().first(), Some(b'1'..=b'9'))
+                    && s.bytes().all(|b| b.is_ascii_digit())
+            });
+    }
+    let atom = |part: &str, letters: bool| {
+        !part.is_empty()
+            && part.bytes().all(|b| {
+                b.is_ascii_digit()
+                    || (letters && b.is_ascii_alphabetic())
+                    || matches!(b, b'*' | b'.' | b',' | b'~' | b'+' | b'-')
+            })
+    };
+    let date = |date: &str| date.split('-').count() == 3 && date.split('-').all(|p| atom(p, false));
+    let time = |time: &str| {
+        matches!(time.split(':').count(), 2 | 3) && time.split(':').all(|p| atom(p, false))
+    };
+    match value.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [d, t] => date(d) && time(t),
+        [day, d, t] => atom(day, true) && date(d) && time(t),
+        _ => false,
+    }
 }
 
 fn config_calendar(path: &Path) -> Result<String, String> {
@@ -289,7 +327,10 @@ fn config_calendar(path: &Path) -> Result<String, String> {
         .map_err(|err| format!("appliance-config-parse-failed {}: {err}", path.display()))?;
     match config.get("harmonia").and_then(|entry| entry.get("update_interval")) {
         None => Ok("hourly".into()),
-        Some(value) => value.as_str().map(str::to_owned)
+        Some(value) => value
+            .as_str()
+            .filter(|value| valid_calendar_shape(value))
+            .map(str::to_owned)
             .ok_or_else(|| "invalid-config-key harmonia.update_interval: expected a systemd calendar expression".into()),
     }
 }
@@ -314,12 +355,33 @@ fn unit_needs_write(path: &Path, desired: &[u8]) -> Result<bool, String> {
     Ok(observed != desired)
 }
 
-fn unit_diff(changes: &[bool; 2]) -> DiffDecision {
-    if changes.contains(&true) {
-        DiffDecision::Different
-    } else {
-        DiffDecision::Empty
+struct ScheduleDiff {
+    files: [bool; 2],
+    timer_action: bool,
+    reload: bool,
+}
+
+impl ScheduleDiff {
+    fn decision(&self) -> DiffDecision {
+        if self.files.contains(&true) || self.timer_action || self.reload {
+            DiffDecision::Different
+        } else {
+            DiffDecision::Empty
+        }
     }
+}
+
+fn manager_state(kind: &str, unit: &str) -> Option<String> {
+    crate::atoms::ask::change_unit::state(kind, unit, false, None, 30)
+}
+
+fn needs_reload(files: &[bool; 2], timer_action: bool) -> bool {
+    // When allowed, let the real reload answer if the read-side state is unavailable.
+    files.contains(&true)
+        || timer_action
+        || [TIMER_NAME, SERVICE_NAME]
+            .iter()
+            .any(|unit| manager_state("needs-reload", unit).as_deref() != Some("no"))
 }
 
 fn systemctl(
@@ -376,23 +438,34 @@ pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Resu
     let rendered_timer = TIMER_TEMPLATE.replace("{calendar}", &install_calendar(&options)?);
     let service_bytes = SERVICE_UNIT.as_bytes();
     let timer_bytes = rendered_timer.as_bytes();
-    comparison::execute(
+    comparison::execute_mode(
         "harmonia-timer-install",
         || {
-            Ok::<_, String>([
+            let files = [
                 unit_needs_write(&service, service_bytes)?,
                 unit_needs_write(&timer, timer_bytes)?,
-            ])
+            ];
+            // Matching bytes do not say whether the timer has been enabled.
+            let timer_action = enable
+                && (files[1]
+                    || manager_state("is-enabled", TIMER_NAME).as_deref() != Some("enabled"));
+            Ok::<_, String>(ScheduleDiff {
+                files,
+                timer_action,
+                reload: reload && needs_reload(&files, timer_action),
+            })
         },
-        unit_diff,
+        ScheduleDiff::decision,
         |authorization, changes| {
-            crate::atoms::projectio::act_make_dir(&authorization, &options.root)
-                .map_err(|err| format!("harmonia-timer-root-create-failed {}: {err}", options.root.display()))?;
+            if changes.files.contains(&true) {
+                crate::atoms::projectio::act_make_dir(&authorization, &options.root)
+                    .map_err(|err| format!("harmonia-timer-root-create-failed {}: {err}", options.root.display()))?;
+            }
             for ((path, bytes), changed) in [(&service, service_bytes), (&timer, timer_bytes)]
                 .into_iter()
-                .zip(changes)
+                .zip(changes.files)
             {
-                if *changed {
+                if changed {
                     file_write(
                         &authorization,
                         invocation,
@@ -408,14 +481,15 @@ pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Resu
                     )?;
                 }
             }
-            if enable {
+            if changes.timer_action {
                 systemctl(&authorization, invocation, &["--no-reload", "enable", TIMER_NAME])?;
             }
-            if reload {
+            if changes.reload {
                 systemctl(&authorization, invocation, &["daemon-reload"])?;
             }
             Ok(())
         },
+        false, // The file atom verifies its write; systemctl owns its command result.
     )?;
     Ok(())
 }
@@ -441,24 +515,42 @@ pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Re
     if !options.apply {
         return Ok(());
     }
-    comparison::execute(
+    comparison::execute_mode(
         "harmonia-timer-uninstall",
         || {
-            Ok::<_, String>([
+            let files = [
                 unit_metadata(&timer)?.is_some(),
                 unit_metadata(&service)?.is_some(),
-            ])
+            ];
+            let timer_action = if !options.host {
+                false
+            } else if files[0] {
+                true
+            } else {
+                // A removed file can still have a loaded timer in the manager.
+                let state = manager_state("load-state", TIMER_NAME)
+                    .ok_or("harmonia-timer-load-state-unavailable")?;
+                state != "not-found"
+            };
+            Ok::<_, String>(ScheduleDiff {
+                files,
+                timer_action,
+                reload: options.host && options.reload && needs_reload(&files, timer_action),
+            })
         },
-        unit_diff,
-        |authorization, _| {
-            if options.host {
+        ScheduleDiff::decision,
+        |authorization, changes| {
+            if changes.timer_action {
                 systemctl(
                     &authorization,
                     invocation,
                     &["--no-reload", "disable", "--now", TIMER_NAME],
                 )?;
             }
-            for path in [&timer, &service] {
+            for (path, remove) in [&timer, &service].into_iter().zip(changes.files) {
+                if !remove {
+                    continue;
+                }
                 match fs::remove_file(path) {
                     Ok(()) => {}
                     Err(err) if err.kind() == ErrorKind::NotFound => {}
@@ -467,11 +559,15 @@ pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Re
                     }
                 }
             }
-            if options.host && options.reload {
+            if unit_metadata(&timer)?.is_some() || unit_metadata(&service)?.is_some() {
+                return Err("harmonia-timer-uninstall-act-did-not-converge".into());
+            }
+            if changes.reload {
                 systemctl(&authorization, invocation, &["daemon-reload"])?;
             }
             Ok(())
         },
+        false, // File absence is checked before the final manager command.
     )?;
     Ok(())
 }
