@@ -8,7 +8,19 @@ use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-const MEMBERS: [&str; 10] = [
+const MEMBERS: [&str; 9] = [
+    "harmonia",
+    "caduceus",
+    "sbin",
+    "coronatio",
+    "documentation",
+    "keyman",
+    "noesis",
+    "hermes-agent",
+    "rebis",
+];
+// Frozen pre-retirement order for collective prefixes and legacy fire seals.
+const HISTORICAL_MEMBERS_10: [&str; 10] = [
     "harmonia",
     "caduceus",
     "sbin",
@@ -159,7 +171,7 @@ impl StampObservation {
             "stamp_source": self.stamp_source.as_deref().map(safe_source_label),
             "key_id": self.key_id,
             "terms": self.terms,
-            "foreign_members": self.terms.keys().filter(|name| !MEMBERS.contains(&name.as_str())).collect::<Vec<_>>(),
+            "foreign_members": self.terms.keys().filter(|name| !is_known_member(name.as_str())).collect::<Vec<_>>(),
             "declared_members": self.declared_members,
             "candidate_attempts": self.attempts,
             "observed": {
@@ -446,6 +458,10 @@ fn unavailable(signal: &str) -> StampObservation {
     }
 }
 
+fn is_known_member(member: &str) -> bool {
+    MEMBERS.contains(&member) || HISTORICAL_MEMBERS_10.contains(&member)
+}
+
 fn declared_members(config: &Value) -> Vec<String> {
     let Some(members) = config
         .get("syzygy")
@@ -458,7 +474,7 @@ fn declared_members(config: &Value) -> Vec<String> {
     members
         .iter()
         .filter_map(Value::as_str)
-        .filter(|member| MEMBERS.contains(member))
+        .filter(|member| is_known_member(member))
         .map(str::to_owned)
         .collect()
 }
@@ -1070,12 +1086,12 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             };
         }
     };
-    // An eight-term seal can be E2 or legacy; only the exact collective order is legacy.
+    // An eight-term seal can be E2 or legacy; only the frozen collective prefix is legacy.
     let legacy = matches!(parsed.ordered_terms.len(), 8 | 9)
         && parsed
             .ordered_terms
             .iter()
-            .zip(MEMBERS)
+            .zip(HISTORICAL_MEMBERS_10)
             .all(|((name, value), member)| name == member && lower_hex(value, 40));
     if !legacy && !valid_e2_fire_terms(profile, &parsed.ordered_terms) {
         return FireSealObservation {
@@ -1843,13 +1859,13 @@ fn parse_collective_stamp(bytes: &[u8]) -> Result<ParsedStamp, (String, String)>
     if parsed.stamp_sha != expected_band {
         return Err(("INVALID".into(), "wukong-staff-stamp-band-invalid".into()));
     }
-    // Signed historical prefixes predate later members; future terms stay carried.
-    let historical_prefix = (5..=MEMBERS.len()).contains(&parsed.ordered_terms.len())
+    let historical_prefix = (5..=HISTORICAL_MEMBERS_10.len()).contains(&parsed.ordered_terms.len())
         && parsed
             .ordered_terms
             .iter()
-            .zip(MEMBERS)
+            .zip(HISTORICAL_MEMBERS_10)
             .all(|((name, _), member)| name == member);
+    // The current order satisfies this check, as do records with additional terms.
     if !historical_prefix
         && MEMBERS
             .into_iter()
