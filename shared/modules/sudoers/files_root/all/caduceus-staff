@@ -14,3 +14,5 @@ Defaults!CADUCEUS_OWNER_SENSE !log_allowed, !pam_session
 caduceus ALL=(hermes) NOPASSWD: /usr/local/bin/caduceus pid2-hermes-sense
 Cmnd_Alias CADUCEUS_HERMES_SENSE = /usr/local/bin/caduceus pid2-hermes-sense
 Defaults!CADUCEUS_HERMES_SENSE !log_allowed, !pam_session
+# keyman admin-password door: Caduceus execs keyman admin-password across all Sovereign Three profiles; secrets ride stdin, never argv
+caduceus ALL=(root) NOPASSWD: /vault/keyman/keyman ^admin-password$
