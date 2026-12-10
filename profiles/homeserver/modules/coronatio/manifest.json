@@ -9,6 +9,37 @@
   "files_root": "files_root",
   "ladder": [
     {
+      "step_id": "coronatio-portal-images",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "var/lib/coronatio/portal-images/Calibre Web.png",
+          "var/lib/coronatio/portal-images/FileBrowser.png",
+          "var/lib/coronatio/portal-images/Forgejo.png",
+          "var/lib/coronatio/portal-images/Gogs.png",
+          "var/lib/coronatio/portal-images/Jellyfin.png",
+          "var/lib/coronatio/portal-images/Mattermost.png",
+          "var/lib/coronatio/portal-images/MkDocs.png",
+          "var/lib/coronatio/portal-images/Navidrome.png",
+          "var/lib/coronatio/portal-images/Piwigo.png",
+          "var/lib/coronatio/portal-images/Searx.png",
+          "var/lib/coronatio/portal-images/Transmission.png",
+          "var/lib/coronatio/portal-images/Unifi.png",
+          "var/lib/coronatio/portal-images/Vaultwarden.png",
+          "var/lib/coronatio/portal-images/Woodpecker.png",
+          "var/lib/coronatio/portal-images/Yarr.png",
+          "var/lib/coronatio/portal-images/default.png"
+        ],
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "coronatio-portal-images"
+      },
+      "on_failure": "stop"
+    },
+    {
       "step_id": "coronatio-service-runtime",
       "tool": "service-runtime",
       "permutation": "converge",

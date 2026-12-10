@@ -350,6 +350,102 @@
       "tool": "venv.converge"
     },
     {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Calibre Web.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/FileBrowser.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Forgejo.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Gogs.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Jellyfin.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Mattermost.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/MkDocs.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Navidrome.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Piwigo.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Searx.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Transmission.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Unifi.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Vaultwarden.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Woodpecker.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/Yarr.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
+      "module": "coronatio",
+      "path": "/var/lib/coronatio/portal-images/default.png",
+      "step": "coronatio-portal-images",
+      "tool": "files.converge"
+    },
+    {
       "module": "dot-files",
       "path": "/var/lib/harmonia/harmonia.sqlite3",
       "step": "observe-login-shell",
