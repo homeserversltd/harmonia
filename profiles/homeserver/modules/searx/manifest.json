@@ -4,7 +4,7 @@
   "title": "Household search",
   "summary": "Offers local metasearch through the household search page.",
   "category": "interactable",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Maintains the SearXNG service configuration and asserts its birth-provided runtime floor without installing or starting services.",
   "constants": {
     "service": "searxng.service",
@@ -20,8 +20,7 @@
       "args": {
         "file_modes": {
           "/etc/searxng/settings.yml": 416,
-          "/etc/systemd/system/searxng.service": 420,
-          "/etc/nginx/sites-available/homeserver-searxng": 420
+          "/etc/systemd/system/searxng.service": 420
         }
       },
       "on_failure": "stop"

@@ -11,11 +11,6 @@
       "source": "etc/systemd/system/searxng.service",
       "target": "/etc/systemd/system/searxng.service",
       "mode": "0644"
-    },
-    {
-      "source": "etc/nginx/sites-available/homeserver-searxng",
-      "target": "/etc/nginx/sites-available/homeserver-searxng",
-      "mode": "0644"
     }
   ]
 }

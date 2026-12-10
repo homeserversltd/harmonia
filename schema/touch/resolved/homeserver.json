@@ -611,96 +611,6 @@
     },
     {
       "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-calibre-web",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "element",
-      "path": "/etc/nginx/sites-available/homeserver-element",
-      "step": "element-managed-files",
-      "tool": "files.managed-files"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-filebrowser",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-forgejo",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-jellyfin",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-main",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "synapse",
-      "path": "/etc/nginx/sites-available/homeserver-matrix",
-      "step": "synapse-managed-files",
-      "tool": "files.managed-files"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-mkdocs",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-navidrome",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-piwigo",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "searx",
-      "path": "/etc/nginx/sites-available/homeserver-searxng",
-      "step": "searx-managed-files",
-      "tool": "files.managed-files"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-transmission",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-vaultwarden",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-woodpecker",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/sites-available/homeserver-yarr",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
       "path": "/etc/nginx/snippets/hestia/proxy.conf",
       "step": "nginx-product-config",
       "tool": "files.converge"
@@ -708,12 +618,6 @@
     {
       "module": "nginx",
       "path": "/etc/nginx/snippets/hestia/tls.conf",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
-      "module": "nginx",
-      "path": "/etc/nginx/ssl_params.conf",
       "step": "nginx-product-config",
       "tool": "files.converge"
     },

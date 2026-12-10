@@ -4,24 +4,8 @@
   "title": "Website access",
   "summary": "Keeps the server's website routing and secure connections configured.",
   "category": "interactable",
-  "version": "1.1.13",
+  "version": "1.1.14",
   "description": "Keeps birth-provided HomeServer nginx configuration current with backups and reloads systemd unit definitions.",
-  "constants": {
-    "sites": [
-      "homeserver-calibre-web",
-      "homeserver-filebrowser",
-      "homeserver-forgejo",
-      "homeserver-jellyfin",
-      "homeserver-main",
-      "homeserver-mkdocs",
-      "homeserver-navidrome",
-      "homeserver-piwigo",
-      "homeserver-transmission",
-      "homeserver-vaultwarden",
-      "homeserver-woodpecker",
-      "homeserver-yarr"
-    ]
-  },
   "files_root": "files_root",
   "ladder": [
     {
@@ -33,7 +17,6 @@
         "target_root": "/",
         "files": [
           "etc/nginx/nginx.conf",
-          "etc/nginx/ssl_params.conf",
           "etc/nginx/conf.d/00-hestia-http.conf",
           "etc/nginx/conf.d/01-hestia-http-redirect.conf",
           "etc/nginx/snippets/hestia/tls.conf",
@@ -43,18 +26,6 @@
           "etc/nginx/hestia/notes/cors-open.conf",
           "etc/nginx/hestia/notes/cors-echo.conf",
           "etc/nginx/hestia/notes/cache-static.conf",
-          "etc/nginx/sites-available/homeserver-calibre-web",
-          "etc/nginx/sites-available/homeserver-filebrowser",
-          "etc/nginx/sites-available/homeserver-forgejo",
-          "etc/nginx/sites-available/homeserver-jellyfin",
-          "etc/nginx/sites-available/homeserver-main",
-          "etc/nginx/sites-available/homeserver-mkdocs",
-          "etc/nginx/sites-available/homeserver-navidrome",
-          "etc/nginx/sites-available/homeserver-piwigo",
-          "etc/nginx/sites-available/homeserver-transmission",
-          "etc/nginx/sites-available/homeserver-vaultwarden",
-          "etc/nginx/sites-available/homeserver-woodpecker",
-          "etc/nginx/sites-available/homeserver-yarr",
           "etc/nginx/conf.d/agathodaimon-docs-home-arpa.conf",
           "etc/nginx/conf.d/agathodaimon-home-arpa.conf",
           "etc/nginx/hestia/notes/upload-stream.conf",
