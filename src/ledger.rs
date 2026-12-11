@@ -54,7 +54,7 @@ pub(crate) fn reader() -> Result<Option<Connection>, String> {
     for query in [
         "SELECT ledger_sequence,run_id,module_id,profile_id,module_version,ok,changed,operation_count,first_missing_signal,recorded_at,receipt_ref,profile_identity,step,error FROM ledger LIMIT 0",
         "SELECT feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run FROM proposals LIMIT 0",
-        "SELECT id FROM migrations LIMIT 0", "SELECT id,count FROM deed_outbox LIMIT 0",
+        "SELECT id FROM migrations LIMIT 0",
     ] {
         if connection.prepare(query).is_err() { return Ok(None); }
     }
@@ -101,7 +101,7 @@ pub(crate) fn writer() -> Result<Connection, String> {
          CREATE INDEX IF NOT EXISTS ledger_module ON ledger(module_id, recorded_at DESC);
          CREATE INDEX IF NOT EXISTS ledger_receipt ON ledger(receipt_ref);
          CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY);
-         CREATE TABLE IF NOT EXISTS deed_outbox (id TEXT PRIMARY KEY, count INTEGER NOT NULL);"
+         DROP TABLE IF EXISTS deed_outbox;"
     ).map_err(database_error)?;
     transaction.execute_batch(PROPOSALS_TABLE).map_err(database_error)?;
     transaction.execute_batch(CONFIG_PROPOSALS_TABLE).map_err(database_error)?;

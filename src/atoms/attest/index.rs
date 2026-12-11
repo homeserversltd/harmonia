@@ -1289,15 +1289,13 @@ pub(crate) fn attest(
     let signal = failure_signal(&redacted);
     crate::deeds::record(&redacted.atom,"harmonia",redacted.ok,changed,None,None,None,
         signal.as_deref(),None)?;
-    hyalos::forward_receipt("harmonia.atom", &redacted.message,
-        Some(serde_json::json!({"atom":redacted.atom,"drift":redacted.drift})),Some(redacted.ok),None);
     Ok(())
 }
 
 /// Attest a managed ConfigPlane file with typed, structural category and
 /// disposition fields. The shared four-field Receipt remains unchanged.
 pub(crate) fn attest_config_plane(
-    log: &Path,
+    _log: &Path,
     receipt: &Receipt,
     declared_secrets: &[String],
     witness: &ConfigPlaneWitness,
@@ -1307,29 +1305,11 @@ pub(crate) fn attest_config_plane(
     let mut redacted_witness = witness.clone();
     redacted_witness.path = redact_secrets(&redacted_witness.path, declared_secrets);
     redacted_witness.module_id = redact_secrets(&redacted_witness.module_id, declared_secrets);
-    let witness_value = serde_json::to_value(&redacted_witness)
-        .map_err(|error| format!("config-plane-witness-serialize: {error}"))?;
+
     crate::receipts::retain_config_witness(&redacted_witness)?;
     if !crate::deeds::should_record(redacted.ok, changed) {return Ok(());}
     let signal = failure_signal(&redacted);
     crate::deeds::record(&redacted.atom,&redacted_witness.path,redacted.ok,changed,None,None,
         Some(&redacted_witness.module_id),signal.as_deref(),None)?;
-
-    let mut attributes = serde_json::json!({
-        "atom": redacted.atom,
-        "drift": redacted.drift,
-    });
-    if let (Some(attributes), Some(witness_fields)) =
-        (attributes.as_object_mut(), witness_value.as_object())
-    {
-        attributes.extend(witness_fields.clone());
-    }
-    hyalos::forward_receipt(
-        "harmonia.atom",
-        &redacted.message,
-        Some(attributes),
-        Some(redacted.ok),
-        None,
-    );
     Ok(())
 }

@@ -211,7 +211,7 @@ pub(crate) fn installed_surface(identity: &str, installed_path: &Path) -> String
     format!("module/{identity}/binary/{:x}", hasher.finalize())
 }
 
-/// Mint an immutable aggregate proof receipt before returning the proof witness.
+/// Overwrite the latest aggregate proof receipt before returning the proof witness.
 pub(crate) fn prove_installed_state(
     surface: &str,
     installed_path: &Path,
@@ -259,35 +259,12 @@ pub(crate) fn prove_installed_state(
         boundary: receipt_boundary.to_string_lossy().into_owned(),
         reference: reference.clone(),
     };
-    let mut aggregate_receipt_ref = None;
-    for suffix in 0..1000u32 {
-        let name = if suffix == 0 {
-            format!("proof-aggregate-{proof_time_unix_ms}-{}.json", observed_sha)
-        } else {
-            format!(
-                "proof-aggregate-{proof_time_unix_ms}-{}-{suffix}.json",
-                observed_sha
-            )
-        };
-        let path = receipt_boundary.join(name);
-        let mut bytes = serde_json::to_vec_pretty(&aggregate).map_err(|e| e.to_string())?;
-        bytes.push(b'\n');
-        match crate::atoms::projectio::engine_create_new(&witness, &path, &bytes, 0o644) {
-            Ok(()) => {
-                aggregate_receipt_ref = Some(path.to_string_lossy().into_owned());
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                if fs::read(&path).is_ok_and(|actual| actual == bytes) {
-                    return Err(format!("known-good-aggregate-written {}: {e}", path.display()));
-                }
-                return Err(e.to_string());
-            }
-        }
-    }
-    let aggregate_receipt_ref =
-        aggregate_receipt_ref.ok_or("known-good-aggregate-receipt-name-exhausted")?;
+    let path = receipt_boundary.join("proof-aggregate-latest.json");
+    let mut bytes = serde_json::to_vec_pretty(&aggregate).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    crate::atoms::projectio::engine_put(&witness, &path, &bytes, 0o644)
+        .map_err(|e| e.to_string())?;
+    let aggregate_receipt_ref = path.to_string_lossy().into_owned();
     Ok(InstalledStateProof {
         surface: surface.into(),
         installed_path: reference,

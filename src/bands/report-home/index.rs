@@ -338,6 +338,7 @@ pub(crate) struct RunProfileDeed {
     ok: bool,
     module_count: usize,
     updated_count: usize,
+    updated: Vec<String>,
     duration_ms: u128,
     failures: Vec<crate::hyalos::RunProfileFailure>,
     run_signal: Option<String>,
@@ -363,11 +364,13 @@ fn deed_from_states(
     run_signal: &str,
 ) -> RunProfileDeed {
     let mut updated_count = 0;
+    let mut updated = Vec::new();
     let mut failures = Vec::new();
     for module_id in &profile.modules {
         if let Some(state) = module_states.get(module_id) {
             if state.ok && state.changed {
                 updated_count += 1;
+                updated.push(module_id.clone());
             }
             if !state.ok {
                 failures.push(module_failure(
@@ -383,6 +386,7 @@ fn deed_from_states(
         ok,
         module_count,
         updated_count,
+        updated,
         duration_ms,
         failures,
         run_signal: Some(run_signal.to_string()),
@@ -399,6 +403,7 @@ fn deed_from_steps(
     run_signal: &str,
 ) -> RunProfileDeed {
     let mut updated_count = 0;
+    let mut updated = Vec::new();
     let mut failures = Vec::new();
     for module_id in &profile.modules {
         let step = module_steps.iter().find(|step| {
@@ -416,6 +421,7 @@ fn deed_from_steps(
                 == Some(true)
         {
             updated_count += 1;
+            updated.push(module_id.clone());
         }
         if observed
             .and_then(|value| value.get("ok"))
@@ -436,6 +442,7 @@ fn deed_from_steps(
         ok,
         module_count,
         updated_count,
+        updated,
         duration_ms,
         failures,
         run_signal: Some(run_signal.to_string()),
@@ -457,6 +464,7 @@ pub(crate) fn emit_run_profile_deed(mut deed: RunProfileDeed) {
         deed.module_count,
         deed.updated_count,
         &deed.failures,
+        &deed.updated,
     );
 }
 
@@ -505,6 +513,7 @@ pub(crate) fn emit_transaction_failure(
         module_count: profile.modules.len(),
         // A failed appliance transaction commits no module updates.
         updated_count: 0,
+        updated: Vec::new(),
         duration_ms: started.elapsed().as_millis(),
         failures: failures.to_vec(),
         run_signal: run_signal.map(str::to_string),

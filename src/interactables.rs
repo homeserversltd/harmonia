@@ -2505,8 +2505,6 @@ fn run_toolchain_ratchet(
             return persist_toolchain_preflight_refusal(path, item, format!("toolchain-ratchet-shim-source-missing {}", source.display()), observed);
         }
     }
-    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos()).unwrap_or(0);
     let mut receipt = serde_json::json!({
         "schema": "harmonia.config_state.receipt.v1", "config_state": "interactable",
         "id": item.id, "target": null, "reference_id": null, "score": null,
@@ -2567,13 +2565,13 @@ fn run_toolchain_ratchet(
             target_root: PathBuf::from("/"),
             files,
             backup_existing: true,
-            receipt_name: format!("toolchain-ratchet-{timestamp}"),
+            receipt_name: "toolchain-ratchet-latest".into(),
             owner: Some("root".into()),
             group: Some("root".into()),
         };
-        let file_receipt_dir = PathBuf::from(format!(
-            "/var/lib/harmonia/receipts/toolchain-ratchet-files-{timestamp}"
-        ));
+        let file_receipt_dir = PathBuf::from(
+            "/var/lib/harmonia/receipts/toolchain-ratchet-files-latest"
+        );
         let outcome = match crate::atoms::r#do::place_file::converge_files_authorized(
             &request,
             &file_receipt_dir,
@@ -2664,9 +2662,9 @@ fn run_toolchain_ratchet(
             return Err(error);
         }
 
-        let receipt_dir = PathBuf::from(format!(
-            "/var/lib/harmonia/receipts/toolchain-ratchet-{timestamp}"
-        ));
+        let receipt_dir = PathBuf::from(
+            "/var/lib/harmonia/receipts/toolchain-ratchet-latest"
+        );
         let engine_witness = crate::atoms::projectio::engine_state_witness();
         if let Err(error) = crate::atoms::projectio::engine_make_dir(&engine_witness, &receipt_dir) {
             let failure = format!("toolchain-ratchet-receipt-dir-failed: {error}");

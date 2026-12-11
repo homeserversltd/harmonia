@@ -261,6 +261,7 @@ pub(crate) fn forward_run_profile_deed(
     module_count: usize,
     updated_count: usize,
     failures: &[RunProfileFailure],
+    updated: &[String],
 ) {
     let run_id = bounded_json_string(run_id, 80);
     let profile = bounded_json_string(profile, 80);
@@ -287,6 +288,8 @@ pub(crate) fn forward_run_profile_deed(
             "updated_count": updated_count,
             "failures": candidate,
             "failures_more": failures.len() - candidate.len(),
+            "updated": [],
+            "updated_more": updated.len(),
         });
         let payload = receipt_payload(
             "harmonia.run_profile",
@@ -312,14 +315,31 @@ pub(crate) fn forward_run_profile_deed(
         "updated_count": updated_count,
         "failures": included,
         "failures_more": failures.len() - included.len(),
+        "updated": [],
+        "updated_more": updated.len(),
     });
-    let payload = receipt_payload(
+    let mut payload = receipt_payload(
         "harmonia.run_profile",
         &message,
         Some(attributes),
         Some(outcome == "ok"),
         Some(&run_id),
     );
+    let mut included_updated = Vec::new();
+    for module_id in updated {
+        let mut candidate = included_updated.clone();
+        candidate.push(module_id.clone());
+        let mut candidate_payload = payload.clone();
+        candidate_payload["attributes_redacted"]["updated"] = json!(candidate);
+        candidate_payload["attributes_redacted"]["updated_more"] = json!(updated.len() - candidate.len());
+        if !serde_json::to_vec(&candidate_payload)
+            .is_ok_and(|body| body.len() <= MAX_FORWARD_PAYLOAD_BYTES)
+        {
+            break;
+        }
+        included_updated = candidate;
+        payload = candidate_payload;
+    }
     if try_forward_bounded_payload(payload).is_none() {
         // Mandatory scalar fields use fixed, serialized-size bounds; this is
         // only reachable if the fixed envelope itself stops fitting.
