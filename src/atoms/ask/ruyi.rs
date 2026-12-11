@@ -823,7 +823,7 @@ mod tests {
                     } else if request.starts_with("PUT /api/v1/ruyi/aa:bb:cc:dd:ee:ff ") {
                         puts.push(serde_json::from_slice(&body).unwrap());
                         ("200 OK", serde_json::json!({}))
-                    } else if request.starts_with("POST /api/v1/hyalos/reflect ") {
+                    } else if request.starts_with("POST /api/v1/appliance/hyalos-appliance-log/add-one-reflection-deed-to-the-appliance-log-by-offering-it ") {
                         ("200 OK", serde_json::json!({}))
                     } else {
                         assert!(request.starts_with("GET /api/v1/ruyi "), "{request}");

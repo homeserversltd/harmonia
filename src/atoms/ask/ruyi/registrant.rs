@@ -902,7 +902,7 @@ fn get_roster(url: &str) -> Result<Value, String> {
     serde_json::from_str(&observed.stdout).map_err(|_| "ruyi-roster-malformed".into())
 }
 
-const HOUSEHOLD_TRUST_STATUS: &str = "/api/v1/cert/status";
+const HOUSEHOLD_TRUST_STATUS: &str = "/api/v1/network/house-ca/status-the-house-ca-root-and-leaf-certificates-and-their-validity";
 const HOUSEHOLD_TRUST_FETCH: &str = "/api/v1/cert/trust-fetch";
 
 fn caduceus_http_at(
@@ -1115,7 +1115,7 @@ fn observe_household_trust(
         observation.receipt["signal"] = json!("household-trust-gateway-port-absent");
         return observation;
     };
-    let (status_code, status) = match local_caduceus_json("GET", HOUSEHOLD_TRUST_STATUS, None) {
+    let (status_code, status) = match local_caduceus_json("POST", HOUSEHOLD_TRUST_STATUS, Some(&json!({}))) {
         Ok(response) => response,
         Err(error) => {
             let malformed = error.contains("response-json-invalid")
@@ -1164,7 +1164,7 @@ fn observe_household_trust(
         };
         let gateway_base = format!("http://{gateway_ip}:{gateway_port}");
         let (gateway_status_code, gateway_body) =
-            match caduceus_http_at(&gateway_base, "GET", HOUSEHOLD_TRUST_STATUS, None) {
+            match caduceus_http_at(&gateway_base, "POST", HOUSEHOLD_TRUST_STATUS, Some(&json!({}))) {
                 Ok(response) => response,
                 Err(error) => {
                     let malformed = error.contains("http-status-absent")

@@ -4,7 +4,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const HYALOS_PATH: &str = "/api/v1/hyalos/reflect";
+const HYALOS_PATH: &str = "/api/v1/appliance/hyalos-appliance-log/add-one-reflection-deed-to-the-appliance-log-by-offering-it";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_FORWARD_PAYLOAD_BYTES: usize = 1023;
 
