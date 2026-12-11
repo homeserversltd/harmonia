@@ -5,7 +5,7 @@
   },
   "syzygy": {
     "schema": "appliance.syzygy.v1",
-    "members": ["harmonia", "caduceus", "sbin", "documentation", "sudoers", "keyman", "noesis"],
+    "members": ["harmonia", "caduceus", "sbin", "documentation", "keyman", "noesis"],
     "gui_face": "Noesis"
   },
   "global": {
