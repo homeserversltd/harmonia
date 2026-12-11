@@ -2738,6 +2738,13 @@ fn run_toolchain_ratchet(
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or(Value::Null);
+        let stdout_lines: Vec<&str> = stdout.lines().collect();
+        let current_run = run.get("run_id").and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| stdout_lines.windows(2).any(|lines| {
+                lines[0] == "schema=harmonia.run_profile.v1"
+                    && lines[1].strip_prefix("run_id=") == Some(id)
+            }));
         receipt["apply"] = serde_json::json!({
             "command": "harmonia update --apply",
             "exit_code": output.status.code(),
@@ -2745,15 +2752,19 @@ fn run_toolchain_ratchet(
             "stderr": stderr,
             "run_id": run.get("run_id"),
             "ok": run.get("ok"),
+            "current_run": current_run,
             "first_missing_signal": run.get("first_missing_signal"),
             "receipt_path": run_path,
         });
-        if !output.status.success() || run.get("ok").and_then(Value::as_bool) != Some(true) {
-            receipt["first_missing_signal"] = run
-                .get("first_missing_signal")
-                .cloned()
-                .or_else(|| (!stderr.trim().is_empty()).then(|| serde_json::json!(stderr.trim())))
-                .unwrap_or_else(|| serde_json::json!("toolchain-ratchet-apply-failed"));
+        if !output.status.success() || !current_run || run.get("ok").and_then(Value::as_bool) != Some(true) {
+            receipt["first_missing_signal"] = if !current_run {
+                serde_json::json!("toolchain-ratchet-apply-receipt-not-current")
+            } else {
+                run.get("first_missing_signal")
+                    .cloned()
+                    .or_else(|| (!stderr.trim().is_empty()).then(|| serde_json::json!(stderr.trim())))
+                    .unwrap_or_else(|| serde_json::json!("toolchain-ratchet-apply-failed"))
+            };
             let rollback = restore_rustup_default(
                 &prior_toolchain,
                 installed_before,
