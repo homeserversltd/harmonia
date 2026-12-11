@@ -8,9 +8,6 @@ fi
 if [ -f ~/.aliases ]; then
     source ~/.aliases
 fi
-if [ -f ~/.profile ]; then
-    source ~/.profile
-fi
 if [ -f ~/.inputrc ]; then
     source ~/.inputrc
 fi
@@ -216,4 +213,8 @@ fi
 # Only source atuin env if it exists
 if [[ -f "$HOME/.atuin/bin/env" ]]; then
     . "$HOME/.atuin/bin/env"
+fi
+
+if [ -f ~/.profile ]; then
+    source ~/.profile
 fi
