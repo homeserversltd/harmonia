@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "journal-vacuum",
   "title": "Journal upkeep",
-  "summary": "Keeps the operating system journal within its declared 300M through the appliance staff.",
+  "summary": "Uses appliance staff tools to limit the operating system journal to 300 MB.",
   "category": "known-good",
   "version": "1.0.0",
   "ladder": [

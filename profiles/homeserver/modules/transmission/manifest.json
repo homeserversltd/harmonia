@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "transmission",
   "title": "Private downloads",
-  "summary": "Keeps the server's download app and private network connection configured.",
+  "summary": "Updates Transmission download and VPN service configuration and website routing.",
   "category": "interactable",
   "version": "1.0.4",
   "description": "Quarry-lifted HOMESERVER Transmission configuration: assert the birth-provided daemon and VPN launcher, preserve the secret-bearing settings seed, converge product-owned sysctl and namespace unit bytes with backups, validate the unit.",

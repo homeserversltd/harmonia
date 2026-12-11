@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "desktop-config-payload",
-  "title": "Desktop preferences",
-  "summary": "Presents changes to the TV's prompt preferences.",
+  "title": "Desktop prompt",
+  "summary": "Offers updates to desktop command prompt configuration.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "HomeTV residual prompt preferences are compared and offered as per-item configuration interactables.",

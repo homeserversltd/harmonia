@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "sunshine-homesi",
   "title": "Desktop streaming",
-  "summary": "Keeps the owner desktop streaming configuration ready for the boot-selected seat.",
+  "summary": "Updates Sunshine streaming settings, device access rules, and user session services.",
   "category": "known-good",
   "version": "1.2.0",
   "optional": false,

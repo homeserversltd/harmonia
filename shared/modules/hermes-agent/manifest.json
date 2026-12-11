@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-agent",
+  "title": "Assistant software",
+  "summary": "Updates the Hermes agent software and restarts its gateway and dashboard services.",
   "mode": "developer",
   "version": "1.0.0",
   "description": "Keep the Hermes agent current.",

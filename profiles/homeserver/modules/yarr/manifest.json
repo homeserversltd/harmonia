@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "yarr",
   "title": "Reading list",
-  "summary": "Keeps the household's saved news feeds available in one place.",
+  "summary": "Updates the Yarr news feed reader binary, service unit, and website routing.",
   "category": "interactable",
   "version": "1.1.1",
   "description": "Keep the birth-provided Yarr binary current from a verified upstream release and maintain its product-owned service unit.",

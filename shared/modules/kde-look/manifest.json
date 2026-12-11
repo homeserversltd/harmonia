@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "kde-look",
-  "title": "KDE look",
-  "summary": "Keeps KDE application appearance and preferences in one shared module.",
+  "title": "KDE app appearance",
+  "summary": "Offers updates to KDE application preferences and LibreOffice appearance files.",
   "category": "interactable",
   "version": "1.4.0",
   "description": "Shared KDE application look and preference files are presented from this module for operator disposition.",

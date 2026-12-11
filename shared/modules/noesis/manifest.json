@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "noesis",
-  "title": "HomeSI controls",
-  "summary": "Keeps the Noesis control website available on port 3015.",
+  "title": "HomeSI control portal",
+  "summary": "Updates the Noesis web control portal binary and service on port 3015.",
   "category": "known-good",
   "version": "1.1.1",
   "description": "Shared Noesis face runtime: fetch its own repository release artifact, promote the binary, place its unit with the selected Caduceus origin, restart only for changed material, and check HTTP health. Noesis defaults to 0.0.0.0:3015.",

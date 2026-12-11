@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "household-time",
   "title": "Accurate clock",
-  "summary": "Keeps the household's time setting and device clock synchronized.",
+  "summary": "Updates the household time setting and system time synchronization service configuration.",
   "category": "known-good",
   "version": "2.1.3",
   "optional": false,

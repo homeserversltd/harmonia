@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "element",
   "title": "Messaging website",
-  "summary": "Provides the household's web-based messaging screen.",
+  "summary": "Updates Element web messaging configuration and website routing.",
   "category": "interactable",
   "version": "1.0.3",
   "description": "HOMESERVER Element Web client and portal surface. Element follows Synapse because its configuration targets and validates the Synapse endpoint.",

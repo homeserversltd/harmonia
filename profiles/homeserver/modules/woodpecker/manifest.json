@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "woodpecker",
   "title": "Household CI",
-  "summary": "Keeps the household's build service configured.",
+  "summary": "Updates Woodpecker build server and agent service units and website routing.",
   "category": "interactable",
   "version": "1.0.3",
   "description": "Maintain the birth-provided Woodpecker service units; the instance's credentials and runtime data remain birth-owned.",

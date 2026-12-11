@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "calibreweb",
   "title": "E-book library",
-  "summary": "Keeps the household e-book library available for browsing.",
+  "summary": "Updates Calibre-Web library and file-watcher service units and website routing.",
   "category": "interactable",
   "version": "1.0.4",
   "description": "Quarry-lifted HOMESERVER Calibre-Web service configuration: assert birth-provided application and watcher executables, converge product-owned units with backups, validate both units.",

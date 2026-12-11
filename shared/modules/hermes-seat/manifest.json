@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-seat",
   "title": "Assistant settings",
-  "summary": "Keeps the existing assistant launcher and tools available with automatic actions disabled.",
+  "summary": "Updates the Hermes assistant launcher wrapper and its session settings.",
   "category": "known-good",
   "version": "1.0.1",
   "description": "Check the born Hermes source and venv launcher and maintain a platform-selected wrapper with yolo disabled; Hermes's own updater maintains its dependencies.",

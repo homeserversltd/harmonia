@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "nginx",
   "title": "Website access",
-  "summary": "Keeps the server's website routing and secure connections configured.",
+  "summary": "Updates Nginx website routing, secure connection configuration, and service unit.",
   "category": "interactable",
   "version": "1.1.14",
   "description": "Keeps birth-provided HomeServer nginx configuration current with backups and reloads systemd unit definitions.",

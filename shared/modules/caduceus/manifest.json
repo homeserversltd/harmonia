@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "caduceus",
-  "title": "Appliance controls",
-  "summary": "Maintains the Caduceus service and its declared appliance configuration.",
+  "title": "Appliance API",
+  "summary": "Updates the Caduceus HTTP control service binary and its appliance configuration.",
   "category": "known-good",
   "config_deploy": "interactable",
   "version": "1.1.0",

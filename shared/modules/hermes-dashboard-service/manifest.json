@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-dashboard-service",
-  "title": "Hermes dashboard service",
-  "summary": "Offers the Hermes dashboard as a foreground user service.",
+  "title": "Assistant dashboard",
+  "summary": "Updates the Hermes dashboard user service unit.",
   "category": "interactable",
   "version": "1.0.1",
   "description": "Compile the Hermes dashboard user unit; birth owns linger activation and credentials.",

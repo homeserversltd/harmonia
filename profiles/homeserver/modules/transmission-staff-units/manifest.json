@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "transmission-staff-units",
   "title": "Download connection",
-  "summary": "Provides background controls for the server's private download connection.",
+  "summary": "Updates Transmission VPN and port-forwarding service units.",
   "category": "known-good",
   "version": "1.0.6",
   "description": "Fixed HOMESERVER Transmission staff VPN control and daemon unit bytes.",

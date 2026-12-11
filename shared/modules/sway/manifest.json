@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "sway",
   "title": "Desktop layout",
-  "summary": "Sets the TV desktop's windows, menus, shortcuts, and startup preferences.",
+  "summary": "Updates Sway desktop, window, menu, shortcut, and session configuration.",
   "category": "interactable",
   "version": "1.2.13",
   "description": "One owner desktop job shared by TV and HomeSI; profile-pool fragments supply display and shortcut values while the hometv-named session units remain shared compatibility names.",

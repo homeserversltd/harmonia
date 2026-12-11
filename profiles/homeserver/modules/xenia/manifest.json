@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "xenia",
   "title": "Optional systems",
-  "summary": "Keeps the server's isolated systems aligned with the household's chosen list.",
+  "summary": "Updates installed Xenia guest systems listed in the appliance register.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "Update installed Xenia guests declared by the appliance guest register.",

@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "dot-files",
   "title": "Everyday shortcuts",
-  "summary": "Keeps the owner's command shortcuts and sign-in preferences consistent.",
+  "summary": "Updates owner shell dotfiles, aliases, editor settings, and terminal preferences.",
   "category": "interactable",
   "version": "1.0.3",
   "login_shell": "/usr/bin/zsh",

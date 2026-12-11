@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-gateway-service",
-  "title": "Hermes messaging gateway service",
-  "summary": "Offers Hermes gateway as a foreground user service.",
+  "title": "Assistant gateway",
+  "summary": "Updates the Hermes messaging gateway user service unit.",
   "category": "interactable",
   "version": "1.0.1",
   "description": "Compile the Ubuntu-only foreground Hermes gateway unit with the Hermes home and private Wayland runtime; birth owns linger activation and credentials.",

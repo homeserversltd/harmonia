@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "gtk-theme",
   "title": "App appearance",
-  "summary": "Keeps GTK theme settings and the system default for the colour scheme.",
+  "summary": "Updates GTK theme settings and system colour-scheme defaults.",
   "category": "interactable",
   "version": "1.1.0",
   "description": "Keeps GTK theme settings and the system default for the colour scheme.",

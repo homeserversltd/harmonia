@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "screen-supervisor",
   "title": "Screen supervisor",
-  "summary": "Keeps the shared Sway screen supervisor current.",
+  "summary": "Updates the shared Sway screen supervisor configuration.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "Maintains the single screen supervisor; the session chooses its streaming follower.",

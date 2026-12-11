@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "mem0",
-  "title": "Mem0 configuration",
-  "summary": "Offers local memory configuration defaults.",
+  "title": "Assistant memory",
+  "summary": "Offers updates to the Mem0 assistant memory plugin configuration.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "Offer configuration for the Mem0 plugin placed at birth.",

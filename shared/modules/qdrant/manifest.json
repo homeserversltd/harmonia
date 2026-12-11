@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "qdrant",
-  "title": "Qdrant configuration",
-  "summary": "Offers Qdrant service and configuration defaults.",
+  "title": "Memory database",
+  "summary": "Offers updates to Qdrant memory database configuration and service unit.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "Offer configuration for the Qdrant service and files placed at birth.",

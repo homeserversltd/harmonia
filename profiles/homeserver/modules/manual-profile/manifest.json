@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "manual-profile",
   "title": "Manual profile",
-  "summary": "Keeps the homeserver manual configuration current.",
+  "summary": "Updates the homeserver owner manual website configuration.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "Keep the birth-provided MkDocs configuration pointed at the homeserver profile in the documentation checkout.",

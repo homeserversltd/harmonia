@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "rebis",
-  "title": "Rebis boot posture",
-  "summary": "Keeps the Rebis command and its boot posture service current on HomeTV.",
+  "title": "Field network membrane",
+  "summary": "Updates the Rebis network posture binary and boot posture service.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "Maintain the birth-placed Rebis binary from its own release and keep the boot posture unit current.",

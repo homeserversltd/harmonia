@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "jellyfin",
   "title": "Media library",
-  "summary": "Keeps the household video and music library available without changing personal settings.",
+  "summary": "Updates the Jellyfin media service unit and website routing.",
   "category": "interactable",
   "version": "1.1.4",
   "description": "Quarry-lifted HOMESERVER Jellyfin configuration: assert the birth-provided binary, converge the product-owned unit with backup, preserve user-editable system.xml.",

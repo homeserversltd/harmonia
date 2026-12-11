@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "searx",
   "title": "Household search",
-  "summary": "Offers local metasearch through the household search page.",
+  "summary": "Updates SearXNG search service configuration and website routing.",
   "category": "interactable",
   "version": "1.0.3",
   "description": "Maintains the SearXNG service configuration and asserts its birth-provided runtime floor without installing or starting services.",

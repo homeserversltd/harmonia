@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "woodpecker-agent",
   "title": "Household CI agent",
-  "summary": "Keeps the household's build agent configured.",
+  "summary": "Updates the Woodpecker build agent service unit and non-secret defaults.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "Maintain the birth-provided Woodpecker agent unit and its secret-free environment; its token and runtime data remain outside Harmonia.",

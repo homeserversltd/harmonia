@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sbin",
-  "title": "Appliance controls",
-  "summary": "Keeps appliance maintenance controls available and current.",
+  "title": "Maintenance staff",
+  "summary": "Updates sbin Agathodaimon Python staff scripts, their virtual environment, and CLI tools.",
   "category": "known-good",
   "version": "1.2.1",
   "description": "Synchronize the sbin repository, converge its whole owned recursive shelf, and refresh the staff venv only when dependency bytes change, and link /usr/local/bin/agathodaimon to /usr/local/sbin/agathodaimon/cli.py.",

@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "keyman",
-  "title": "Secure access",
-  "summary": "Keeps approved household access and recovery features available.",
+  "title": "Key custody",
+  "summary": "Syncs Keyman source and updates the Keyman binary for household key-vault tooling.",
   "category": "known-good",
   "version": "3.8.0",
   "description": "Synchronize compatibility source and update the Keyman binary by following its digest-verified release flag; birth and key custody remain outside Harmonia.",

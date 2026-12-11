@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "xdg-user-settings",
   "title": "App defaults",
-  "summary": "Chooses default apps for files and helps KDE programs see installed apps, open links, and show dialogs.",
+  "summary": "Updates default app associations, desktop portal settings, and application menus.",
   "category": "interactable",
   "version": "1.2.0",
   "description": "TV KDE/application associations and portal configuration are maintained in the owner home, and a root menu lets KDE programs see installed apps.",

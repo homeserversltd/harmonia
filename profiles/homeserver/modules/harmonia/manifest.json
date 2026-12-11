@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "harmonia",
-  "title": "Appliance updates",
-  "summary": "Keeps the appliance updater current and checks its own updates before use.",
+  "title": "Update engine",
+  "summary": "Updates the Harmonia updater binary, profile definitions, and update service.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "HOMESERVER Harmonia self-maintenance declaration: source acquisition is owner-borne and the engine's native preflight performs change-gated build and installed-binary promotion; the repository installer remains the sole writer and enabler of the program-owned harmonia.timer.",

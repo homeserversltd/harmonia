@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "sshd-pq-kex",
   "title": "SSH key exchange",
-  "summary": "Pins SSH key exchange to post-quantum hybrid algorithms.",
+  "summary": "Updates SSH server configuration for post-quantum hybrid key exchange.",
   "category": "interactable",
   "version": "1.0.0",
   "optional": false,

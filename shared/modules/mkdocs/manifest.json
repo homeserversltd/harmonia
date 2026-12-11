@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "mkdocs",
   "title": "Documentation site",
-  "summary": "Keeps the household's documentation site configured and available.",
+  "summary": "Updates the MkDocs owner manual website service unit.",
   "category": "interactable",
   "version": "1.0.4",
   "description": "The shared documentation module owns the documentation bytes; this module keeps the MkDocs unit configured on every sold appliance. Each profile's manual-profile module keeps the profile-specific MkDocs configuration.",

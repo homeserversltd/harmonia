@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "homesi-update-runtime",
   "title": "Update schedule",
-  "summary": "Keeps the built-in software update schedule and removes outdated schedules.",
+  "summary": "Removes obsolete profile-specific Harmonia update service and timer units.",
   "category": "known-good",
   "version": "3.6.0",
   "description": "Retire obsolete profile-named schedules; the birth-owned public engine timer remains the only update scheduler.",

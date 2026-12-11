@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "nas-units",
   "title": "Shared storage access",
-  "summary": "Connects the server to household shared storage.",
+  "summary": "Updates NAS mount and access service units for shared storage.",
   "category": "known-good",
   "version": "1.3.0",
   "description": "Places and keeps both NAS mount units without enabling them; Caduceus PID 2 attaches the NAS.",
