@@ -2,7 +2,7 @@ use super::Band;
 use crate::bands::stage_profile::ProfileProjection;
 use crate::module_dispatch::ModuleExecution;
 use crate::receipts::{
-    write_engine_run_receipt_with_duration_and_steps_and_debt, write_json,
+    write_engine_run_receipt_with_stamps_and_ledger, write_json,
     write_profile_ledger_run, ProfileLedgerEntry,
 };
 use crate::Profile;
@@ -86,6 +86,7 @@ pub(crate) struct DeferredRunSummary {
     pub operation_count: usize,
     pub duration_ms: u128,
     pub module_steps: Vec<serde_json::Value>,
+    pub stamps: Vec<crate::atoms::envelope::AtomStamp>,
     pub outside_module_failure: bool,
     pub ledger_unparsable_lines: usize,
     pub ledger_read_warnings: Vec<String>,
@@ -673,6 +674,9 @@ pub(crate) fn settle(
         .map(serde_json::to_value)
         .transpose()
         .map_err(|error| format!("report-engine-debt-serialize-failed: {error}"))?;
+    let stamps: Vec<_> = state.engine_stamps.iter().cloned()
+        .chain(state.module_states.values().flat_map(|s| s.stamps.iter().cloned()))
+        .collect();
     if state.defer_terminal {
         let Some(carrier) = carrier else {
             return Err("report-transaction-carrier-missing".to_string());
@@ -692,6 +696,7 @@ pub(crate) fn settle(
             operation_count: state.operation_count,
             duration_ms: state.run_started.elapsed().as_millis(),
             module_steps,
+            stamps,
             outside_module_failure: state.outside_module_failure,
             ledger_unparsable_lines: ledger_report.unparsable_lines,
             ledger_read_warnings: ledger_report.read_warnings,
@@ -702,7 +707,7 @@ pub(crate) fn settle(
         };
     }
     let module_steps = closing_module_steps(&state, receipt_dir);
-    write_engine_run_receipt_with_duration_and_steps_and_debt(
+    write_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         state.apply,
@@ -717,13 +722,9 @@ pub(crate) fn settle(
         Some(&module_steps),
         engine_debt.as_ref(),
         Some(&module_artifact_debt),
+        &stamps,
+        Some(&ledger_report),
     )?;
-    if let Err(error) = crate::receipts::record_profile_ledger_projection(
-        receipt_dir,
-        &ledger_report,
-    ) {
-        eprintln!("profile-ledger-projection-warning: {error}");
-    }
     println!("schema=harmonia.run_profile.v1");
     println!("run_id={}", state.run_id);
     let run_ok = state.ok && state.module_states.values().all(|step| step.ok);
@@ -795,7 +796,7 @@ pub(crate) fn finalize_deferred_terminal(
         .map(serde_json::to_value)
         .transpose()
         .map_err(|error| format!("report-engine-debt-serialize-failed: {error}"))?;
-    write_engine_run_receipt_with_duration_and_steps_and_debt(
+    write_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         summary.apply,
@@ -810,16 +811,12 @@ pub(crate) fn finalize_deferred_terminal(
         Some(&summary.module_steps),
         engine_debt.as_ref(),
         Some(&summary.module_artifact_debt),
-    )?;
-    if let Err(error) = crate::receipts::record_profile_ledger_projection(
-        receipt_dir,
-        &crate::receipts::ProfileLedgerWriteReport {
+        &summary.stamps,
+        Some(&crate::receipts::ProfileLedgerWriteReport {
             unparsable_lines: summary.ledger_unparsable_lines,
-            read_warnings: summary.ledger_read_warnings,
-        },
-    ) {
-        eprintln!("profile-ledger-projection-warning: {error}");
-    }
+            read_warnings: summary.ledger_read_warnings.clone(),
+        }),
+    )?;
     println!("schema=harmonia.run_profile.v1");
     println!("run_id={}", summary.run_id);
     let degraded = engine_debt.is_some() || !summary.module_artifact_debt.is_empty();

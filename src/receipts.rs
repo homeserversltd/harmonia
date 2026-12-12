@@ -201,8 +201,7 @@ pub(crate) fn write_profile_ledger_run(
 
 fn update_run_receipt_projection(
     receipt_dir: &Path,
-    field: &str,
-    projection: serde_json::Value,
+    report: &ProfileLedgerWriteReport,
 ) -> Result<(), String> {
     let path = receipt_dir.join("run.json");
     let metadata = fs::symlink_metadata(&path)
@@ -219,28 +218,31 @@ fn update_run_receipt_projection(
     {
         return Err(format!("run-receipt-projection-schema-mismatch {}", path.display()));
     }
-    let object = receipt
-        .as_object_mut()
-        .ok_or_else(|| format!("run-receipt-projection-not-object {}", path.display()))?;
-    object.insert(field.to_owned(), projection);
-    crate::deeds::annotate_reporting(&mut receipt);
+    if !receipt.is_object() {
+        return Err(format!("run-receipt-projection-not-object {}", path.display()));
+    }
+    apply_profile_ledger_projection(&mut receipt, report);
     write_json(&path, &receipt)
+}
+
+pub(crate) fn apply_profile_ledger_projection(
+    receipt: &mut serde_json::Value,
+    report: &ProfileLedgerWriteReport,
+) {
+    receipt["profile_ledger"] = json!({
+        "ok": true,
+        "signal": null,
+        "unparsable_lines": report.unparsable_lines,
+        "read_warnings": report.read_warnings,
+    });
+    crate::deeds::annotate_reporting(receipt);
 }
 
 pub(crate) fn record_profile_ledger_projection(
     receipt_dir: &Path,
     report: &ProfileLedgerWriteReport,
 ) -> Result<(), String> {
-    update_run_receipt_projection(
-        receipt_dir,
-        "profile_ledger",
-        json!({
-            "ok": true,
-            "signal": null,
-            "unparsable_lines": report.unparsable_lines,
-            "read_warnings": report.read_warnings,
-        }),
-    )
+    update_run_receipt_projection(receipt_dir, report)
 }
 
 pub(crate) fn write_tool_receipt(
@@ -451,6 +453,16 @@ pub(crate) fn project_run_alkahest(
     promoted: &[String],
     receipt_dir: &Path,
 ) {
+    project_run_alkahest_with_stamps(receipt, committed, promoted, receipt_dir, &[]);
+}
+
+fn project_run_alkahest_with_stamps(
+    receipt: &mut serde_json::Value,
+    committed: Option<bool>,
+    promoted: &[String],
+    receipt_dir: &Path,
+    execution_stamps: &[crate::atoms::envelope::AtomStamp],
+) {
     use sha2::{Digest, Sha256};
     let steps = receipt.get("steps").and_then(serde_json::Value::as_array)
         .cloned().unwrap_or_default();
@@ -551,9 +563,18 @@ pub(crate) fn project_run_alkahest(
             "face":diff(observed_face,candidate_face)}});
     receipt["attempt"] = json!(attempts);
     receipt["touch"] = crate::atoms::touch::receipt();
+    // A transaction can reproject its closure after settlement. Keep its
+    // execution stamps and closing press intact rather than replacing them.
+    let stamps = receipt.pointer("/final_receipt/stamps")
+        .and_then(serde_json::Value::as_array).cloned()
+        .unwrap_or_else(|| {
+            let mut stamps = json!(execution_stamps).as_array().cloned().unwrap_or_default();
+            stamps.push(json!({"by":"harmonia","at":crate::bands::propose_edits::iso8601_now()}));
+            stamps
+        });
     receipt["final_receipt"] = json!({"ok":ok && converged != Some(false) && pending.is_some(),
         "converged":converged,"promoted":promoted,"set_digest":digest,
-        "stamps":[{"by":"harmonia","at":crate::bands::propose_edits::iso8601_now()}]});
+        "stamps":stamps});
 }
 
 pub(crate) fn write_engine_run_receipt_with_duration_and_steps_and_debt(
@@ -571,6 +592,31 @@ pub(crate) fn write_engine_run_receipt_with_duration_and_steps_and_debt(
     module_steps: Option<&[serde_json::Value]>,
     engine_debt: Option<&serde_json::Value>,
     module_artifact_debt: Option<&[serde_json::Value]>,
+) -> Result<(), String> {
+    write_engine_run_receipt_with_stamps_and_ledger(
+        receipt_dir, profile, apply, ok, changed, module_count, operation_count,
+        first_missing_signal, module_root, suite_ok, run_duration_ms, module_steps,
+        engine_debt, module_artifact_debt, &[], None,
+    )
+}
+
+pub(crate) fn write_engine_run_receipt_with_stamps_and_ledger(
+    receipt_dir: &Path,
+    profile: &Profile,
+    apply: bool,
+    ok: bool,
+    changed: bool,
+    module_count: usize,
+    operation_count: usize,
+    first_missing_signal: &str,
+    module_root: &Path,
+    suite_ok: bool,
+    run_duration_ms: u128,
+    module_steps: Option<&[serde_json::Value]>,
+    engine_debt: Option<&serde_json::Value>,
+    module_artifact_debt: Option<&[serde_json::Value]>,
+    stamps: &[crate::atoms::envelope::AtomStamp],
+    ledger_report: Option<&ProfileLedgerWriteReport>,
 ) -> Result<(), String> {
     let mut receipt = json!({
             "schema": "harmonia.run_profile.v1",
@@ -613,7 +659,10 @@ pub(crate) fn write_engine_run_receipt_with_duration_and_steps_and_debt(
         receipt["excluded_module_ids"] = json!(excluded_module_ids);
     }
     crate::deeds::annotate_reporting(&mut receipt);
-    project_run_alkahest(&mut receipt, None, &[], receipt_dir);
+    project_run_alkahest_with_stamps(&mut receipt, None, &[], receipt_dir, stamps);
+    if let Some(report) = ledger_report {
+        apply_profile_ledger_projection(&mut receipt, report);
+    }
     write_json(&receipt_dir.join("run.json"), &receipt)
 }
 
