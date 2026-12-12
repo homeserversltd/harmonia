@@ -4,7 +4,7 @@
   "title": "KDE app appearance",
   "summary": "Offers updates to KDE application preferences and LibreOffice appearance files.",
   "category": "interactable",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Shared KDE application look and preference files are presented from this module for operator disposition.",
   "optional": false,
   "constants": {

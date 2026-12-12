@@ -1,15 +1,64 @@
+[ColumnsMode]
+DynamicColumnWidth=true
+IconSize=16
+MaxVisibleColumns=4
+MinColumnWidth=320
+MinContentColumnWidth=150
+PreviewSize=48
+UseSystemFont=true
+
 [CompactMode]
+IconSize=16
+MaximumTextWidthIndex=0
 PreviewSize=32
+UseSystemFont=true
 
 [DetailsMode]
+ColumnPositions=0,1,2,3,4,5,6,7,8
+ExpandableFolders=true
+HighlightEntireRow=true
+IconSize=16
+LeftPadding=20
 PreviewSize=32
+RightPadding=20
+UseSystemFont=true
 
 [General]
+AlwaysShowTabBar=false
+AutoExpandFolders=false
+BrowseThroughArchives=false
+ConfirmClosingMultipleTabs=true
+ConfirmClosingTerminalRunningProgram=true
+DynamicView=false
+EditableUrl=false
+EnlargeSmallPreviews=true
+FilterBar=false
 GlobalViewProps=true
+HideXTrashFile=false
+LockPanels=true
+OpenExternallyCalledFolderInNewTab=false
+OpenNewTabAfterLastTab=false
+RememberOpenedTabs=true
+RenameInline=true
+ShowCloseButtonOnTabs=true
+ShowFullPath=false
+ShowFullPathInTitlebar=false
+ShowPasteBarAfterCopying=true
+ShowSelectionToggle=true
+ShowStatusBar=0
+ShowToolTips=false
+ShowZoomSlider=false
+SortingChoice=0
+SplitView=false
 Version=202
 
 [IconsMode]
+CompactSpacing=false
+IconSize=32
+MaximumTextLines=3
 PreviewSize=128
+TextWidthIndex=1
+UseSystemFont=true
 
 [KFileDialog Settings]
 Places Icons Auto-resize=false
@@ -17,6 +66,11 @@ Places Icons Static Size=22
 
 [MainWindow]
 MenuBar=Disabled
+
+[Notification Messages]
+ConfirmOpenManyFolders=true
+ConfirmOpenManyTerminals=true
+ConfirmRenameFileType=true
 
 [PreviewSettings]
 Plugins=ffmpegthumbnailer,appimagethumbnail,audiothumbnail,glycin-heif,blenderthumbnail,comicbookthumbnail,cursorthumbnail,djvuthumbnail,ebookthumbnail,exrthumbnail,directorythumbnail,fontthumbnail,imagethumbnail,glycin-image-rs,jpegthumbnail,glycin-jxl,kraorathumbnail,windowsexethumbnail,windowsimagethumbnail,mltpreview,mobithumbnail,opendocumentthumbnail,gsthumbnail,rawthumbnail,glycin-svg,svgthumbnail,textthumbnail,ffmpegthumbs
