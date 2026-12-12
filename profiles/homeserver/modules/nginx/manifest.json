@@ -19,7 +19,6 @@
           "etc/nginx/nginx.conf",
           "etc/nginx/conf.d/00-hestia-http.conf",
           "etc/nginx/conf.d/01-hestia-http-redirect.conf",
-          "etc/nginx/snippets/hestia/tls.conf",
           "etc/nginx/snippets/hestia/proxy.conf",
           "etc/nginx/hestia/templates/static.conf",
           "etc/nginx/hestia/templates/php.conf",

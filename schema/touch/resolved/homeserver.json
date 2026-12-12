@@ -712,12 +712,6 @@
       "tool": "files.converge"
     },
     {
-      "module": "nginx",
-      "path": "/etc/nginx/snippets/hestia/tls.conf",
-      "step": "nginx-product-config",
-      "tool": "files.converge"
-    },
-    {
       "module": "dot-files",
       "path": "/etc/passwd",
       "step": "observe-login-shell",
