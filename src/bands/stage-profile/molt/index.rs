@@ -275,7 +275,7 @@ fn molt_from_source_kind_inner(
             Ok(SubscriptionModuleUpdate {
                 id: id.clone(),
                 version: installed_module_version(&module_dir)
-                    .unwrap_or_else(|| "sidecar".to_string()),
+                    .unwrap_or_else(|| "unknown".to_string()),
                 tree_sha256: staging_tree_sha256(&module_dir)?,
                 received_at_run_id: run_id_from_stamp(),
             })
@@ -400,7 +400,6 @@ fn molt_from_source_kind_inner(
                 pruned_paths.push(shadow.display().to_string());
             }
         }
-        let sidecar = module_dir.join("sidecar.json");
         let manifest = module_dir.join("manifest.json");
         let module_output_dir = output_dir.join("modules").join(module);
         let output_is_replaceable = match fs::symlink_metadata(&module_output_dir) {
@@ -517,28 +516,6 @@ fn molt_from_source_kind_inner(
                 mode,
                 "manifest.json",
                 true,
-                &mut artifacts,
-                link_rollback_journal,
-            )?;
-        } else if sidecar.exists() {
-            load_module(&sidecar)?;
-            export_one(
-                key,
-                &sidecar,
-                &module_output_dir.join("sidecar.json"),
-                "module-sidecar",
-                mode,
-                &mut artifacts,
-                link_rollback_journal,
-            )?;
-            export_module_sibling_files(
-                key,
-                &module_dir,
-                &module_output_dir,
-                None,
-                mode,
-                "sidecar.json",
-                false,
                 &mut artifacts,
                 link_rollback_journal,
             )?;
@@ -743,7 +720,7 @@ fn prune_retired_module_dirs(
 }
 
 fn is_staged_module_dir(path: &Path) -> Result<bool, String> {
-    for metadata_path in [path.join("manifest.json"), path.join("sidecar.json")] {
+    for metadata_path in [path.join("manifest.json")] {
         match fs::symlink_metadata(metadata_path) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
                 return Ok(true)

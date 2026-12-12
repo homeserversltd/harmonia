@@ -366,7 +366,6 @@ pub(crate) fn execute_manifest_band(
     Ok(result)
 }
 
-use crate::receipts::event;
 pub(crate) fn execute_manifest_modules(
     profile: &Profile,
     receipt_dir: &Path,
@@ -383,7 +382,6 @@ pub(crate) fn execute_manifest_modules(
     changed: &mut bool,
     ok: &mut bool,
     first_missing_signal: &mut String,
-    events: &mut crate::receipts::EventSink,
     carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
 ) -> Result<(), String> {
     for module_id in &profile.modules {
@@ -413,7 +411,6 @@ pub(crate) fn execute_manifest_modules(
             if *first_missing_signal == "none" {
                 *first_missing_signal = err.clone();
             }
-            event(events, "module-rejected", false, &err)?;
             continue;
         };
         let per_step_isolation = matches!(
@@ -438,7 +435,6 @@ pub(crate) fn execute_manifest_modules(
                     carrier,
                 )
             }
-            LoadedModule::Sidecar(_) => Err("module-sidecar-not-band-executable".to_string()),
         };
         let module_artifact_debt_signal = routines.get(module_id).and_then(|routine_states| {
             routine_states
@@ -497,15 +493,6 @@ pub(crate) fn execute_manifest_modules(
                             .unwrap_or_else(|| format!("module-failed-{module_id}"));
                     }
                 }
-                event(
-                    events,
-                    "module-band",
-                    part.ok,
-                    &format!(
-                        "{} band=RatchetBinaries steps={}",
-                        module_id, part.operation_count
-                    ),
-                )?;
             }
             Err(err) => {
                 state.ok = false;
@@ -517,7 +504,6 @@ pub(crate) fn execute_manifest_modules(
                 if *first_missing_signal == "none" {
                     *first_missing_signal = err.clone();
                 }
-                event(events, "module-rejected", false, &err)?;
             }
         }
     }

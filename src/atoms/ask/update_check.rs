@@ -118,13 +118,7 @@ fn observe() -> Result<Value, String> {
     }
     for (module_id, projected) in &projection.modules {
         modules.entry(module_id.clone()).or_default();
-        let manifest = match &projected.loaded {
-            LoadedModule::Sidecar(_) => {
-                fail_step(&mut modules, &mut errors, module_id, "", "update-check-sidecar-unobserved");
-                continue;
-            }
-            LoadedModule::Ladder(manifest) => manifest,
-        };
+        let LoadedModule::Ladder(manifest) = &projected.loaded;
         for step in &projected.steps {
             modules.get_mut(module_id).unwrap().steps.insert(step.step_id.clone());
             let mut step_proposals = BTreeSet::new();

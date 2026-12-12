@@ -60,7 +60,8 @@ pub(crate) fn execute_profile_module(
 ) -> Result<ModuleExecution, String> {
     let module_dir = receipt_dir.join("modules").join(&module.id);
     crate::atoms::attest::prepare_receipt_parent(&module_dir)?;
-    let manifest_path = module_root.join(&module.id).join("manifest.json");
+    let source_module_dir = crate::bands::stage_profile::resolve_module_dir(module_root, &module.id)?;
+    let manifest_path = source_module_dir.join("manifest.json");
     if crate::atoms::ask::exists(&manifest_path) && is_ladder_manifest(&manifest_path) {
         let manifest = load_ladder_manifest(&manifest_path)?;
         let plan = plan_ladder_module(&module.id, &manifest)?;
@@ -69,7 +70,7 @@ pub(crate) fn execute_profile_module(
         crate::bands::propose_edits::execute_manifest_band(
             &manifest,
             &module_dir,
-            &crate::bands::stage_profile::resolve_module_dir(module_root, &module.id)?,
+            &source_module_dir,
             software_authorization,
             None,
             invocation,

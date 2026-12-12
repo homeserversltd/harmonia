@@ -165,7 +165,6 @@ pub(crate) fn execute_manifest_band(
     Ok(result)
 }
 
-use crate::receipts::event;
 pub(crate) fn execute_manifest_modules(
     profile: &Profile,
     receipt_dir: &Path,
@@ -184,7 +183,6 @@ pub(crate) fn execute_manifest_modules(
     ok: &mut bool,
     outside_module_failure: &mut bool,
     first_missing_signal: &mut String,
-    events: &mut crate::receipts::EventSink,
 ) -> Result<(), String> {
     let door_url = crate::atoms::ask::beam::door_url();
     let mut beam = match door_url.as_deref() {
@@ -298,7 +296,6 @@ pub(crate) fn execute_manifest_modules(
             if *first_missing_signal == "none" {
                 *first_missing_signal = err.clone();
             }
-            event(events, "module-rejected", false, &err)?;
             continue;
         };
         let per_step_isolation = matches!(
@@ -322,7 +319,6 @@ pub(crate) fn execute_manifest_modules(
                     halted_steps,
                 )
             }
-            LoadedModule::Sidecar(_) => Err("module-sidecar-not-band-executable".to_string()),
         };
         let state = states.entry(module_id.clone()).or_insert(ModuleExecution {
             ok: true,
@@ -355,12 +351,6 @@ pub(crate) fn execute_manifest_modules(
                             .unwrap_or_else(|| format!("module-failed-{module_id}"));
                     }
                 }
-                event(
-                    events,
-                    "module-band",
-                    part.ok,
-                    &format!("{} band=Compare steps={}", module_id, part.operation_count),
-                )?;
             }
             Err(err) => {
                 state.ok = false;
@@ -372,7 +362,6 @@ pub(crate) fn execute_manifest_modules(
                 if *first_missing_signal == "none" {
                     *first_missing_signal = err.clone();
                 }
-                event(events, "module-rejected", false, &err)?;
             }
         }
     }

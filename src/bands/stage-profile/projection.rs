@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub(crate) enum LoadedModule {
-    Sidecar(ModuleManifest),
     Ladder(LadderManifest),
 }
 
@@ -192,7 +191,6 @@ pub(crate) fn load_profile_projection(
         if id == "hermes-agent" {
             let mode = match &loaded {
                 LoadedModule::Ladder(manifest) => manifest.mode.as_ref().and_then(Value::as_str),
-                LoadedModule::Sidecar(_) => None,
             };
             match mode {
                 Some("developer") => hermes_outside_set = true,
@@ -236,7 +234,6 @@ pub(crate) fn load_profile_projection(
                 }
                 (steps, routines)
             }
-            LoadedModule::Sidecar(_) => (Vec::new(), BTreeMap::new()),
         };
         modules.insert(
             id.clone(),
@@ -250,9 +247,7 @@ pub(crate) fn load_profile_projection(
     let sudoers_appliance = crate::bands::stage_profile::groups::profile_extends(module_root)?
         .unwrap_or_else(|| profile.id.clone());
     for projected in modules.values_mut() {
-        let LoadedModule::Ladder(manifest) = &projected.loaded else {
-            continue;
-        };
+        let LoadedModule::Ladder(manifest) = &projected.loaded;
         for step in projected.steps.iter_mut().filter(|step| {
             step.tool == "files" && step.permutation == "validated-sudoers-converge"
         }) {
@@ -287,26 +282,22 @@ pub(crate) fn load_profile_projection(
         .get("pins")
         .and_then(|projected| match &projected.loaded {
             LoadedModule::Ladder(manifest) => Some(manifest.package_pins.clone()),
-            LoadedModule::Sidecar(_) => None,
         });
     if let Some(profile_pins) = profile_pins {
         for projected in modules.values_mut() {
-            if let LoadedModule::Ladder(manifest) = &mut projected.loaded {
-                manifest.package_pins = profile_pins.clone();
-            }
+            let LoadedModule::Ladder(manifest) = &mut projected.loaded;
+            manifest.package_pins = profile_pins.clone();
         }
     }
     let profile_ceilings = modules
         .get("pins")
         .and_then(|projected| match &projected.loaded {
             LoadedModule::Ladder(manifest) => Some(manifest.package_ceilings.clone()),
-            LoadedModule::Sidecar(_) => None,
         });
     if let Some(profile_ceilings) = profile_ceilings {
         for projected in modules.values_mut() {
-            if let LoadedModule::Ladder(manifest) = &mut projected.loaded {
-                manifest.package_ceilings = profile_ceilings.clone();
-            }
+            let LoadedModule::Ladder(manifest) = &mut projected.loaded;
+            manifest.package_ceilings = profile_ceilings.clone();
         }
     }
     Ok(ProfileProjection {
@@ -468,7 +459,6 @@ fn projection_derive_plan_inner(
     for (module_key, projected) in &projected {
         let constants = match &projected.loaded {
             LoadedModule::Ladder(m) => Some(&m.constants),
-            LoadedModule::Sidecar(_) => None,
         };
         let module_id = module_key.as_str();
         let steps = &projected.steps;
@@ -717,14 +707,13 @@ fn projection_glob(pattern: &str, name: &str) -> bool {
 }
 fn projected_runtime_args(projected: &ProjectedModule) -> Vec<&BTreeMap<String, Value>> {
     let mut out = Vec::new();
-    if let LoadedModule::Ladder(manifest) = &projected.loaded {
-        out.extend(
-            manifest
-                .ladder
-                .iter()
-                .filter_map(crate::tools::ladder::service_runtime_converge_args),
-        );
-    }
+    let LoadedModule::Ladder(manifest) = &projected.loaded;
+    out.extend(
+        manifest
+            .ladder
+            .iter()
+            .filter_map(crate::tools::ladder::service_runtime_converge_args),
+    );
     for children in projected.routines.values() {
         out.extend(
             children
@@ -775,7 +764,6 @@ fn projected_gui_module(projected: &ProjectedModule, face: &str) -> bool {
                     || h.contains("user session")
             }
         }
-        LoadedModule::Sidecar(_) => false,
     }
 }
 

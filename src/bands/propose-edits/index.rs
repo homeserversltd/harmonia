@@ -691,7 +691,7 @@ fn module_declares_target(
     target: &Path,
 ) -> Option<bool> {
     let projected = projection.modules.get(module)?;
-    let LoadedModule::Ladder(manifest) = &projected.loaded else { return None; };
+    let LoadedModule::Ladder(manifest) = &projected.loaded;
     let mut unknown = false;
     for step in &projected.steps {
         match declaration_owns_target(step, manifest, target) {
@@ -722,18 +722,16 @@ pub(crate) fn prune_stale_interactables(
     observed_modules: &BTreeSet<String>,
     eligible_modules: &BTreeSet<String>,
     projection: &ProfileProjection,
-    events: &mut crate::receipts::EventSink,
 ) -> Result<Vec<(String, String)>, String> {
     let path = crate::ledger::database_path();
-    prune_stale_interactables_with_observations(&path, profile, observed_modules, eligible_modules, Some(projection), events)
+    prune_stale_interactables_with_observations(&path, profile, observed_modules, eligible_modules, Some(projection))
 }
 
 pub(crate) fn prune_stale_interactables_at_path(
     path: &Path,
     profile: &Profile,
-    events: &mut crate::receipts::EventSink,
 ) -> Result<(), String> {
-    prune_stale_interactables_with_observations(path, profile, &BTreeSet::new(), &BTreeSet::new(), None, events).map(|_| ())
+    prune_stale_interactables_with_observations(path, profile, &BTreeSet::new(), &BTreeSet::new(), None).map(|_| ())
 }
 
 fn prune_stale_interactables_with_observations(
@@ -742,7 +740,6 @@ fn prune_stale_interactables_with_observations(
     observed_modules: &BTreeSet<String>,
     eligible_modules: &BTreeSet<String>,
     projection: Option<&ProfileProjection>,
-    _events: &mut crate::receipts::EventSink,
 ) -> Result<Vec<(String, String)>, String> {
     let active = profile.modules.iter().cloned().collect::<BTreeSet<_>>();
     let recognized: BTreeSet<String> = CURRENT_CONFIG_RECOGNITIONS.with(|state| state.borrow().keys().cloned().collect());
@@ -1629,7 +1626,6 @@ pub(crate) fn execute_manifest_band(
     Ok(result)
 }
 
-use crate::receipts::event;
 pub(crate) fn execute_manifest_modules(
     profile: &Profile,
     module_root: &Path,
@@ -1647,7 +1643,6 @@ pub(crate) fn execute_manifest_modules(
     changed: &mut bool,
     ok: &mut bool,
     first_missing_signal: &mut String,
-    events: &mut crate::receipts::EventSink,
     active_lane: Option<&str>,
 ) -> Result<(), String> {
     for module_id in &profile.modules {
@@ -1677,7 +1672,6 @@ pub(crate) fn execute_manifest_modules(
             if *first_missing_signal == "none" {
                 *first_missing_signal = err.clone();
             }
-            event(events, "module-rejected", false, &err)?;
             continue;
         };
         let per_step_isolation = matches!(
@@ -1704,7 +1698,6 @@ pub(crate) fn execute_manifest_modules(
                     states.get(module_id).is_some_and(|state| state.changed),
                 )
             }
-            LoadedModule::Sidecar(_) => Err("module-sidecar-not-band-executable".to_string()),
         };
         let state = states.entry(module_id.clone()).or_insert(ModuleExecution {
             ok: true,
@@ -1737,15 +1730,6 @@ pub(crate) fn execute_manifest_modules(
                             .unwrap_or_else(|| format!("module-failed-{module_id}"));
                     }
                 }
-                event(
-                    events,
-                    "module-band",
-                    part.ok,
-                    &format!(
-                        "{} band=ProposeEdits steps={}",
-                        module_id, part.operation_count
-                    ),
-                )?;
             }
             Err(err) => {
                 state.ok = false;
@@ -1757,7 +1741,6 @@ pub(crate) fn execute_manifest_modules(
                 if *first_missing_signal == "none" {
                     *first_missing_signal = err.clone();
                 }
-                event(events, "module-rejected", false, &err)?;
             }
         }
     }

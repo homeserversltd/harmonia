@@ -323,13 +323,6 @@ pub(crate) fn write_convergence_skipped_receipt(
             "receipt_dir": receipt_dir,
             "suite_ok": true,
         }),
-    )?;
-    let mut events = crate::receipts::EventSink;
-    event(
-        &mut events,
-        "convergence-skipped",
-        true,
-        &format!("reason={reason}"),
     )
 }
 pub(crate) fn emit_convergence_skipped_stdout(receipt_dir: &Path, reason: &str, profile_id: &str) {

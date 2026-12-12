@@ -1316,7 +1316,8 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
                     profile.id, profile.identity
                 ));
             }
-            let module = load_module(&module_root.join("local-ai-runtime").join("sidecar.json"))?;
+            let module_dir = crate::bands::stage_profile::resolve_module_dir(&module_root, "local-ai-runtime")?;
+            let module = load_module(&module_dir.join("manifest.json"))?;
             let harmonia_root = harmonia_root_from_module_root(&module_root);
             let run_started = std::time::Instant::now();
             let execution = execute_profile_module(
@@ -1887,22 +1888,11 @@ fn update_module_command(
         })?;
     let module_dir =
         crate::bands::stage_profile::resolve_module_dir(&module_root, &parsed.module_id)?;
-    let execution_module_root = module_dir.parent().unwrap_or(module_root.as_path());
     let mode = UpdateMode::from_apply_flag_with_invocation(parsed.apply, invocation);
     if mode.is_software_apply() {
         crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
     }
-    let harmonia_root = harmonia_root_from_module_root(&module_root);
     let execution = match &projected.loaded {
-        LoadedModule::Sidecar(module) => execute_profile_module(
-            module,
-            execution_module_root,
-            receipt_dir,
-            mode.software_authorization(),
-            &harmonia_root,
-            mode.invocation(),
-            None,
-        ),
         LoadedModule::Ladder(manifest) => {
             let module_receipt_dir = receipt_dir.join("modules").join(&parsed.module_id);
             let mut routine_states = std::collections::BTreeMap::new();
@@ -1954,7 +1944,7 @@ fn update_module_command(
                 }
                 execution.placements.extend(proposals.placements);
             }
-            Ok(execution)
+            Ok::<_, String>(execution)
         }
     }?;
     let first_missing_signal = execution.first_missing_signal.as_deref().unwrap_or("none");

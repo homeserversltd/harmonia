@@ -899,9 +899,7 @@ fn recover_config_act_binding(item: &Interactable) -> Result<Value, String> {
     let loaded = crate::bands::stage_profile::groups::load_profile_module_for_authority(
         &module_root, &item.module_id, profile.package_authority.as_ref(),
     )?;
-    let crate::LoadedModule::Ladder(manifest) = loaded else {
-        return Err("config-act-owning-module-not-ladder".into());
-    };
+    let crate::LoadedModule::Ladder(manifest) = loaded;
     let manifest_path = manifest.base_dir.join("manifest.json");
     let bytes = read_config_act_manifest(&manifest_path)?;
     let steps = crate::tools::ladder::validate_ladder(&manifest)

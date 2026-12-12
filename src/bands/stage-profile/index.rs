@@ -73,10 +73,6 @@ pub(crate) fn resolve_module_dir(
             .get("extends")
             .is_some_and(|value| !value.is_null());
         if raw.get("source_extends").is_some() && !has_active_extends {
-            let local = module_root.join(module_id);
-            if local.join("sidecar.json").is_file() {
-                return Ok(local);
-            }
             let excluded = raw
                 .get("source_excludes")
                 .and_then(serde_json::Value::as_array)
@@ -144,7 +140,7 @@ fn resolve_module_dir_in_root(
     module_id: &str,
 ) -> Result<std::path::PathBuf, String> {
     let local = module_root.join(module_id);
-    if lawful_module_manifest_exists(&local) || local.join("sidecar.json").is_file() {
+    if lawful_module_manifest_exists(&local) {
         return Ok(local);
     }
     let shared = shared_module_root(module_root).map(|root| root.join(module_id));
@@ -645,7 +641,7 @@ fn materialize_from_source(
             Ok(SubscriptionModuleUpdate {
                 id: id.clone(),
                 version: installed_module_version(&module_dir)
-                    .unwrap_or_else(|| "sidecar".to_string()),
+                    .unwrap_or_else(|| "unknown".to_string()),
                 tree_sha256: crate::bands::stage_profile::molt::staging_tree_sha256(&module_dir)?,
                 received_at_run_id: run_id_from_stamp(),
             })

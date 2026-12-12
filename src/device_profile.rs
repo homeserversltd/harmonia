@@ -683,8 +683,7 @@ pub(crate) fn homeconsole_update(
 }
 
 pub(crate) fn lawful_module_manifest_exists(module_dir: &Path) -> bool {
-    (module_dir.join("index.rs").exists() && module_dir.join("sidecar.json").exists())
-        || module_dir.join("manifest.json").exists()
+    module_dir.join("manifest.json").exists()
 }
 
 pub(crate) fn enforce_update_suite(

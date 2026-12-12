@@ -484,7 +484,6 @@ pub(crate) fn lower_service_runtime_steps(manifest: &mut LadderManifest) -> Resu
     Ok(())
 }
 
-use crate::receipts::event;
 use crate::{LoadedModule, Profile, ProfileProjection, UpdateMode};
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -504,7 +503,6 @@ pub(crate) fn execute_manifest_modules(
     changed: &mut bool,
     ok: &mut bool,
     first_missing_signal: &mut String,
-    events: &mut crate::receipts::EventSink,
 ) -> Result<(), String> {
     for module_id in &profile.modules {
         if disabled_modules.contains(module_id)
@@ -533,7 +531,6 @@ pub(crate) fn execute_manifest_modules(
             if *first_missing_signal == "none" {
                 *first_missing_signal = err.clone();
             }
-            event(events, "module-rejected", false, &err)?;
             continue;
         };
         let per_step_isolation = matches!(
@@ -558,7 +555,6 @@ pub(crate) fn execute_manifest_modules(
                     halted_steps,
                 )
             }
-            LoadedModule::Sidecar(_) => Err("module-sidecar-not-band-executable".to_string()),
         };
         let state = states.entry(module_id.clone()).or_insert(ModuleExecution {
             ok: true,
@@ -591,15 +587,6 @@ pub(crate) fn execute_manifest_modules(
                             .unwrap_or_else(|| format!("module-failed-{module_id}"));
                     }
                 }
-                event(
-                    events,
-                    "module-band",
-                    part.ok,
-                    &format!(
-                        "{} band=BackfillFiles steps={}",
-                        module_id, part.operation_count
-                    ),
-                )?;
             }
             Err(err) => {
                 state.ok = false;
@@ -611,7 +598,6 @@ pub(crate) fn execute_manifest_modules(
                 if *first_missing_signal == "none" {
                     *first_missing_signal = err.clone();
                 }
-                event(events, "module-rejected", false, &err)?;
             }
         }
     }

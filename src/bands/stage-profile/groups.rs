@@ -6,14 +6,12 @@ use std::io;
 impl LoadedModule {
     pub(crate) fn id(&self) -> &str {
         match self {
-            Self::Sidecar(module) => &module.id,
             Self::Ladder(manifest) => &manifest.id,
         }
     }
 
     pub(crate) fn version(&self) -> Option<&str> {
         match self {
-            Self::Sidecar(_) => None,
             Self::Ladder(manifest) => Some(&manifest.version),
         }
     }
@@ -652,6 +650,8 @@ pub(crate) fn load_module(path: &Path) -> Result<ModuleManifest, String> {
         .map_err(|e| format!("module-read-failed {}: {e}", path.display()))?;
     let raw: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| format!("module-parse-failed {}: {e}", path.display()))?;
+    let is_ladder = raw.get("schema").and_then(serde_json::Value::as_str)
+        == Some(crate::tools::ladder::SCHEMA);
     for field in [
         "steps",
         "tool",
@@ -662,7 +662,7 @@ pub(crate) fn load_module(path: &Path) -> Result<ModuleManifest, String> {
         "cwd",
         "apply_only",
     ] {
-        if raw.get(field).is_some() {
+        if !(is_ladder && field == "steps") && raw.get(field).is_some() {
             return Err(format!(
                 "module-sidecar-behavior-field-rejected {} field={}",
                 path.display(),
@@ -716,11 +716,7 @@ pub(crate) fn load_profile_module_for_authority(
             Ok(LoadedModule::Ladder(manifest))
         });
     }
-    let sidecar_path = module_dir.join("sidecar.json");
-    if sidecar_path.exists() {
-        return load_module(&sidecar_path).map(LoadedModule::Sidecar);
-    }
-    load_module(&sidecar_path).map(LoadedModule::Sidecar)
+    Err(format!("module-ladder-manifest-missing-or-invalid {}", manifest_path.display()))
 }
 
 fn lower_family_package_constants(

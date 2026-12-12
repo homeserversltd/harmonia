@@ -348,13 +348,7 @@ pub(crate) fn run_profile_engine_with_projection(
     let apply = mode.is_software_apply();
     let invocation = mode.invocation();
     let run_started = Instant::now();
-    let mut events = crate::receipts::EventSink;
-    event(
-        &mut events,
-        "engine-start",
-        true,
-        &format!("profile {}", active_profile.id),
-    )?;
+
     let run_id = context.map(|context| context.run_id.clone()).unwrap_or_else(run_id_from_stamp);
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&run_id);
     let _receipt_scope = crate::receipts::ReceiptScopeGuard::enter(receipt_dir);
@@ -401,16 +395,9 @@ pub(crate) fn run_profile_engine_with_projection(
                     state.outside_module_failure = true;
                     state.suite_ok = false;
                     state.first_missing_signal = suite_debt.to_string();
-                    event(&mut events, "profile-suite-spine-debt", false, suite_debt)?;
                 }
 
                 if skip_preflight {
-                    event(
-                        &mut events,
-                        "engine-preflight-skipped",
-                        true,
-                        "already completed by update suite",
-                    )?;
                     if let Some(preflight) = completed_preflight.take() {
                         state.operation_count += preflight.operation_count;
                         if preflight.changed {
@@ -428,12 +415,6 @@ pub(crate) fn run_profile_engine_with_projection(
                                 )
                             {
                                 rerun_preflight_after_stage = true;
-                                event(
-                                    &mut events,
-                                    "engine-preflight-deferred-stale-validation",
-                                    false,
-                                    &preflight_signal,
-                                )?;
                             } else if let Some(debt) =
                                 crate::bands::engine_artifact_exhaustion_debt(
                                     receipt_dir,
@@ -441,21 +422,9 @@ pub(crate) fn run_profile_engine_with_projection(
                                     Some(&preflight),
                                 )
                             {
-                                event(
-                                    &mut events,
-                                    "engine-artifact-exhaustion-debt",
-                                    false,
-                                    &debt.first_missing_signal,
-                                )?;
                                 state.engine_debt = Some(debt);
                                 standing_profile_debt_validated = apply && materialize_on_stage;
                             } else {
-                                event(
-                                    &mut events,
-                                    "engine-preflight-honest-staleness",
-                                    false,
-                                    &preflight_signal,
-                                )?;
                                 state.ok = false;
                                 if state.first_missing_signal == "none" {
                                     state.first_missing_signal = preflight_signal;
@@ -483,21 +452,9 @@ pub(crate) fn run_profile_engine_with_projection(
                             apply,
                             Some(&preflight),
                         ) {
-                            event(
-                                &mut events,
-                                "engine-artifact-exhaustion-debt",
-                                false,
-                                &debt.first_missing_signal,
-                            )?;
                             state.engine_debt = Some(debt);
                             standing_profile_debt_validated = apply && materialize_on_stage;
                         } else {
-                            event(
-                                &mut events,
-                                "engine-preflight-honest-staleness",
-                                false,
-                                &preflight_signal,
-                            )?;
                             // An observation failure is a named blocker in both
                             // report-only and apply modes; never report convergence
                             // from an unavailable probe.
@@ -512,12 +469,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     state.ok = false;
                     state.outside_module_failure = true;
                     state.first_missing_signal = "profile-modules-empty".to_string();
-                    event(
-                        &mut events,
-                        "profile-modules",
-                        false,
-                        "profile module spine is empty",
-                    )?;
                 }
             }
             crate::bands::Band::Migrations => {
@@ -541,7 +492,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.changed,
                     &mut state.ok,
                     &mut state.first_missing_signal,
-                    &mut events,
                 )?;
             }
             crate::bands::Band::StageProfile => {
@@ -558,15 +508,6 @@ pub(crate) fn run_profile_engine_with_projection(
                         if let Some(source_root) = standing_profile_root.parent().and_then(Path::parent) {
                             touch_root = source_root.to_path_buf();
                         }
-                        event(
-                            &mut events,
-                            "stage-profile-standing-source-selected",
-                            true,
-                            &format!(
-                                "source_kind=standing-profile source_path={}",
-                                standing_profile_root.display()
-                            ),
-                        )?;
                     }
                     let refreshed = if use_standing_profile {
                         crate::bands::stage_profile::materialize_standing_profile(
@@ -633,12 +574,6 @@ pub(crate) fn run_profile_engine_with_projection(
                                 apply,
                                 Some(&fresh),
                             ) {
-                                event(
-                                    &mut events,
-                                    "engine-artifact-exhaustion-debt",
-                                    false,
-                                    &debt.first_missing_signal,
-                                )?;
                                 state.engine_debt = Some(debt);
                             } else {
                                 state.ok = false;
@@ -646,20 +581,7 @@ pub(crate) fn run_profile_engine_with_projection(
                                     state.first_missing_signal = signal.clone();
                                 }
                                 state.outside_module_failure = true;
-                                event(
-                                    &mut events,
-                                    "engine-preflight-fresh-root-failed",
-                                    false,
-                                    &signal,
-                                )?;
                             }
-                        } else {
-                            event(
-                                &mut events,
-                                "engine-preflight-stale-validation-cleared",
-                                true,
-                                "fresh installed module root proved",
-                            )?;
                         }
                     }
                     if let Some(transaction) = value.sealed_projection.as_ref() {
@@ -701,7 +623,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.ok,
                     &mut state.outside_module_failure,
                     &mut state.first_missing_signal,
-                    &mut events,
                 )?;
             }
             crate::bands::Band::InstallPackages => {
@@ -722,7 +643,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.changed,
                     &mut state.ok,
                     &mut state.first_missing_signal,
-                    &mut events,
                 )?;
             }
             crate::bands::Band::RestartServices => {
@@ -743,7 +663,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.changed,
                     &mut state.ok,
                     &mut state.first_missing_signal,
-                    &mut events,
                 )?;
             }
             crate::bands::Band::RatchetBinaries => {
@@ -764,7 +683,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.changed,
                     &mut state.ok,
                     &mut state.first_missing_signal,
-                    &mut events,
                     carrier.or_else(|| context.map(|value| &value.carrier)),
                 )?;
             }
@@ -786,7 +704,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.changed,
                     &mut state.ok,
                     &mut state.first_missing_signal,
-                    &mut events,
                 )?;
             }
             crate::bands::Band::ProposeEdits => {
@@ -809,7 +726,6 @@ pub(crate) fn run_profile_engine_with_projection(
                         &mut state.changed,
                         &mut state.ok,
                         &mut state.first_missing_signal,
-                        &mut events,
                         context.map(|value| value.face.as_str()),
                     );
                 let observed_modules = state.module_states.iter()
@@ -828,7 +744,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &observed_modules,
                     &eligible_modules,
                     &active_projection,
-                    &mut events,
                 );
                 propose_result?;
                 for (module, id) in prune_result? {
@@ -916,7 +831,6 @@ pub(crate) fn run_profile_engine_with_projection(
                 "status": "failed",
                 "failure": error,
             }));
-            event(&mut events, "band-failed", false, &named)?;
         }
         Ok(())
     });

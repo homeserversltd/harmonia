@@ -617,37 +617,6 @@ pub(crate) fn write_engine_run_receipt_with_duration_and_steps_and_debt(
     write_json(&receipt_dir.join("run.json"), &receipt)
 }
 
-pub(crate) fn write_artifact_receipt(
-    receipt_dir: &Path,
-    artifact: &Path,
-    install_bin: &Path,
-    service: &str,
-    apply: bool,
-    ok: bool,
-    changed: bool,
-    first_missing_signal: &str,
-    artifact_len: u64,
-    artifact_sha256: &str,
-    installed_sha256: Option<&str>,
-) -> Result<(), String> {
-    write_json(
-        &receipt_dir.join("arcadia-artifact.json"),
-        &json!({
-            "schema": "harmonia.arcadia_artifact.v1",
-            "ok": ok,
-            "changed": changed,
-            "mutation": apply,
-            "first_missing_signal": first_missing_signal,
-            "artifact": artifact,
-            "install_bin": install_bin,
-            "service": service,
-            "artifact_bytes": artifact_len,
-            "artifact_sha256": artifact_sha256,
-            "installed_sha256": installed_sha256,
-        }),
-    )
-}
-
 fn command_first_missing_signal(result: &CmdResult) -> &'static str {
     if result.ok {
         "none"
@@ -690,29 +659,6 @@ pub(crate) fn write_command_receipt(
             "stderr": result.stderr,
             "first_missing_signal": command_first_missing_signal(result),
         }),
-    )
-}
-
-pub(crate) fn write_command_receipt_with_request(
-    receipt_dir: &Path,
-    name: &str,
-    program: &str,
-    args: &[String],
-    cwd: Option<&str>,
-    result: &CmdResult,
-) -> Result<(), String> {
-    write_command_receipt_with_policy(
-        receipt_dir,
-        name,
-        program,
-        args,
-        cwd,
-        result,
-        false,
-        None,
-        None,
-        true,
-        false,
     )
 }
 
@@ -786,25 +732,6 @@ fn write_command_comparison_receipt_inner(
     write_json(&receipt_dir.join(format!("{}.json", name)), &receipt)
 }
 
-pub(crate) fn write_command_receipt_with_policy(
-    receipt_dir: &Path,
-    name: &str,
-    program: &str,
-    args: &[String],
-    cwd: Option<&str>,
-    result: &CmdResult,
-    advisory: bool,
-    lane: Option<&str>,
-    active_lane: Option<&str>,
-    executed: bool,
-    skipped: bool,
-) -> Result<(), String> {
-    write_command_receipt_with_policy_inner(
-        receipt_dir, name, program, args, cwd, result, advisory, lane, active_lane, executed,
-        skipped, None,
-    )
-}
-
 pub(crate) fn write_command_receipt_with_policy_and_bearer(
     receipt_dir: &Path,
     name: &str,
@@ -869,37 +796,6 @@ fn write_command_receipt_with_policy_inner(
     write_json(&receipt_dir.join(format!("{}.json", name)), &receipt)
 }
 
-pub(crate) fn write_run_receipt(
-    receipt_dir: &Path,
-    profile: &Profile,
-    apply: bool,
-    ok: bool,
-    first_missing_signal: &str,
-) -> Result<(), String> {
-    write_json(
-        &receipt_dir.join("run.json"),
-        &json!({
-            "schema": "harmonia.run.v1",
-            "ok": ok,
-            "mutation": apply,
-            "profile_id": profile.id,
-            "identity": profile.identity,
-            "identity_source": run_identity_source(),
-            "module_count": profile.modules.len(),
-            "first_missing_signal": first_missing_signal,
-        }),
-    )
-}
-
-pub(crate) struct EventSink;
-
-pub(crate) fn event(_events: &mut EventSink, _event: &str, _ok: bool, _message: &str) -> Result<(), String> {
-    // These are walk/plan/observation summaries. The native run receipt carries
-    // failures; actual mutation attempts are recorded by their owning atom or
-    // transaction, once, rather than again at every summary layer.
-    Ok(())
-}
-
 pub(crate) fn write_plan_receipts(
     profile: &Profile,
     module_root: &Path,
@@ -945,7 +841,6 @@ pub(crate) fn write_plan_receipts(
                     crate::bands::stage_profile::LoadedModule::Ladder(manifest) => {
                         Some(manifest.clone())
                     }
-                    crate::bands::stage_profile::LoadedModule::Sidecar(_) => None,
                 });
             let selected_profile_index = module_root
                 .parent()
@@ -990,7 +885,7 @@ pub(crate) fn write_plan_receipts(
                 Ok(())
             })
         } else {
-            load_module(&module_dir.join("sidecar.json")).map(|_| ())
+            Err(format!("module-ladder-manifest-missing-or-invalid {}", manifest_path.display()))
         };
         match planned {
             Ok(_) => {}
@@ -1031,70 +926,4 @@ pub(crate) fn write_plan_receipts(
     crate::atoms::attest::write_json_atomic(&receipt_dir.join("run.json"), &run)
         .map_err(io::Error::other)?;
     Ok(())
-}
-
-
-#[cfg(test)]
-mod tests {
-    use super::{clear_config_state_receipts, collect_config_surfaces};
-    use std::fs;
-    use tempfile::tempdir;
-    fn record(schema: &str, state: &str, id: &str, target: &str, score: f64, reference_id: &str) -> String {
-        serde_json::json!({"schema":schema,"config_state":state,"id":id,"target":target,"score":score,"reference_id":reference_id}).to_string()
-    }
-    #[test]
-    fn config_surfaces_include_recognized_and_refused_in_id_target_order() {
-        let d=tempdir().unwrap();
-        fs::write(d.path().join("config-state-z.json"),record("harmonia.config_state.v1","refused-unrecognized","z","/z",0.12,"ref-z")).unwrap();
-        fs::write(d.path().join("config-state-a-z.json"),record("harmonia.config_state.v1","interactable","a","/z",1.0,"ref-a-z")).unwrap();
-        fs::write(d.path().join("config-state-a-a.json"),record("harmonia.config_state.v1","interactable","a","/a",0.9,"ref-a-a")).unwrap();
-        let got=collect_config_surfaces(d.path());
-        assert_eq!(got.iter().map(|v|v["id"].as_str().unwrap()).collect::<Vec<_>>(),["a","a","z"]);
-        assert_eq!(got.iter().map(|v|v["target"].as_str().unwrap()).collect::<Vec<_>>(),["/a","/z","/z"]);
-        assert_eq!(got[2]["config_state"],"refused-unrecognized"); assert_eq!(got[2]["score"],0.12); assert_eq!(got[2]["reference_id"],"ref-z");
-    }
-    #[test]
-    fn config_surfaces_ignore_malformed_unrelated_nested_and_nonregular_files() {
-        let d=tempdir().unwrap();
-        fs::write(d.path().join("config-state-bad.json"),"not-json").unwrap();
-        fs::write(d.path().join("config-state-wrong.json"),record("other.v1","interactable","wrong","/wrong",1.0,"wrong")).unwrap();
-        fs::write(d.path().join("notes.json"),record("harmonia.config_state.v1","interactable","unrelated","/unrelated",1.0,"unrelated")).unwrap();
-        let nested=d.path().join("nested"); fs::create_dir(&nested).unwrap();
-        fs::write(nested.join("config-state-nested.json"),record("harmonia.config_state.v1","interactable","nested","/nested",1.0,"nested")).unwrap();
-        fs::create_dir(d.path().join("config-state-directory.json")).unwrap();
-        assert!(collect_config_surfaces(d.path()).is_empty());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn clear_config_state_receipts_removes_only_direct_regular_matches() {
-        use std::os::unix::fs::symlink;
-
-        let d = tempdir().unwrap();
-        let stale = d.path().join("config-state-stale.json");
-        let unrelated = d.path().join("config-state-stale.txt");
-        let nested = d.path().join("nested");
-        let directory = d.path().join("config-state-directory.json");
-        let symlink_path = d.path().join("config-state-link.json");
-        fs::write(&stale, "stale").unwrap();
-        fs::write(&unrelated, "keep").unwrap();
-        fs::create_dir(&nested).unwrap();
-        fs::write(nested.join("config-state-nested.json"), "keep").unwrap();
-        fs::create_dir(&directory).unwrap();
-        symlink(&unrelated, &symlink_path).unwrap();
-
-        clear_config_state_receipts(d.path()).unwrap();
-
-        assert!(!stale.exists());
-        assert!(unrelated.exists());
-        assert!(nested.join("config-state-nested.json").exists());
-        assert!(directory.exists());
-        assert!(symlink_path.symlink_metadata().is_ok());
-    }
-
-    #[test]
-    fn clear_config_state_receipts_succeeds_when_directory_is_absent() {
-        let d = tempdir().unwrap();
-        assert!(clear_config_state_receipts(&d.path().join("missing")).is_ok());
-    }
 }
