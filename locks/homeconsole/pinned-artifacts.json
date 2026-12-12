@@ -1,13 +1,5 @@
 {
   "schema": "harmonia.pinned_artifacts.lock.v1",
   "profile": "homeconsole",
-  "artifacts": {
-    "boilr": {
-      "version": "v.1.9.6",
-      "path": "/usr/local/bin/boilr",
-      "sha256": "e5bf62f5e0dc03a7991836cc5d113b781ee9a712a644af00870105d1bc6408b3",
-      "policy": "known-good",
-      "source": "https://github.com/PhilipK/BoilR/releases/download/v.1.9.6/linux_BoilR"
-    }
-  }
+  "artifacts": {}
 }

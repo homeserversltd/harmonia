@@ -40,6 +40,16 @@
           "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)*$",
           "description": "The intent name of the staff stop to ask."
         },
+        "observe_intent": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)*$",
+          "description": "The staff stop used to observe the current state."
+        },
+        "act_intent": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)*$",
+          "description": "The staff stop used to change the state."
+        },
         "observe": {
           "type": "object",
           "description": "The payload used to observe the current state."
@@ -61,6 +71,18 @@
               "type": "object",
               "minProperties": 1,
               "description": "Expected values keyed by dotted member paths into caduceus.staff.receipt.v1."
+            },
+            "different_receipt": {
+              "type": "object",
+              "minProperties": 1,
+              "description": "Receipt fields identifying a different state."
+            },
+            "different_signals": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "First-missing signals identifying a different state."
             }
           },
           "oneOf": [
@@ -101,10 +123,13 @@
         }
       },
       "required": [
-        "intent",
         "observe",
         "act",
         "converged"
+      ],
+      "anyOf": [
+        {"required": ["intent"]},
+        {"required": ["observe_intent", "act_intent"]}
       ]
     },
     "constantRef": {
