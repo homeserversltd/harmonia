@@ -6,6 +6,7 @@ macro_rules! println {
 }
 
 mod atoms;
+pub(crate) mod command_envelope;
 pub mod schema;
 #[path = "tools/backfill-file/index.rs"]
 mod backfill_file;
@@ -347,6 +348,9 @@ fn take_debug_flag(args: &mut Vec<String>) -> hyalos::DebugGuard {
 
 pub fn invoke_with_exit_code(mut args: Vec<String>) -> i32 {
     let _debug = take_debug_flag(&mut args);
+    if let Some(code) = command_envelope::invoke(&args) {
+        return code;
+    }
     if let Some(code) = crate::atoms::ask::update_check::invoke_check(&args) {
         return code;
     }

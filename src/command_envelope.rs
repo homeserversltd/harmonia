@@ -1,0 +1,221 @@
+//! Read-only CLI command envelopes and their answered receipts.
+use crate::atoms::envelope::AtomStamp;
+use serde_json::{json, Map, Value};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn timestamp() -> Option<String> {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let seconds = libc::time_t::try_from(seconds).ok()?;
+    let mut utc: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::gmtime_r(&seconds, &mut utc) }.is_null() { return None; }
+    Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", utc.tm_year + 1900,
+        utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec))
+}
+
+fn fresh_intent() -> String {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map(|time| time.as_nanos()).unwrap_or_default();
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("harmonia-cli-{}-{nanos}-{sequence}", std::process::id())
+}
+
+pub(crate) fn build_cli_envelope(command: &str, target: Value, flags: Value) -> Value {
+    json!({
+        "schema": "harmonia.command.v1", "intent_id": fresh_intent(),
+        "transition": command, "version": "1.0.0", "timestamp": timestamp(),
+        "target": target, "flags": flags,
+    })
+}
+
+fn read_envelope(arg: &str) -> Result<Value, String> {
+    let text = if arg == "-" {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text)
+            .map_err(|e| format!("command-envelope-read-failed:{e}"))?;
+        text
+    } else if arg.trim_start().starts_with('{') {
+        arg.to_owned()
+    } else {
+        std::fs::read_to_string(arg).map_err(|e| format!("command-envelope-read-failed:{e}"))?
+    };
+    serde_json::from_str(&text).map_err(|e| format!("command-envelope-json-invalid:{e}"))
+}
+
+fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Value, i32) {
+    let command = envelope.get("transition").and_then(Value::as_str).unwrap_or("").to_owned();
+    let intent_id = envelope.get("intent_id").and_then(Value::as_str).map(str::to_owned);
+    let (ok, payload, signal) = match result {
+        Ok(payload) => (true, payload, None),
+        Err(signal) => (false, Value::Null, Some(signal)),
+    };
+    let observed = if ok { payload.clone() } else { json!({"first_missing_signal": signal}) };
+    let stamps = if stamped {
+        vec![AtomStamp {
+            by: json!("harmonia"), at: json!(timestamp()), band: json!("cli"),
+            tool: json!(command), atom: json!("observe"),
+            disposition: json!(if ok { "observed" } else { "blocked" }),
+            ..Default::default()
+        }]
+    } else { Vec::new() };
+    // The receipt seat requires an object, even when the rejected input is not one.
+    let envelope = if envelope.is_object() { envelope } else { json!({}) };
+    (json!({
+        "schema": "harmonia.receipt.v1", "schema_version": "1.0.0", "ok": ok,
+        "first_missing_signal": signal, "command": command, "intent_id": intent_id,
+        "envelope": envelope, "observed": observed, "could_change_to": null,
+        "attempt": [], "final_receipt": {"ok": ok, "converged": null, "stamps": stamps},
+        "payload": payload,
+    }), if ok { 0 } else { 1 })
+}
+
+fn print_receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> i32 {
+    let (value, code) = receipt(envelope, result, stamped);
+    println!("{value}");
+    code
+}
+
+fn toolbelt_payload() -> Result<Value, String> {
+    let declarations = crate::tools::declaration::all()?.iter().map(|d| json!({
+        "tool": d.tool, "deed": d.deed.map(|v| v.name()).unwrap_or("ask"),
+        "comparison": format!("{:?}", d.comparison), "attest": format!("{:?}", d.attest),
+        "inputs": d.inputs.len(),
+    })).collect::<Vec<_>>();
+    let tools = crate::tools::all().iter().map(|tool| {
+        let placements = tool.permutations.iter().filter_map(|p| p.placement.map(|p| p.name()))
+            .collect::<std::collections::BTreeSet<_>>();
+        let permutations = tool.permutations.iter().map(|p| json!({
+            "name": p.name, "band": p.placement.map(|p| p.name()).unwrap_or("none"),
+            "args": p.args.iter().map(|a| json!({"name": a.name, "kind": a.kind.name(), "required": a.required})).collect::<Vec<_>>()
+        })).collect::<Vec<_>>();
+        json!({"name": tool.name, "permutations": permutations, "placements": placements,
+            "act_rung": crate::tools::act_rung(tool.name).as_str(), "primitive_family": tool.description})
+    }).collect::<Vec<_>>();
+    Ok(json!({"schema": "harmonia.toolbelt.v1", "ok": true,
+        "tool_count": crate::tools::all().len(), "declarations": declarations, "tools": tools}))
+}
+
+fn explain_payload() -> Result<Value, String> {
+    let cadence = crate::bands::stage_profile::read_device_update_cadence()?;
+    let stamp = crate::atoms::ask::collective_stamp::current_with_fire_seal();
+    let mut data = json!({
+        "schema": "harmonia.explain.v1", "ok": true, "name": "harmonia",
+        "version": crate::VERSION, "compiled_component": crate::COMPILED_COMPONENT,
+        "update_interval": cadence.calendar, "update_interval_source": cadence.source,
+        "wukong_staff_stamp_source": stamp.stamp_source.as_deref()
+            .map(crate::atoms::ask::collective_stamp::safe_source_label).unwrap_or_else(|| "none".into()),
+        "wukong_staff_stamp_key_id": stamp.key_id.as_deref().unwrap_or("none"),
+        "wukong_staff_stamp_verdict": stamp.verdict.as_deref().unwrap_or("UNAVAILABLE"),
+        "wukong_staff_stamp_signal": stamp.signal,
+        "wukong_staff_stamp_sha": stamp.stamp_sha.as_deref().unwrap_or("none"),
+        "covenant": "Rust update manager and appliance-profile execution engine",
+        "shell": "bootstrap-only", "python_helper_lane": "false",
+        "profiles": "homeserver,homesi,hometv", "homeconsole_identity": "homeconsole"
+    });
+    let object = data.as_object_mut().expect("object literal");
+    for member in &stamp.declared_members {
+        object.insert(format!("mode_{member}"), json!(stamp.member_mode(member)));
+    }
+    if let Some(seal) = &stamp.fire_seal {
+        object.insert("wukong_fire_seal_profile".into(), json!(seal.profile));
+        object.insert("wukong_fire_seal_status".into(), json!(seal.status));
+        object.insert("wukong_fire_seal_band".into(), json!(seal.band.as_deref().unwrap_or("none")));
+        object.insert("wukong_fire_seal_signal".into(), json!(seal.signal));
+        let mut targets = stamp.declared_members.iter().filter_map(|member|
+            stamp.target(member).map(|target| (member.clone(), target.to_owned())))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        targets.entry("caduceus".into()).or_insert_with(|| "none".into());
+        for (member, target) in targets { object.insert(format!("effective_target_{member}"), json!(target)); }
+    }
+    Ok(data)
+}
+
+fn touch_payload(envelope: &Value) -> Result<Value, String> {
+    let path = envelope.pointer("/target/path").and_then(Value::as_str)
+        .filter(|s| !s.is_empty()).ok_or("touch-check-path-missing")?;
+    let profile = match envelope.pointer("/target/profile_id").and_then(Value::as_str) {
+        Some(profile) => profile.to_owned(),
+        None => crate::device_profile::certificate_profile()?,
+    };
+    let root = envelope.pointer("/flags/root").and_then(Value::as_str)
+        .map(PathBuf::from).unwrap_or_else(crate::bands::renew_self::engine_source_root);
+    let declaration = crate::atoms::touch::load(Path::new(&root), &profile);
+    Ok(crate::atoms::touch::check(&declaration, path))
+}
+
+fn dispatch(envelope: Value) -> i32 {
+    if !crate::schema::accepts("harmonia.command.v1", &envelope) {
+        return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
+    }
+    let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
+    let _read_forwarding = crate::hyalos::ReadGuard::enter(true);
+    let _read_deeds = crate::deeds::ObservationGuard::enter(true);
+    let result = match transition.as_str() {
+        "toolbelt" => toolbelt_payload(),
+        "explain" => explain_payload(),
+        "touch/check" => touch_payload(&envelope),
+        _ if crate::schema::command(&transition).is_some() =>
+            return print_receipt(envelope, Err(format!("command-envelope-unwired:{transition}")), false),
+        _ => return print_receipt(envelope, Err(format!("command-unknown:{transition}")), false),
+    };
+    print_receipt(envelope, result, true)
+}
+
+fn touch_cli(args: &[String]) -> Result<(Value, Value), String> {
+    let mut target = Map::new();
+    let mut flags = Map::new();
+    let mut index = 2;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => index += 1,
+            "--root" | "--profile" => {
+                let value = args.get(index + 1).ok_or("touch check option requires a value")?;
+                let (map, key) = if args[index] == "--root" { (&mut flags, "root") }
+                    else { (&mut target, "profile_id") };
+                if map.insert(key.into(), json!(value)).is_some() {
+                    return Err(format!("touch check duplicate {}", args[index]));
+                }
+                index += 2;
+            }
+            value if value.starts_with('-') => return Err(format!("touch check unknown option: {value}")),
+            value => {
+                if target.insert("path".into(), json!(value)).is_some() { return Err("touch check requires one path".into()); }
+                index += 1;
+            }
+        }
+    }
+    Ok((Value::Object(target), Value::Object(flags)))
+}
+
+/// Returns None for all existing, non-JSON command paths.
+pub(crate) fn invoke(args: &[String]) -> Option<i32> {
+    if args.first().map(String::as_str) == Some("--envelope") {
+        return Some(match args.get(1) {
+            Some(arg) => match read_envelope(arg) {
+                Ok(envelope) => dispatch(envelope),
+                Err(error) => print_receipt(json!({}), Err(error), false),
+            },
+            None => print_receipt(json!({}), Err("command-envelope-argument-missing".into()), false),
+        });
+    }
+    let route = crate::schema::route_for_cli(args)?;
+    let named_button = matches!((args.first().map(String::as_str), route),
+        (Some("toolbelt"), "toolbelt") | (Some("explain"), "explain") | (Some("touch"), "touch/check"));
+    if !named_button || !args.iter().any(|a| a == "--json") {
+        return None;
+    }
+    let (target, flags) = if route == "touch/check" {
+        match touch_cli(args) {
+            Ok(parts) => parts,
+            Err(error) => {
+                let envelope = build_cli_envelope(route, Value::Null, Value::Null);
+                return Some(print_receipt(envelope, Err(error), false));
+            }
+        }
+    } else { (Value::Null, Value::Null) };
+    Some(dispatch(build_cli_envelope(route, target, flags)))
+}
