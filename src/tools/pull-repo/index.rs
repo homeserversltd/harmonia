@@ -14,4 +14,3 @@ pub(crate) fn observe_source(plan: &crate::atoms::git_artifact::SourcePlan) -> O
 pub(crate) fn attest_source(log: &std::path::Path, value: &crate::atoms::git_artifact::SourceOutcome) -> Result<(), String> {
     crate::atoms::r#do::pull_repo::source_orchestration::attest_source(log, value)
 }
-pub fn declaration() -> Result<Option<&'static crate::tools::declaration::Declaration>, String> { crate::tools::declaration::get("pull-repo") }

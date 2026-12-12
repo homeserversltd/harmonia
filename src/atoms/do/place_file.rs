@@ -243,9 +243,6 @@ fn execute_with_authority(
     })
 }
 
-pub fn declaration() -> Result<Option<&'static crate::atoms::declaration::Declaration>, String> {
-    crate::atoms::declaration::get("place-file")
-}
 
 /// Strict metadata request. Unlike the compatibility request above, all metadata
 /// is explicit and xattrs are compared by name and value without following links.

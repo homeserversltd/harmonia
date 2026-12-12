@@ -2,10 +2,6 @@
 use crate::CmdResult;
 use std::path::Path;
 
-pub(crate) fn attest(_log: &Path, _result: &CmdResult) -> Result<(), String> {
-    // A health query returns its observation and persists nothing.
-    Ok(())
-}
 
 pub(crate) fn write_proof_receipt(
     dir: &Path,

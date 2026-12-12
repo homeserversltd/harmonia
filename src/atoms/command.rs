@@ -270,17 +270,7 @@ impl<'a> CaptureOptions<'a> {
     }
 }
 
-pub fn command_request(action: impl Into<String>) -> Request {
-    Request::new(action)
-}
 
-pub fn capture_request(program: impl Into<String>, args: Vec<String>) -> Request {
-    Request {
-        action: "capture".to_string(),
-        target: program.into(),
-        args,
-    }
-}
 
 pub(crate) fn authorized_capture(
     authorization: &crate::atoms::comparison::ActionAuthorization,
@@ -304,13 +294,6 @@ pub(crate) fn authorized_capture(
     )
 }
 
-pub fn plan(request: &Request) -> Outcome {
-    Outcome {
-        ok: true,
-        changed: false,
-        message: format!("{} {} planned for {}", NAME, request.action, request.target),
-    }
-}
 
 pub(crate) fn capture(program: &str, args: &[&str]) -> CmdResult {
     capture_with_options(program, args, CaptureOptions::new())
@@ -958,7 +941,6 @@ pub(crate) fn user_bus_env_for_bearer(bearer: &str) -> Result<BTreeMap<String, S
     ]))
 }
 
-#[allow(dead_code)]
 pub(crate) fn capture_with_cwd_and_timeout(
     program: &str,
     args: &[&str],

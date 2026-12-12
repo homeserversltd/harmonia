@@ -55,8 +55,6 @@ pub(crate) mod remove_file;
 pub(crate) mod rename;
 #[path = "build_aur_pinned.rs"]
 pub(crate) mod build_aur_pinned;
-#[path = "install_aur.rs"]
-pub(crate) mod install_aur;
 #[path = "install_aur_pinned.rs"]
 pub(crate) mod install_aur_pinned;
 #[path = "run_command.rs"]

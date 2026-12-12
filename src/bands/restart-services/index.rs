@@ -825,8 +825,8 @@ pub(crate) fn execute_manifest_modules(
 fn health_probe_request<'a>(
     url: &'a str,
     args: &'a std::collections::BTreeMap<String, serde_json::Value>,
-) -> crate::tools::health::ProbeRequest<'a> {
-    crate::tools::health::ProbeRequest {
+) -> crate::check_health::ProbeRequest<'a> {
+    crate::check_health::ProbeRequest {
         url,
         retries: args
             .get("retries")
@@ -881,7 +881,7 @@ pub(crate) fn execute_routine_child(
                 .and_then(Value::as_str)
                 .ok_or("check-health-url-missing")?;
             let request = health_probe_request(url, args);
-            let result = crate::tools::health::curl_probe(&request);
+            let result = crate::check_health::curl_probe(&request);
 
             crate::write_json(
                 &receipt_dir.join(format!("{name}.json")),

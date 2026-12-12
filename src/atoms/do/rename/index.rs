@@ -1,5 +1,4 @@
 use crate::atoms::r#do::InvocationKey;
-use crate::atoms::{Drift, Receipt};
 use crate::atoms::comparison::ActionAuthorization;
 
 use std::path::Path;

@@ -1,5 +1,4 @@
 //! Authorized backfill mutation orchestration.
-#![allow(dead_code)]
 pub(crate) use crate::atoms::ask::backfill_file::{
     resolve_ownership, BackfillFileMovement, BackfillFileObservation, BackfillFileOutcome,
     BackupPolicy, DeclaredOwnership, HotfixFileBackfillOutcome,
@@ -139,9 +138,6 @@ pub(crate) fn observe_predicate(
     crate::atoms::ask::backfill_file::probe::predicate(predicate, payload)
 }
 
-pub fn declaration() -> Result<Option<&'static crate::atoms::declaration::Declaration>, String> {
-    crate::atoms::declaration::get("backfill-file")
-}
 
 mod mutation {
     use super::*;

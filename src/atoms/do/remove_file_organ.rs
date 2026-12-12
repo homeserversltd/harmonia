@@ -1,5 +1,4 @@
 //! One declared-absent file removal organ.
-#![allow(dead_code)]
 
 use crate::atoms::{self, Drift, Receipt};
 use serde::Serialize;
@@ -234,9 +233,6 @@ pub fn remove_declared_files(
     )
 }
 
-pub fn declaration() -> Result<Option<&'static crate::atoms::declaration::Declaration>, String> {
-    crate::atoms::declaration::get("remove-file")
-}
 
 mod probe {
     use super::*;

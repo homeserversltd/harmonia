@@ -281,15 +281,3 @@ pub(crate) fn attest_step(
         &atoms::Receipt { atom: "install-package".into(), ok, drift, message },
         &[], action != "check" && result.get("changed").and_then(serde_json::Value::as_bool).unwrap_or(false))
 }
-
-pub(crate) fn attest(log: &Path, message: &str, ok: bool) -> Result<(), String> {
-    atoms::attest::attest(
-        log,
-        &atoms::Receipt {
-            atom: "install-package".into(),
-            ok,
-            drift: atoms::Drift::Current,
-            message: message.into(),
-        },
-        &[], false)
-}

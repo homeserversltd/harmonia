@@ -1,5 +1,4 @@
 //! One-call receipt custody: redact, serialize locally, then forward the same redacted value.
-#![allow(dead_code)]
 #[path = "change_unit.rs"]
 pub(crate) mod change_unit;
 #[path = "build_crate.rs"]
@@ -13,8 +12,6 @@ pub(crate) mod hermes_maintenance;
 
 #[path = "check_health.rs"]
 pub(crate) mod check_health;
-#[path = "copy_file.rs"]
-pub(crate) mod copy_file;
 #[path = "config_plane.rs"]
 pub(crate) mod config_plane;
 #[path = "convergence-receipts.rs"]
@@ -24,28 +21,20 @@ pub(crate) mod pull_repo;
 #[path = "hyalos.rs"]
 pub(crate) mod hyalos;
 pub(crate) use config_plane::{
-    ConfigPlaneCategory, ConfigPlaneDisposition, ConfigPlaneWitness, CONFIG_PLANE_WITNESS_SCHEMA,
+    ConfigPlaneCategory, ConfigPlaneDisposition, ConfigPlaneWitness,
 };
 #[path = "install_package.rs"]
 pub(crate) mod install_package;
-#[path = "make_dir.rs"]
-pub(crate) mod make_dir;
 #[path = "make_link.rs"]
 pub(crate) mod make_link;
-#[path = "remove_dir.rs"]
-pub(crate) mod remove_dir;
 #[path = "remove_file.rs"]
 pub(crate) mod remove_file;
-#[path = "rename.rs"]
-pub(crate) mod rename;
 #[path = "build_aur_pinned.rs"]
 pub(crate) mod build_aur_pinned;
 #[path = "install_aur.rs"]
 pub(crate) mod install_aur;
 #[path = "install_aur_pinned.rs"]
 pub(crate) mod install_aur_pinned;
-#[path = "run_command.rs"]
-pub(crate) mod run_command;
 #[path = "replace_process.rs"]
 pub(crate) mod replace_process;
 #[path = "set_clock.rs"]
@@ -55,13 +44,10 @@ pub(crate) mod write_file;
 use super::Receipt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-#[cfg(unix)]
-use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use sha2::{Digest, Sha256};
 
@@ -75,16 +61,6 @@ pub(crate) fn open_nofollow_read(path: &Path) -> Result<File, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Test fixture permission helper owned by the attestation filesystem seam.
-pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        let witness = crate::atoms::projectio::engine_state_witness();
-        return crate::atoms::projectio::act_scratch_mode(&witness, path, mode).map_err(|error| error.to_string());
-    }
-    #[cfg(not(unix))]
-    { let _ = (path, mode); Ok(()) }
-}
 
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,16 +308,6 @@ fn committed_keyman_source_sha(
         observed.insert(sha.to_owned());
     }
     (observed.len() == 1).then(|| observed.into_iter().next()).flatten()
-}
-
-/// Resolve each available member independently, then mint only from a complete
-/// known-good set. Stamp comparisons use this run's committed source receipts,
-/// never a latest remote flag as the member's worn identity.
-pub(crate) fn committed_syzygy_mint(
-    dir: &Path,
-    receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
-) -> SyzygyEvidence {
-    committed_syzygy_mint_with_sudoers(dir, receipt, &BTreeMap::new(), &[])
 }
 
 pub(crate) fn committed_syzygy_mint_with_sudoers(
@@ -1207,24 +1173,6 @@ pub(crate) fn prepare_receipt_parent(parent: &Path) -> Result<(), String> {
     make_receipt_tree_readable(parent)
 }
 
-pub(crate) fn copy_artifact(source: &Path, target: &Path) -> Result<(), String> {
-    let parent = target.parent().ok_or_else(|| format!("artifact-copy-parent-missing {}", target.display()))?;
-    prepare_receipt_parent(parent)?;
-    let copy_error = |error| format!("artifact-copy-failed {} -> {}: {error}", source.display(), target.display());
-    let bytes = fs::read(source).map_err(copy_error)?;
-    let mode = fs::metadata(source).map_err(copy_error)?.permissions().mode() & 0o7777;
-    let witness = crate::atoms::projectio::engine_state_witness();
-    use std::os::unix::fs::MetadataExt;
-    match fs::symlink_metadata(target) {
-        Ok(metadata) if metadata.file_type().is_file() =>
-            crate::atoms::projectio::engine_put_owned(&witness, target, &bytes, mode, metadata.uid(), metadata.gid()),
-        Ok(_) => Err(std::io::Error::other(format!("artifact-copy-target-not-regular {}", target.display()))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-            crate::atoms::projectio::engine_put(&witness, target, &bytes, mode),
-        Err(error) => Err(error),
-    }.map_err(copy_error)?;
-    Ok(())
-}
 
 pub(crate) fn redact_secrets(value: &str, secrets: &[String]) -> String {
     secrets.iter().fold(value.to_owned(), |out, secret| {

@@ -9,9 +9,6 @@ use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub fn declaration() -> Result<Option<&'static crate::atoms::declaration::Declaration>, String> {
-    crate::atoms::declaration::get("make-symlink")
-}
 
 #[derive(Clone)]
 struct SymlinkObservation {

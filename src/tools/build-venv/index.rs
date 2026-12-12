@@ -55,6 +55,3 @@ pub(crate) fn run(
 pub(super) fn state_path(venv: &Path) -> PathBuf {
     venv.join(".harmonia-sbin-dependency-sha256")
 }
-pub fn declaration() -> Result<Option<&'static crate::tools::declaration::Declaration>, String> {
-    crate::tools::declaration::get("build-venv")
-}

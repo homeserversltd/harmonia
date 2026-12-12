@@ -268,9 +268,6 @@ pub(crate) fn lock_receipt_directory(path: &Path) -> Result<ReceiptParentLock, S
     Ok(ReceiptParentLock { _directory: directory })
 }
 
-pub(crate) fn validate_receipt_directory_root(root: &Path) -> Result<PathBuf, String> {
-    validated_receipt_root(root, "receipt-directory").map(|(root, _)| root)
-}
 
 pub(crate) fn materialize_hometv_receipt_dir(
     receipt_dir: &Path,
@@ -298,31 +295,6 @@ pub(crate) fn materialize_homeserver_receipt_dir(
         run_id,
         "homeserver-update",
         "homeserver-update-latest",
-    )
-}
-pub(crate) fn write_convergence_skipped_receipt(
-    receipt_dir: &Path,
-    profile: &Profile,
-    apply: bool,
-    reason: &str,
-    lock_path: &Path,
-    requested_receipt_dir: &Path,
-) -> Result<(), String> {
-    write_json(
-        &receipt_dir.join("convergence-skipped.json"),
-        &json!({
-            "schema": "harmonia.convergence.skipped.v1",
-            "ok": true,
-            "changed": false,
-            "mutation": apply,
-            "reason": reason,
-            "profile_id": profile.id,
-            "identity": profile.identity,
-            "lock_path": lock_path,
-            "requested_receipt_dir": requested_receipt_dir,
-            "receipt_dir": receipt_dir,
-            "suite_ok": true,
-        }),
     )
 }
 pub(crate) fn emit_convergence_skipped_stdout(receipt_dir: &Path, reason: &str, profile_id: &str) {

@@ -47,6 +47,7 @@ const ACT_RUNG_INDEXES: &[(&str, &str)] = &[
         include_str!("service-runtime/index.json"),
     ),
     ("set-clock", include_str!("set-clock/index.json")),
+    ("xenia", include_str!("xenia/index.json")),
 ];
 
 pub fn act_rung(name: &str) -> ActRung {
@@ -249,7 +250,6 @@ impl ToolArgKind {
     }
 }
 
-pub mod artifact_lock;
 pub(crate) mod ask;
 pub use crate::atoms::aur;
 pub use crate::atoms::command;
@@ -257,12 +257,8 @@ pub(crate) use crate::atoms::comparison;
 pub use crate::atoms::declaration;
 pub mod files;
 pub mod git_artifact;
-#[path = "health/index.rs"]
-pub(crate) mod health;
 pub mod household_time;
 pub(crate) mod grub;
-#[path = "make-symlink.rs"]
-pub(crate) mod make_symlink;
 pub use crate::atoms::package;
 pub(crate) mod ladder;
 pub(crate) mod routine;

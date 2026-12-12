@@ -1,5 +1,4 @@
 //! One single-act tool that brings one file to its declared bytes and metadata.
-#![allow(dead_code)]
 
 use crate::atoms::Receipt;
 use std::path::{Path, PathBuf};

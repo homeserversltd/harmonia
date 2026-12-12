@@ -770,9 +770,13 @@ pub(crate) fn execute_validated_step_with_source(
             )
         }
         ("artifact-lock", "verify") => {
-            tools::artifact_lock::execute_validated_step(step, module_dir)
+            crate::ratchet_aur_package::verify_artifact_lock(
+                std::path::Path::new(step.args.get("lock").and_then(serde_json::Value::as_str).unwrap_or("")),
+                step.args.get("profile").and_then(serde_json::Value::as_str),
+                module_dir,
+            )
         }
-        ("health", "probe") => tools::health::execute_validated_step(step, module_dir, false),
+        ("health", "probe") => crate::check_health::execute_validated_step(step, module_dir, false),
         ("grub", "apply-theme") => tools::grub::execute_validated_step(
             step,
             manifest,

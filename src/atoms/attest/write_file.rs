@@ -1,5 +1,4 @@
 //! Typed receipt writers for write-file filesystem asks.
-use crate::atoms::ask::write_file as ask;
 use crate::atoms::{Drift, Receipt};
 use serde::Serialize;
 use std::path::Path;
@@ -70,29 +69,6 @@ pub(crate) struct ManagedFiles {
     pub first_missing_signal: String,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct Observation {
-    pub(crate) ask: ask::Observation,
-    pub(crate) projection: serde_json::Value,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Outcome {
-    pub(crate) ok: bool,
-    pub(crate) message: String,
-    pub(crate) projection: serde_json::Value,
-}
-
-pub(crate) fn attest(
-    receipt_dir: &Path,
-    file_name: &str,
-    observation: &Observation,
-    outcome: &Outcome,
-) -> Result<(), String> {
-    let value = serde_json::json!({"schema":"harmonia.fs.write_file.v1","ok":outcome.ok,"observation":observation.projection,"outcome":outcome.projection});
-    crate::atoms::attest::write_json_atomic(&receipt_dir.join(file_name), &value)?;
-    log(receipt_dir, outcome.ok, &outcome.message, outcome.projection.get("changed").and_then(serde_json::Value::as_bool).unwrap_or(false))
-}
 pub(crate) fn write_managed_error(dir: &Path, path: &Path, r: ManagedError) -> Result<(), String> {
     let v = serde_json::json!({"schema":"harmonia.files.managed_file.v1","ok":false,"module":r.module,"path":r.path,"apply":r.apply,"state":"act-error","error":r.error,"first_missing_signal":"managed-file-act-error"});
     write(dir, path, &v, false, "managed-file")
