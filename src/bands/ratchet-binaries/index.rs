@@ -189,6 +189,7 @@ pub(crate) fn execute_manifest_band(
         operation_count: 0,
         first_missing_signal: None,
         placements: Vec::new(),
+        stamps: Vec::new(),
     };
     for step in projected_steps {
         if step.tool == "routine" {
@@ -211,7 +212,7 @@ pub(crate) fn execute_manifest_band(
                 .get(&(manifest.id.clone(), step.step_id.clone()))
                 .cloned()
                 .expect("halted step retains its originating band");
-            result.placements.push(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"RatchetBinaries","status":"blocked","blocked_by":{"step_id":step.step_id,"origin_band":origin_band},"module":manifest.id}));
+            result.record_placement(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"RatchetBinaries","status":"blocked","blocked_by":{"step_id":step.step_id,"origin_band":origin_band},"module":manifest.id}));
             continue;
         }
         if let Some(precondition) = if step.tool == "routine" {
@@ -238,7 +239,7 @@ pub(crate) fn execute_manifest_band(
                     step.step_id
                 );
                 result.first_missing_signal.get_or_insert(signal);
-                result.placements.push(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"RatchetBinaries","status":"blocked","module":manifest.id}));
+                result.record_placement(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"RatchetBinaries","status":"blocked","module":manifest.id}));
                 if manifest.isolation.as_deref() == Some("per-step") {
                     crate::bands::halt_step(halted_steps, &manifest.id, &step.step_id, crate::bands::Band::RatchetBinaries);
                     continue;
@@ -273,6 +274,7 @@ pub(crate) fn execute_manifest_band(
             let routine = routine_states
                 .get(&step.step_id)
                 .ok_or_else(|| "routine-state-missing".to_string())?;
+            result.stamps.extend(routine.stamps.iter().filter(|stamp| stamp.band.as_str() == Some("RatchetBinaries")).cloned());
             module_artifact_debt = routine.children.iter().any(|child| {
                 child
                     .get("module_artifact_exhaustion_debt")
@@ -292,10 +294,10 @@ pub(crate) fn execute_manifest_band(
                     .iter()
                     .find(|r| r.get("name").and_then(Value::as_str) == Some(child.name.as_str()))
                     .ok_or_else(|| format!("routine-child-receipt-missing-{}", child.name))?;
-                result.placements.push(serde_json::json!({"step_id":child.name,"tool":child.tool,"permutation":child.permutation,"band":"RatchetBinaries","status":receipt.get("state").and_then(Value::as_str).unwrap_or("failed"),"ok":receipt.get("ok").and_then(Value::as_bool).unwrap_or(false),"changed":receipt.get("changed").and_then(Value::as_bool).unwrap_or(false),"module":manifest.id,"routine":step.step_id}));
+                result.record_placement(serde_json::json!({"step_id":child.name,"tool":child.tool,"permutation":child.permutation,"band":"RatchetBinaries","status":receipt.get("state").and_then(Value::as_str).unwrap_or("failed"),"ok":receipt.get("ok").and_then(Value::as_bool).unwrap_or(false),"changed":receipt.get("changed").and_then(Value::as_bool).unwrap_or(false),"module":manifest.id,"routine":step.step_id}));
             }
         } else {
-            result.placements.push(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"RatchetBinaries","status":if outcome.ok {"completed"} else {"failed"},"module":manifest.id}));
+            result.record_placement(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"RatchetBinaries","status":if outcome.ok {"completed"} else {"failed"},"module":manifest.id}));
         }
         if !outcome.ok {
             result.ok = false;
@@ -342,7 +344,7 @@ pub(crate) fn execute_manifest_band(
                     .first_missing_signal
                     .get_or_insert_with(|| "known-good-ledger-refused".to_string());
             }
-            result.placements.push(serde_json::json!({"routine":step.step_id,"known_good":known_good,"module":manifest.id}));
+            result.record_placement(serde_json::json!({"routine":step.step_id,"known_good":known_good,"module":manifest.id}));
         }
         result.changed |= outcome.changed;
         if !outcome.ok {
@@ -403,6 +405,7 @@ pub(crate) fn execute_manifest_modules(
                 operation_count: 0,
                 first_missing_signal: None,
                 placements: Vec::new(),
+                stamps: Vec::new(),
             });
             state.ok = false;
             state.first_missing_signal.get_or_insert(err.clone());
@@ -462,6 +465,7 @@ pub(crate) fn execute_manifest_modules(
             operation_count: 0,
             first_missing_signal: None,
             placements: Vec::new(),
+            stamps: Vec::new(),
         });
         if let Some(signal) = module_artifact_debt_signal {
             state.first_missing_signal.get_or_insert(signal.clone());
@@ -474,6 +478,7 @@ pub(crate) fn execute_manifest_modules(
                 state.operation_count += part.operation_count;
                 state.changed |= part.changed;
                 state.placements.extend(part.placements);
+                state.stamps.extend(part.stamps);
                 *operation_count += part.operation_count;
                 *changed |= part.changed;
                 if !part.ok {
@@ -1010,6 +1015,7 @@ mod tests {
                     "path":source, "resolved_commit":source_sha
                 }
             })],
+            stamps: Vec::new(),
             blocked_by: None,
             ok: true,
             changed: false,
@@ -1190,6 +1196,7 @@ mod tests {
             .into_iter()
             .collect(),
             children: vec![serde_json::json!({"name":"pull-repo","tool":"pull-repo","state":"completed","ok":true,"changed":false,"outputs":{"path":source,"resolved_commit":sha,"source_policy":"developer"}})],
+            stamps: Vec::new(),
             blocked_by: None,
             ok: true,
             changed: false,
@@ -1378,6 +1385,7 @@ mod ledger_gate_tests {
                 serde_json::json!({"name":"build","tool":producer,"ok":true,"changed":true,"outputs":{"sha256":sha}}),
                 serde_json::json!({"name":"binary-install","tool":"place-file","ok":true,"changed":true,"outputs":{"installed_path":path,"sha256":sha}}),
             ],
+            stamps: Vec::new(),
             blocked_by: None,
             ok: true,
             changed: true,

@@ -1376,6 +1376,7 @@ mod tests {
             operation_count: 1,
             first_missing_signal: Some("engine-content-seat-move-failed".into()),
             placements: Vec::new(),
+            stamps: Vec::new(),
         };
         assert_eq!(content_seat_apply_failure(&failed, true), Some("engine-content-seat-move-failed"));
         assert_eq!(content_seat_apply_failure(&failed, false), None);

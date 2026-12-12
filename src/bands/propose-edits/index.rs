@@ -1486,6 +1486,7 @@ pub(crate) fn execute_manifest_band(
         operation_count: 0,
         first_missing_signal: None,
         placements: Vec::new(),
+        stamps: Vec::new(),
     };
     for step in projected_steps {
         if step.tool == "routine" {
@@ -1508,7 +1509,7 @@ pub(crate) fn execute_manifest_band(
                 .get(&(manifest.id.clone(), step.step_id.clone()))
                 .cloned()
                 .expect("halted step retains its originating band");
-            result.placements.push(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"ProposeEdits","status":"blocked","blocked_by":{"step_id":step.step_id,"origin_band":origin_band},"module":manifest.id}));
+            result.record_placement(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"ProposeEdits","status":"blocked","blocked_by":{"step_id":step.step_id,"origin_band":origin_band},"module":manifest.id}));
             continue;
         }
         if let Some(precondition) = if step.tool == "routine" {
@@ -1523,7 +1524,7 @@ pub(crate) fn execute_manifest_band(
                 manifest,
                 module_dir,
             )?;
-            result.placements.push(serde_json::json!({"step_id":format!("{}#precondition", step.step_id),"tool":step.tool,"permutation":step.permutation,"band":"ProposeEdits","status":if probe.ok {"completed"} else {"blocked"},"ok":probe.ok,"changed":probe.changed,"skipped":probe.skipped,"message":probe.message,"command":probe.command,"module":manifest.id,"precondition_for":step.step_id}));
+            result.record_placement(serde_json::json!({"step_id":format!("{}#precondition", step.step_id),"tool":step.tool,"permutation":step.permutation,"band":"ProposeEdits","status":if probe.ok {"completed"} else {"blocked"},"ok":probe.ok,"changed":probe.changed,"skipped":probe.skipped,"message":probe.message,"command":probe.command,"module":manifest.id,"precondition_for":step.step_id}));
             if !probe.ok {
                 result.ok = false;
                 // Output is untrusted, potentially multiline and credential-bearing.
@@ -1584,6 +1585,7 @@ pub(crate) fn execute_manifest_band(
             let routine = routine_states
                 .get(&step.step_id)
                 .ok_or_else(|| "routine-state-missing".to_string())?;
+            result.stamps.extend(routine.stamps.iter().filter(|stamp| stamp.band.as_str() == Some("ProposeEdits")).cloned());
             for child in projected_routines
                 .get(&step.step_id)
                 .map(Vec::as_slice)
@@ -1597,10 +1599,10 @@ pub(crate) fn execute_manifest_band(
                     .iter()
                     .find(|r| r.get("name").and_then(Value::as_str) == Some(child.name.as_str()))
                     .ok_or_else(|| format!("routine-child-receipt-missing-{}", child.name))?;
-                result.placements.push(serde_json::json!({"step_id":child.name,"tool":child.tool,"permutation":child.permutation,"band":"ProposeEdits","status":receipt.get("state").and_then(Value::as_str).unwrap_or("failed"),"ok":receipt.get("ok").and_then(Value::as_bool).unwrap_or(false),"changed":receipt.get("changed").and_then(Value::as_bool).unwrap_or(false),"module":manifest.id,"routine":step.step_id}));
+                result.record_placement(serde_json::json!({"step_id":child.name,"tool":child.tool,"permutation":child.permutation,"band":"ProposeEdits","status":receipt.get("state").and_then(Value::as_str).unwrap_or("failed"),"ok":receipt.get("ok").and_then(Value::as_bool).unwrap_or(false),"changed":receipt.get("changed").and_then(Value::as_bool).unwrap_or(false),"module":manifest.id,"routine":step.step_id}));
             }
         } else {
-            result.placements.push(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"ProposeEdits","status":if outcome.skipped {"skipped"} else if outcome.ok {"completed"} else {"failed"},"ok":outcome.ok,"changed":outcome.changed,"skipped":outcome.skipped,"message":outcome.message,"command":outcome.command,"module":manifest.id}));
+            result.record_placement(serde_json::json!({"step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":"ProposeEdits","status":if outcome.skipped {"skipped"} else if outcome.ok {"completed"} else {"failed"},"ok":outcome.ok,"changed":outcome.changed,"skipped":outcome.skipped,"message":outcome.message,"command":outcome.command,"module":manifest.id}));
         }
         result.changed |= outcome.changed;
         if !outcome.ok {
@@ -1664,6 +1666,7 @@ pub(crate) fn execute_manifest_modules(
                 operation_count: 0,
                 first_missing_signal: None,
                 placements: Vec::new(),
+                stamps: Vec::new(),
             });
             state.ok = false;
             state.first_missing_signal.get_or_insert(err.clone());
@@ -1705,12 +1708,14 @@ pub(crate) fn execute_manifest_modules(
             operation_count: 0,
             first_missing_signal: None,
             placements: Vec::new(),
+            stamps: Vec::new(),
         });
         match result {
             Ok(part) => {
                 state.operation_count += part.operation_count;
                 state.changed |= part.changed;
                 state.placements.extend(part.placements);
+                state.stamps.extend(part.stamps);
                 *operation_count += part.operation_count;
                 *changed |= part.changed;
                 if !part.ok {

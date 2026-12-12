@@ -204,6 +204,7 @@ fn record_downstream_blocked(
                 operation_count: 0,
                 first_missing_signal: Some(blocked_by.clone()),
                 placements: Vec::new(),
+                stamps: Vec::new(),
             })
             .placements
             .push(serde_json::json!({
@@ -225,6 +226,7 @@ fn record_downstream_blocked(
                 operation_count: 0,
                 first_missing_signal: Some(format!("step-halted-{step_id}")),
                 placements: Vec::new(),
+                stamps: Vec::new(),
             })
             .placements
             .push(serde_json::json!({
@@ -365,6 +367,7 @@ pub(crate) fn run_profile_engine_with_projection(
         module_count: active_profile.modules.len(),
         operation_count: 0,
         module_states: BTreeMap::new(),
+        engine_stamps: Vec::new(),
         visited_bands: Vec::new(),
         band_failures: Vec::new(),
         run_started,
@@ -399,6 +402,7 @@ pub(crate) fn run_profile_engine_with_projection(
 
                 if skip_preflight {
                     if let Some(preflight) = completed_preflight.take() {
+                        state.engine_stamps.extend(preflight.stamps.iter().cloned());
                         state.operation_count += preflight.operation_count;
                         if preflight.changed {
                             state.changed = true;
@@ -438,6 +442,7 @@ pub(crate) fn run_profile_engine_with_projection(
                     // own receipt and never derives from, nor widens, module hard consent.
                     let preflight =
                         crate::bands::renew_self::run(module_root, receipt_dir, apply, invocation)?;
+                    state.engine_stamps.extend(preflight.stamps.iter().cloned());
                     state.operation_count += preflight.operation_count;
                     if preflight.changed {
                         state.changed = true;
@@ -562,6 +567,7 @@ pub(crate) fn run_profile_engine_with_projection(
                             apply,
                             invocation,
                         )?;
+                        state.engine_stamps.extend(fresh.stamps.iter().cloned());
                         state.operation_count += fresh.operation_count;
                         state.changed |= fresh.changed;
                         if !fresh.ok {
@@ -783,6 +789,7 @@ pub(crate) fn run_profile_engine_with_projection(
                         module_count: 0,
                         operation_count: 0,
                         module_states: BTreeMap::new(),
+                        engine_stamps: Vec::new(),
                         visited_bands: Vec::new(),
                         band_failures: Vec::new(),
                         run_started: Instant::now(),

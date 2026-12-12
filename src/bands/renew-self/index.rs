@@ -19,10 +19,17 @@ pub(crate) fn run(
 ) -> Result<ModuleExecution, String> {
     clear_content_prior_head();
     #[cfg(feature = "test-facade")]
-    if env::var(RENEW_SELF_FIXTURE_ENV).as_deref() == Ok("ground-two-pass-v1") {
-        return run_ground_fixture_preflight(module_root, receipt_dir, apply, invocation);
-    }
-    run_engine_preflight(module_root, receipt_dir, apply, invocation)
+    let outcome = if env::var(RENEW_SELF_FIXTURE_ENV).as_deref() == Ok("ground-two-pass-v1") {
+        run_ground_fixture_preflight(module_root, receipt_dir, apply, invocation)
+    } else {
+        run_engine_preflight(module_root, receipt_dir, apply, invocation)
+    };
+    #[cfg(not(feature = "test-facade"))]
+    let outcome = run_engine_preflight(module_root, receipt_dir, apply, invocation);
+    let mut execution = outcome?;
+    let disposition = if execution.ok { "completed" } else { "failed" };
+    execution.record_stamp("RenewSelf", "harmonia", "preflight", "renew-self", "", disposition);
+    Ok(execution)
 }
 
 #[cfg(feature = "test-facade")]
@@ -1194,6 +1201,7 @@ fn failed_execution(signal: &str) -> ModuleExecution {
         operation_count: 0,
         first_missing_signal: Some(signal.to_string()),
         placements: Vec::new(),
+        stamps: Vec::new(),
     }
 }
 
@@ -2825,6 +2833,7 @@ pub(crate) fn run_engine_preflight(
                 operation_count: 0,
                 first_missing_signal: Some(signal),
                 placements: Vec::new(),
+                stamps: Vec::new(),
             });
         }
     };
@@ -2942,6 +2951,7 @@ pub(crate) fn run_engine_preflight(
                                             ok, changed: whole_press_changed, operation_count,
                                             first_missing_signal: (!ok).then(|| signal.to_string()),
                                             placements: Vec::new(),
+                                            stamps: Vec::new(),
                                         });
                                     }
                                 } else {
@@ -3501,6 +3511,7 @@ fn post_stage_preflight(
                                                     operation_count,
                                                     first_missing_signal: None,
                                                     placements: Vec::new(),
+                                                    stamps: Vec::new(),
                                                 });
                                             }
                                             Err(error) => {
@@ -3591,6 +3602,7 @@ fn post_stage_preflight(
         operation_count,
         first_missing_signal: (!ok).then_some(first_missing_signal),
         placements: Vec::new(),
+        stamps: Vec::new(),
     })
 }
 

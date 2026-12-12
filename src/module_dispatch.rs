@@ -10,6 +10,7 @@ pub(crate) struct ModuleWalkState {
     pub(crate) ok: bool,
     pub(crate) changed: bool,
     pub(crate) first_missing_signal: Option<String>,
+    pub(crate) stamps: Vec<crate::atoms::envelope::AtomStamp>,
 }
 
 pub(crate) struct ModuleExecution {
@@ -18,9 +19,42 @@ pub(crate) struct ModuleExecution {
     pub(crate) operation_count: usize,
     pub(crate) first_missing_signal: Option<String>,
     pub(crate) placements: Vec<serde_json::Value>,
+    pub(crate) stamps: Vec<crate::atoms::envelope::AtomStamp>,
+}
+
+pub(crate) fn execution_stamp(
+    band: &str, module: &str, step: &str, tool: &str, atom: &str, disposition: &str,
+) -> crate::atoms::envelope::AtomStamp {
+    let at = (|| {
+        let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        let seconds = libc::time_t::try_from(seconds).ok()?;
+        let mut utc: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::gmtime_r(&seconds, &mut utc) }.is_null() { return None; }
+        Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", utc.tm_year + 1900,
+            utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec))
+    })();
+    let value = |s: &str| if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) };
+    crate::atoms::envelope::AtomStamp {
+        by: serde_json::json!("harmonia"), at: serde_json::json!(at),
+        band: value(band), module: value(module), step: value(step), tool: value(tool),
+        atom: value(atom), disposition: value(disposition), ..Default::default()
+    }
 }
 
 impl ModuleExecution {
+    pub(crate) fn record_stamp(&mut self, band: &str, module: &str, step: &str, tool: &str, atom: &str, disposition: &str) {
+        self.stamps.push(execution_stamp(band, module, step, tool, atom, disposition));
+    }
+
+    pub(crate) fn record_placement(&mut self, placement: serde_json::Value) {
+        // Routine children are stamped by execute_routine at the actual child outcome.
+        if placement.get("status").is_some() && (placement.get("routine").is_none() || placement.get("step_id").is_none()) {
+            let field = |key| placement.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+            let atom = if field("status") != "blocked" && placement.get("precondition_for").is_none() && field("tool") == "ask" && field("permutation") == "path-exists" { "crate::atoms::ask::exists" } else { "" };
+            self.record_stamp(field("band"), field("module"), field("step_id"), field("tool"), atom, field("status"));
+        }
+        self.placements.push(placement);
+    }
     pub(crate) fn from_operations(
         outcomes: Vec<(&'static str, OperationOutcome)>,
         module_id: &str,
@@ -45,6 +79,7 @@ impl ModuleExecution {
             operation_count: outcomes.len(),
             first_missing_signal,
             placements: Vec::new(),
+            stamps: Vec::new(),
         }
     }
 }

@@ -1560,6 +1560,7 @@ fn update_module_command(
                 operation_count: files.operation_count,
                 first_missing_signal: files.first_missing_signal,
                 placements: files.placements,
+                stamps: files.stamps,
             };
             if continue_to_proposals {
                 let proposals = crate::bands::propose_edits::execute_manifest_band(
@@ -1584,6 +1585,7 @@ fn update_module_command(
                     execution.first_missing_signal = proposals.first_missing_signal;
                 }
                 execution.placements.extend(proposals.placements);
+                execution.stamps.extend(proposals.stamps);
             }
             Ok::<_, String>(execution)
         }

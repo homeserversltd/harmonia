@@ -1087,6 +1087,7 @@ pub(crate) fn execute_routine(
             .or_insert_with(|| crate::ModuleWalkState {
                 context: BTreeMap::new(),
                 children: Vec::new(),
+                stamps: Vec::new(),
                 blocked_by: None,
                 ok: true,
                 changed: false,
@@ -1096,6 +1097,7 @@ pub(crate) fn execute_routine(
         owned = crate::ModuleWalkState {
             context: BTreeMap::new(),
             children: Vec::new(),
+            stamps: Vec::new(),
             blocked_by: None,
             ok: true,
             changed: false,
@@ -1156,6 +1158,9 @@ pub(crate) fn execute_routine(
                 apply,
             );
             crate::write_json(&child_dir.join("routine-child.json"), &receipt)?;
+            let mut stamp = crate::module_dispatch::execution_stamp(&format!("{:?}", child.band), &manifest.id, &child.name, &child.tool, "", "blocked");
+            stamp.extra.insert("routine".into(), json!(source.step_id));
+            state.stamps.push(stamp);
             state.children.push(receipt);
             continue;
         }
@@ -1368,6 +1373,10 @@ pub(crate) fn execute_routine(
                 }
             }
         };
+        let atom = if child.tool == "ask" && child.permutation == "path-exists" { "crate::atoms::ask::exists" } else { "" };
+        let mut stamp = crate::module_dispatch::execution_stamp(&format!("{:?}", child.band), &manifest.id, &child.name, &child.tool, atom, status);
+        stamp.extra.insert("routine".into(), json!(source.step_id));
+        state.stamps.push(stamp);
         if child_ok {
             for (key, value) in &outputs {
                 state
