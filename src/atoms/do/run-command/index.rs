@@ -7,29 +7,6 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 const OUTPUT_LIMIT: usize = 16 * 1024;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-const STDIN_LIMIT: usize = 4096;
-
-/// Input is bounded and is never included in command attestation.
-pub(crate) fn command_with_stdin(
-    authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
-    program: &str,
-    args: &[String],
-    stdin: Option<Vec<u8>>,
-    timeout: Duration,
-) -> Result<CommandObservation, String> {
-    if stdin.as_ref().is_some_and(|bytes| bytes.len() > STDIN_LIMIT) {
-        return Err("run-command-stdin-too-large".into());
-    }
-    let preimage = crate::atoms::ask::run_command::observe(program, args, None);
-    let result = run_with_input(program, args, None, &[], timeout, stdin);
-    let _ = (authorization, invocation);
-    let outcome = CommandObservation { program: program.into(), args: args.to_vec(),
-        ok: result.ok, code: result.code, stdout: result.stdout, stderr: result.stderr };
-    let _attestation = crate::atoms::attest::run_command::value(&preimage, &serde_json::json!({"ok":outcome.ok,"code":outcome.code}))?;
-    Ok(outcome)
-}
 
 pub(crate) fn command_with_timeout_in_dir(
     authorization: &ActionAuthorization,
@@ -51,7 +28,6 @@ pub(crate) fn command_with_timeout_in_dir_env(
     environment: &[(String, String)],
     timeout: Duration,
 ) -> Result<CommandObservation, String> {
-    let preimage = crate::atoms::ask::run_command::observe(program, args, cwd);
     let result = run_with_timeout_in_dir_env(program, args, cwd, environment, timeout);
     let _ = (authorization, invocation);
     let outcome = CommandObservation {
@@ -62,7 +38,7 @@ pub(crate) fn command_with_timeout_in_dir_env(
         stdout: result.stdout,
         stderr: result.stderr,
     };
-    let _attestation = crate::atoms::attest::run_command::value(&preimage, &outcome)?;
+    attest_command(&outcome, None)?;
     Ok(outcome)
 }
 
@@ -73,19 +49,10 @@ pub(crate) fn command_with_timeout(
     args: &[String],
     timeout: Duration,
 ) -> Result<CommandObservation, String> {
-    let preimage = crate::atoms::ask::run_command::observe(program, args, None);
-    let result = run_with_timeout_in_dir_env(program, args, None, &[], timeout);
-    let _ = (authorization, invocation);
-    let outcome = CommandObservation {
-        program: program.into(), args: args.to_vec(), ok: result.ok,
-        code: result.code, stdout: result.stdout, stderr: result.stderr,
-    };
-    let _attestation = crate::atoms::attest::run_command::value(&preimage, &outcome)?;
-    Ok(outcome)
+    command_with_timeout_in_dir_env(authorization, invocation, program, args, None, &[], timeout)
 }
 
-/// The public command ceremony's sole action entry: preserve legacy callers
-/// above while this bounded route seals its one action to the run log.
+/// The public command ceremony's action entry seals its action to the run log.
 pub(crate) fn command_with_timeout_attested(
     authorization: &ActionAuthorization,
     invocation: &InvocationKey,
@@ -120,6 +87,11 @@ pub(crate) fn command_with_timeout_attested(
         program: program.into(), args: args.to_vec(), ok: result.ok,
         code: result.code, stdout: result.stdout, stderr: result.stderr,
     };
+    attest_command(&outcome, attest_log)?;
+    Ok(outcome)
+}
+
+fn attest_command(outcome: &CommandObservation, attest_log: Option<&Path>) -> Result<(), String> {
     let receipt = Receipt {
         atom: "run-command".into(),
         ok: outcome.ok,
@@ -128,28 +100,7 @@ pub(crate) fn command_with_timeout_attested(
         // attestation log; these can carry credentials or private data.
         message: format!("bounded command action completed={}", outcome.ok),
     };
-    crate::atoms::attest::attest(attest_log.unwrap_or_else(||Path::new("harmonia")), &receipt, &[], outcome.ok)?;
-    Ok(outcome)
-}
-pub(crate) fn mutating_command(
-    authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
-    program: &str,
-    args: &[String],
-) -> Result<Receipt, String> {
-    let preimage = crate::atoms::ask::run_command::observe(program, args, None);
-    let result = run(program, args);
-    let outcome = Receipt {
-            atom: "do".into(),
-            ok: result.ok,
-            drift: Drift::Current,
-            message: format!(
-                "program={program}; args={args:?}; code={:?}; stdout={:?}; stderr={:?}",
-                result.code, result.stdout, result.stderr
-            ),
-        };
-    let _attestation = crate::atoms::attest::run_command::value(&preimage, &outcome)?;
-    Ok(outcome)
+    crate::atoms::attest::attest(attest_log.unwrap_or_else(||Path::new("harmonia")), &receipt, &[], outcome.ok)
 }
 
 pub(crate) struct ResultData {
@@ -157,23 +108,6 @@ pub(crate) struct ResultData {
     pub(crate) code: Option<i32>,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
-}
-
-pub(crate) fn run(program: &str, args: &[String]) -> ResultData {
-    run_with_timeout(program, args, COMMAND_TIMEOUT)
-}
-
-fn run_with_timeout(program: &str, args: &[String], timeout: Duration) -> ResultData {
-    run_with_timeout_in_dir_env(program, args, None, &[], timeout)
-}
-
-fn run_with_timeout_in_dir(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    timeout: Duration,
-) -> ResultData {
-    run_with_timeout_in_dir_env(program, args, cwd, &[], timeout)
 }
 
 fn run_with_timeout_in_dir_env(

@@ -551,13 +551,8 @@ pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Re
                 if !remove {
                     continue;
                 }
-                match fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == ErrorKind::NotFound => {}
-                    Err(err) => {
-                        return Err(format!("harmonia-timer-unit-remove-failed {}: {err}", path.display()));
-                    }
-                }
+                crate::atoms::r#do::remove_file::remove_file(&authorization, invocation, path)
+                    .map_err(|err| format!("harmonia-timer-unit-remove-failed {}: {err}", path.display()))?;
             }
             if unit_metadata(&timer)?.is_some() || unit_metadata(&service)?.is_some() {
                 return Err("harmonia-timer-uninstall-act-did-not-converge".into());

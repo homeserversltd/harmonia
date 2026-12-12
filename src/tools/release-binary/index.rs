@@ -239,6 +239,14 @@ fn execute_external_archive(
         if !asset.ends_with(".tar.gz") { return Err("pinned-release-archive-kind-unsupported".into()); }
         if !valid_sha256(pin.archive_sha256) { return Err("pinned-release-archive-digest-invalid".into()); }
         if !valid_sha256(pin.binary_sha256) { return Err("pinned-release-binary-digest-invalid".into()); }
+        let current = old_sha.eq_ignore_ascii_case(pin.binary_sha256);
+        if current || !apply {
+            if stable_installed_observation(path)? != *observed {
+                return Err("external-release-standing-target-changed-during-resolution".into());
+            }
+            return Ok(crate::OperationOutcome { ok: true, changed: false, skipped: true,
+                message: format!("{} tag={}", if current {"external-release-current"} else {"external-release-planned"}, pin.tag), command: None });
+        }
         let (provider, archive) = pinned_external_archive(component, asset, pin.tag, pin.archive_sha256)?;
         let binary = extract_pinned_tar(&archive, member)?;
         if !crate::atoms::file_sha256(&binary).eq_ignore_ascii_case(pin.binary_sha256) {
