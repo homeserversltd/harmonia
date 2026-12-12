@@ -48,7 +48,7 @@ elif isinstance(v,str): print(v, end="")
                 IFS= read -r _vault_password || exit 0
                 stty "$_vault_tty" 2>/dev/null
                 printf '\n' >&2
-                _vault_reply=$(printf '%s' "$_vault_password" | python3 -c 'import json,sys; json.dump({"password":sys.stdin.read()},sys.stdout)' | curl -q --noproxy '*' -fsS --connect-timeout 1 --max-time 300 -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:${_login_port}/api/v1/storage/vault/unlock" 2>/dev/null)
+                _vault_reply=$(printf '%s' "$_vault_password" | python3 -c 'import json,sys; json.dump({"password":sys.stdin.read()},sys.stdout)' | curl -q --noproxy '*' -sS --connect-timeout 1 --max-time 300 -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:${_login_port}/api/v1/storage/vault/unlock" 2>/dev/null)
                 _vault_status=$?
                 unset _vault_password
                 if [ "$_vault_status" -ne 0 ]; then
