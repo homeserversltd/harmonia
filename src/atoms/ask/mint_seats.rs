@@ -51,6 +51,9 @@ fn named_declaration(id: &str, base: &str) -> Option<Value> {
 impl Seat {
     /// Shared transport/JSON primitive; each reader owns its admission policy.
     fn load_declaration(id: &'static str, base: &str) -> Result<Value, String> {
+        if let Some(raw) = crate::schema::seat(id) {
+            return Ok(raw.clone());
+        }
         if let Some(raw) = named_declaration(id, base) {
             return Ok(raw);
         }
@@ -77,6 +80,9 @@ impl Seat {
     /// Reporting must work without a running control plane. Only a served
     /// declaration that actually names a foreign ID is a refusal.
     pub(crate) fn load_if_present(id: &'static str, base: &str) -> Result<Option<Self>, String> {
+        if let Some(raw) = crate::schema::seat(id) {
+            return Ok(Some(Self { id, raw: raw.clone() }));
+        }
         if let Some(raw) = named_declaration(id, base) {
             return match raw.get("schema").and_then(Value::as_str) {
                 Some(declared) if declared != id => Err(format!("schema-seat-desync {id}: foreign schema {declared}; reload through Make Modern")),
@@ -281,10 +287,12 @@ mod tests {
 pub(crate) const INTERACTABLE_FEED: &str = "harmonia.config_proposals.feed.v1";
 pub(crate) fn feed_if_present() -> Result<&'static Option<Seat>, String> {
     static FEED: OnceLock<Result<Option<Seat>, String>> = OnceLock::new();
-    FEED.get_or_init(|| match super::caduceus_door::base_url() {
+    FEED.get_or_init(|| if crate::schema::seat(INTERACTABLE_FEED).is_some() {
+        Seat::load_if_present(INTERACTABLE_FEED, "")
+    } else { match super::caduceus_door::base_url() {
         Ok(base) => Seat::load_if_present(INTERACTABLE_FEED, base),
         Err(_) => Ok(None),
-    }).as_ref().map_err(Clone::clone)
+    }}).as_ref().map_err(Clone::clone)
 }
 pub(crate) const RUYI_BUMP_RECEIPT: &str = "harmonia.interactables.ruyi_bump.receipt.v1";
 pub(crate) const DNS_RECORD_RECEIPT: &str = "harmonia.interactables.dns_record.receipt.v1";
@@ -300,19 +308,11 @@ pub(crate) struct InteractableSeats {
 static INTERACTABLE_SEATS: OnceLock<InteractableSeats> = OnceLock::new();
 
 pub(crate) fn interactables_at_start() -> &'static InteractableSeats {
-    INTERACTABLE_SEATS.get_or_init(|| match super::caduceus_door::base_url() {
-        Ok(base) => InteractableSeats {
-            feed: Seat::load(INTERACTABLE_FEED, base),
-            ruyi_bump_receipt: Seat::load(RUYI_BUMP_RECEIPT, base),
-            dns_record_receipt: Seat::load(DNS_RECORD_RECEIPT, base),
-            hermes_appearance_receipt: Seat::load(HERMES_APPEARANCE_RECEIPT, base),
-        },
-        Err(signal) => InteractableSeats {
-            feed: Err(format!("schema-seat-unreachable {INTERACTABLE_FEED}: {signal}")),
-            ruyi_bump_receipt: Err(format!("schema-seat-unreachable {RUYI_BUMP_RECEIPT}: {signal}")),
-            dns_record_receipt: Err(format!("schema-seat-unreachable {DNS_RECORD_RECEIPT}: {signal}")),
-            hermes_appearance_receipt: Err(format!("schema-seat-unreachable {HERMES_APPEARANCE_RECEIPT}: {signal}")),
-        },
+    INTERACTABLE_SEATS.get_or_init(|| InteractableSeats {
+        feed: load_with_local_first(INTERACTABLE_FEED),
+        ruyi_bump_receipt: load_with_local_first(RUYI_BUMP_RECEIPT),
+        dns_record_receipt: load_with_local_first(DNS_RECORD_RECEIPT),
+        hermes_appearance_receipt: load_with_local_first(HERMES_APPEARANCE_RECEIPT),
     })
 }
 
@@ -340,12 +340,19 @@ static SEATS: OnceLock<MintSeats> = OnceLock::new();
 static SOURCE_RESOLUTION_SEAT: OnceLock<Seat> = OnceLock::new();
 static XENIA_SEAT: OnceLock<Seat> = OnceLock::new();
 
+fn load_with_local_first(id: &'static str) -> Result<Seat, String> {
+    if let Some(raw) = crate::schema::seat(id) {
+        return Seat::from_declaration(id, raw.clone());
+    }
+    let base = super::caduceus_door::base_url()?;
+    Seat::load(id, base)
+}
+
 fn retryable_seat(cell: &'static OnceLock<Seat>, id: &'static str) -> Result<Seat, String> {
     if let Some(seat) = cell.get() {
         return Ok(seat.clone());
     }
-    let base = super::caduceus_door::base_url()?;
-    let loaded = Seat::load(id, base)?;
+    let loaded = load_with_local_first(id)?;
     let _ = cell.set(loaded.clone());
     Ok(cell.get().cloned().unwrap_or(loaded))
 }
@@ -362,25 +369,16 @@ pub(crate) fn xenia() -> Result<Seat, String> {
 /// process-retained. Source/Xenia seats are attempted at startup, retain only
 /// successful loads, and retry lazily after startup failures.
 pub(crate) fn at_start() -> &'static MintSeats {
-    SEATS.get_or_init(|| match super::caduceus_door::base_url() {
-        Ok(base) => {
-            let release_flag = Seat::load(RELEASE_FLAG, base);
-            let update_set = Seat::load(UPDATE_SET, base);
-            if let Ok(seat) = Seat::load(SOURCE_RESOLUTION, base) {
-                let _ = SOURCE_RESOLUTION_SEAT.set(seat);
-            }
-            if let Ok(seat) = Seat::load(XENIA, base) {
-                let _ = XENIA_SEAT.set(seat);
-            }
-            MintSeats {
-                release_flag,
-                update_set,
-            }
+    SEATS.get_or_init(|| {
+        let release_flag = load_with_local_first(RELEASE_FLAG);
+        let update_set = load_with_local_first(UPDATE_SET);
+        if let Ok(seat) = load_with_local_first(SOURCE_RESOLUTION) {
+            let _ = SOURCE_RESOLUTION_SEAT.set(seat);
         }
-        Err(signal) => MintSeats {
-            release_flag: Err(signal.into()),
-            update_set: Err(signal.into()),
-        },
+        if let Ok(seat) = load_with_local_first(XENIA) {
+            let _ = XENIA_SEAT.set(seat);
+        }
+        MintSeats { release_flag, update_set }
     })
 }
 

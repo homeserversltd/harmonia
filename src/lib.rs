@@ -6,6 +6,7 @@ macro_rules! println {
 }
 
 mod atoms;
+pub mod schema;
 #[path = "tools/backfill-file/index.rs"]
 mod backfill_file;
 #[path = "tools/build-crate/index.rs"]

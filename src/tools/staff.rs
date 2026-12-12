@@ -10,8 +10,6 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const STAFF_SCHEMA: &str = include_str!("../../schema/caduceus.staff.v1.json");
-const STAFF_RECEIPT_SCHEMA: &str = include_str!("../../schema/caduceus.staff.receipt.v1.json");
 const DOOR: &str = "/usr/local/sbin/agathodaimon/cli.py";
 const PYTHON: &str = "/usr/bin/python3";
 static SEND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -33,7 +31,7 @@ fn timestamp() -> Option<String> {
 }
 
 fn envelope(intent: &str, id: &str, payload: &Value) -> Option<String> {
-    let seat: Value = serde_json::from_str(STAFF_SCHEMA).ok()?;
+    let seat: Value = serde_json::from_str(crate::schema::seat_raw("caduceus.staff.v1")?).ok()?;
     let required = seat.pointer("/kernel/required")?.as_array()?;
     let mut object = Map::new();
     for field in required {
@@ -170,7 +168,7 @@ fn matches_stop(receipt: &Value, intent: &str) -> bool {
 }
 
 fn staff_receipt<'a>(value: &'a Value, intent: &str) -> Option<&'a Value> {
-    let seat: Value = serde_json::from_str(STAFF_RECEIPT_SCHEMA).ok()?;
+    let seat: Value = serde_json::from_str(crate::schema::seat_raw("caduceus.staff.receipt.v1")?).ok()?;
     let schema = seat["schema"].as_str()?;
     // Successful observation is distinct from current state: a failed read
     // can report the same outcome and signal as genuine, readable drift.

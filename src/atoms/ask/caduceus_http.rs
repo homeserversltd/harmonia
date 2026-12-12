@@ -3,8 +3,6 @@ use super::{beam::staff_receipt_matches_path, caduceus_door::base_url};
 use serde_json::Value;
 use std::time::Duration;
 
-const STILLNESS_SEAT: &str =
-    include_str!("../../../schema/intents/hermes/update/await-stillness.json");
 const ABSENT: &str = "stillness-door-absent";
 const UNANSWERED: &str = "stillness-door-unanswered";
 
@@ -70,7 +68,8 @@ pub(crate) fn hermes_stillness_message() -> String {
 
 fn ask_for_hermes_stillness() -> Result<(), String> {
     let base = base_url().map_err(|_| ABSENT)?;
-    let seat: Value = serde_json::from_str(STILLNESS_SEAT).map_err(|_| UNANSWERED)?;
+    let raw = crate::schema::intent_raw("hermes/update/await-stillness").ok_or(UNANSWERED)?;
+    let seat: Value = serde_json::from_str(raw).map_err(|_| UNANSWERED)?;
     let intent = seat["intent"].as_str().ok_or(UNANSWERED)?;
     let path = format!("/api/v1/{intent}");
     // The seat declares no payload fields and no authority. Ignore curlrc and
