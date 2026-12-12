@@ -8,7 +8,8 @@ use crate::{
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+#[cfg(test)]
+use std::fs;
 use std::path::Path;
 
 pub(crate) fn execute_command_precondition(step: &ValidatedStep, precondition: &crate::tools::ladder::CommandPrecondition, manifest: &LadderManifest, module_dir: &Path) -> Result<OperationOutcome, String> {
@@ -366,97 +367,6 @@ pub(crate) fn execute_manifest_modules(
         }
     }
     Ok(())
-}
-
-// Arcadia fast-check ownership: preserve the legacy CLI surface while keeping
-// source comparison and SHA probes in the Compare band.
-use std::time::Instant;
-use crate::CmdResult;
-
-
-pub(crate) fn homeconsole_arcadia_check(
-    profile: &Profile,
-    receipt_dir: &Path,
-    repo: &str,
-    branch: &str,
-    current_sha_file: &Path,
-    upstream_sha_file: Option<&Path>,
-    insecure_tls: bool,
-) -> Result<(), String> {
-    if profile.id != "homeconsole" || profile.identity != "homeconsole" {
-        return Err(format!(
-            "homeconsole-arcadia-check requires homeconsole/homeconsole profile, got {}/{}",
-            profile.id, profile.identity
-        ));
-    }
-    let started = Instant::now();
-    let current_sha = fs::read_to_string(current_sha_file)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let refspec = format!("refs/heads/{branch}");
-    let file_upstream = upstream_sha_file
-        .and_then(|path| fs::read_to_string(path).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| is_hex_sha(s));
-    let remote = if file_upstream.is_some() {
-        CmdResult {
-            ok: true,
-            code: 0,
-            stdout: file_upstream.clone().unwrap_or_default(),
-            stderr: String::new(),
-        }
-    } else {
-        git_ls_remote(repo, &refspec, insecure_tls)
-    };
-    let upstream_sha = if let Some(sha) = file_upstream {
-        Some(sha)
-    } else {
-        remote
-            .stdout
-            .split_whitespace()
-            .next()
-            .map(|s| s.to_string())
-            .filter(|s| is_hex_sha(s))
-    };
-    let ok = remote.ok && upstream_sha.is_some() && current_sha.is_some();
-    let first_missing_signal = if !remote.ok {
-        "upstream-sha-unreadable"
-    } else if upstream_sha.is_none() {
-        "upstream-sha-missing"
-    } else if current_sha.is_none() {
-        "current-sha-missing"
-    } else {
-        "none"
-    };
-    let update_available = match (&current_sha, &upstream_sha) {
-        (Some(current), Some(upstream)) => current != upstream,
-        _ => false,
-    };
-    let elapsed_ms = started.elapsed().as_millis();
-    println!("schema=harmonia.arcadia_fast_check.v1");
-    println!("ok={}", ok);
-    println!("update_available={}", update_available);
-    println!(
-        "current_sha={}",
-        current_sha.as_deref().unwrap_or("unknown")
-    );
-    println!(
-        "upstream_sha={}",
-        upstream_sha.as_deref().unwrap_or("unknown")
-    );
-    println!("first_missing_signal={}", first_missing_signal);
-    println!("elapsed_ms={}", elapsed_ms);
-    println!("receipt_dir={}", receipt_dir.display());
-    if ok {
-        Ok(())
-    } else {
-        Err(first_missing_signal.to_string())
-    }
-}
-
-pub(crate) fn git_ls_remote(repo: &str, refspec: &str, insecure_tls: bool) -> CmdResult {
-    crate::tools::git_artifact::ls_remote(repo, refspec, insecure_tls)
 }
 
 pub(crate) fn is_hex_sha(s: &str) -> bool {

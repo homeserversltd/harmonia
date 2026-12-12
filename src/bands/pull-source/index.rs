@@ -383,24 +383,6 @@ pub(crate) struct SourceResolutionReceipt {
     pub version: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_resolution_seat_observation: Option<String>,
-    #[serde(skip)]
-    validation_seat: Option<crate::atoms::ask::mint_seats::Seat>,
-}
-
-impl SourceResolutionReceipt {
-    pub(crate) fn revalidate(&mut self) {
-        let Some(seat) = self.validation_seat.take() else {
-            self.ok = false;
-            self.blocker = Some("source-resolution-seat-unavailable-for-revalidation".into());
-            self.resolution = None;
-            self.resolved_revision = None;
-            self.digest = None;
-            self.version = None;
-            return;
-        };
-        validate_receipt_against_seat(self, &seat);
-        self.validation_seat = Some(seat);
-    }
 }
 
 #[cfg(test)]
@@ -700,7 +682,6 @@ fn receipt(
         selected_candidate_url: None,
         version: None,
         source_resolution_seat_observation: None,
-        validation_seat: None,
     }
 }
 
@@ -939,7 +920,6 @@ pub(crate) fn resolve_source(
             match load_source_seat() {
                 Ok(seat) => {
                     validate_receipt_against_seat(&mut receipt, &seat);
-                    receipt.validation_seat = Some(seat);
                 }
                 Err(reason) if !reason.starts_with("schema-seat-desync") => {
                     receipt.source_resolution_seat_observation = Some(format!(
@@ -982,7 +962,6 @@ pub(crate) fn resolve_source(
                 xenia_probe,
             );
             validate_receipt_against_seat(&mut receipt, &source_seat);
-            receipt.validation_seat = Some(source_seat);
             receipt
         }
     }
@@ -1494,45 +1473,6 @@ pub(crate) fn validate_declared_sources(
         receipts.push(resolution);
     }
     Ok(receipts)
-}
-
-pub(crate) fn resolve_source_json(
-    authority: SourceAuthority<'_>,
-    component: &str,
-    owning_module: &str,
-    step_id: &str,
-    schema_base: Option<&str>,
-    xenia_probe: Option<XeniaReleaseProbe<'_>>,
-) -> Value {
-    let receipt = resolve_source(
-        authority,
-        component,
-        owning_module,
-        step_id,
-        schema_base,
-        xenia_probe,
-    );
-    let mut value = serde_json::to_value(receipt).unwrap_or_else(|err| {
-        json!({
-            "schema": SOURCE_RECEIPT_SCHEMA,
-            "ok": false,
-            "mutation": false,
-            "network_access": false,
-            "component": component,
-            "owning_module": owning_module,
-            "step_id": step_id,
-            "authority": authority.name(),
-            "authority_ref": authority.reference(),
-            "resolved_revision": null,
-            "digest": null,
-            "blocker": format!("source-receipt-serialize-failed: {err}"),
-        })
-    });
-    // A known safe member can refuse without following a source. Keep other omissions as-is.
-    if value["mode"] == "safe" && value.get("followed").is_none() {
-        value["followed"] = Value::Null;
-    }
-    value
 }
 
 fn string_arg<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {

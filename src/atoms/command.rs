@@ -1667,15 +1667,6 @@ pub(crate) fn command_capture(program: &str, args: &[&str]) -> CmdResult {
     capture(program, args)
 }
 
-#[allow(dead_code)]
-pub(crate) fn command_capture_with_timeout(
-    program: &str,
-    args: &[&str],
-    timeout_secs: u64,
-) -> CmdResult {
-    capture_with_timeout(program, args, timeout_secs)
-}
-
 pub(crate) fn command_capture_with_cwd(
     program: &str,
     args: &[&str],

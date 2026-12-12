@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Command;
 
 pub type CommandReceipt = crate::CmdResult;
@@ -193,28 +194,6 @@ pub(crate) fn credential_scope(request: &Request) -> String {
         _ => "absent",
     };
     format!("ssh_key_configured={};credential={credential}", request.ssh_key_path.is_some())
-}
-
-pub(crate) fn ls_remote(repo: &str, refspec: &str, insecure_tls: bool) -> CommandReceipt {
-    let mut cmd = Command::new("/usr/bin/git");
-    if insecure_tls {
-        cmd.arg("-c").arg("http.sslVerify=false");
-    }
-    cmd.arg("ls-remote").arg(repo).arg(refspec);
-    match cmd.output() {
-        Ok(output) => CommandReceipt {
-            ok: output.status.success(),
-            code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        },
-        Err(err) => CommandReceipt {
-            ok: false,
-            code: -1,
-            stdout: String::new(),
-            stderr: err.to_string(),
-        },
-    }
 }
 
 fn owner_https_credential_helper() -> String {

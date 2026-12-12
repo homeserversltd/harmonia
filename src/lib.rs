@@ -267,7 +267,6 @@ struct OperationOutcome {
 #[path = "bands/index.rs"]
 mod bands;
 
-pub(crate) use bands::compare::homeconsole_arcadia_check;
 pub(crate) use ratchet_aur_package::pinned_artifacts_command;
 
 pub mod device_profile;
@@ -295,7 +294,7 @@ pub(crate) use module_dispatch::*;
 pub(crate) use receipts::*;
 pub(crate) use subscription::*;
 pub(crate) use tools::command::harmonia_root_from_module_root;
-pub(crate) use tools::command::{command_capture, command_capture_with_timeout};
+
 pub(crate) use tools::ladder::*;
 
 /// The outer invocation is the sole owner of both optional invocation state
@@ -320,7 +319,7 @@ mod invocation_face {
             || args.first().is_some_and(|arg| {
                 matches!(
                     arg.as_str(),
-                    "capsule" | "acquire-source" | "install-timer" | "uninstall-timer"
+                    "capsule" | "install-timer" | "uninstall-timer"
                 )
             })
             || matches!(args, [command, action, ..] if matches!(command.as_str(), "interactable" | "config-proposal") && matches!(action.as_str(), "run" | "accept" | "swap"));
@@ -607,8 +606,7 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
     // Mixed command families are classified by their subcommand instead.
     let read_only = match args.first().map(String::as_str) {
         Some("explain" | "toolbelt" | "list-tools" | "validate-ladder" | "inspect-profile"
-            | "plan-run" | "resolve-source" | "beam" | "xenia" | "subscription"
-            | "homeconsole-arcadia-check" | "ledger") => true,
+            | "plan-run" | "beam" | "xenia" | "subscription" | "ledger") => true,
         Some("touch") => matches!(args.get(1).map(String::as_str), Some("check")),
         Some("interactable" | "config-proposal") =>
             matches!(args.get(1).map(String::as_str), Some("list" | "inspect")),
@@ -685,266 +683,6 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
                     println!("version={}", manifest.version);
                     println!("first_missing_signal={}", err.first_missing_signal());
                     Err(format!("module-invalid {}", err.first_missing_signal()))
-                }
-            }
-        }
-        Some("resolve-source") => {
-            let component = args.get(1).ok_or(
-                "resolve-source requires <component> and exactly one source class: --certificate <profile-path> [--config <config-path>] or --entry-file <path> --entry-id <id>",
-            )?;
-            let profile_path = value_arg(&args, "--certificate");
-            let config = value_arg(&args, "--config")
-                .unwrap_or_else(crate::bands::pull_source::appliance_config_path);
-            let entry_file = value_arg(&args, "--entry-file");
-            let owning_module = value_arg(&args, "--owner-module")
-                .map(|value| value.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "engine-plane".to_string());
-            let step_id = value_arg(&args, "--step-id")
-                .map(|value| value.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "source-resolution".to_string());
-            let schema_base = value_arg_string(&args, "--schema-base");
-            let forge_base = value_arg_string(&args, "--forge-base").unwrap_or_else(|| {
-                crate::atoms::ask::fetch_artifact::DEFAULT_FORGE_API_ROOT.to_string()
-            });
-            let artifact_name =
-                value_arg_string(&args, "--artifact-name").unwrap_or_else(|| component.to_string());
-            let profile = value_arg_string(&args, "--profile");
-            let receipt = match (profile_path.as_deref(), entry_file.as_deref()) {
-                (Some(path), None) => crate::bands::pull_source::resolve_source_json(
-                    crate::bands::pull_source::SourceAuthority::ApplianceConfig {
-                        config_path: &config,
-                        profile_path: path,
-                    },
-                    component,
-                    &owning_module,
-                    &step_id,
-                    schema_base.as_deref(),
-                    None,
-                ),
-                (None, Some(path)) => {
-                    let entry_id = value_arg_string(&args, "--entry-id")
-                        .ok_or("resolve-source --entry-file requires --entry-id <id>")?;
-                    let entry: serde_json::Value =
-                        serde_json::from_slice(&std::fs::read(path).map_err(|error| {
-                            format!("xenia-entry-read-failed {}: {error}", path.display())
-                        })?)
-                        .map_err(|error| format!("xenia-entry-malformed: {error}"))?;
-                    crate::bands::pull_source::resolve_source_json(
-                        crate::bands::pull_source::SourceAuthority::XeniaEntry {
-                            entry_id: &entry_id,
-                            entry: &entry,
-                        },
-                        component,
-                        &owning_module,
-                        &step_id,
-                        schema_base.as_deref(),
-                        Some(crate::bands::pull_source::XeniaReleaseProbe {
-                            forge_base: &forge_base,
-                            artifact_name: &artifact_name,
-                            profile: profile.as_deref(),
-                        }),
-                    )
-                }
-                _ => return Err(
-                    "resolve-source requires exactly one source class: --certificate or --entry-file"
-                        .into(),
-                ),
-            };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&receipt)
-                    .map_err(|err| format!("source-receipt-serialize-failed: {err}"))?
-            );
-            if receipt["ok"] == false {
-                return Err(receipt["blocker"]
-                    .as_str()
-                    .unwrap_or("source-resolution-failed")
-                    .to_string());
-            }
-            Ok(())
-        }
-        Some("acquire-source") => {
-            let component = args.get(1).ok_or(
-                "acquire-source requires <component> and exactly one source class: --certificate <profile-path> [--config <config-path>] or --entry-file <path> --entry-id <id>",
-            )?;
-            let profile_path = value_arg(&args, "--certificate");
-            let config = value_arg(&args, "--config")
-                .unwrap_or_else(crate::bands::pull_source::appliance_config_path);
-            let entry_file = value_arg(&args, "--entry-file");
-            let schema_base = value_arg_string(&args, "--schema-base");
-            match (profile_path.as_deref(), entry_file.as_deref()) {
-                (Some(profile_path), None) => {
-                    let destination = match value_arg(&args, "--destination") {
-                        Some(destination) => destination,
-                        None => {
-                            let error = "acquire-source --certificate requires --destination <path>";
-                            attest_acquire_source_pre_outcome_failure(&args, component, error)?;
-                            return Err(error.into());
-                        }
-                    };
-                    let mut resolution = crate::bands::pull_source::resolve_source(
-                        crate::bands::pull_source::SourceAuthority::ApplianceConfig {
-                            config_path: &config,
-                            profile_path,
-                        },
-                        component,
-                        "engine-plane",
-                        "source-acquisition",
-                        schema_base.as_deref(),
-                        None,
-                    );
-                    if let Some(ref blocker) = resolution.blocker {
-                        let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
-                        let receipt_name = acquire_source_receipt_name(component);
-                        let source = crate::atoms::git_artifact::SourceReceipt { attempts: Vec::new(), served_index: None, resolved_commit: None, promotion: format!("source-resolution-failed: {blocker}") };
-                        let command = crate::bands::pull_source::source_outcome_command(&crate::atoms::git_artifact::SourceOutcome { ok: false, changed: false, receipt: source.clone() });
-                        crate::atoms::attest::prepare_receipt_parent(&receipt_dir).map_err(|error| format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed=false; {error}"))?;
-                        crate::atoms::attest::pull_repo::write_receipts_with_truth(&receipt_dir, &receipt_name, &source, &command, false, false).map_err(|error| format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed=false; {error}"))?;
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&resolution)
-                                .map_err(|err| format!("source-receipt-serialize-failed: {err}"))?
-                        );
-                        return Err(blocker.clone());
-                    }
-                    let Some(plan) = resolution.resolution.clone() else {
-                        let blocker = "source-acquisition-plan-missing";
-                        resolution.ok = false; resolution.blocker = Some(blocker.into());
-                        resolution.revalidate();
-                        let dir = receipt_dir_arg(&args).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
-                        let name = acquire_source_receipt_name(component);
-                        let source = crate::atoms::git_artifact::SourceReceipt { attempts: Vec::new(), served_index: None, resolved_commit: None, promotion: blocker.into() };
-                        let command = crate::bands::pull_source::source_outcome_command(&crate::atoms::git_artifact::SourceOutcome { ok: false, changed: false, receipt: source.clone() });
-                        crate::atoms::attest::prepare_receipt_parent(&dir).map_err(|error| format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed=false; {error}"))?;
-                        crate::atoms::attest::pull_repo::write_receipts_with_truth(&dir, &name, &source, &command, false, false).map_err(|error| format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed=false; {error}"))?;
-                        println!("{}", serde_json::to_string_pretty(&resolution).map_err(|err| format!("source-receipt-serialize-failed: {err}"))?);
-                        return Err(blocker.into());
-                    };
-                    let expected_commit = value_arg_string(&args, "--expected-commit");
-                    let acquisition = crate::bands::pull_source::bridge_acquisition_plan(
-                        &plan,
-                        destination,
-                        expected_commit,
-                    );
-                    let outcome =
-                        crate::atoms::r#do::pull_repo::source_orchestration::acquire_source(&acquisition, invocation.key());
-                    resolution.network_access = true;
-                    resolution.ok = outcome.ok;
-                    if !outcome.ok {
-                        resolution.blocker = Some("source-acquisition-failed".to_string());
-                    }
-                    resolution.resolved_revision = outcome.receipt.resolved_commit.clone();
-                    resolution.digest = None;
-                    if outcome.ok && resolution.resolved_revision.is_none() {
-                        resolution.ok = false;
-                        resolution.blocker =
-                            Some("acquisition-resolved-commit-unavailable".to_string());
-                    }
-                    resolution.revalidate();
-                    let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
-                    let receipt_name = acquire_source_receipt_name(component);
-                    let command_receipt = crate::bands::pull_source::source_outcome_command(&outcome);
-                    crate::atoms::attest::prepare_receipt_parent(&receipt_dir).map_err(|error| format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed={}; {error}", outcome.changed))?;
-                    crate::atoms::attest::pull_repo::write_receipts_with_truth(&receipt_dir, &receipt_name, &outcome.receipt, &command_receipt, outcome.ok, outcome.changed).map_err(|error| format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed={}; {error}", outcome.changed))?;
-                    let resolution_ok = resolution.ok;
-                    let resolution_blocker = resolution.blocker.clone();
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "schema": "harmonia.engine.source_acquisition.v1",
-                            "ok": resolution_ok,
-                            "changed": outcome.changed,
-                            "component": component,
-                            "requested_ref": plan.requested_ref,
-                            "source_resolution": resolution,
-                            "attempts": outcome.receipt.attempts.iter().map(|attempt| json!({
-                                "index": attempt.index,
-                                "kind": format!("{:?}", attempt.kind).to_ascii_lowercase(),
-                                "locator": attempt.locator,
-                                "credential_selector": attempt.credential_selector,
-                                "credential_scope_applied": false,
-                                "disposition": attempt.disposition,
-                                "resolved_commit": attempt.resolved_commit,
-                                "external_freshness": attempt.external_freshness,
-                                "detail": attempt.detail,
-                            })).collect::<Vec<_>>(),
-                            "served_index": outcome.receipt.served_index,
-                            "resolved_commit": outcome.receipt.resolved_commit,
-                            "promotion": outcome.receipt.promotion,
-                        }))
-                        .map_err(|err| format!(
-                            "source-acquisition-receipt-serialize-failed: {err}"
-                        ))?
-                    );
-                    if !resolution_ok {
-                        return Err(resolution_blocker
-                            .unwrap_or_else(|| "source-acquisition-failed".to_string()));
-                    }
-                    Ok(())
-                }
-                (None, Some(entry_file)) => {
-                    let entry_id = match value_arg_string(&args, "--entry-id") {
-                        Some(entry_id) => entry_id,
-                        None => {
-                            let error = "acquire-source --entry-file requires --entry-id <id>";
-                            attest_acquire_source_pre_outcome_failure(&args, component, error)?;
-                            return Err(error.into());
-                        }
-                    };
-                    let entry_bytes = match std::fs::read(entry_file) {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            let message = format!("xenia-entry-read-failed {}: {error}", entry_file.display());
-                            attest_acquire_source_pre_outcome_failure(&args, component, &message)?;
-                            return Err(message);
-                        }
-                    };
-                    let entry: serde_json::Value = match serde_json::from_slice(&entry_bytes) {
-                        Ok(entry) => entry,
-                        Err(error) => {
-                            let message = format!("xenia-entry-malformed: {error}");
-                            attest_acquire_source_pre_outcome_failure(&args, component, &message)?;
-                            return Err(message);
-                        }
-                    };
-                    let forge_base = value_arg_string(&args, "--forge-base").unwrap_or_else(|| {
-                        crate::atoms::ask::fetch_artifact::DEFAULT_FORGE_API_ROOT.to_string()
-                    });
-                    let artifact_name = value_arg_string(&args, "--artifact-name")
-                        .unwrap_or_else(|| component.to_string());
-                    let profile = value_arg_string(&args, "--profile");
-                    let receipt = crate::bands::pull_source::resolve_source(
-                        crate::bands::pull_source::SourceAuthority::XeniaEntry {
-                            entry_id: &entry_id,
-                            entry: &entry,
-                        },
-                        component,
-                        "engine-plane",
-                        "source-acquisition",
-                        schema_base.as_deref(),
-                        Some(crate::bands::pull_source::XeniaReleaseProbe {
-                            forge_base: &forge_base,
-                            artifact_name: &artifact_name,
-                            profile: profile.as_deref(),
-                        }),
-                    );
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&receipt)
-                            .map_err(|err| format!("source-receipt-serialize-failed: {err}"))?
-                    );
-                    if let Some(blocker) = receipt.blocker {
-                        attest_acquire_source_pre_outcome_failure(&args, component, &blocker)?;
-                        return Err(blocker);
-                    }
-                    // Entry-file mode resolves the Xenia declaration only. It does not
-                    // acquire or install a source, so no pull-repo success is attested.
-                    Ok(())
-                }
-                _ => {
-                    let error = "acquire-source requires exactly one source class: --certificate or --entry-file";
-                    attest_acquire_source_pre_outcome_failure(&args, component, error)?;
-                    Err(error.into())
                 }
             }
         }
@@ -1276,14 +1014,14 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
             crate::interactables::household_zone::reconcile_for_update(&profile);
             homeconsole_update(&profile, &module_root, &receipt_dir, mode)
         }
-        Some("tv-update" | "hometv-update") => {
+        Some("tv-update") => {
             if args.get(1).is_some_and(|arg| arg == "--help") {
-                println!("usage: harmonia hometv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");
+                println!("usage: harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");
                 return Ok(());
             }
             let path = args
                 .get(1)
-                .ok_or("hometv-update requires <profile-index-json>")?;
+                .ok_or("tv-update requires <profile-index-json>")?;
             let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(hometv_update_receipt_latest);
             let mode = UpdateMode::from_apply_flag_with_invocation(
                 args.iter().any(|arg| arg == "--apply"),
@@ -1296,83 +1034,6 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
             hometv_update(&profile, &module_root, &receipt_dir, mode)
         }
         Some("update-module") => update_module_command(&args, invocation.key()),
-        Some("homeconsole-local-ai-update") => {
-            let path = args
-                .get(1)
-                .ok_or("homeconsole-local-ai-update requires <profile-index-json>")?;
-            let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| {
-                PathBuf::from("/var/lib/harmonia/receipts/local-ai-runtime-latest")
-            });
-            let mode = UpdateMode::from_apply_flag_with_invocation(
-                args.iter().any(|arg| arg == "--apply"),
-                invocation.key(),
-            );
-            let apply = mode.is_software_apply();
-            let module_root = default_module_root(Path::new(path));
-            let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-            if profile.id != "homeconsole" || profile.identity != "homeconsole" {
-                return Err(format!(
-                    "homeconsole-local-ai-update requires homeconsole/homeconsole profile, got {}/{}",
-                    profile.id, profile.identity
-                ));
-            }
-            let module_dir = crate::bands::stage_profile::resolve_module_dir(&module_root, "local-ai-runtime")?;
-            let module = load_module(&module_dir.join("manifest.json"))?;
-            let harmonia_root = harmonia_root_from_module_root(&module_root);
-            let run_started = std::time::Instant::now();
-            let execution = execute_profile_module(
-                &module,
-                &module_root,
-                &receipt_dir,
-                mode.software_authorization(),
-                &harmonia_root,
-                mode.invocation(),
-                None,
-            )?;
-            let module_steps = [crate::bands::report_home::closing_module_step(
-                &module.id, &execution, &receipt_dir, &crate::receipts::run_id_from_stamp(),
-            )];
-            write_engine_run_receipt_with_duration_and_steps(
-                &receipt_dir,
-                &profile,
-                apply,
-                execution.ok,
-                execution.changed,
-                1,
-                execution.operation_count,
-                execution.first_missing_signal.as_deref().unwrap_or("none"),
-                &module_root,
-                execution.ok,
-                run_started.elapsed().as_millis(),
-                Some(&module_steps),
-            )?;
-            println!("schema=harmonia.local_ai_runtime.v1");
-            hyalos::forward_receipt(
-                "schema=harmonia.local_ai_runtime.v1",
-                &format!("schema=harmonia.local_ai_runtime.v1 ok={}", execution.ok),
-                Some(
-                    serde_json::json!({"schema": "harmonia.local_ai_runtime.v1", "ok": execution.ok}),
-                ),
-                Some(execution.ok),
-                None,
-            );
-            println!("ok={}", execution.ok);
-            println!("changed={}", execution.changed);
-            println!("profile_id={}", profile.id);
-            println!("operation_count={}", execution.operation_count);
-            println!(
-                "first_missing_signal={}",
-                execution.first_missing_signal.as_deref().unwrap_or("none")
-            );
-            println!("receipt_dir={}", receipt_dir.display());
-            if execution.ok {
-                Ok(())
-            } else {
-                Err(execution
-                    .first_missing_signal
-                    .unwrap_or_else(|| "local-ai-runtime-failed".to_string()))
-            }
-        }
         Some("homeconsole-sync") => {
             let path = args
                 .get(1)
@@ -1450,31 +1111,6 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
                     .first_missing_signal
                     .unwrap_or_else(|| "homeconsole-sync-failed".to_string()))
             }
-        }
-        Some("homeconsole-arcadia-check") => {
-            let path = args
-                .get(1)
-                .ok_or("homeconsole-arcadia-check requires <profile-index-json>")?;
-            let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| {
-                PathBuf::from("/var/lib/harmonia/receipts/arcadia-check-latest")
-            });
-            let repo = value_arg_string(&args, "--repo")
-                .unwrap_or_else(|| "https://git.home.arpa/HOMESERVERSLTD/arcadia.git".to_string());
-            let branch = value_arg_string(&args, "--branch").unwrap_or_else(|| "main".to_string());
-            let current_sha_file = value_arg(&args, "--current-sha-file")
-                .unwrap_or_else(|| PathBuf::from("/var/lib/harmonia/state/arcadia.sha"));
-            let upstream_sha_file = value_arg(&args, "--upstream-sha-file");
-            let insecure_tls = args.iter().any(|arg| arg == "--insecure-tls");
-            let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-            homeconsole_arcadia_check(
-                &profile,
-                &receipt_dir,
-                &repo,
-                &branch,
-                &current_sha_file,
-                upstream_sha_file.as_deref(),
-                insecure_tls,
-            )
         }
         _ => usage(),
     }
@@ -1726,9 +1362,6 @@ pub(crate) fn usage() -> Result<(), String> {
     println!("  harmonia install-timer [--systemd-root <path>] [--dry-run]");
     println!("  harmonia uninstall-timer [--systemd-root <path>] [--dry-run]");
     println!("  harmonia validate-ladder <manifest.json>");
-    println!("  harmonia resolve-source <component> (--certificate <profile-path> [--config <config-path>] | --entry-file <path> --entry-id <id>) [--owner-module <id>] [--step-id <id>] [--artifact-name <binary>] [--profile <profile>] [--forge-base <url>] [--schema-base <url>]");
-    println!("  harmonia acquire-source <component> --certificate <profile-path> [--config <config-path>] --destination <path> [--expected-commit <sha>] [--schema-base <url>]");
-    println!("  harmonia acquire-source <component> --entry-file <path> --entry-id <id> [--artifact-name <binary>] [--profile <profile>] [--forge-base <url>] [--schema-base <url>]");
     println!("  harmonia plan-run <profiles/<id>/index.json> [--receipt-dir <path>]");
     println!("  harmonia renew-self (--plan|--apply) --receipt-dir <path> [--module-root <path>]");
     println!("  harmonia update --check");
@@ -1742,11 +1375,9 @@ pub(crate) fn usage() -> Result<(), String> {
     println!("  harmonia pinned-artifacts bless <profiles/<id>/index.json> --lock <path> --artifact <name> --candidate <path> --version <version> --sha256 <sha256> [--install-path <path>] [--apply] [--receipt-dir <path>]");
     println!("  harmonia homeserver-update <profiles/homeserver/index.json> [--apply] [--receipt-dir <path>]");
     println!("  harmonia homeconsole-update <profiles/homeconsole/index.json> [--apply] [--receipt-dir <path>] [--intent-id <id>]");
-    println!("  harmonia hometv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");
-    println!("  harmonia homeconsole-local-ai-update <profiles/homeconsole/index.json> [--apply] [--receipt-dir <path>]");
+    println!("  harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");
     println!("  harmonia update-module <profiles/<id>/index.json> --module <id> [--apply] [--receipt-dir <path>] [--json] [--intent-id <id>]");
     println!("  harmonia homeconsole-sync <profiles/homeconsole/index.json> --module <path> [--apply] [--receipt-dir <path>]");
-    println!("  harmonia homeconsole-arcadia-check <profiles/homeconsole/index.json> [--repo <url>] [--branch main] [--current-sha-file <path>] [--upstream-sha-file <path>] [--insecure-tls] [--receipt-dir <path>]");
     Ok(())
 }
 
@@ -2020,47 +1651,6 @@ fn renew_self_command(args: &[String], invocation: &Invocation) -> Result<(), St
             .first_missing_signal
             .unwrap_or_else(|| "engine-preflight-failed".into()))
     }
-}
-
-fn acquire_source_receipt_name(component: &str) -> String {
-    let safe = component.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect::<String>();
-    format!("acquire-source-{safe}")
-}
-
-fn attest_acquire_source_pre_outcome_failure(
-    args: &[String],
-    component: &str,
-    detail: &str,
-) -> Result<(), String> {
-    let receipt_dir = receipt_dir_arg(args).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
-    let receipt_name = acquire_source_receipt_name(component);
-    let source = crate::atoms::git_artifact::SourceReceipt {
-        attempts: Vec::new(),
-        served_index: None,
-        resolved_commit: None,
-        promotion: format!("source-acquisition-pre-outcome-failed: {detail}"),
-    };
-    let command = crate::bands::pull_source::source_outcome_command(
-        &crate::atoms::git_artifact::SourceOutcome {
-            ok: false,
-            changed: false,
-            receipt: source.clone(),
-        },
-    );
-    crate::atoms::attest::prepare_receipt_parent(&receipt_dir).map_err(|error| {
-        format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed=false; {error}")
-    })?;
-    crate::atoms::attest::pull_repo::write_receipts_with_truth(
-        &receipt_dir,
-        &receipt_name,
-        &source,
-        &command,
-        false,
-        false,
-    )
-    .map_err(|error| {
-        format!("source-acquisition-receipt-persist-failed; acquisition_may_have_changed=false; {error}")
-    })
 }
 
 pub(crate) fn receipt_dir_arg(args: &[String]) -> Option<PathBuf> {
