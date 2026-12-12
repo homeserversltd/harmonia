@@ -585,25 +585,30 @@ fn rollback_dismiss_command(args: &[String]) -> Result<(), String> {
         }
     }
     let run_id = run_id.ok_or("rollback-dismiss requires --run-id <id>")?;
+    let receipt = rollback_dismiss_value(run_id)?;
+    if json_requested {
+        println!("{}", receipt);
+    } else {
+        println!("ok=true\nrun_id={run_id}\ndismissed=true\nremoved_shadows={}", receipt["removed_shadows"]);
+    }
+    Ok(())
+}
+
+pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, String> {
+    if run_id.is_empty() || run_id.starts_with('-') {
+        return Err("rollback-dismiss requires --run-id <id>".into());
+    }
     let profile_id = crate::device_profile::resolve_certificate_profile()
         .map(|(profile, _)| profile.id)
         .unwrap_or_else(|_| "rollback-dismiss".to_owned());
     let count = crate::atoms::r#do::ritual::dismiss_dead_shadow(run_id, &profile_id)?;
-    if json_requested {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "run_id": run_id,
-                "dismissed": true,
-                "removed_shadows": count,
-                "firstMissingSignal": "none",
-            })
-        );
-    } else {
-        println!("ok=true\nrun_id={run_id}\ndismissed=true\nremoved_shadows={count}");
-    }
-    Ok(())
+    Ok(json!({
+        "ok": true,
+        "run_id": run_id,
+        "dismissed": true,
+        "removed_shadows": count,
+        "firstMissingSignal": "none",
+    }))
 }
 
 pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), String> {

@@ -220,7 +220,19 @@ pub(crate) fn reconcile_for_update(profile: &Profile) {
     }
 }
 
+#[allow(dead_code)] // Retained legacy printing adapter.
 pub(crate) fn reconcile_from_certificate(args: &[String]) -> Result<(), String> {
+    reconcile_from_certificate_value(args).print_legacy()
+}
+
+pub(crate) fn reconcile_from_certificate_value(args: &[String]) -> super::ActionOutcome {
+    match reconcile_from_certificate_inner(args) {
+        Ok(outcome) => outcome,
+        Err(reason) => super::ActionOutcome::failure(reason),
+    }
+}
+
+fn reconcile_from_certificate_inner(args: &[String]) -> Result<super::ActionOutcome, String> {
     if !args.is_empty() {
         let reason = "interactable reconcile accepts no profile or other arguments".to_string();
         return emit_reconcile_refusal(&reason);
@@ -233,14 +245,7 @@ pub(crate) fn reconcile_from_certificate(args: &[String]) -> Result<(), String> 
         return emit_reconcile_refusal(&reason);
     }
     match reconcile_profile(&profile) {
-        Ok(summary) => {
-            println!(
-                "{}",
-                serde_json::to_string(&reconcile_receipt(&summary))
-                    .map_err(|error| error.to_string())?
-            );
-            Ok(())
-        }
+        Ok(summary) => super::ActionOutcome::receipt(reconcile_receipt(&summary), false, None),
         Err(reason) => emit_reconcile_refusal(&reason),
     }
 }
@@ -277,23 +282,19 @@ fn reconcile_receipt(summary: &ReconcileSummary) -> Value {
     })
 }
 
-fn emit_reconcile_refusal(reason: &str) -> Result<(), String> {
-    println!(
-        "{}",
-        serde_json::to_string(&json!({
-            "schema": "harmonia.config_state.receipt.v1",
-            "config_state": "interactable",
-            "id": INTERACTABLE_ID,
-            "target": Value::Null,
-            "reference_id": Value::Null,
-            "score": Value::Null,
-            "kind": "hard-stamp",
-            "ok": false,
-            "first_missing_signal": reason,
-        }))
-        .map_err(|error| error.to_string())?
-    );
-    Err(reason.to_string())
+fn emit_reconcile_refusal(reason: &str) -> Result<super::ActionOutcome, String> {
+    let receipt = json!({
+        "schema": "harmonia.config_state.receipt.v1",
+        "config_state": "interactable",
+        "id": INTERACTABLE_ID,
+        "target": Value::Null,
+        "reference_id": Value::Null,
+        "score": Value::Null,
+        "kind": "hard-stamp",
+        "ok": false,
+        "first_missing_signal": reason,
+    });
+    super::ActionOutcome::receipt(receipt, false, Some(reason.to_string()))
 }
 
 fn reconcile_failure_signal(reason: &str) -> String {
@@ -548,20 +549,19 @@ fn run_receipt(
     })
 }
 
-fn emit_run_receipt(receipt: &Value) -> Result<(), String> {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(receipt).map_err(|error| error.to_string())?
-    );
-    if receipt.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(())
+fn emit_run_receipt(receipt: &Value) -> Result<super::ActionOutcome, String> {
+    let error = if receipt.get("ok").and_then(Value::as_bool) == Some(true) {
+        None
     } else {
-        Err(receipt
-            .get("first_missing_signal")
-            .and_then(Value::as_str)
-            .unwrap_or("homeserver-clock-utc-refused")
-            .to_string())
-    }
+        Some(
+            receipt
+                .get("first_missing_signal")
+                .and_then(Value::as_str)
+                .unwrap_or("homeserver-clock-utc-refused")
+                .to_string(),
+        )
+    };
+    super::ActionOutcome::receipt(receipt.clone(), true, error)
 }
 
 fn read_failure_receipt(
@@ -604,11 +604,31 @@ fn run_refusal_receipt(reason: &str) -> Value {
     )
 }
 
+#[allow(dead_code)] // Retained legacy printing adapter.
 pub(crate) fn run(
-    _path: &Path,
+    path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
 ) -> Result<(), String> {
+    run_value(path, item, invocation).print_legacy()
+}
+
+pub(crate) fn run_value(
+    path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> super::ActionOutcome {
+    match run_value_inner(path, item, invocation) {
+        Ok(outcome) => outcome,
+        Err(reason) => super::ActionOutcome::failure(reason),
+    }
+}
+
+fn run_value_inner(
+    _path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> Result<super::ActionOutcome, String> {
     if item.id != INTERACTABLE_ID || !item.extra.contains_key(MARKER_FIELD) {
         return emit_run_receipt(&run_refusal_receipt(
             "homeserver-clock-utc-dispatch-binding-invalid",

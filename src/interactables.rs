@@ -164,6 +164,49 @@ pub(crate) struct DriftSummary {
     pub(crate) ownership: bool,
 }
 
+/// A value produced by an interactable action. The legacy adapter alone emits
+/// `legacy_stdout`; envelope callers consume `value` and `error` without I/O.
+#[derive(Debug, Clone)]
+pub(crate) struct ActionOutcome {
+    pub(crate) value: Option<Value>,
+    pub(crate) error: Option<String>,
+    legacy_stdout: Option<String>,
+}
+
+impl ActionOutcome {
+    pub(crate) fn no_output() -> Self {
+        Self { value: None, error: None, legacy_stdout: None }
+    }
+
+    pub(crate) fn failure(error: impl Into<String>) -> Self {
+        Self { value: None, error: Some(error.into()), legacy_stdout: None }
+    }
+
+    pub(crate) fn value_failure(value: Value, error: impl Into<String>) -> Self {
+        Self { value: Some(value), error: Some(error.into()), legacy_stdout: None }
+    }
+
+    pub(crate) fn receipt(value: Value, pretty: bool, error: Option<String>) -> Result<Self, String> {
+        let mut stdout = if pretty {
+            serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
+        } else {
+            serde_json::to_string(&value).map_err(|e| e.to_string())?
+        };
+        stdout.push('\n');
+        Ok(Self { value: Some(value), error, legacy_stdout: Some(stdout) })
+    }
+
+    pub(crate) fn print_legacy(self) -> Result<(), String> {
+        if let Some(stdout) = self.legacy_stdout {
+            print!("{stdout}");
+        }
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
 pub(crate) fn retire_command_proposal(module_id: &str, step_id: &str) -> Result<(), String> {
     let path = crate::ledger::database_path();
     let feed = load_feed(&path)?;
@@ -378,6 +421,17 @@ pub(crate) fn reconcile_for_profile_run(profile: &crate::Profile) {
     household_zone::reconcile_for_update(profile);
 }
 
+pub(crate) fn reconcile_value(args: &[String]) -> ActionOutcome {
+    let clock = homeserver_clock_utc::reconcile_from_certificate_value(args);
+    if args.is_empty() {
+        match crate::device_profile::resolve_certificate_profile() {
+            Ok((profile, _)) => household_zone::reconcile_for_update(&profile),
+            Err(_) => household_zone::reconcile_unavailable_profile(),
+        }
+    }
+    clock
+}
+
 pub(crate) fn interactable_command(
     args: &[String],
     invocation: Option<&crate::Invocation>,
@@ -385,16 +439,7 @@ pub(crate) fn interactable_command(
     match args.first().map(String::as_str) {
         Some("list") => interactable_list(&args[1..]),
         Some("inspect") => interactable_inspect(&args[1..]),
-        Some("reconcile") => {
-            let result = homeserver_clock_utc::reconcile_from_certificate(&args[1..]);
-            if args.len() == 1 {
-                match crate::device_profile::resolve_certificate_profile() {
-                    Ok((profile, _)) => household_zone::reconcile_for_update(&profile),
-                    Err(_) => household_zone::reconcile_unavailable_profile(),
-                }
-            }
-            result
-        }
+        Some("reconcile") => reconcile_value(&args[1..]).print_legacy(),
         Some("silence") => interactable_set_silenced(&args[1..], true),
         Some("unsilence") => interactable_set_silenced(&args[1..], false),
         Some("run") | Some("accept") | Some("swap") => interactable_run(&args[1..], invocation),
@@ -404,24 +449,26 @@ pub(crate) fn interactable_command(
     }
 }
 
+/// Return proposals without writing or printing. `None` includes both states;
+/// `Some(true)` selects silenced rows and `Some(false)` selects active rows.
+pub(crate) fn list_value(silenced: Option<bool>) -> Result<InteractablesFeed, String> {
+    let mut feed = load_feed(&crate::ledger::database_path())?;
+    feed.interactables.retain(|item| {
+        silenced.map_or(true, |wanted| item.silenced == wanted) && !json_key::is_satisfied(item)
+    });
+    Ok(feed)
+}
+
 fn interactable_list(args: &[String]) -> Result<(), String> {
-    if args
-        .iter()
-        .any(|arg| arg != "--json" && arg != "--silenced")
-    {
+    if args.iter().any(|arg| arg != "--json" && arg != "--silenced") {
         return Err("config-proposal list accepts only --json and --silenced".to_string());
     }
-    let feed = load_feed(&crate::ledger::database_path())?;
     let silenced = args.iter().any(|arg| arg == "--silenced");
     let json = args.iter().any(|arg| arg == "--json");
-    let mut filtered_feed = feed.clone();
-    filtered_feed.interactables = feed
-        .interactables
-        .iter()
-        .filter(|item| if silenced { item.silenced } else { json || !item.silenced })
-        .filter(|item| !json_key::is_satisfied(item))
-        .cloned()
-        .collect();
+    // Legacy `--json` includes both active and silenced rows; the human view
+    // selects active rows unless `--silenced` was explicitly requested.
+    let filter = if silenced { Some(true) } else if json { None } else { Some(false) };
+    let filtered_feed = list_value(filter)?;
     if json {
         println!(
             "{}",
@@ -449,16 +496,10 @@ fn interactable_list(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn interactable_set_silenced(args: &[String], silenced: bool) -> Result<(), String> {
-    if args.len() != 1 {
-        return Err(format!(
-            "interactable {} requires exactly one <id>",
-            if silenced { "silence" } else { "unsilence" }
-        ));
-    }
+pub(crate) fn silence_value(id: &str, silenced: bool) -> Result<Value, String> {
     let item = crate::ledger::with_proposal_transaction(|connection| {
-        let mut item = crate::ledger::load_proposal_on(connection, &args[0])?
-            .ok_or_else(|| format!("interactable-unknown-id {}", args[0]))?;
+        let mut item = crate::ledger::load_proposal_on(connection, id)?
+            .ok_or_else(|| format!("interactable-unknown-id {id}"))?;
         item.silenced = silenced;
         item.silenced_at = if silenced {
             Some(crate::bands::propose_edits::iso8601_now())
@@ -468,7 +509,7 @@ fn interactable_set_silenced(args: &[String], silenced: bool) -> Result<(), Stri
         crate::ledger::set_proposal_silence_on(connection, &item)?;
         Ok(item)
     })?;
-    let receipt = serde_json::json!({
+    Ok(serde_json::json!({
         "schema": "harmonia.interactables.silence.receipt.v1",
         "ok": true,
         "converged": true,
@@ -476,9 +517,27 @@ fn interactable_set_silenced(args: &[String], silenced: bool) -> Result<(), Stri
         "silenced": item.silenced,
         "silenced_at": item.silenced_at,
         "stamps": [{"by": "harmonia", "at": crate::bands::propose_edits::iso8601_now()}],
-    });
+    }))
+}
+
+fn interactable_set_silenced(args: &[String], silenced: bool) -> Result<(), String> {
+    if args.len() != 1 {
+        return Err(format!(
+            "interactable {} requires exactly one <id>",
+            if silenced { "silence" } else { "unsilence" }
+        ));
+    }
+    let receipt = silence_value(&args[0], silenced)?;
     println!("{}", receipt);
     Ok(())
+}
+
+pub(crate) fn inspect_value(id: &str) -> Result<Interactable, String> {
+    let item = crate::ledger::load_proposal(id)?
+        .ok_or_else(|| format!("interactable-unknown-id {id}"))?;
+    item.diff.as_deref()
+        .ok_or_else(|| format!("interactable-diff-absent {id}"))?;
+    Ok(item)
 }
 
 fn interactable_inspect(args: &[String]) -> Result<(), String> {
@@ -492,19 +551,14 @@ fn interactable_inspect(args: &[String]) -> Result<(), String> {
             )
         }
     };
-    let item = crate::ledger::load_proposal(id)?
-        .ok_or_else(|| format!("interactable-unknown-id {id}"))?;
-    let diff = item
-        .diff
-        .as_deref()
-        .ok_or_else(|| format!("interactable-diff-absent {id}"))?;
+    let item = inspect_value(id)?;
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&item).map_err(|error| error.to_string())?
         );
     } else {
-        print!("{diff}");
+        print!("{}", item.diff.as_deref().expect("validated interactable diff"));
     }
     Ok(())
 }
@@ -513,6 +567,21 @@ fn interactable_run(
     args: &[String],
     invocation: Option<&crate::Invocation>,
 ) -> Result<(), String> {
+    match args {
+        [id] => run_value(id, invocation).print_legacy(),
+        _ => interactable_run_args_value(args, invocation).print_legacy(),
+    }
+}
+
+/// Execute one interactable and return its receipt without writing to stdout.
+pub(crate) fn run_value(id: &str, invocation: Option<&crate::Invocation>) -> ActionOutcome {
+    interactable_run_args_value(&[id.to_owned()], invocation)
+}
+
+fn interactable_run_args_value(
+    args: &[String],
+    invocation: Option<&crate::Invocation>,
+) -> ActionOutcome {
     crate::atoms::touch::start();
     let (profile_id, profile_error) = match crate::device_profile::resolve_certificate_profile() {
         Ok((profile, _)) => {
@@ -524,73 +593,73 @@ fn interactable_run(
         Err(error) => ("interactable".to_owned(), Some(error)),
     };
     let proposal_id = match args {
-        [id] => {
-            crate::atoms::r#do::ritual::guard_unarmed_act(
-                invocation.and_then(crate::Invocation::key),
-                &profile_id,
-            )?;
-            Ok(id)
-        }
+        [id] => match crate::atoms::r#do::ritual::guard_unarmed_act(
+            invocation.and_then(crate::Invocation::key),
+            &profile_id,
+        ) {
+            Ok(()) => Ok(id),
+            Err(error) => return ActionOutcome::failure(error),
+        },
         _ => Err("config-proposal accept requires exactly one <id>".to_string()),
     };
     let mut pressed_kind = None;
-    let result = (|| {
-    let id = proposal_id?;
-    // Run is a mutation: import a pre-molt feed before the first keyed lookup.
-    drop(crate::ledger::writer()?);
-    let path = crate::ledger::database_path();
-    let Some(item) = crate::ledger::load_proposal(id)? else {
-        let feed = make_feed(Vec::new());
-        if crate::tools::hermes_appearance::has_current_successful_completion(&feed, id)? {
-            return Ok(());
+    let result: Result<ActionOutcome, String> = (|| {
+        let id = proposal_id?;
+        // Run is a mutation: import a pre-molt feed before the first keyed lookup.
+        drop(crate::ledger::writer()?);
+        let path = crate::ledger::database_path();
+        let Some(item) = crate::ledger::load_proposal(id)? else {
+            let feed = make_feed(Vec::new());
+            if crate::tools::hermes_appearance::has_current_successful_completion(&feed, id)? {
+                return Ok(ActionOutcome::no_output());
+            }
+            return Err(format!("interactable-unknown-id {id}"));
+        };
+        pressed_kind = Some(item.kind.clone());
+        if let Some(target) = item.target_path.as_deref() {
+            crate::atoms::touch::declare_press_target(target, "interactable");
         }
-        return Err(format!("interactable-unknown-id {id}"));
-    };
-    pressed_kind = Some(item.kind.clone());
-    if let Some(target) = item.target_path.as_deref() {
-        crate::atoms::touch::declare_press_target(target, "interactable");
-    }
-    let mut feed = make_feed(vec![item.clone()]);
-    let position = 0;
-    if item.id == homeserver_clock_utc::INTERACTABLE_ID {
-        return homeserver_clock_utc::run(&path, &item, invocation);
-    }
-    if item.id == household_zone::INTERACTABLE_ID {
-        return household_zone::run(&path, &item, invocation);
-    }
-    if item.id == household_zone::SET_INTERACTABLE_ID {
-        return household_zone::run_set(&path, &item, invocation);
-    }
-    match item.kind.as_str() {
-        "ruyi-bump" => return run_ruyi_bump(&path, &mut feed, position, &item),
-        "household-trust-renew" => return run_household_trust_renew(&path, &item),
-        "hermes-appearance" => return crate::tools::hermes_appearance::run_interactable(&path, &item),
-        "toolchain-ratchet" => {
-            return run_toolchain_ratchet(&path, &mut feed, position, &item, invocation)
+        let mut feed = make_feed(vec![item.clone()]);
+        let position = 0;
+        if item.id == homeserver_clock_utc::INTERACTABLE_ID {
+            return Ok(homeserver_clock_utc::run_value(&path, &item, invocation));
         }
-        "dns-record" => {
-            return run_dns_record(
-                &path,
-                &mut feed,
-                position,
-                &item,
-                invocation.and_then(crate::Invocation::key),
-            )
+        if item.id == household_zone::INTERACTABLE_ID {
+            return Ok(household_zone::run_value(&path, &item, invocation));
         }
-        "hard-stamp" => {}
-        _ => return Err(format!("interactable-kind-unsupported {}", item.kind)),
-    }
-    if item.extra.get("validated_symlink").is_some_and(|value| !value.is_null())
-        || crate::ledger::config_state(&path, &item.id)?.as_ref()
-            .and_then(|state| state.get("validated_symlink"))
-            .is_some_and(|value| !value.is_null())
-    {
-        return run_validated_symlink_proposal(&path, &item.id, invocation);
-    }
-    if item.extra.contains_key("command_proposal") {
-        return run_command_proposal(&path, &item, invocation);
-    }
-    run_file_config_proposal(&path, &item.id, invocation)
+        if item.id == household_zone::SET_INTERACTABLE_ID {
+            return Ok(household_zone::run_set_value(&path, &item, invocation));
+        }
+        match item.kind.as_str() {
+            "ruyi-bump" => return run_ruyi_bump(&path, &mut feed, position, &item),
+            "household-trust-renew" => return run_household_trust_renew(&path, &item),
+            "hermes-appearance" => return Ok(crate::tools::hermes_appearance::run_interactable_value(&path, &item)),
+            "toolchain-ratchet" => {
+                return run_toolchain_ratchet(&path, &mut feed, position, &item, invocation)
+            }
+            "dns-record" => {
+                return run_dns_record(
+                    &path,
+                    &mut feed,
+                    position,
+                    &item,
+                    invocation.and_then(crate::Invocation::key),
+                )
+            }
+            "hard-stamp" => {}
+            _ => return Err(format!("interactable-kind-unsupported {}", item.kind)),
+        }
+        if item.extra.get("validated_symlink").is_some_and(|value| !value.is_null())
+            || crate::ledger::config_state(&path, &item.id)?.as_ref()
+                .and_then(|state| state.get("validated_symlink"))
+                .is_some_and(|value| !value.is_null())
+        {
+            return run_validated_symlink_proposal(&path, &item.id, invocation);
+        }
+        if item.extra.contains_key("command_proposal") {
+            return run_command_proposal(&path, &item, invocation);
+        }
+        run_file_config_proposal(&path, &item.id, invocation)
     })();
     let mut receipt = crate::atoms::touch::receipt();
     if let Some(object) = receipt.as_object_mut() {
@@ -615,7 +684,7 @@ fn interactable_run(
             };
         }
     }
-    result
+    result.unwrap_or_else(ActionOutcome::failure)
 }
 
 /// Accept exactly the selected bound link. Never recurse into a module/update
@@ -624,7 +693,7 @@ fn run_validated_symlink_proposal(
     path: &Path,
     proposal_id: &str,
     invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let key = invocation.and_then(crate::Invocation::key)
         .ok_or("validated-symlink-owner-invocation-absent")?;
     let mut receipt = None;
@@ -694,9 +763,10 @@ fn run_validated_symlink_proposal(
     });
     if let Some(mut native) = receipt {
         native["owner_proposal"]["resolved"] = Value::Bool(result.is_ok());
-        println!("{}", serde_json::to_string_pretty(&native).map_err(|error| error.to_string())?);
+        ActionOutcome::receipt(native, true, result.err())
+    } else {
+        result.map(|()| ActionOutcome::no_output())
     }
-    result
 }
 
 struct ConfigActContinuation {
@@ -709,7 +779,7 @@ fn run_file_config_proposal(
     path: &Path,
     proposal_id: &str,
     invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let accepted = crate::ledger::with_proposal_transaction(|connection| {
         let Some(item) = crate::ledger::load_proposal_on(connection, proposal_id)? else {
             let feed = make_feed(Vec::new());
@@ -741,7 +811,7 @@ fn run_file_config_proposal(
         Ok(Some((receipt, continuation)))
     })?;
     let Some((mut receipt, continuation)) = accepted else {
-        return Ok(());
+        return Ok(ActionOutcome::no_output());
     };
     let mut failed_step = None;
     if let Some(continuation) =
@@ -755,11 +825,8 @@ fn run_file_config_proposal(
         failed_step = failure;
         if failed_step.is_some() { receipt["ok"] = Value::Bool(false); }
     }
-    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|error| error.to_string())?);
-    if let Some(step_id) = failed_step {
-        return Err(format!("config-acceptance-module-act-failed step_id={step_id}"));
-    }
-    Ok(())
+    let error = failed_step.map(|step_id| format!("config-acceptance-module-act-failed step_id={step_id}"));
+    ActionOutcome::receipt(receipt, true, error)
 }
 
 fn prepare_config_act_continuation(
@@ -1327,7 +1394,7 @@ fn run_command_proposal(
     path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let payload = item
         .extra
         .get("command_proposal")
@@ -1503,8 +1570,7 @@ fn run_command_proposal(
             receipts: Vec::new(),
         },
     )?;
-    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|error| error.to_string())?);
-    Ok(())
+    ActionOutcome::receipt(receipt, true, None)
 }
 
 fn term_state(newest: Option<&str>, wears: Option<&str>) -> &'static str {
@@ -2071,7 +2137,7 @@ fn persist_household_trust_renew_receipt(
     state: String,
     reason: String,
     ok: bool,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let receipt = serde_json::json!({
         "schema": HOUSEHOLD_TRUST_RENEW_RECEIPT,
         "before_fingerprint": before_fingerprint,
@@ -2100,23 +2166,16 @@ fn persist_household_trust_renew_receipt(
         crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
     };
     crate::bands::propose_edits::persist_feed_with_intent(path, intent)?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&receipt).map_err(|error| error.to_string())?
-    );
-    if ok {
-        Ok(())
-    } else {
-        Err(format!(
-            "{}; item-retained",
-            receipt["reason"]
-                .as_str()
-                .unwrap_or("household-trust-renew-refused")
-        ))
-    }
+    let error = (!ok).then(|| format!(
+        "{}; item-retained",
+        receipt["reason"]
+            .as_str()
+            .unwrap_or("household-trust-renew-refused")
+    ));
+    ActionOutcome::receipt(receipt, true, error)
 }
 
-fn run_household_trust_renew(path: &Path, item: &Interactable) -> Result<(), String> {
+fn run_household_trust_renew(path: &Path, item: &Interactable) -> Result<ActionOutcome, String> {
     let base = crate::atoms::ask::caduceus_door::base_url()
         .map_err(|signal| format!("household-trust-renew-caduceus-base-unavailable: {signal}"))?;
     let receipt_seat =
@@ -2235,7 +2294,7 @@ fn run_ruyi_bump(
     _feed: &mut InteractablesFeed,
     _position: usize,
     item: &Interactable,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let Some(port) = crate::bands::stage_profile::read_device_caduceus_seat_port()? else {
         eprintln!("ruyi-seat-undeclared");
         return Err("ruyi-seat-undeclared".into());
@@ -2283,11 +2342,7 @@ fn run_ruyi_bump(
             receipts: vec![receipt.clone()],
         },
     )?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?
-    );
-    Ok(())
+    ActionOutcome::receipt(receipt, true, None)
 }
 
 fn persist_toolchain_preflight_refusal(
@@ -2295,7 +2350,7 @@ fn persist_toolchain_preflight_refusal(
     item: &Interactable,
     reason: String,
     observed: Value,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let receipt_observed = observed.clone();
     let before = item.evidence.get("installed").cloned().unwrap_or(Value::Null);
     let readback = observed.pointer("/readback").cloned().unwrap_or(Value::Null);
@@ -2334,8 +2389,8 @@ fn persist_toolchain_preflight_refusal(
         crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
     )
     .map_err(|error| format!("toolchain-ratchet-refusal-receipt-persistence-failed: {error}"))?;
-    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|error| error.to_string())?);
-    Err(format!("{}; item-retained", receipt["first_missing_signal"].as_str().unwrap_or("toolchain-ratchet-preflight-refused")))
+    let signal = receipt["first_missing_signal"].as_str().unwrap_or("toolchain-ratchet-preflight-refused").to_string();
+    ActionOutcome::receipt(receipt, true, Some(format!("{signal}; item-retained")))
 }
 
 fn run_toolchain_ratchet(
@@ -2344,7 +2399,7 @@ fn run_toolchain_ratchet(
     _position: usize,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let mut observed = serde_json::json!({});
     let key = match invocation.and_then(crate::Invocation::key) {
         Some(key) => key,
@@ -2462,8 +2517,11 @@ fn run_toolchain_ratchet(
             path,
             crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
         )?;
-        println!("{}", serde_json::to_string_pretty(&receipt).map_err(|error| error.to_string())?);
-        return Err(format!("{package_manager}-toolchain-evidence-recorded-item-retained"));
+        return ActionOutcome::receipt(
+            receipt,
+            true,
+            Some(format!("{package_manager}-toolchain-evidence-recorded-item-retained")),
+        );
     }
     let module_id = match lane {
         "rustup" => "rust-build-toolchain",
@@ -2811,8 +2869,7 @@ fn run_toolchain_ratchet(
         crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
     };
     crate::bands::propose_edits::persist_feed_with_intent(path, intent)?;
-    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|error| error.to_string())?);
-    result
+    ActionOutcome::receipt(receipt, true, result.err())
 }
 
 fn restore_rustup_default(
@@ -2995,7 +3052,7 @@ fn run_dns_record(
     _position: usize,
     item: &Interactable,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<(), String> {
+) -> Result<ActionOutcome, String> {
     let perspective = crate::atoms::ask::ruyi::read_perspective()?;
     let self_row = perspective
         .get("self")
@@ -3058,7 +3115,7 @@ fn run_dns_record(
     if !check.ok {
         persist_dns_receipt(path, feed, &receipt)?;
         eprintln!("dns-record-checkconf-failed {}", receipt["checkconf"]);
-        return Err("dns-record-checkconf-failed".into());
+        return Ok(ActionOutcome::value_failure(receipt, "dns-record-checkconf-failed"));
     }
     let invocation =
         invocation.ok_or_else(|| "dns-record-systemd-invocation-key-missing".to_string())?;
@@ -3081,7 +3138,7 @@ fn run_dns_record(
         Err(error) => {
             receipt["projectio"] = serde_json::json!({"ok": false, "error": error});
             persist_dns_receipt(path, feed, &receipt)?;
-            return Err("dns-record-projectio-failed".into());
+            return Ok(ActionOutcome::value_failure(receipt, "dns-record-projectio-failed"));
         }
     };
     receipt["projectio"] = serde_json::to_value(&projection).map_err(|e| e.to_string())?;
@@ -3123,13 +3180,9 @@ fn run_dns_record(
     };
     crate::bands::propose_edits::persist_feed_with_intent(path, intent)?;
     if !reload.ok {
-        return Err("dns-record-reload-failed".into());
+        return Ok(ActionOutcome::value_failure(receipt, "dns-record-reload-failed"));
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?
-    );
-    Ok(())
+    ActionOutcome::receipt(receipt, true, None)
 }
 
 #[cfg(test)]

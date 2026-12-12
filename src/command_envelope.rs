@@ -54,11 +54,14 @@ fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Va
         Err(signal) => (false, Value::Null, Some(signal)),
     };
     let observed = if ok { payload.clone() } else { json!({"first_missing_signal": signal}) };
+    let mutating = matches!(command.as_str(), "interactable/run" | "interactable/silence"
+        | "interactable/unsilence" | "interactable/reconcile" | "timer/install"
+        | "timer/uninstall" | "rollback-dismiss");
     let stamps = if stamped {
         vec![AtomStamp {
             by: json!("harmonia"), at: json!(timestamp()), band: json!("cli"),
-            tool: json!(command), atom: json!("observe"),
-            disposition: json!(if ok { "observed" } else { "blocked" }),
+            tool: json!(command), atom: json!(if mutating { "execute" } else { "observe" }),
+            disposition: json!(if ok { if mutating { "completed" } else { "observed" } } else { "blocked" }),
             ..Default::default()
         }]
     } else { Vec::new() };
@@ -147,22 +150,112 @@ fn touch_payload(envelope: &Value) -> Result<Value, String> {
     Ok(crate::atoms::touch::check(&declaration, path))
 }
 
+fn rollback_dismiss_payload(envelope: &Value) -> Result<Value, String> {
+    let run_id = envelope.pointer("/flags/run_id").and_then(Value::as_str)
+        .or_else(|| envelope.pointer("/flags/--run-id").and_then(Value::as_str))
+        .filter(|id| !id.is_empty() && !id.starts_with('-'))
+        .ok_or("rollback-dismiss-run-id-missing")?;
+    crate::rollback_dismiss_value(run_id)
+}
+
+fn flag<'a>(envelope: &'a Value, plain: &str, cli: &str) -> Option<&'a Value> {
+    envelope.get("flags").and_then(|flags| flags.get(plain).filter(|v| !v.is_null())
+        .or_else(|| flags.get(cli).filter(|v| !v.is_null())))
+}
+
+fn target_id(envelope: &Value) -> Result<&str, String> {
+    envelope.pointer("/target/id").and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "interactable-target-id-missing".into())
+}
+
+fn action_result(outcome: crate::interactables::ActionOutcome) -> (Result<Value, String>, Option<Value>) {
+    match outcome.error {
+        Some(error) => (Err(error), outcome.value),
+        None => (Ok(outcome.value.unwrap_or(Value::Null)), None),
+    }
+}
+
+fn timer_payload(envelope: &Value, installing: bool) -> Result<Value, String> {
+    let name = if installing { "install-timer" } else { "uninstall-timer" };
+    let mut args = Vec::<String>::new();
+    if let Some(root) = envelope.pointer("/target/systemd_root").filter(|v| !v.is_null()) {
+        args.extend(["--systemd-root".into(), root.as_str().ok_or("timer-systemd-root-invalid")?.into()]);
+    }
+    for (plain, cli) in [("calendar", "--calendar"), ("config", "--config")] {
+        if let Some(value) = flag(envelope, plain, cli) {
+            args.extend([cli.into(), value.as_str().ok_or_else(|| format!("timer-{plain}-invalid"))?.into()]);
+        }
+    }
+    for (plain, cli) in [("no_enable", "--no-enable"), ("no_reload", "--no-reload"), ("no_start", "--no-start")] {
+        if flag(envelope, plain, cli).and_then(Value::as_bool) == Some(true) { args.push(cli.into()); }
+    }
+    if flag(envelope, "help", "--help").and_then(Value::as_bool) == Some(true) { args.push("--help".into()); }
+    let apply = flag(envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true);
+    let dry_run = flag(envelope, "dry_run", "--dry-run").and_then(Value::as_bool) == Some(true);
+    if apply { args.push("--apply".into()); }
+    if dry_run { args.push("--dry-run".into()); }
+    let invocation = crate::invocation_face::mint(&[name.into()]);
+    let key = invocation.key().ok_or("schedule-invocation-key-missing")?;
+    let result = if installing {
+        crate::bands::renew_self::schedule::install_timer_value(&args, key, !apply || dry_run)
+    } else {
+        crate::bands::renew_self::schedule::uninstall_timer_value(&args, key, !apply || dry_run)
+    };
+    result.map(|output| output.payload).map_err(|failure| failure.signal)
+}
+
 fn dispatch(envelope: Value) -> i32 {
     if !crate::schema::accepts("harmonia.command.v1", &envelope) {
         return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
     }
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
-    let _read_forwarding = crate::hyalos::ReadGuard::enter(true);
-    let _read_deeds = crate::deeds::ObservationGuard::enter(true);
+    let read_only = matches!(transition.as_str(), "toolbelt" | "explain" | "touch/check"
+        | "interactable/list" | "interactable/inspect" | "update-check");
+    let _read_forwarding = read_only.then(|| crate::hyalos::ReadGuard::enter(true));
+    let _read_deeds = read_only.then(|| crate::deeds::ObservationGuard::enter(true));
+    let mut failure_payload = None;
     let result = match transition.as_str() {
         "toolbelt" => toolbelt_payload(),
         "explain" => explain_payload(),
         "touch/check" => touch_payload(&envelope),
+        "update-check" => crate::atoms::ask::update_check::observe_value(),
+        "interactable/list" => crate::interactables::list_value(
+            (flag(&envelope, "silenced", "--silenced").and_then(Value::as_bool) == Some(true)).then_some(true)
+        ).and_then(|feed| serde_json::to_value(feed).map_err(|e| e.to_string())),
+        "interactable/inspect" => target_id(&envelope).and_then(crate::interactables::inspect_value)
+            .and_then(|item| serde_json::to_value(item).map_err(|e| e.to_string())),
+        "interactable/silence" | "interactable/unsilence" => target_id(&envelope)
+            .and_then(|id| crate::interactables::silence_value(id, transition == "interactable/silence")),
+        "interactable/run" => match target_id(&envelope) {
+            Ok(id) => {
+                let invocation = crate::invocation_face::mint(&["interactable".into(), "run".into(), id.into()]);
+                let (result, payload) = action_result(crate::interactables::run_value(id, Some(&invocation)));
+                failure_payload = payload;
+                result
+            }
+            Err(error) => Err(error),
+        },
+        "interactable/reconcile" => {
+            let (result, payload) = action_result(crate::interactables::reconcile_value(&[]));
+            failure_payload = payload;
+            result
+        },
+        "timer/install" => timer_payload(&envelope, true),
+        "timer/uninstall" => timer_payload(&envelope, false),
+        "rollback-dismiss" => rollback_dismiss_payload(&envelope),
         _ if crate::schema::command(&transition).is_some() =>
             return print_receipt(envelope, Err(format!("command-envelope-unwired:{transition}")), false),
         _ => return print_receipt(envelope, Err(format!("command-unknown:{transition}")), false),
     };
-    print_receipt(envelope, result, true)
+    if let Some(payload) = failure_payload {
+        let (mut answer, code) = receipt(envelope, result, true);
+        answer["payload"] = payload;
+        println!("{answer}");
+        code
+    } else {
+        print_receipt(envelope, result, true)
+    }
 }
 
 fn touch_cli(args: &[String]) -> Result<(Value, Value), String> {
@@ -191,6 +284,33 @@ fn touch_cli(args: &[String]) -> Result<(Value, Value), String> {
     Ok((Value::Object(target), Value::Object(flags)))
 }
 
+fn timer_cli(args: &[String]) -> Result<(Value, Value), String> {
+    let mut target = Map::new();
+    let mut flags = Map::new();
+    let mut iter = args.iter().skip(1).map(String::as_str);
+    while let Some(arg) = iter.next() {
+        let (key, inline) = arg.split_once('=').map_or((arg, None), |(k, v)| (k, Some(v)));
+        match key {
+            "--json" if inline.is_none() => {},
+            "--help" | "-h" if inline.is_none() => { flags.insert("help".into(), json!(true)); break; },
+            "--systemd-root" | "--systemd-dir" | "--calendar" | "--config" => {
+                let value = inline.or_else(|| iter.next().filter(|v| !v.starts_with('-')))
+                    .filter(|v| !v.is_empty()).ok_or_else(|| format!("timer-option-value-missing:{key}"))?;
+                if matches!(key, "--systemd-root" | "--systemd-dir") {
+                    target.insert("systemd_root".into(), json!(value));
+                } else {
+                    flags.insert(key.trim_start_matches("--").into(), json!(value));
+                }
+            }
+            "--apply" | "--dry-run" | "--no-enable" | "--no-start" | "--no-reload" if inline.is_none() => {
+                flags.insert(key.trim_start_matches("--").replace('-', "_"), json!(true));
+            }
+            _ => return Err(format!("timer-option-invalid:{arg}")),
+        }
+    }
+    Ok((Value::Object(target), Value::Object(flags)))
+}
+
 /// Returns None for all existing, non-JSON command paths.
 pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) == Some("--envelope") {
@@ -204,18 +324,20 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     }
     let route = crate::schema::route_for_cli(args)?;
     let named_button = matches!((args.first().map(String::as_str), route),
-        (Some("toolbelt"), "toolbelt") | (Some("explain"), "explain") | (Some("touch"), "touch/check"));
+        (Some("toolbelt"), "toolbelt") | (Some("explain"), "explain") | (Some("touch"), "touch/check")
+        | (Some("install-timer"), "timer/install") | (Some("uninstall-timer"), "timer/uninstall"));
     if !named_button || !args.iter().any(|a| a == "--json") {
         return None;
     }
-    let (target, flags) = if route == "touch/check" {
-        match touch_cli(args) {
-            Ok(parts) => parts,
-            Err(error) => {
-                let envelope = build_cli_envelope(route, Value::Null, Value::Null);
-                return Some(print_receipt(envelope, Err(error), false));
-            }
+    let parts = if route == "touch/check" { touch_cli(args) }
+        else if matches!(route, "timer/install" | "timer/uninstall") { timer_cli(args) }
+        else { Ok((Value::Null, Value::Null)) };
+    let (target, flags) = match parts {
+        Ok(parts) => parts,
+        Err(error) => {
+            let envelope = build_cli_envelope(route, Value::Null, Value::Null);
+            return Some(print_receipt(envelope, Err(error), false));
         }
-    } else { (Value::Null, Value::Null) };
+    };
     Some(dispatch(build_cli_envelope(route, target, flags)))
 }

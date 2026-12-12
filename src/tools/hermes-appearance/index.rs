@@ -253,10 +253,28 @@ pub(crate) fn execute_validated_step(
     })
 }
 
+#[allow(dead_code)] // Retained legacy printing adapter for existing in-crate callers.
 pub(crate) fn run_interactable(
     state_path: &Path,
     item: &Interactable,
 ) -> Result<(), String> {
+    run_interactable_value(state_path, item).print_legacy()
+}
+
+pub(crate) fn run_interactable_value(
+    state_path: &Path,
+    item: &Interactable,
+) -> crate::interactables::ActionOutcome {
+    match run_interactable_value_inner(state_path, item) {
+        Ok(outcome) => outcome,
+        Err(reason) => crate::interactables::ActionOutcome::failure(reason),
+    }
+}
+
+fn run_interactable_value_inner(
+    state_path: &Path,
+    item: &Interactable,
+) -> Result<crate::interactables::ActionOutcome, String> {
     let witness = projectio::owner_acceptance(crate::interactables::operator_hand());
     if item.kind != KIND || item.module_id != MODULE_ID {
         return Err("hermes-appearance-interactable-identity-invalid".into());
@@ -442,8 +460,7 @@ pub(crate) fn run_interactable(
             item_id: item.id.clone(),
             receipt: receipt.clone(),
         })?;
-        println!("{}", serde_json::to_string_pretty(&receipt).map_err(|_| "hermes-appearance-receipt-serialize-failed")?);
-        return Err(signal.into());
+        return crate::interactables::ActionOutcome::receipt(receipt, true, Some(signal.into()));
     }
 
     let actual = observe_final_homes(&runtime, &plans);
@@ -467,8 +484,7 @@ pub(crate) fn run_interactable(
         });
         return Err(format!("hermes-appearance-completion-persist-failed: {error}"));
     }
-    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|_| "hermes-appearance-receipt-serialize-failed")?);
-    Ok(())
+    crate::interactables::ActionOutcome::receipt(receipt, true, None)
 }
 
 pub(crate) fn has_current_successful_completion(_feed: &InteractablesFeed, item_id: &str) -> Result<bool, String> {
@@ -927,11 +943,25 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
     failed.then_some("hermes-appearance-rollback-incomplete")
 }
 
-fn record_preflight_failure(state_path: &Path, item: &Interactable, evidence: &Evidence, seat: &crate::atoms::ask::mint_seats::Seat, signal: &str, observed: Option<&BTreeMap<String, Observation>>) -> Result<(), String> {
+fn record_preflight_failure(
+    state_path: &Path,
+    item: &Interactable,
+    evidence: &Evidence,
+    seat: &crate::atoms::ask::mint_seats::Seat,
+    signal: &str,
+    observed: Option<&BTreeMap<String, Observation>>,
+) -> Result<crate::interactables::ActionOutcome, String> {
     let observed = observed.cloned().unwrap_or_default();
     persist_preflight_failure(state_path, item, evidence, seat, signal, &observed)
 }
-fn persist_preflight_failure(state_path: &Path, item: &Interactable, evidence: &Evidence, seat: &crate::atoms::ask::mint_seats::Seat, signal: &str, observed: &BTreeMap<String, Observation>) -> Result<(), String> {
+fn persist_preflight_failure(
+    state_path: &Path,
+    item: &Interactable,
+    evidence: &Evidence,
+    seat: &crate::atoms::ask::mint_seats::Seat,
+    signal: &str,
+    observed: &BTreeMap<String, Observation>,
+) -> Result<crate::interactables::ActionOutcome, String> {
     let homes = evidence.homes.iter().map(|snapshot| {
         let current = observed.get(&snapshot.home);
         json!({
@@ -955,8 +985,7 @@ fn persist_preflight_failure(state_path: &Path, item: &Interactable, evidence: &
     persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
         module_id: MODULE_ID.into(), item_id: item.id.clone(), receipt: receipt.clone(),
     })?;
-    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|_| "hermes-appearance-receipt-serialize-failed")?);
-    Err(signal.into())
+    crate::interactables::ActionOutcome::receipt(receipt, true, Some(signal.to_string()))
 }
 
 fn build_receipt(item: &Interactable, ok: bool, changed: bool, evidence: &Evidence, plans: &[HomePlan], signal: Option<&str>) -> Value {

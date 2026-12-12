@@ -281,7 +281,31 @@ fn reconcile_set(fact: Option<&FaceFact>) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn run_set(_path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> Result<(), String> {
+#[allow(dead_code)] // Retained legacy printing adapter.
+pub(crate) fn run_set(
+    path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> Result<(), String> {
+    run_set_value(path, item, invocation).print_legacy()
+}
+
+pub(crate) fn run_set_value(
+    path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> super::ActionOutcome {
+    match run_set_value_inner(path, item, invocation) {
+        Ok(outcome) => outcome,
+        Err(reason) => super::ActionOutcome::failure(reason),
+    }
+}
+
+fn run_set_value_inner(
+    _path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> Result<super::ActionOutcome, String> {
     if !is_generated_set_proposal(item) { return Err("household-zone-set-binding-invalid".into()); }
     let key = invocation.and_then(crate::Invocation::key).ok_or("household-zone-owner-invocation-required")?;
     let (profile, _) = match crate::device_profile::resolve_certificate_profile() {
@@ -292,8 +316,11 @@ pub(crate) fn run_set(_path: &Path, item: &Interactable, invocation: Option<&cra
     let before = match observe_face() { Ok(fact) => fact, Err(reason) => { reconcile_set(None)?; return Err(reason); } };
     if before.zone == before.face_zone {
         reconcile_set(Some(&before))?;
-        println!("{}", json!({"id":SET_INTERACTABLE_ID,"ok":true,"changed":false,"converged":true}));
-        return Ok(());
+        return super::ActionOutcome::receipt(
+            json!({"id":SET_INTERACTABLE_ID,"ok":true,"changed":false,"converged":true}),
+            false,
+            None,
+        );
     }
     if let Err(reason) = require_follow_mode() {
         reconcile_set(None)?;
@@ -320,20 +347,50 @@ pub(crate) fn run_set(_path: &Path, item: &Interactable, invocation: Option<&cra
         Ok(fact) => fact,
         Err(reason) => {
             reconcile_set(None)?;
-            println!("{}", json!({"id":SET_INTERACTABLE_ID,"ok":false,"changed":changed,
-                "converged":false,"first_missing_signal":reason}));
-            return Err(reason);
+            let receipt = json!({"id":SET_INTERACTABLE_ID,"ok":false,"changed":changed,
+                "converged":false,"first_missing_signal":reason});
+            return super::ActionOutcome::receipt(receipt, false, Some(reason));
         }
     };
     reconcile_set(Some(&after))?;
     let converged = after.face_zone == after.zone && after.zone == before.zone;
-    println!("{}", json!({"id":SET_INTERACTABLE_ID,"ok":success && converged,"changed":changed,"converged":converged,"proposal_removed":after.face_zone == after.zone}));
-    if !success { return Err("household-zone-set-failed".into()); }
-    if !converged { return Err("household-zone-set-readback-mismatch".into()); }
-    Ok(())
+    let receipt = json!({"id":SET_INTERACTABLE_ID,"ok":success && converged,"changed":changed,
+        "converged":converged,"proposal_removed":after.face_zone == after.zone});
+    let error = if !success {
+        Some("household-zone-set-failed".into())
+    } else if !converged {
+        Some("household-zone-set-readback-mismatch".into())
+    } else {
+        None
+    };
+    super::ActionOutcome::receipt(receipt, false, error)
 }
 
-pub(crate) fn run(_path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> Result<(), String> {
+#[allow(dead_code)] // Retained legacy printing adapter.
+pub(crate) fn run(
+    path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> Result<(), String> {
+    run_value(path, item, invocation).print_legacy()
+}
+
+pub(crate) fn run_value(
+    path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> super::ActionOutcome {
+    match run_value_inner(path, item, invocation) {
+        Ok(outcome) => outcome,
+        Err(reason) => super::ActionOutcome::failure(reason),
+    }
+}
+
+fn run_value_inner(
+    _path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> Result<super::ActionOutcome, String> {
     if !is_generated_proposal(item) { return Err("household-zone-binding-invalid".into()); }
     let key = invocation.and_then(crate::Invocation::key).ok_or("household-zone-owner-invocation-required")?;
     let (profile, _) = crate::device_profile::resolve_certificate_profile()?;
@@ -344,8 +401,11 @@ pub(crate) fn run(_path: &Path, item: &Interactable, invocation: Option<&crate::
     };
     if matches!(before, Fact::Fresh) {
         reconcile(Some(&before))?;
-        println!("{}", json!({"id":INTERACTABLE_ID,"ok":true,"changed":false,"converged":true,"resolve":"skipped-already-fresh"}));
-        return Ok(());
+        return super::ActionOutcome::receipt(
+            json!({"id":INTERACTABLE_ID,"ok":true,"changed":false,"converged":true,"resolve":"skipped-already-fresh"}),
+            false,
+            None,
+        );
     }
     let request = crate::atoms::r#do::set_clock::Request {
         backend: "caduceus", operation: "resolve", timezone: None, state_url: None,
@@ -370,8 +430,14 @@ pub(crate) fn run(_path: &Path, item: &Interactable, invocation: Option<&crate::
     let resolve_ok = result.ok && result.code == 0 && changed.is_some()
         && resolve_receipt.as_ref().and_then(|value| value.get("ok")).and_then(Value::as_bool) == Some(true);
     let fresh = matches!(after, Fact::Fresh);
-    println!("{}", json!({"id":INTERACTABLE_ID,"ok":resolve_ok && fresh,"changed":changed,"converged":fresh,"proposal_removed":fresh,"first_missing_signal":if !resolve_ok {"household-zone-resolve-failed"} else if !fresh {"household-zone-readback-stale"} else {"none"}}));
-    if !resolve_ok { return Err("household-zone-resolve-failed".into()); }
-    if !fresh { return Err("household-zone-readback-stale".into()); }
-    Ok(())
+    let receipt = json!({"id":INTERACTABLE_ID,"ok":resolve_ok && fresh,"changed":changed,
+        "converged":fresh,"proposal_removed":fresh,"first_missing_signal":if !resolve_ok {"household-zone-resolve-failed"} else if !fresh {"household-zone-readback-stale"} else {"none"}});
+    let error = if !resolve_ok {
+        Some("household-zone-resolve-failed".into())
+    } else if !fresh {
+        Some("household-zone-readback-stale".into())
+    } else {
+        None
+    };
+    super::ActionOutcome::receipt(receipt, false, error)
 }

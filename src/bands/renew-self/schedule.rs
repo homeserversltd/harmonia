@@ -172,7 +172,7 @@ struct TimerOptions {
 }
 
 impl TimerOptions {
-    fn parse(args: &[String], installing: bool) -> Result<Option<Self>, String> {
+    fn parse(args: &[String], installing: bool, force_dry_run: bool) -> Result<Option<Self>, String> {
         let action = if installing { "install-timer" } else { "uninstall-timer" };
         let (mut root, mut config, mut calendar) = (None, None, None);
         let (mut apply, mut dry_run, mut enable, mut reload) = (false, false, true, true);
@@ -201,17 +201,7 @@ impl TimerOptions {
                 // an existing --apply invocation into an immediate update.
                 "--no-start" if installing => {}
                 "--no-reload" => reload = false,
-                "-h" | "--help" => {
-                    let install_flags = if installing {
-                        " [--calendar <expr> | --config <path>] [--no-enable] [--no-start]"
-                    } else { "" };
-                    println!("harmonia {action} [--systemd-root <dir>] [--apply | --dry-run] [--no-reload]{install_flags}");
-                    println!("The host unit directory requires --apply. An explicitly selected alternate directory changes files only.");
-                    if installing {
-                        println!("Installing never starts the timer.");
-                    }
-                    return Ok(None);
-                }
+                "-h" | "--help" => return Ok(None),
                 _ => return Err(format!("{action}: unexpected argument {arg}")),
             }
         }
@@ -225,7 +215,7 @@ impl TimerOptions {
             return Err(format!("{action}: invalid systemd root {}", root.display()));
         }
         let host = is_host_systemd_root(&root)?;
-        let apply = !dry_run && (apply || (explicit_root && !host));
+        let apply = !force_dry_run && !dry_run && (apply || (explicit_root && !host));
         if host && apply && unsafe { libc::geteuid() } != 0 {
             return Err(format!("{action}: apply requires root for the host systemd directory"));
         }
@@ -407,35 +397,117 @@ fn systemctl(
     Ok(())
 }
 
-fn emit_timer_plan(apply: bool) {
-    println!("schema=harmonia.installer.timer_plan.v1\nok=true\napply={apply}");
+/// A timer command's receipt payload and the legacy lines projected by its CLI wrapper.
+pub(crate) struct TimerCommandOutput {
+    pub payload: serde_json::Value,
 }
 
-pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
-    let Some(options) = TimerOptions::parse(args, true)? else {
-        return Ok(());
+pub(crate) struct TimerCommandFailure {
+    pub signal: String,
+}
+
+pub(crate) type TimerCommandResult = Result<TimerCommandOutput, TimerCommandFailure>;
+
+fn timer_command_output(
+    action: &str,
+    schema: &str,
+    apply: bool,
+    stdout: Vec<String>,
+) -> TimerCommandOutput {
+    let payload = serde_json::json!({
+        "schema": schema,
+        "ok": true,
+        "action": action,
+        "apply": apply,
+        "lines": stdout,
+    });
+    TimerCommandOutput { payload }
+}
+
+fn timer_header_lines(apply: bool) -> Vec<String> {
+    vec![
+        "schema=harmonia.installer.timer_plan.v1".into(),
+        "ok=true".into(),
+        format!("apply={apply}"),
+    ]
+}
+
+fn timer_help_lines(installing: bool) -> Vec<String> {
+    let action = if installing { "install-timer" } else { "uninstall-timer" };
+    let install_flags = if installing {
+        " [--calendar <expr> | --config <path>] [--no-enable] [--no-start]"
+    } else {
+        ""
+    };
+    let mut lines = vec![
+        format!("harmonia {action} [--systemd-root <dir>] [--apply | --dry-run] [--no-reload]{install_flags}"),
+        "The host unit directory requires --apply. An explicitly selected alternate directory changes files only.".into(),
+    ];
+    if installing {
+        lines.push("Installing never starts the timer.".into());
+    }
+    lines
+}
+
+fn emit_timer_lines(lines: &[String], legacy: bool) {
+    if legacy {
+        for line in lines { println!("{line}"); }
+    }
+}
+
+pub(crate) fn install_timer_value(
+    args: &[String],
+    invocation: &InvocationKey,
+    force_dry_run: bool,
+) -> TimerCommandResult {
+    install_timer_inner(args, invocation, force_dry_run, false)
+}
+
+fn install_timer_inner(
+    args: &[String],
+    invocation: &InvocationKey,
+    force_dry_run: bool,
+    legacy: bool,
+) -> TimerCommandResult {
+    let Some(options) = TimerOptions::parse(args, true, force_dry_run).map_err(|signal| {
+        TimerCommandFailure { signal }
+    })? else {
+        let stdout = timer_help_lines(true);
+        emit_timer_lines(&stdout, legacy);
+        return Ok(timer_command_output(
+            "install-timer",
+            "harmonia.installer.timer_help.v1",
+            false,
+            stdout,
+        ));
     };
     let service = options.root.join(SERVICE_NAME);
     let timer = options.root.join(TIMER_NAME);
     let enable = options.host && options.enable;
     let reload = options.host && options.reload;
-    emit_timer_plan(options.apply);
-    println!(
-        "plan=install unit -> {}\nplan=install unit -> {}",
-        service.display(),
-        timer.display()
-    );
+    let mut stdout = timer_header_lines(options.apply);
+    stdout.push(format!("plan=install unit -> {}", service.display()));
+    stdout.push(format!("plan=install unit -> {}", timer.display()));
     if enable {
-        println!("plan=enable {TIMER_NAME}");
+        stdout.push(format!("plan=enable {TIMER_NAME}"));
     }
     if reload {
-        println!("plan=daemon-reload");
+        stdout.push("plan=daemon-reload".into());
     }
+    emit_timer_lines(&stdout, legacy);
     if !options.apply {
-        return Ok(());
+        return Ok(timer_command_output(
+            "install-timer",
+            "harmonia.installer.timer_plan.v1",
+            false,
+            stdout,
+        ));
     }
 
-    let rendered_timer = TIMER_TEMPLATE.replace("{calendar}", &install_calendar(&options)?);
+    let rendered_timer = TIMER_TEMPLATE
+        .replace("{calendar}", &install_calendar(&options).map_err(|signal| TimerCommandFailure {
+            signal,
+        })?);
     let service_bytes = SERVICE_UNIT.as_bytes();
     let timer_bytes = rendered_timer.as_bytes();
     comparison::execute_mode(
@@ -490,30 +562,61 @@ pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Resu
             Ok(())
         },
         false, // The file atom verifies its write; systemctl owns its command result.
-    )?;
-    Ok(())
+    )
+    .map_err(|signal| TimerCommandFailure { signal })?;
+    Ok(timer_command_output(
+        "install-timer",
+        "harmonia.installer.timer_plan.v1",
+        true,
+        stdout,
+    ))
 }
 
-pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
-    let Some(options) = TimerOptions::parse(args, false)? else {
-        return Ok(());
+pub(crate) fn uninstall_timer_value(
+    args: &[String],
+    invocation: &InvocationKey,
+    force_dry_run: bool,
+) -> TimerCommandResult {
+    uninstall_timer_inner(args, invocation, force_dry_run, false)
+}
+
+fn uninstall_timer_inner(
+    args: &[String],
+    invocation: &InvocationKey,
+    force_dry_run: bool,
+    legacy: bool,
+) -> TimerCommandResult {
+    let Some(options) = TimerOptions::parse(args, false, force_dry_run).map_err(|signal| {
+        TimerCommandFailure { signal }
+    })? else {
+        let stdout = timer_help_lines(false);
+        emit_timer_lines(&stdout, legacy);
+        return Ok(timer_command_output(
+            "uninstall-timer",
+            "harmonia.installer.timer_help.v1",
+            false,
+            stdout,
+        ));
     };
     let timer = options.root.join(TIMER_NAME);
     let service = options.root.join(SERVICE_NAME);
-    emit_timer_plan(options.apply);
+    let mut stdout = timer_header_lines(options.apply);
     if options.host {
-        println!("plan=disable --now {TIMER_NAME}");
+        stdout.push(format!("plan=disable --now {TIMER_NAME}"));
     }
-    println!(
-        "plan=remove unit -> {}\nplan=remove unit -> {}",
-        timer.display(),
-        service.display()
-    );
+    stdout.push(format!("plan=remove unit -> {}", timer.display()));
+    stdout.push(format!("plan=remove unit -> {}", service.display()));
     if options.host && options.reload {
-        println!("plan=daemon-reload");
+        stdout.push("plan=daemon-reload".into());
     }
+    emit_timer_lines(&stdout, legacy);
     if !options.apply {
-        return Ok(());
+        return Ok(timer_command_output(
+            "uninstall-timer",
+            "harmonia.installer.timer_plan.v1",
+            false,
+            stdout,
+        ));
     }
     comparison::execute_mode(
         "harmonia-timer-uninstall",
@@ -563,8 +666,22 @@ pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Re
             Ok(())
         },
         false, // File absence is checked before the final manager command.
-    )?;
-    Ok(())
+    )
+    .map_err(|signal| TimerCommandFailure { signal })?;
+    Ok(timer_command_output(
+        "uninstall-timer",
+        "harmonia.installer.timer_plan.v1",
+        true,
+        stdout,
+    ))
+}
+
+pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
+    install_timer_inner(args, invocation, false, true).map(|_| ()).map_err(|failure| failure.signal)
+}
+
+pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
+    uninstall_timer_inner(args, invocation, false, true).map(|_| ()).map_err(|failure| failure.signal)
 }
 
 #[cfg(test)]

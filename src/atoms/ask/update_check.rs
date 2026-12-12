@@ -51,7 +51,7 @@ pub(crate) fn invoke_check(args: &[String]) -> Option<i32> {
         return None;
     }
     Some(match parse_check_args(&args[1..]) {
-        Ok(()) => match observe() {
+        Ok(()) => match observe_value() {
             Ok(value) => {
                 let code = if value["pending"] == true { 0 } else { 7 };
                 emit(value, code)
@@ -96,7 +96,8 @@ fn last_run() -> Option<Value> {
         "promoted":run.pointer("/final_receipt/promoted")}))
 }
 
-fn observe() -> Result<Value, String> {
+/// Returns the update observation without projecting it to legacy CLI output.
+pub(crate) fn observe_value() -> Result<Value, String> {
     let (mut profile, profile_path) = crate::device_profile::resolve_certificate_profile()?;
     let policy = crate::read_device_module_policy()?;
     profile.syzygy_declaration = policy.syzygy_declaration.clone();
