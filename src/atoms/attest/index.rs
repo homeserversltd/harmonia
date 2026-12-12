@@ -937,7 +937,7 @@ mod syzygy_mint_tests {
     #[test]
     fn non_committed_transaction_preserves_failure_signal() {
         let receipt = transaction(crate::atoms::r#do::transaction::TransactionState::Open);
-        let mint = committed_syzygy_mint(Path::new("/does/not/exist"), &receipt);
+        let mint = committed_syzygy_mint_with_sudoers(Path::new("/does/not/exist"), &receipt, &BTreeMap::new(), &[]);
         assert_eq!(mint.caduceus_sha, "");
         assert_eq!(mint.partner_sha, "");
         assert_eq!(mint.gui_sha, None);
@@ -981,7 +981,7 @@ mod syzygy_mint_tests {
             },
         ];
 
-        let mint = committed_syzygy_mint(dir.path(), &receipt);
+        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
         assert_eq!(mint.env_sha, "b".repeat(64));
         assert_eq!(mint.caduceus_sha, "a".repeat(40));
         assert_eq!(mint.member_flags["caduceus"]["source_sha"], "a".repeat(40));
@@ -1009,13 +1009,13 @@ mod syzygy_mint_tests {
             ]);
             assert_eq!(mint.observations["signals"], serde_json::json!(signals));
         };
-        let mint = committed_syzygy_mint(dir.path(), &receipt);
+        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
         assert_failed(&mint, "syzygy-beam-receipt-absent");
         assert_eq!(mint.member_flags["caduceus"], "syzygy-beam-receipt-absent");
         assert_eq!(mint.env_sha, "");
 
         fs::write(dir.path().join("beam.json"), "{}").unwrap();
-        let mint = committed_syzygy_mint(dir.path(), &receipt);
+        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
         assert_failed(&mint, "syzygy-beam-receipt-malformed");
         assert_eq!(mint.member_flags["caduceus"], "syzygy-beam-receipt-malformed");
         assert_eq!(mint.env_sha, "");
@@ -1029,7 +1029,7 @@ mod syzygy_mint_tests {
             .to_string(),
         )
         .unwrap();
-        let mint = committed_syzygy_mint(dir.path(), &receipt);
+        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
         assert_failed(&mint, "syzygy-beam-env_sha-invalid");
         assert_eq!(mint.caduceus_sha, "a".repeat(40));
         assert_eq!(mint.env_sha, "");
