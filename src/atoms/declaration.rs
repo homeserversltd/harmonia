@@ -427,6 +427,43 @@ pub fn validate(p: &DeclarationPermutation) -> Result<(), String> {
     }
     Ok(())
 }
+impl Declaration {
+    /// Step 3A entry; callers supply their real provenance and invocation key.
+    #[allow(dead_code)]
+    pub(crate) fn execute_envelope(
+        &self,
+        envelope: &mut crate::atoms::envelope::AtomEnvelope,
+        mut stamp: crate::atoms::envelope::AtomStamp,
+        invocation: Option<&crate::atoms::r#do::InvocationKey>,
+        observe: impl FnMut() -> Result<Value, String>,
+        compare: impl FnMut(&Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+        acquire: impl FnOnce(&Value) -> Result<Value, String>,
+        preimage: impl FnOnce(&Value, &Value) -> Result<Option<Value>, String>,
+        act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &Value, &Value, Option<&Value>) -> Result<Value, String>,
+        rollback: impl FnOnce(&Value) -> Result<(), String>,
+    ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+        let registered = get(self.tool)?.ok_or_else(|| format!("unknown-declaration-{}", self.tool))?;
+        if registered != self {
+            return Err(format!("declaration-seat-mismatch-{}", self.tool));
+        }
+        let permutation = self.permutations.first()
+            .ok_or_else(|| format!("missing-declaration-permutation-{}", self.tool))?;
+        validate(permutation)?;
+        if permutation.attest == AttestProjection::AskAndAttest {
+            return Err("ask-and-attest-declaration-has-no-act-path".into());
+        }
+        let result = comparison::execute_envelope(envelope, invocation, observe, compare, acquire, preimage, act, rollback);
+        stamp.tool = Value::String(self.tool.into());
+        stamp.atom = self.deed.map(|deed| Value::String(deed.name().into())).unwrap_or(Value::Null);
+        stamp.disposition = match &result {
+            Ok(outcome) => serde_json::json!(outcome),
+            Err(_) => Value::String("Blocked".into()),
+        };
+        envelope.record_stamp(stamp);
+        result
+    }
+}
+
 pub(crate) fn execute<Observed, Movement, Error>(
     declaration: &str,
     operation: &str,

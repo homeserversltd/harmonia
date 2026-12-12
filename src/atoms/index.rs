@@ -8,6 +8,7 @@ pub mod aur;
 pub mod command;
 pub mod comparison;
 pub mod declaration;
+pub(crate) mod envelope;
 pub mod files;
 pub mod forge_credential;
 pub mod git_artifact;

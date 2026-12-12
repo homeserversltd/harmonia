@@ -1,6 +1,6 @@
 {
   "schema": "harmonia.module.ladder.v1",
-  "required": [],
+  "required": ["description", "id", "ladder", "schema", "version"],
   "definitions": {
     "ladderStep": {
       "allOf": [
