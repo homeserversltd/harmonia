@@ -36,6 +36,242 @@
     "intents/": {
       "folder": "schema/intents",
       "schema_version": null
+    },
+    "harmonia.atom-envelope.v1": {
+      "file": "schema/harmonia.atom-envelope.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.command.v1": {
+      "file": "schema/harmonia.command.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.config_proposals.feed.v1": {
+      "file": "schema/harmonia.config_proposals.feed.v1.json",
+      "schema_version": "1.0.2"
+    },
+    "harmonia.engine.source_resolution.v1": {
+      "file": "schema/harmonia.engine.source_resolution.v1.json",
+      "schema_version": "1.1.0"
+    },
+    "harmonia.explain.v1": {
+      "file": "schema/harmonia.explain.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.interactables.dns_record.receipt.v1": {
+      "file": "schema/harmonia.interactables.dns_record.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.interactables.hermes_appearance.receipt.v1": {
+      "file": "schema/harmonia.interactables.hermes_appearance.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.interactables.household_trust_renew.receipt.v1": {
+      "file": "schema/harmonia.interactables.household_trust_renew.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.interactables.ruyi_bump.receipt.v1": {
+      "file": "schema/harmonia.interactables.ruyi_bump.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.interactables.ruyi_perspective_seed.receipt.v1": {
+      "file": "schema/harmonia.interactables.ruyi_perspective_seed.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.interactables.silence.receipt.v1": {
+      "file": "schema/harmonia.interactables.silence.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.ledger.entry.v1": {
+      "file": "schema/harmonia.ledger.entry.v1.json",
+      "schema_version": "1.1.0"
+    },
+    "harmonia.receipt.v1": {
+      "file": "schema/harmonia.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.ruyi-perspective.v1": {
+      "file": "schema/harmonia.ruyi-perspective.v1.json",
+      "schema_version": "1.1.0"
+    },
+    "harmonia.ruyi-register.v1": {
+      "file": "schema/harmonia.ruyi-register.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.touch.check.v1": {
+      "file": "schema/harmonia.touch.check.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.update.check.v1": {
+      "file": "schema/harmonia.update.check.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.update_module.v1": {
+      "file": "schema/harmonia.update_module.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "commands/update": {
+      "file": "schema/commands/update.json",
+      "schema_version": null
+    },
+    "commands/update-check": {
+      "file": "schema/commands/update-check.json",
+      "schema_version": null
+    },
+    "commands/update-module": {
+      "file": "schema/commands/update-module.json",
+      "schema_version": null
+    },
+    "commands/explain": {
+      "file": "schema/commands/explain.json",
+      "schema_version": null
+    },
+    "commands/interactable/list": {
+      "file": "schema/commands/interactable/list.json",
+      "schema_version": null
+    },
+    "commands/interactable/inspect": {
+      "file": "schema/commands/interactable/inspect.json",
+      "schema_version": null
+    },
+    "commands/interactable/run": {
+      "file": "schema/commands/interactable/run.json",
+      "schema_version": null
+    },
+    "commands/interactable/silence": {
+      "file": "schema/commands/interactable/silence.json",
+      "schema_version": null
+    },
+    "commands/interactable/unsilence": {
+      "file": "schema/commands/interactable/unsilence.json",
+      "schema_version": null
+    },
+    "commands/interactable/reconcile": {
+      "file": "schema/commands/interactable/reconcile.json",
+      "schema_version": null
+    },
+    "commands/timer/install": {
+      "file": "schema/commands/timer/install.json",
+      "schema_version": null
+    },
+    "commands/timer/uninstall": {
+      "file": "schema/commands/timer/uninstall.json",
+      "schema_version": null
+    },
+    "commands/rollback-dismiss": {
+      "file": "schema/commands/rollback-dismiss.json",
+      "schema_version": null
+    },
+    "commands/ledger": {
+      "file": "schema/commands/ledger.json",
+      "schema_version": null
+    },
+    "commands/touch/check": {
+      "file": "schema/commands/touch/check.json",
+      "schema_version": null
+    },
+    "commands/renew-self": {
+      "file": "schema/commands/renew-self.json",
+      "schema_version": null
+    },
+    "commands/beam": {
+      "file": "schema/commands/beam.json",
+      "schema_version": null
+    },
+    "commands/ruyi": {
+      "file": "schema/commands/ruyi.json",
+      "schema_version": null
+    },
+    "commands/xenia/plan": {
+      "file": "schema/commands/xenia/plan.json",
+      "schema_version": null
+    },
+    "commands/subscription/show": {
+      "file": "schema/commands/subscription/show.json",
+      "schema_version": null
+    },
+    "commands/toolbelt": {
+      "file": "schema/commands/toolbelt.json",
+      "schema_version": null
+    },
+    "commands/validate-ladder": {
+      "file": "schema/commands/validate-ladder.json",
+      "schema_version": null
+    },
+    "commands/inspect-profile": {
+      "file": "schema/commands/inspect-profile.json",
+      "schema_version": null
+    },
+    "commands/plan-run": {
+      "file": "schema/commands/plan-run.json",
+      "schema_version": null
+    },
+    "commands/capsule": {
+      "file": "schema/commands/capsule.json",
+      "schema_version": null
+    },
+    "commands/molt": {
+      "file": "schema/commands/molt.json",
+      "schema_version": null
+    },
+    "intents/appliance/journal-vacuum/converge": {
+      "file": "schema/intents/appliance/journal-vacuum/converge.json",
+      "schema_version": null
+    },
+    "intents/appliance/journal-vacuum/verify": {
+      "file": "schema/intents/appliance/journal-vacuum/verify.json",
+      "schema_version": null
+    },
+    "intents/hermes/update/await-stillness": {
+      "file": "schema/intents/hermes/update/await-stillness.json",
+      "schema_version": null
+    },
+    "intents/matrix/matrix-converge": {
+      "file": "schema/intents/matrix/matrix-converge.json",
+      "schema_version": null
+    },
+    "intents/network/dns/blocklist/converge": {
+      "file": "schema/intents/network/dns/blocklist/converge.json",
+      "schema_version": null
+    },
+    "intents/network/dns/blocklist/verify": {
+      "file": "schema/intents/network/dns/blocklist/verify.json",
+      "schema_version": null
+    },
+    "intents/python/staff-path": {
+      "file": "schema/intents/python/staff-path.json",
+      "schema_version": null
+    },
+    "intents/settings/datetime/household-time/state": {
+      "file": "schema/intents/settings/datetime/household-time/state.json",
+      "schema_version": null
+    },
+    "touch/resolved/homeconsole": {
+      "file": "schema/touch/resolved/homeconsole.json",
+      "schema_version": null
+    },
+    "touch/resolved/homeserver": {
+      "file": "schema/touch/resolved/homeserver.json",
+      "schema_version": null
+    },
+    "touch/resolved/homesi": {
+      "file": "schema/touch/resolved/homesi.json",
+      "schema_version": null
+    },
+    "touch/resolved/hometv": {
+      "file": "schema/touch/resolved/hometv.json",
+      "schema_version": null
+    },
+    "index": {
+      "file": "schema/index.json",
+      "schema_version": null
+    },
+    "commands/": {
+      "folder": "schema/commands",
+      "schema_version": null
+    },
+    "touch/resolved/": {
+      "folder": "schema/touch/resolved",
+      "schema_version": null
     }
   }
 }

@@ -1,0 +1,118 @@
+{
+  "schema": "harmonia.touch.check.v1",
+  "schema_version": "1.0.0",
+  "role": "Touch declaration path-check answer",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.touch.check.v1.json"
+  },
+  "evolution": {
+    "law": "additive-only",
+    "missing_field_semantics": "Absent optional fields mean null",
+    "unknown_fields_preserved": true
+  },
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "path",
+    "source",
+    "source_revision",
+    "declaration",
+    "profile",
+    "decision",
+    "ok",
+    "allowed",
+    "declared",
+    "target",
+    "normalized",
+    "matched_allow",
+    "matched_never",
+    "lanes",
+    "notes",
+    "failure"
+  ],
+  "optional": [
+    "schema_version"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.touch.check.v1"
+    },
+    "path": {
+      "type": "string"
+    },
+    "declaration": {
+      "type": "string"
+    },
+    "decision": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_revision": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "normalized": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "failure": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "allowed": {
+      "type": "boolean"
+    },
+    "declared": {
+      "type": "boolean"
+    },
+    "matched_allow": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "matched_never": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "lanes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

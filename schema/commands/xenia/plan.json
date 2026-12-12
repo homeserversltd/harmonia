@@ -1,0 +1,88 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/xenia/plan.json"
+  },
+  "path": "xenia/plan",
+  "tier": 2,
+  "cli_tokens": [
+    "xenia",
+    "plan"
+  ],
+  "cli_tokens_scope": "Fixed dispatch tokens from the argv vector passed to Harmonia after the executable name; operands and flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [
+      "register"
+    ],
+    "optional": [],
+    "fields": {
+      "register": {
+        "type": "path",
+        "argv": [
+          "--register",
+          "<path>"
+        ],
+        "meaning": "Register path installed in HARMONIA_XENIA_REGISTER for the command process."
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "--register"
+    ],
+    "optional": [
+      "--schema-base",
+      "--debug"
+    ],
+    "fields": {
+      "--register": {
+        "type": "path",
+        "value": "<path>",
+        "required": true
+      },
+      "--schema-base": {
+        "type": "url",
+        "value": "<url>",
+        "default": "unset",
+        "validation": "when supplied, must begin with http:// and contain no CR/LF; trailing slashes are removed",
+        "meaning": "Sets the debug schema base before manifest loading."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.module.ladder.v1",
+    "stdout_format": "Pretty-printed homeserver Xenia ladder manifest from profiles/homeserver/modules/xenia/manifest.json."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 Xenia plan inspection route; it prints the built-in Xenia ladder manifest, not an execution plan receipt.",
+    "admitted": "Requires xenia plan and --register <path>; --schema-base <url> is optional. Value lookup takes the first matching pair and unrelated trailing tokens are not explicitly rejected.",
+    "struck": "Sets HARMONIA_XENIA_REGISTER in this process and optionally sets the debug schema base, then reads and serializes the repository's homeserver Xenia manifest; it does not converge Xenia guests.",
+    "done": "Prints the manifest using the harmonia.module.ladder.v1 schema.",
+    "received": "No command receipt file or harmonia.receipt.v1 envelope is emitted; the generic envelope is future.",
+    "home": "Manifest source is profiles/homeserver/modules/xenia/manifest.json; register defaults are not substituted because --register is mandatory."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:473-496",
+      "src/bands/xenia/index.rs:16-39",
+      "src/bands/xenia/index.rs:47-54",
+      "src/tools/ladder.rs:176-223",
+      "profiles/homeserver/modules/xenia/manifest.json:1-19"
+    ]
+  },
+  "command": "xenia/plan"
+}

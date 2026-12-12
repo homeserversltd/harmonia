@@ -79,7 +79,7 @@
     "final_receipt": {"type": ["object", "null"], "properties": {
       "ok": {"type": ["boolean", "null"]}, "converged": {"type": ["boolean", "null"]},
       "promoted": {"type": ["array", "null"], "items": {"type": "string"}}, "set_digest": {"type": ["string", "null"]},
-      "stamps": {"type": ["array", "null"], "items": {"type": "object", "properties": {"by": {"type": "string"}, "at": {"type": "string"}}}}
+      "stamps": {"type": ["array", "null"], "items": {"type": "object", "properties": {"by": {"type": "string"}, "at": {"type": "string"}, "band": {"type": ["string", "null"]}, "module": {"type": ["string", "null"]}, "step": {"type": ["string", "null"]}, "tool": {"type": ["string", "null"]}, "atom": {"type": ["string", "null"]}, "disposition": {"type": ["string", "null"]}, "touched": {"type": ["array", "null"]}}}}
     }},
     "notify": {"type": ["array", "string", "null"], "items": {"type": "object", "properties": {"row": {"type": "string"}, "posted": {"type": "boolean"}, "id": {"type": ["string", "null"]}}}},
     "intent_id": {"type": ["string", "null"], "description": "Optional caduceus.staff.v1 intent_id carried when invoked by the Caduceus serve."},

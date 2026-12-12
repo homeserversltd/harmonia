@@ -1,0 +1,118 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/timer/install",
+  "command": "timer/install",
+  "tier": 1,
+  "cli_tokens": [
+    "install-timer"
+  ],
+  "mutation_allowed": true,
+  "target": {
+    "required": [],
+    "optional": [
+      "systemd_root"
+    ],
+    "fields": {
+      "systemd_root": {
+        "type": "path",
+        "default": "/etc/systemd/system",
+        "meaning": "Selected by --systemd-root/--systemd-dir or, as a fallback, HARMONIA_SYSTEMD_ROOT. Only a root explicitly supplied by CLI flags defaults to apply when non-host; --dry-run overrides it."
+      },
+      "units": {
+        "type": "array",
+        "const": [
+          "harmonia.service",
+          "harmonia.timer"
+        ],
+        "meaning": "Files installed beneath the selected systemd root."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--systemd-root",
+      "--systemd-dir",
+      "--config",
+      "--calendar",
+      "--apply",
+      "--dry-run",
+      "--no-enable",
+      "--no-start",
+      "--no-reload",
+      "-h",
+      "--help",
+      "--debug"
+    ],
+    "fields": {
+      "--systemd-root": {
+        "type": "path",
+        "value": "<dir>",
+        "meaning": "Alternate unit directory; accepts --flag=value form."
+      },
+      "--systemd-dir": {
+        "type": "path",
+        "value": "<dir>",
+        "alias_of": "--systemd-root"
+      },
+      "--config": {
+        "type": "path",
+        "value": "<path>",
+        "meaning": "Reads harmonia.update_interval from config; a missing file defaults to hourly."
+      },
+      "--calendar": {
+        "type": "string",
+        "value": "<expr>",
+        "meaning": "Supported systemd calendar expression; takes precedence over --config if both are supplied."
+      },
+      "--apply": {
+        "type": "boolean",
+        "meaning": "Apply at the host root; an explicit non-host root already defaults to apply."
+      },
+      "--dry-run": {
+        "type": "boolean",
+        "meaning": "Forces report-only even when --apply or explicit alternate root is present."
+      },
+      "--no-enable": {
+        "type": "boolean",
+        "meaning": "Do not enable harmonia.timer at the host root."
+      },
+      "--no-start": {
+        "type": "boolean",
+        "meaning": "Accepted for install but has no additional effect; install never starts the timer."
+      },
+      "--no-reload": {
+        "type": "boolean",
+        "meaning": "Suppress systemctl daemon-reload at the host root."
+      },
+      "-h": {
+        "type": "boolean",
+        "alias_of": "--help"
+      },
+      "--help": {
+        "type": "boolean",
+        "meaning": "Prints usage and returns without mutation."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.installer.timer_plan.v1"
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/timer/install (no .json); exact CLI tokens are harmonia install-timer; --debug is global and accepted in any position.",
+    "admitted": "Public timer-unit manager. Host /etc/systemd/system mutation requires --apply; an explicitly selected alternate directory defaults to file-only apply unless --dry-run.",
+    "struck": "File writes are limited to harmonia.service and harmonia.timer. At the host root it may also enable harmonia.timer and daemon-reload; it never starts the timer or runs an update immediately.",
+    "done": "Renders the timer calendar from --calendar, --config harmonia.update_interval, or device cadence; comparison-gates service/timer writes, optionally enables harmonia.timer, then reloads systemd when requested and needed.",
+    "received": "Current output is a plan/status line schema=harmonia.installer.timer_plan.v1 plus plan lines, not a harmonia.receipt.v1 object. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/timer/install.json; source src/lib.rs:632-637; src/bands/renew-self/schedule.rs:164-273, 410-494."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}

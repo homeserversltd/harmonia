@@ -1,0 +1,133 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/molt.json"
+  },
+  "path": "molt",
+  "tier": 2,
+  "cli_tokens": [
+    "molt"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": true,
+  "target": {
+    "required": [
+      "profile_id",
+      "output_dir"
+    ],
+    "optional": [
+      "harmonia_root"
+    ],
+    "fields": {
+      "profile_id": {
+        "type": "string",
+        "position": "first positional after molt",
+        "meaning": "Profile whose index/modules are exported."
+      },
+      "output_dir": {
+        "type": "path",
+        "argv": [
+          "--out",
+          "<path>"
+        ],
+        "meaning": "Output tree where profile artifacts are copied or linked and stale staged module directories may be pruned."
+      },
+      "harmonia_root": {
+        "type": "path",
+        "argv": [
+          "--harmonia-root",
+          "<path>"
+        ],
+        "default": "/opt/harmonia/source",
+        "meaning": "Source root containing profiles/<profile-id>/index.json and modules."
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "--out"
+    ],
+    "optional": [
+      "--harmonia-root",
+      "--mode",
+      "--receipt-dir",
+      "--debug"
+    ],
+    "fields": {
+      "--out": {
+        "type": "path",
+        "value": "<path>",
+        "required": true
+      },
+      "--harmonia-root": {
+        "type": "path",
+        "value": "<path>",
+        "default": "/opt/harmonia/source"
+      },
+      "--mode": {
+        "type": "string",
+        "value": "copy|symlink|link",
+        "default": "copy",
+        "meaning": "link is accepted as an alias for symlink."
+      },
+      "--receipt-dir": {
+        "type": "path",
+        "value": "<path>",
+        "default": "<out>/receipts"
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.molt.v1",
+    "stdout_format": "Schema-tagged key/value summary; the full receipt records exported artifacts, refreshed/untouched/pruned modules and paths, subscription status, and first_missing_signal."
+  },
+  "receipt_writes": [
+    {
+      "path": "<receipt-dir>/molt.json",
+      "schema": "harmonia.molt.v1"
+    }
+  ],
+  "artifact_writes": [
+    {
+      "path": "<out>/",
+      "when": "molt copies or links profile index, module trees, and pinned artifacts; may prune retired staged module/shadow paths"
+    }
+  ],
+  "state_writes": [
+    {
+      "path": "HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json",
+      "when": "successful molt updates/promotes the selected profile and module subscription record"
+    }
+  ],
+  "six_lines": {
+    "declared": "Tier 2 export of one profile's index and module artifacts into an output tree, with subscription receipt/update bookkeeping.",
+    "admitted": "Requires profile_id and --out; --harmonia-root, --mode, and --receipt-dir are optional. First adjacent value pairs are used; unknown trailing tokens are not rejected.",
+    "struck": "Always runs as an apply through an internally minted invocation: copies or symlinks artifacts into the selected output tree, prunes eligible retired staged modules, and updates subscription state; there is no dry-run flag.",
+    "done": "Emits harmonia.molt.v1 evidence with output, artifacts, mode, prunes, subscription status, and first_missing_signal=molt-none on success.",
+    "received": "Writes <receipt-dir>/molt.json and may update the configured subscription record; generic harmonia.receipt.v1 is future and not emitted.",
+    "home": "Default source root is /opt/harmonia/source; output is caller-selected; receipt root defaults to <out>/receipts; subscription defaults to /var/lib/harmonia/subscription.json."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:961-969",
+      "src/lib.rs:1660-1670",
+      "src/bands/stage-profile/molt/index.rs:16-30",
+      "src/bands/stage-profile/molt/index.rs:97-120",
+      "src/bands/stage-profile/molt/index.rs:194-308",
+      "src/bands/stage-profile/molt/index.rs:530-642"
+    ]
+  },
+  "command": "molt"
+}

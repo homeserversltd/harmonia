@@ -1,0 +1,58 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/toolbelt.json"
+  },
+  "path": "toolbelt",
+  "tier": 2,
+  "cli_tokens": [
+    "toolbelt"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {}
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.toolbelt.v1",
+    "stdout_format": "Schema-tagged key/value text enumerating tool declarations, permutations, placements, act rung, and primitive family; this is not a JSON object."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 read-only inventory of registered Harmonia tools and their declared permutations.",
+    "admitted": "The route is toolbelt; trailing tokens are ignored by the handler rather than parsed as flags.",
+    "struck": "Reads the in-process tool and declaration registries and prints their metadata; it dispatches no tool deed.",
+    "done": "Emits schema=harmonia.toolbelt.v1, tool_count, declaration summaries, and per-tool permutation/placement data as line-oriented text.",
+    "received": "No persistent receipt is written; the generic harmonia.receipt.v1 envelope is a future contract and is not emitted.",
+    "home": "The inventory comes from the compiled tools registry and declaration catalog, not a profile-selected target."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:604-620",
+      "src/lib.rs:1119-1177"
+    ]
+  },
+  "command": "toolbelt"
+}

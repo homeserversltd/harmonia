@@ -1,0 +1,370 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/capsule.json"
+  },
+  "path": "capsule",
+  "tier": 2,
+  "cli_tokens": [
+    "capsule"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": true,
+  "target": {
+    "required": [],
+    "optional": [
+      "profile_id",
+      "output_dir",
+      "harmonia_root",
+      "capsule_dir",
+      "config_dir"
+    ],
+    "fields": {
+      "profile_id": {
+        "type": "string",
+        "position": "third argv token",
+        "meaning": "Profile whose index, ladder modules, and locks are packed."
+      },
+      "output_dir": {
+        "type": "path",
+        "argv": [
+          "--out",
+          "<dir>"
+        ],
+        "meaning": "Destination capsule directory; an existing destination is replaced only after a complete staged tree is ready."
+      },
+      "harmonia_root": {
+        "type": "path",
+        "argv": [
+          "--harmonia-root",
+          "<path>"
+        ],
+        "default": "/opt/harmonia/source"
+      },
+      "capsule_dir": {
+        "type": "path",
+        "position": "third argv token",
+        "meaning": "Capsule tree whose manifest, module trees, locks, and profile index are verified."
+      },
+      "config_dir": {
+        "type": "path",
+        "argv": [
+          "--config-dir",
+          "<dir>"
+        ],
+        "default": "/etc/harmonia",
+        "meaning": "Configuration tree targeted by apply."
+      }
+    },
+    "conditional_requirements": "Per-action requirements are declared in variants."
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug",
+      "--out",
+      "--harmonia-root",
+      "--apply",
+      "--config-dir"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      },
+      "--out": {
+        "type": "path",
+        "value": "<dir>",
+        "required": true
+      },
+      "--harmonia-root": {
+        "type": "path",
+        "value": "<path>",
+        "default": "/opt/harmonia/source"
+      },
+      "--apply": {
+        "type": "boolean",
+        "default": false,
+        "meaning": "Without this flag, computes and writes a plan receipt only; with it, applies capsule contents."
+      },
+      "--config-dir": {
+        "type": "path",
+        "value": "<dir>",
+        "default": "/etc/harmonia"
+      }
+    },
+    "conditional_requirements": "Per-action requirements and effects are declared in variants."
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": null,
+    "stdout_format": "Variant-dependent capsule result. The generic harmonia.receipt.v1 envelope is a future contract and is not emitted by these routes."
+  },
+  "receipt_writes": [
+    {
+      "path": "<out>/pack-receipt.json",
+      "schema": "harmonia.capsule.pack.v1",
+      "when": "pack"
+    },
+    {
+      "path": "<capsule-dir>/verify-receipt.json",
+      "schema": "harmonia.capsule.verify.v1",
+      "when": "verify and every install attempt that reaches verification"
+    },
+    {
+      "path": "<capsule-dir>/install-plan-receipt.json",
+      "schema": "harmonia.capsule.install.v1",
+      "when": "install without --apply"
+    },
+    {
+      "path": "<config-dir>/receipts/capsule-install-latest/install-receipt.json",
+      "schema": "harmonia.capsule.install.v1",
+      "when": "install with --apply"
+    }
+  ],
+  "artifact_writes": [
+    {
+      "path": "<out>/",
+      "when": "pack creates/replaces capsule manifest, profile index, module trees, and locks; pack-receipt.json is listed separately under receipt_writes"
+    }
+  ],
+  "state_writes": [
+    {
+      "path": "<config-dir>/profiles/<profile-id>/ and <config-dir>/locks/<profile-id>",
+      "when": "install with --apply; converges profile index/modules/locks and prunes stale modules/locks"
+    },
+    {
+      "path": "HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json",
+      "when": "install with --apply and subscription module status is not current"
+    }
+  ],
+  "variants": [
+    {
+      "path": "capsule/pack",
+      "cli_tokens": [
+        "capsule",
+        "pack"
+      ],
+      "mutation_allowed": false,
+      "mutation_condition": "Does not change appliance configuration; always creates or replaces the requested capsule artifact tree and its pack receipt.",
+      "target": {
+        "required": [
+          "profile_id",
+          "output_dir"
+        ],
+        "optional": [
+          "harmonia_root"
+        ],
+        "fields": {
+          "profile_id": {
+            "type": "string",
+            "position": "third argv token",
+            "meaning": "Profile whose index, ladder modules, and locks are packed."
+          },
+          "output_dir": {
+            "type": "path",
+            "argv": [
+              "--out",
+              "<dir>"
+            ],
+            "meaning": "Destination capsule directory; an existing destination is replaced only after a complete staged tree is ready."
+          },
+          "harmonia_root": {
+            "type": "path",
+            "argv": [
+              "--harmonia-root",
+              "<path>"
+            ],
+            "default": "/opt/harmonia/source"
+          }
+        }
+      },
+      "flags": {
+        "required": [
+          "--out"
+        ],
+        "optional": [
+          "--harmonia-root"
+        ],
+        "fields": {
+          "--out": {
+            "type": "path",
+            "value": "<dir>",
+            "required": true
+          },
+          "--harmonia-root": {
+            "type": "path",
+            "value": "<path>",
+            "default": "/opt/harmonia/source"
+          }
+        }
+      },
+      "returns": {
+        "receipt_schema": "harmonia.receipt.v1",
+        "receipt_emitted": false,
+        "payload_schema": "harmonia.capsule.pack.v1",
+        "stdout_format": "Schema-tagged key/value pack summary; full payload is written to pack-receipt.json."
+      },
+      "receipt_writes": [
+        {
+          "path": "<out>/pack-receipt.json",
+          "schema": "harmonia.capsule.pack.v1"
+        }
+      ],
+      "admission": "Requires profile_id and --out; --harmonia-root is optional. The dispatcher uses first matching option/value pairs and does not reject unrelated trailing tokens."
+    },
+    {
+      "path": "capsule/verify",
+      "cli_tokens": [
+        "capsule",
+        "verify"
+      ],
+      "mutation_allowed": false,
+      "target": {
+        "required": [
+          "capsule_dir"
+        ],
+        "optional": [],
+        "fields": {
+          "capsule_dir": {
+            "type": "path",
+            "position": "third argv token",
+            "meaning": "Capsule tree whose manifest, module trees, locks, and profile index are verified."
+          }
+        }
+      },
+      "flags": {
+        "required": [],
+        "optional": [],
+        "fields": {}
+      },
+      "returns": {
+        "receipt_schema": "harmonia.receipt.v1",
+        "receipt_emitted": false,
+        "payload_schema": "harmonia.capsule.verify.v1",
+        "stdout_format": "Schema-tagged key/value verification summary; full receipt lists module digest outcomes."
+      },
+      "receipt_writes": [
+        {
+          "path": "<capsule-dir>/verify-receipt.json",
+          "schema": "harmonia.capsule.verify.v1",
+          "when": "manifest and structure load reach digest verification; evidence is written for both passing and failing digests"
+        }
+      ],
+      "effects": "Read-only with respect to appliance configuration, but it writes verification evidence into the capsule directory, including when digest checks fail.",
+      "admission": "Requires a capsule directory; trailing tokens are not parsed."
+    },
+    {
+      "path": "capsule/install",
+      "cli_tokens": [
+        "capsule",
+        "install"
+      ],
+      "mutation_allowed": true,
+      "mutation_condition": "Only --apply changes the target configuration and may promote the subscription record; without it, install is a plan plus receipt writes.",
+      "target": {
+        "required": [
+          "capsule_dir"
+        ],
+        "optional": [
+          "config_dir"
+        ],
+        "fields": {
+          "capsule_dir": {
+            "type": "path",
+            "position": "third argv token",
+            "meaning": "Verified capsule source."
+          },
+          "config_dir": {
+            "type": "path",
+            "argv": [
+              "--config-dir",
+              "<dir>"
+            ],
+            "default": "/etc/harmonia",
+            "meaning": "Configuration tree targeted by apply."
+          }
+        }
+      },
+      "flags": {
+        "required": [],
+        "optional": [
+          "--apply",
+          "--config-dir"
+        ],
+        "fields": {
+          "--apply": {
+            "type": "boolean",
+            "default": false,
+            "meaning": "Without this flag, computes and writes a plan receipt only; with it, applies capsule contents."
+          },
+          "--config-dir": {
+            "type": "path",
+            "value": "<dir>",
+            "default": "/etc/harmonia"
+          }
+        }
+      },
+      "returns": {
+        "receipt_schema": "harmonia.receipt.v1",
+        "receipt_emitted": false,
+        "payload_schema": "harmonia.capsule.install.v1",
+        "stdout_format": "Schema-tagged key/value install summary; full receipt records changes, prunes, untouched modules, and subscription status."
+      },
+      "receipt_writes": [
+        {
+          "path": "<capsule-dir>/verify-receipt.json",
+          "schema": "harmonia.capsule.verify.v1",
+          "when": "install verification reaches digest checking; evidence is written for passing or failing digests"
+        },
+        {
+          "path": "<capsule-dir>/install-plan-receipt.json",
+          "schema": "harmonia.capsule.install.v1",
+          "when": "--apply absent"
+        },
+        {
+          "path": "<config-dir>/receipts/capsule-install-latest/install-receipt.json",
+          "schema": "harmonia.capsule.install.v1",
+          "when": "--apply present"
+        }
+      ],
+      "state_writes": [
+        {
+          "path": "<config-dir>/profiles/<profile-id>/ and <config-dir>/locks/<profile-id>",
+          "when": "--apply only; converges profile index/modules/locks and prunes stale modules/locks"
+        },
+        {
+          "path": "HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json",
+          "when": "--apply and subscription module status is not current"
+        }
+      ],
+      "admission": "Requires a capsule directory; --config-dir and --apply are optional. The dispatcher uses first adjacent option/value pairs and does not reject unrelated trailing tokens."
+    }
+  ],
+  "six_lines": {
+    "declared": "Tier 2 family for creating, verifying, or installing a capsule; each action has distinct mutation and receipt behavior.",
+    "admitted": "The action is required and must be pack, verify, or install; operands are action-specific. Option lookup is permissive and unrelated trailing tokens are not uniformly rejected.",
+    "struck": "pack writes/replaces a capsule artifact tree; verify writes evidence without changing appliance configuration; install applies to /etc/harmonia by default only when --apply is present and may update subscription metadata.",
+    "done": "Native payloads are harmonia.capsule.pack.v1, harmonia.capsule.verify.v1, and harmonia.capsule.install.v1; stdout is schema-tagged summary text.",
+    "received": "Each action writes its named native receipt at the declared paths; install --apply also changes profile/lock state and may update subscription; generic harmonia.receipt.v1 is future and not emitted.",
+    "home": "Pack defaults source root to /opt/harmonia/source; install defaults target to /etc/harmonia; subscription path is HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:915-952",
+      "src/lib.rs:1660-1670",
+      "src/bands/stage-profile/capsule/index.rs:61-107",
+      "src/bands/stage-profile/capsule/index.rs:146-367",
+      "src/bands/stage-profile/capsule/index.rs:369-500",
+      "src/bands/stage-profile/capsule/index.rs:502-733"
+    ]
+  },
+  "command": "capsule"
+}

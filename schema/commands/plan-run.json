@@ -1,0 +1,89 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/plan-run.json"
+  },
+  "path": "plan-run",
+  "tier": 2,
+  "cli_tokens": [
+    "plan-run"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [
+      "profile_index"
+    ],
+    "optional": [],
+    "fields": {
+      "profile_index": {
+        "type": "path",
+        "position": "first positional after plan-run",
+        "meaning": "Profile index to project and validate without running module acts."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--receipt-dir",
+      "--require-categories",
+      "--debug"
+    ],
+    "fields": {
+      "--receipt-dir": {
+        "type": "path",
+        "value": "<path>",
+        "default": "target/harmonia-receipts",
+        "meaning": "Root for plan observations and receipt files; first adjacent pair is used."
+      },
+      "--require-categories": {
+        "type": "boolean",
+        "default": false,
+        "meaning": "Requires managed-file categories in addition to any categories_required=true value in the profile index."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.plan_run.v1",
+    "stdout_format": "Schema-tagged key/value text with ok, profile_id, receipt_dir, and mutation=false."
+  },
+  "receipt_writes": [
+    {
+      "path": "<receipt-dir>/run.json",
+      "schema": "harmonia.run.v1",
+      "when": "successful plan receipt construction"
+    },
+    {
+      "path": "<receipt-dir>/module-seat-shed.json",
+      "when": "legacy module-seat observation produces shed evidence"
+    }
+  ],
+  "six_lines": {
+    "declared": "Tier 2 observe-only plan of a profile's module projection; no module band is applied.",
+    "admitted": "Requires a profile-index path; --receipt-dir and --require-categories are optional. Unknown trailing tokens are not rejected by this handler.",
+    "struck": "Loads profile/module plans, checks categories, and reconciles legacy module seats in Observe mode; it writes plan evidence but does not mutate appliance state.",
+    "done": "Prints harmonia.plan_run.v1 with mutation=false and writes harmonia.run.v1 observation data to run.json; legacy-shed evidence may also be recorded.",
+    "received": "Receipt files are written below the selected directory (default target/harmonia-receipts); the future harmonia.receipt.v1 envelope itself is not emitted.",
+    "home": "Module root is <profile-index-parent>/modules; default receipt root is target/harmonia-receipts."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:806-843",
+      "src/receipts.rs:799-929"
+    ]
+  },
+  "command": "plan-run"
+}

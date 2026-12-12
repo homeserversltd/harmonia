@@ -1,0 +1,93 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/ledger.json"
+  },
+  "path": "ledger",
+  "tier": 2,
+  "cli_tokens": [
+    "ledger"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [
+      "module"
+    ],
+    "fields": {
+      "module": {
+        "type": "string",
+        "argv": [
+          "--module",
+          "<id>"
+        ],
+        "meaning": "Optional module_id filter; a value must be nonempty and may not start with --."
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "--json"
+    ],
+    "optional": [
+      "--page",
+      "--per-page",
+      "--debug"
+    ],
+    "fields": {
+      "--json": {
+        "type": "boolean",
+        "required": true,
+        "meaning": "Required to select the JSON page output."
+      },
+      "--page": {
+        "type": "positive-integer",
+        "value": "<N>",
+        "default": 1,
+        "meaning": "Page is clamped to the last available page (at least page 1)."
+      },
+      "--per-page": {
+        "type": "positive-integer",
+        "value": "<M>",
+        "default": 25,
+        "maximum": 25,
+        "meaning": "Values above 25 are capped at 25."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "caduceus.receipts.ledger.v1",
+    "stdout_format": "One JSON page with schema, ledgerPath, module, page, perPage, totalEntries, totalPages, entries, ok, and firstMissingSignal; entries carry harmonia.ledger.entry.v1 records."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 read command for the appliance ledger, with an optional module_id filter.",
+    "admitted": "Requires --json; accepts one --module, positive --page, and positive --per-page; unknown and duplicate module flags are rejected, while repeated page controls use the last value.",
+    "struck": "Opens the ledger database through the read path, counts and pages records, and validates returned entries/page against any declared Ruyi seats; it does not write the ledger.",
+    "done": "Prints caduceus.receipts.ledger.v1 JSON; an empty page is still ok=true and carries firstMissingSignal=caduceus-ledger-empty.",
+    "received": "The harmonia.receipt.v1 envelope is a future contract and is not emitted here; no command receipt file is written.",
+    "home": "Ledger storage defaults to /var/lib/harmonia/harmonia.sqlite3; paging defaults to page 1 and 25 rows."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:604-630",
+      "src/ledger.rs:10-12",
+      "src/ledger.rs:301-329",
+      "src/ledger.rs:454-526"
+    ]
+  },
+  "command": "ledger"
+}

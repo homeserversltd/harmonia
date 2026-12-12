@@ -1,0 +1,68 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/update-check",
+  "command": "update-check",
+  "tier": 1,
+  "cli_tokens": [
+    "update",
+    "--check"
+  ],
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {
+      "certificate_profile": {
+        "type": "string",
+        "source": "active appliance certificate; no profile target is supplied on the CLI"
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "--check"
+    ],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--check": {
+        "type": "boolean",
+        "required": true,
+        "exactly_once": true,
+        "meaning": "Selects the observer interception before apply dispatch."
+      },
+      "--apply": {
+        "type": "boolean",
+        "accepted": false,
+        "meaning": "The parser recognizes it only to reject the request; update-check refuses apply."
+      },
+      "--receipt-dir": {
+        "type": "path",
+        "accepted": false,
+        "meaning": "Explicitly unsupported by this no-write update-check query."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.update.check.v1"
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/update-check (no .json); exact tokens are harmonia update --check, with --check required exactly once and global --debug stripped anywhere.",
+    "admitted": "Public harmonia observer; active profile and package authority are resolved from the device certificate and profile policy, not caller-supplied paths.",
+    "struck": "observe + OS package-index refresh (/var/lib/apt/lists on Debian, temporary scratch db on Arch; zero appliance/package mutations)",
+    "done": "Observes readable module steps and package candidates; when package updates need comparison it refreshes apt lists or an Arch scratch database, removes Arch scratch state, and never installs/upgrades packages or writes appliance configuration.",
+    "received": "Current JSON payload schema is harmonia.update.check.v1; index_refresh reports never, failed, apt-lists, or pacman-scratch-db. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/update-check.json; source src/atoms/ask/update_check.rs:49-79, 99-239; src/lib.rs:341-360."
+  },
+  "index_refresh": "apt-lists-or-pacman-scratch",
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}

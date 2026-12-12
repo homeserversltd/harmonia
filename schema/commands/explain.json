@@ -1,0 +1,48 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/explain",
+  "command": "explain",
+  "tier": 1,
+  "cli_tokens": [
+    "explain"
+  ],
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {
+      "profile_context": {
+        "type": "object",
+        "source": "current device cadence and collective stamp; no CLI target"
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.explain.v1"
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/explain (no .json); exact tokens are harmonia explain; only global --debug is consumed by the shared argument preprocessor.",
+    "admitted": "Public harmonia read command; it reports current build and device-stamp observations without requesting invocation authority.",
+    "struck": "Read-only: no update dispatch, package operation, timer write, or interactable action is performed.",
+    "done": "Reads device update cadence and the collective stamp/fire seal, then reports build identity, version, modes, effective targets, and explanatory covenant fields.",
+    "received": "Current stdout is key/value text beginning schema=harmonia.explain.v1. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/explain.json; source src/lib.rs:604-620, 657-658, 1180-1248; global --debug source src/lib.rs:341-360."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}

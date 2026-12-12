@@ -1,0 +1,84 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/touch/check.json"
+  },
+  "path": "touch/check",
+  "tier": 2,
+  "cli_tokens": [
+    "touch",
+    "check"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [
+      "path"
+    ],
+    "optional": [],
+    "fields": {
+      "path": {
+        "type": "absolute-path",
+        "position": "first positional after touch check",
+        "meaning": "Path checked against the selected profile's resolved touch declaration; invalid or relative paths are denied by the checker."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--profile",
+      "--root",
+      "--debug"
+    ],
+    "fields": {
+      "--profile": {
+        "type": "string",
+        "value": "<id>",
+        "default": "certificate profile",
+        "unique": true,
+        "meaning": "Selects the profile declaration to load."
+      },
+      "--root": {
+        "type": "path",
+        "value": "<dir>",
+        "default": "engine_source_root()",
+        "unique": true,
+        "meaning": "Root containing schema/touch/resolved/<profile>.json."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.touch.check.v1",
+    "stdout_format": "One JSON decision with path, source, source_revision, declaration, profile, decision, ok, allowed, declared, target, normalized, matched_allow, matched_never, lanes, notes, and failure."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 read-only check of one target path against the resolved touch pool for a profile.",
+    "admitted": "Requires exactly one path; --profile and --root each accept one value, duplicate instances and unknown options are errors.",
+    "struck": "Reads the resolved declaration and evaluates matching rules only; it never invokes a write operation or records a touch receipt.",
+    "done": "Prints harmonia.touch.check.v1 with allowed/undeclared/absent/malformed/invalid-path decision evidence.",
+    "received": "The harmonia.receipt.v1 envelope is not emitted yet; this command writes no persistent receipt.",
+    "home": "Default root is the engine source root and the default profile comes from the device certificate; the resolved file is schema/touch/resolved/<profile>.json."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:527-562",
+      "src/atoms/touch.rs:326-351",
+      "src/atoms/touch.rs:425-483"
+    ]
+  },
+  "command": "touch/check"
+}

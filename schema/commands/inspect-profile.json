@@ -1,0 +1,66 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/inspect-profile.json"
+  },
+  "path": "inspect-profile",
+  "tier": 2,
+  "cli_tokens": [
+    "inspect-profile"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [
+      "profile_index"
+    ],
+    "optional": [],
+    "fields": {
+      "profile_index": {
+        "type": "path",
+        "position": "first positional after inspect-profile",
+        "meaning": "Profile index JSON whose module projection, seats, exclusions, and pinned membership are inspected."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.profile.inspect.v1",
+    "stdout_format": "Schema-tagged key/value text describing profile identity, module count/list, seats/status, pinned membership, extension/exclusions, package authority, and safe-module census."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 read-only projection of one profile and its resolvable module membership.",
+    "admitted": "Requires a profile-index path at argv position 2; trailing tokens are not consumed or rejected.",
+    "struck": "Reads the profile, modules, update projection, device module policy, and extension/exclusion data; it does not execute update steps or write receipts.",
+    "done": "Prints schema=harmonia.profile.inspect.v1 and the resolved profile/module observations; unresolved modules return an error.",
+    "received": "No persistent receipt is written; the generic harmonia.receipt.v1 envelope is not emitted yet.",
+    "home": "The module root is derived as <profile-index-parent>/modules; source and policy defaults are resolved by the projection helpers."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:689-805",
+      "src/lib.rs:1672-1675"
+    ]
+  },
+  "command": "inspect-profile"
+}

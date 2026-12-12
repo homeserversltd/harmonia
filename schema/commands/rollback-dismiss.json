@@ -1,0 +1,61 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/rollback-dismiss",
+  "command": "rollback-dismiss",
+  "tier": 1,
+  "cli_tokens": [
+    "rollback-dismiss"
+  ],
+  "mutation_allowed": true,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {
+      "rollback_press": {
+        "type": "string",
+        "source": "existing rollback ledger press selected by required --run-id"
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "--run-id"
+    ],
+    "optional": [
+      "--json",
+      "--debug"
+    ],
+    "fields": {
+      "--run-id": {
+        "type": "string",
+        "value": "<id>",
+        "required": true,
+        "meaning": "Must identify the existing rollback press exactly; missing, empty, or flag-looking values refuse."
+      },
+      "--json": {
+        "type": "boolean",
+        "meaning": "Prints the result as JSON; duplicate occurrences are rejected."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": null
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/rollback-dismiss (no .json); tokens are harmonia rollback-dismiss --run-id <id> [--json], plus global --debug.",
+    "admitted": "Public stale-rollback cleanup; requires an exact run ID, a dead shadow owner, and exclusive cleanup custody on the existing rollback ledger.",
+    "struck": "Dismisses dead shadow roots and deletes the matching rollback press only; it refuses a live owner or mismatched run ID and does not perform rollback restoration.",
+    "done": "Checks owner liveness, acquires the ledger cleanup lock, re-reads the press to bind PID/start ticks, removes shadow roots, deletes the press, and records a transaction dismissal deed.",
+    "received": "Current JSON/text result has no schema tag (ok, run_id, dismissed, removed_shadows, firstMissingSignal), so payload_schema is null. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/rollback-dismiss.json; source src/lib.rs:564-601; src/atoms/do/ritual.rs:351-417."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}

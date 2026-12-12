@@ -1,0 +1,198 @@
+{
+  "schema": "harmonia.update.check.v1",
+  "schema_version": "1.0.0",
+  "role": "Update-check observation answer",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.update.check.v1.json"
+  },
+  "evolution": {
+    "law": "additive-only",
+    "missing_field_semantics": "Absent optional fields mean null",
+    "unknown_fields_preserved": true
+  },
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ok",
+    "pending",
+    "first_missing_signal",
+    "checked_at",
+    "wearing",
+    "modules",
+    "software",
+    "config",
+    "interactables",
+    "last_run",
+    "freshness",
+    "index_refresh",
+    "coverage"
+  ],
+  "optional": [
+    "schema_version",
+    "interactables_signal",
+    "unobserved_steps",
+    "cached_index_roots_consulted"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.update.check.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "pending": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "first_missing_signal": {
+      "type": "string"
+    },
+    "checked_at": {
+      "type": "integer",
+      "description": "Unix seconds"
+    },
+    "wearing": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harmonia_sha": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "caduceus_sha": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "set_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "modules": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer"
+        },
+        "current": {
+          "type": "integer"
+        },
+        "pending": {
+          "type": "integer"
+        },
+        "config": {
+          "type": "integer"
+        },
+        "unobserved": {
+          "type": "integer"
+        },
+        "list": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "steps": {
+                "type": "array"
+              },
+              "signal": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "software": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "pending_steps": {
+          "type": "integer"
+        },
+        "packages_upgradable": {
+          "type": "integer"
+        },
+        "releases_newer": {
+          "type": "array"
+        },
+        "kernel_purge_plan": {
+          "type": "array"
+        }
+      }
+    },
+    "config": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "proposals": {
+          "type": "integer"
+        }
+      }
+    },
+    "interactables": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "interactables_signal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_run": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "freshness": {
+      "type": "string"
+    },
+    "index_refresh": {
+      "type": "string"
+    },
+    "coverage": {
+      "type": "string"
+    },
+    "unobserved_steps": {
+      "type": "array"
+    },
+    "cached_index_roots_consulted": {
+      "type": "array"
+    }
+  }
+}

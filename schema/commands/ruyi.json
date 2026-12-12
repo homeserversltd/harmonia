@@ -1,0 +1,187 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/ruyi.json"
+  },
+  "path": "ruyi",
+  "tier": 2,
+  "cli_tokens": [
+    "ruyi"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": true,
+  "target": {
+    "required": [],
+    "optional": [
+      "local_ruyi_state"
+    ],
+    "fields": {
+      "local_ruyi_state": {
+        "type": "path",
+        "source": "HARMONIA_RUYI_PATH in test/facade builds; otherwise /etc/appliance/ruyi.json",
+        "meaning": "show reads this state; announce may seed or update it."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": null,
+    "stdout_format": "Variant-dependent: show emits harmonia.ruyi-perspective.v1 JSON; announce emits a bounded JSON deed object without a schema field."
+  },
+  "receipt_writes": [
+    {
+      "path": "HARMONIA_RECEIPTS_ROOT/ruyi-staff-start/ruyi.json in test/facade builds; otherwise /var/lib/harmonia/receipts/ruyi-staff-start/ruyi.json",
+      "schema": "harmonia.ruyi-register.v1",
+      "when": "announce saves an event result"
+    },
+    {
+      "path": "HARMONIA_RECEIPTS_ROOT/ruyi-staff-start/household-trust.json in test/facade builds; otherwise /var/lib/harmonia/receipts/ruyi-staff-start/household-trust.json",
+      "when": "announce reaches an accepted roster exchange and computes household-trust observation; untagged JSON evidence"
+    },
+    {
+      "path": "HARMONIA_RECEIPTS_ROOT/ruyi-staff-start/update-set.json in test/facade builds; otherwise /var/lib/harmonia/receipts/ruyi-staff-start/update-set.json",
+      "when": "announce amends held_back_by only if this update-set file already exists"
+    }
+  ],
+  "state_writes": [
+    {
+      "path": "HARMONIA_RUYI_PATH in test/facade builds; otherwise /etc/appliance/ruyi.json",
+      "when": "announce may seed missing perspective after staff becomes ready and writes the exchanged perspective after successful validation"
+    }
+  ],
+  "variants": [
+    {
+      "path": "ruyi/show",
+      "cli_tokens": [
+        "ruyi",
+        "show"
+      ],
+      "aliases": [
+        [
+          "ruyi"
+        ]
+      ],
+      "mutation_allowed": false,
+      "target": {
+        "required": [],
+        "optional": [
+          "local_ruyi_state"
+        ],
+        "fields": {
+          "local_ruyi_state": {
+            "source": "HARMONIA_RUYI_PATH in test/facade builds; otherwise /etc/appliance/ruyi.json",
+            "missing_file": "returns empty perspective"
+          }
+        }
+      },
+      "flags": {
+        "required": [],
+        "optional": [],
+        "fields": {}
+      },
+      "returns": {
+        "receipt_schema": "harmonia.receipt.v1",
+        "receipt_emitted": false,
+        "payload_schema": "harmonia.ruyi-perspective.v1",
+        "stdout_format": "Pretty JSON perspective; legacy caduceus.ruyi.v1 row is wrapped as self."
+      },
+      "receipt_writes": [],
+      "state_writes": [],
+      "admission": "No arguments or exactly show; extra tokens are rejected."
+    },
+    {
+      "path": "ruyi/announce",
+      "cli_tokens": [
+        "ruyi",
+        "announce"
+      ],
+      "mutation_allowed": true,
+      "target": {
+        "required": [],
+        "optional": [
+          "local_ruyi_state",
+          "declared_caduceus_service"
+        ],
+        "fields": {
+          "local_ruyi_state": {
+            "source": "/etc/appliance/ruyi.json",
+            "effect": "may seed/update perspective"
+          },
+          "declared_caduceus_service": {
+            "meaning": "staff-start observation and Ruyi exchange destination"
+          }
+        }
+      },
+      "flags": {
+        "required": [],
+        "optional": [],
+        "fields": {}
+      },
+      "returns": {
+        "receipt_schema": "harmonia.receipt.v1",
+        "receipt_emitted": false,
+        "payload_schema": null,
+        "stdout_format": "A filtered JSON object containing available event, state, first_missing_signal, detail, and staff_start_wait_ms values; no schema key is emitted."
+      },
+      "receipt_writes": [
+        {
+          "path": "HARMONIA_RECEIPTS_ROOT/ruyi-staff-start/ruyi.json in test/facade builds; otherwise /var/lib/harmonia/receipts/ruyi-staff-start/ruyi.json",
+          "schema": "harmonia.ruyi-register.v1"
+        },
+        {
+          "path": "HARMONIA_RECEIPTS_ROOT/ruyi-staff-start/household-trust.json in test/facade builds; otherwise /var/lib/harmonia/receipts/ruyi-staff-start/household-trust.json",
+          "when": "exchange reaches household-trust observation; untagged JSON evidence"
+        },
+        {
+          "path": "HARMONIA_RECEIPTS_ROOT/ruyi-staff-start/update-set.json in test/facade builds; otherwise /var/lib/harmonia/receipts/ruyi-staff-start/update-set.json",
+          "when": "amends held_back_by only if an update-set file already exists"
+        }
+      ],
+      "state_writes": [
+        {
+          "path": "HARMONIA_RUYI_PATH in test/facade builds; otherwise /etc/appliance/ruyi.json",
+          "when": "may seed missing perspective after staff becomes ready and writes the exchanged perspective after successful validation"
+        }
+      ],
+      "effects": "Observes local identity and the declared staff door, waits up to the bounded staff-start window, may seed local Ruyi state, fetches roster and computes household-trust evidence, exchanges with the declared Caduceus service, conditionally amends an already-present update-set receipt, saves the event receipt, and writes the validated perspective. It is not a profile apply or rung movement.",
+      "admission": "Exactly announce; extra tokens are rejected."
+    }
+  ],
+  "six_lines": {
+    "declared": "Tier 2 family with a pure local perspective read and a distinct staff-start announce event.",
+    "admitted": "No subcommand and explicit show both select show; announce is a separate exact variant; trailing arguments are rejected in both variants.",
+    "struck": "show only reads perspective. announce probes local identity/staff readiness, may seed/update /etc/appliance/ruyi.json, exchanges with declared Caduceus, writes household-trust evidence, and conditionally amends an existing update-set receipt.",
+    "done": "show emits harmonia.ruyi-perspective.v1; announce emits filtered deed JSON, not the internal full register receipt.",
+    "received": "announce writes harmonia.ruyi-register.v1 plus untagged household-trust.json, and may amend an existing update-set.json; generic harmonia.receipt.v1 is future and not emitted.",
+    "home": "Ruyi state defaults to /etc/appliance/ruyi.json; receipt root defaults to /var/lib/harmonia/receipts/ruyi-staff-start, with HARMONIA_RUYI_PATH and HARMONIA_RECEIPTS_ROOT overrides in test/facade builds."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:1267-1297",
+      "src/atoms/ask/ruyi.rs:19-21",
+      "src/atoms/ask/ruyi.rs:204-212",
+      "src/atoms/ask/ruyi/registrant.rs:479-508",
+      "src/atoms/ask/ruyi/registrant.rs:1540-1651"
+    ]
+  },
+  "command": "ruyi"
+}

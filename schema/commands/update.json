@@ -1,0 +1,113 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/update",
+  "command": "update",
+  "tier": 1,
+  "cli_tokens": [
+    "update"
+  ],
+  "mutation_allowed": true,
+  "target": {
+    "required": [],
+    "optional": [
+      "profile_index_json"
+    ],
+    "fields": {
+      "profile_index_json": {
+        "type": "path",
+        "required_for_aliases": [
+          "run-profile",
+          "homeserver-update",
+          "homeconsole-update",
+          "tv-update"
+        ],
+        "meaning": "Positional profile index used by these aliases; canonical update resolves the active profile from its appliance certificate."
+      },
+      "active_profile": {
+        "type": "string",
+        "source": "appliance profile certificate for canonical update"
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--apply",
+      "--receipt-dir",
+      "--json",
+      "--intent-id",
+      "--require-categories",
+      "--help",
+      "--debug"
+    ],
+    "fields": {
+      "--apply": {
+        "type": "boolean",
+        "default": false,
+        "meaning": "Request software apply; without it the canonical update is report-only. Existing invocation authority still gates apply."
+      },
+      "--receipt-dir": {
+        "type": "path",
+        "value": "<path>",
+        "meaning": "Receipt directory; omitted canonical default is /var/lib/harmonia/receipts/update-latest."
+      },
+      "--json": {
+        "type": "boolean",
+        "applies_to": [
+          "update"
+        ],
+        "meaning": "Enables the CLI JSON run-receipt wrapper; not a mutation switch."
+      },
+      "--intent-id": {
+        "type": "string",
+        "value": "<id>",
+        "applies_to": [
+          "update",
+          "run-profile",
+          "homeconsole-update"
+        ],
+        "meaning": "Binds the CLI run receipt; duplicate or missing values are rejected by the CLI wrapper."
+      },
+      "--require-categories": {
+        "type": "boolean",
+        "applies_to": [
+          "run-profile"
+        ],
+        "meaning": "Require managed-file categories when running the profile alias."
+      },
+      "--help": {
+        "type": "boolean",
+        "applies_to": [
+          "tv-update"
+        ],
+        "meaning": "Prints tv-update usage and returns without running the update."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.run_profile.v1"
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/update (no .json); canonical tokens are harmonia update. Aliases are run-profile, homeserver-update, homeconsole-update, and tv-update; global --debug is stripped in any argument position.",
+    "admitted": "Public harmonia command. Canonical update resolves the active certificate profile; apply still requires the existing invocation/software authorization path.",
+    "struck": "No software apply by default. --apply may run the profile software plane; cadence reconciliation may rewrite /etc/systemd/system/harmonia.timer and daemon-reload on drift. This declaration does not authorize shipping absent software or direct identity-plane changes.",
+    "done": "Canonical update validates the active certificate and declared sources, optionally executes the rolling profile update, and reconciles timer cadence plus household-zone proposals. The four aliases take a profile-index positional target; run-profile also accepts --require-categories; tv-update has --help.",
+    "received": "Current persisted CLI run receipts use harmonia.run_profile.v1; current stdout remains command text/forwarded receipts. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/update.json; source src/lib.rs:341-455, 645-652, 984-1035; src/device_profile.rs:479-648; src/bands/renew-self/schedule.rs:56-147."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "legacy_aliases": [
+    "run-profile",
+    "homeserver-update",
+    "homeconsole-update",
+    "tv-update"
+  ]
+}

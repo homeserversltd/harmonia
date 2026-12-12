@@ -1,0 +1,95 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/beam.json"
+  },
+  "path": "beam",
+  "tier": 2,
+  "cli_tokens": [
+    "beam"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [
+      "lock_path",
+      "door_url"
+    ],
+    "fields": {
+      "lock_path": {
+        "type": "path",
+        "argv": [
+          "--lock",
+          "<path>"
+        ],
+        "default": "embedded locks/beam.json",
+        "meaning": "Optional beam lock override; accepts the supported legacy lock or slot declaration."
+      },
+      "door_url": {
+        "type": "url",
+        "argv": [
+          "--door-url",
+          "<url>"
+        ],
+        "default": "declared Caduceus base URL plus /api/v1/beam",
+        "meaning": "Observation endpoint; an undeclared base produces an undeclared-door receipt."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--lock",
+      "--door-url",
+      "--debug"
+    ],
+    "fields": {
+      "--lock": {
+        "type": "path",
+        "value": "<path>",
+        "unique": true
+      },
+      "--door-url": {
+        "type": "url",
+        "value": "<url>",
+        "unique": true
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.beam-compare.v1",
+    "stdout_format": "Pretty JSON BeamCompareReceipt containing state, convergence, lock/door projections, lock source, optional resolved release, credential state, divergent member, authorization, and first missing signal."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 comparison of the local beam lock with the Caduceus beam observation; the route is read-only.",
+    "admitted": "Accepts only one --lock <path> and one --door-url <url>; unknown arguments, missing values, and duplicate flags fail.",
+    "struck": "Reads the lock and performs bounded network GET observations; a slot lock can resolve release flags into temporary scratch that is removed. It grants no convergence authorization and does not write an appliance receipt file.",
+    "done": "Prints harmonia.beam-compare.v1, including divergence or pre-declaration signals instead of applying a beam change.",
+    "received": "No persistent command receipt is written; harmonia.receipt.v1 is a future wrapper not emitted by this command.",
+    "home": "The default lock is the embedded locks/beam.json; the default door is derived from the declared Caduceus base URL."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:1299-1345",
+      "src/bands/compare/index.rs:392-413",
+      "src/bands/compare/index.rs:642-647",
+      "src/atoms/ask/beam.rs:181-273",
+      "src/atoms/ask/beam.rs:431-665"
+    ]
+  },
+  "command": "beam"
+}

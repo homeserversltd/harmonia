@@ -1,0 +1,79 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/validate-ladder.json"
+  },
+  "path": "validate-ladder",
+  "tier": 2,
+  "cli_tokens": [
+    "validate-ladder"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [
+      "manifest"
+    ],
+    "optional": [],
+    "fields": {
+      "manifest": {
+        "type": "path",
+        "position": "first positional after validate-ladder",
+        "meaning": "Ladder manifest JSON to load and validate."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--require-categories",
+      "--profile-index",
+      "--debug"
+    ],
+    "fields": {
+      "--require-categories": {
+        "type": "boolean",
+        "default": false,
+        "meaning": "Requires managed-file categories during manifest loading; a profile index can independently declare categories_required=true."
+      },
+      "--profile-index": {
+        "type": "path",
+        "value": "<path>",
+        "meaning": "Optional selected profile index supplied to profile-input resolution; the first adjacent pair is used."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.ladder.validate.v1",
+    "stdout_format": "Schema-tagged key/value text with ok, module_id, version, step_count on success, and first_missing_signal on validation failure; invalid ladder returns an error after printing the failure fields."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 structural and tool-permutation validation for one ladder manifest.",
+    "admitted": "Requires a manifest at argv position 2; --require-categories is presence-based and --profile-index takes a path. Extra/unknown tokens are not rejected by this dispatcher.",
+    "struck": "Loads and validates manifest/profile-input data and tool declarations without running ladder steps or changing appliance state.",
+    "done": "Emits schema=harmonia.ladder.validate.v1 with module/version and validated step count, or the concrete first missing signal.",
+    "received": "No receipt file is written; harmonia.receipt.v1 is a future wrapper not emitted by this command.",
+    "home": "The supplied manifest controls the module; an optional profile index is used only as loading context."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:659-688",
+      "src/tools/ladder.rs:165-234",
+      "src/tools/ladder.rs:669-739"
+    ]
+  },
+  "command": "validate-ladder"
+}

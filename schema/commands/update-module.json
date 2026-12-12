@@ -1,0 +1,94 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/update-module",
+  "command": "update-module",
+  "tier": 1,
+  "cli_tokens": [
+    "update-module"
+  ],
+  "mutation_allowed": true,
+  "target": {
+    "required": [
+      "profile_index_json"
+    ],
+    "optional": [],
+    "fields": {
+      "profile_index_json": {
+        "type": "path",
+        "value": "<profiles/<id>/index.json>",
+        "meaning": "Exactly one positional profile index is required."
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "--module"
+    ],
+    "optional": [
+      "--apply",
+      "--receipt-dir",
+      "--json",
+      "--intent-id",
+      "--debug"
+    ],
+    "fields": {
+      "--module": {
+        "type": "string",
+        "value": "<id>",
+        "required": true,
+        "meaning": "Canonical update-module requires one module ID in the profile spine; the homeconsole-sync alias instead requires a module manifest path."
+      },
+      "--apply": {
+        "type": "boolean",
+        "default": false,
+        "meaning": "Requests software apply, subject to existing invocation and unarmed-act guards."
+      },
+      "--receipt-dir": {
+        "type": "path",
+        "value": "<path>",
+        "meaning": "Output receipt directory; canonical default is /var/lib/harmonia/receipts/update-module-latest."
+      },
+      "--json": {
+        "type": "boolean",
+        "applies_to": [
+          "update-module"
+        ],
+        "meaning": "Enables the CLI run-receipt wrapper; homeconsole-sync does not use this flag."
+      },
+      "--intent-id": {
+        "type": "string",
+        "value": "<id>",
+        "applies_to": [
+          "update-module"
+        ],
+        "meaning": "Optional CLI intent binding when the receipt wrapper is engaged; homeconsole-sync does not bind this flag."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.update_module.v1",
+    "alias_payload_schemas": {
+      "homeconsole-sync": "harmonia.homeconsole_sync.v1"
+    }
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/update-module (no .json); canonical tokens are harmonia update-module; alias is homeconsole-sync; global --debug is stripped anywhere.",
+    "admitted": "Public harmonia module executor. Canonical invocation requires one profile-index path and --module <id>; homeconsole-sync is a distinct compatibility route requiring the homeconsole profile and --module <manifest-path>.",
+    "struck": "--apply is authority-gated. Canonical update-module refuses modules outside the profile spine, pinned syzygy members, and disabled modules; it does not cross the pinned appliance update set.",
+    "done": "Loads and projects the selected module ladder, observes or executes its file/proposal bands, and writes run.json under the selected receipt directory; authority-excluded modules are skipped. homeconsole-sync executes one selected module for homeconsole and emits its own sync payload.",
+    "received": "Canonical stdout payload schema is harmonia.update_module.v1; homeconsole-sync emits harmonia.homeconsole_sync.v1 and persisted run receipts may use harmonia.run_profile.v1. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/update-module.json; source src/lib.rs:1036-1114, 1384-1629."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "legacy_aliases": [
+    "homeconsole-sync"
+  ]
+}

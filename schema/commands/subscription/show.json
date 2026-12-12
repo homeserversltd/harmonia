@@ -1,0 +1,67 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/subscription/show.json"
+  },
+  "path": "subscription/show",
+  "tier": 2,
+  "cli_tokens": [
+    "subscription",
+    "show"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {
+      "subscription_record": {
+        "type": "path",
+        "source": "HARMONIA_SUBSCRIPTION_PATH when set; otherwise /var/lib/harmonia/subscription.json",
+        "meaning": "Local subscription record read by show."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.subscription.v1",
+    "stdout_format": "Pretty JSON with schema, ok, path, record, and first_missing_signal; absent record returns ok=false and command error subscription-record-absent."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 read of the local subscription record; this route does not perform subscription update or promotion.",
+    "admitted": "Requires the show subcommand; extra trailing values are not checked by the dispatcher.",
+    "struck": "Reads and parses the configured record if present; malformed content is an error, and absence is reported as subscription-record-absent.",
+    "done": "Prints harmonia.subscription.v1 JSON containing the original record or null and its path.",
+    "received": "No persistent receipt is written; harmonia.receipt.v1 is a future wrapper and is not emitted.",
+    "home": "The path is HARMONIA_SUBSCRIPTION_PATH when configured, else /var/lib/harmonia/subscription.json."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:954-960",
+      "src/subscription.rs:9-10",
+      "src/subscription.rs:71-75",
+      "src/subscription.rs:272-300"
+    ]
+  },
+  "command": "subscription/show"
+}

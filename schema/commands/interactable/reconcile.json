@@ -1,0 +1,49 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/interactable/reconcile",
+  "command": "interactable/reconcile",
+  "tier": 1,
+  "cli_tokens": [
+    "interactable",
+    "reconcile"
+  ],
+  "mutation_allowed": true,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {
+      "profile": {
+        "type": "string",
+        "source": "active certificate; explicit profile arguments are refused"
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.config_state.receipt.v1"
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/interactable/reconcile (no .json); exact tokens are harmonia interactable reconcile with no positional arguments; global --debug is stripped before this check.",
+    "admitted": "Public certificate-bound reconciliation. The HomeServer clock proposal requires homeserver authority and household-time module membership; face timezone proposal reconciliation uses its own product authority.",
+    "struck": "No profile override and no direct timezone change. This observes system/peer timezone state and may create, refresh, or remove proposals in the ledger only.",
+    "done": "Reads HomeServer timezone with timedatectl and reconciles the homeserver-clock-utc proposal; also reconciles household-zone resolver/set proposals for the current face when applicable, even if the first reconciliation reports a refusal.",
+    "received": "Current HomeServer receipt payload schema is harmonia.config_state.receipt.v1; household-zone reconciliation may also report errors to stderr. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/interactable/reconcile.json; source src/interactables.rs:381-396; src/interactables/homeserver_clock_utc.rs:223-296; src/interactables/household_zone.rs:127-148, 184-186."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}

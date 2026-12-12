@@ -1,0 +1,57 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/interactable/inspect",
+  "command": "interactable/inspect",
+  "tier": 1,
+  "cli_tokens": [
+    "interactable",
+    "inspect"
+  ],
+  "mutation_allowed": false,
+  "target": {
+    "required": [
+      "id"
+    ],
+    "optional": [],
+    "fields": {
+      "id": {
+        "type": "string",
+        "value": "<id>",
+        "meaning": "Exactly one proposal ID is required."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--json",
+      "--debug"
+    ],
+    "fields": {
+      "--json": {
+        "type": "boolean",
+        "meaning": "When present as the sole trailing option, prints the interactable object as pretty JSON; otherwise prints its diff."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": null
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/interactable/inspect (no .json); tokens are harmonia interactable inspect <id> [--json], plus global --debug.",
+    "admitted": "Public read-only lookup by proposal ID; the command requires exactly one ID and at most one trailing --json.",
+    "struck": "No ledger writes or proposal execution. Both output modes require an existing proposal with a non-null diff.",
+    "done": "Loads one proposal from the ledger, rejects unknown IDs or absent diffs, and prints either raw diff text or the serialized interactable object.",
+    "received": "Current output is diff text or an Interactable JSON object without its own versioned schema, so payload_schema is null. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/interactable/inspect.json; source src/interactables.rs:381-386, 484-509; dispatcher read-only classification src/lib.rs:604-621."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}

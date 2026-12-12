@@ -1,0 +1,118 @@
+{
+  "schema": "harmonia.explain.v1",
+  "schema_version": "1.0.0",
+  "role": "Harmonia explain key-value output",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.explain.v1.json"
+  },
+  "evolution": {
+    "law": "additive-only",
+    "missing_field_semantics": "Absent optional fields mean null",
+    "unknown_fields_preserved": true
+  },
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ok",
+    "name",
+    "version",
+    "compiled_component",
+    "update_interval",
+    "update_interval_source",
+    "wukong_staff_stamp_source",
+    "wukong_staff_stamp_key_id",
+    "wukong_staff_stamp_verdict",
+    "wukong_staff_stamp_signal",
+    "wukong_staff_stamp_sha",
+    "covenant",
+    "shell",
+    "python_helper_lane",
+    "profiles",
+    "homeconsole_identity"
+  ],
+  "optional": [
+    "schema_version",
+    "wukong_fire_seal_profile",
+    "wukong_fire_seal_status",
+    "wukong_fire_seal_band",
+    "wukong_fire_seal_signal"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.explain.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "compiled_component": {
+      "type": "string"
+    },
+    "update_interval": {
+      "type": "string"
+    },
+    "update_interval_source": {
+      "type": "string"
+    },
+    "wukong_staff_stamp_source": {
+      "type": "string"
+    },
+    "wukong_staff_stamp_key_id": {
+      "type": "string"
+    },
+    "wukong_staff_stamp_verdict": {
+      "type": "string"
+    },
+    "wukong_staff_stamp_signal": {
+      "type": "string"
+    },
+    "wukong_staff_stamp_sha": {
+      "type": "string"
+    },
+    "covenant": {
+      "type": "string"
+    },
+    "shell": {
+      "type": "string"
+    },
+    "python_helper_lane": {
+      "type": "string"
+    },
+    "profiles": {
+      "type": "string"
+    },
+    "homeconsole_identity": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "wukong_fire_seal_profile": {
+      "type": "string"
+    },
+    "wukong_fire_seal_status": {
+      "type": "string"
+    },
+    "wukong_fire_seal_band": {
+      "type": "string"
+    },
+    "wukong_fire_seal_signal": {
+      "type": "string"
+    },
+    "mode_<member>": {
+      "type": "string",
+      "description": "Dynamically named per declared member"
+    },
+    "effective_target_<member>": {
+      "type": "string",
+      "description": "Dynamically named when fire seal is present"
+    }
+  }
+}

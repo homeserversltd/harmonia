@@ -1,0 +1,52 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/interactable/unsilence",
+  "command": "interactable/unsilence",
+  "tier": 1,
+  "cli_tokens": [
+    "interactable",
+    "unsilence"
+  ],
+  "mutation_allowed": true,
+  "target": {
+    "required": [
+      "id"
+    ],
+    "optional": [],
+    "fields": {
+      "id": {
+        "type": "string",
+        "value": "<id>",
+        "meaning": "Exactly one existing proposal ID is required."
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--debug"
+    ],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.interactables.silence.receipt.v1"
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/interactable/unsilence (no .json); exact tokens are harmonia interactable unsilence <id>; global --debug is stripped anywhere.",
+    "admitted": "Public proposal-ledger state change; exactly one ID is accepted and unknown IDs refuse.",
+    "struck": "Changes only the proposal's silenced state and clears silenced_at; it does not run or accept the proposal.",
+    "done": "Uses a proposal transaction to set silenced=false and silenced_at=null, then prints the shared silence receipt payload.",
+    "received": "Current JSON payload schema is harmonia.interactables.silence.receipt.v1 for both silence directions. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/interactable/unsilence.json; source src/interactables.rs:381-399, 452-481."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}

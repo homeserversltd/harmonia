@@ -1,0 +1,130 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/renew-self.json"
+  },
+  "path": "renew-self",
+  "tier": 2,
+  "cli_tokens": [
+    "renew-self"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": true,
+  "target": {
+    "required": [],
+    "optional": [
+      "module_root"
+    ],
+    "fields": {
+      "module_root": {
+        "type": "path",
+        "argv": [
+          "--module-root",
+          "<path>"
+        ],
+        "default": "empty path",
+        "meaning": "Module root passed to the engine preflight for profile-runtime observations."
+      }
+    }
+  },
+  "flags": {
+    "required": [
+      "--receipt-dir"
+    ],
+    "optional": [
+      "--apply",
+      "--plan",
+      "--module-root",
+      "--help",
+      "--debug"
+    ],
+    "fields": {
+      "--receipt-dir": {
+        "type": "path",
+        "value": "<path>",
+        "required": true,
+        "meaning": "Root under which engine-preflight receipts and any apply backups are written."
+      },
+      "--apply": {
+        "type": "boolean",
+        "default": false,
+        "meaning": "Enables the guarded engine self-update preflight act; omitted means report-only."
+      },
+      "--plan": {
+        "type": "boolean-token",
+        "meaning": "Appears in usage, but the handler does not inspect it; it is not required and does not select a distinct mode."
+      },
+      "--module-root": {
+        "type": "path",
+        "value": "<path>",
+        "default": "empty path",
+        "meaning": "Passed to renew-self; no CLI-level path validation is performed."
+      },
+      "--help": {
+        "type": "boolean",
+        "accepted_when": "the only renew-self argument",
+        "meaning": "Prints usage and exits without entering preflight."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "receipt_emitted": false,
+    "payload_schema": "harmonia.engine.preflight.v1",
+    "stdout_format": "Pretty JSON with ok, apply, changed, operation_count, first_missing_signal, receipt_dir, module_root, authority=engine-preflight-only, and module_bands=false."
+  },
+  "receipt_writes": [
+    {
+      "path": "<receipt-dir>/engine-preflight/run.json",
+      "schema": "harmonia.engine.preflight.v1",
+      "when": "preflight reaches receipt emission, for report-only and apply outcomes"
+    },
+    {
+      "path": "<receipt-dir>/engine-preflight/ conditional source, build, proof, promotion, and command outcome JSON receipts",
+      "when": "written only for the corresponding stages reached; includes source-possession.json, source-possession-details.json, content-seat.json, and staged-build.json"
+    }
+  ],
+  "state_writes": [
+    {
+      "path": "/var/lib/harmonia/engine-source (test/facade override HARMONIA_TEST_ENGINE_SOURCE_ROOT)",
+      "when": "--apply may acquire the selected exact source head"
+    },
+    {
+      "path": "/usr/local/bin/harmonia (test/facade override HARMONIA_TEST_ENGINE_INSTALL_BIN)",
+      "when": "--apply may promote a staged executable after proof and guarded preflight"
+    }
+  ],
+  "artifact_writes": [
+    {
+      "path": "<receipt-dir>/backups/prior-binary",
+      "when": "--apply promotion replaces the installed executable; this stores prior executable bytes, not a receipt"
+    }
+  ],
+  "six_lines": {
+    "declared": "Tier 2 self-renewal entry point; it runs the engine preflight only and does not enter profile module bands.",
+    "admitted": "--receipt-dir is required; --apply is the only mode selector read by the handler. The displayed --plan token is not inspected, and the handler does not enforce the usage line's plan/apply exclusivity.",
+    "struck": "Without --apply it observes/plans; with --apply it can build or promote the engine executable and re-exec under the preflight's guards.",
+    "done": "Prints harmonia.engine.preflight.v1 JSON with status, change, operation-count, and first-missing-signal evidence.",
+    "received": "Writes engine-preflight/run.json and conditional source/build/proof/promotion/command evidence under the selected receipt tree; apply may store prior binary bytes at backups/prior-binary; the generic harmonia.receipt.v1 wrapper is future and not emitted.",
+    "home": "Receipt root is caller-selected; source root defaults to /var/lib/harmonia/engine-source and installed executable to /usr/local/bin/harmonia (test/facade overrides exist)."
+  },
+  "source": {
+    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
+    "references": [
+      "src/lib.rs:1632-1654",
+      "src/bands/renew-self/index.rs:13-25",
+      "src/bands/renew-self/index.rs:958-1153",
+      "src/bands/renew-self/index.rs:2739-2748"
+    ]
+  },
+  "command": "renew-self"
+}

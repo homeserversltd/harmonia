@@ -1,0 +1,107 @@
+{
+  "schema": "harmonia.atom-envelope.v1",
+  "schema_version": "1.0.0",
+  "role": "Internal flowing atom envelope for the seven-stage lifecycle",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.atom-envelope.v1.json"
+  },
+  "evolution": {
+    "law": "additive-only",
+    "missing_field_semantics": "missing field = null = primitive layer",
+    "unknown_fields": "skipped and preserved"
+  },
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "kernel",
+    "observed",
+    "stamps"
+  ],
+  "optional": [
+    "schema_version",
+    "routine",
+    "target",
+    "flags",
+    "diff",
+    "acquire",
+    "preimage",
+    "movement",
+    "outputs",
+    "touch"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.atom-envelope.v1"
+    },
+    "kernel": {
+      "type": "object",
+      "description": "Frozen command kernel"
+    },
+    "observed": {
+      "description": "Cheap pre-action identity and state"
+    },
+    "stamps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "routine": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "target": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "flags": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "diff": {
+      "description": "Compare result"
+    },
+    "acquire": {
+      "description": "Acquired inputs when different and applied"
+    },
+    "preimage": {
+      "description": "Optional rollback preimage"
+    },
+    "movement": {
+      "description": "Act and verification outcome"
+    },
+    "outputs": {
+      "description": "Typed inter-step outputs"
+    },
+    "touch": {
+      "description": "Declared and actual touches"
+    }
+  },
+  "stages": {
+    "OBSERVE": "Cheap identity; no download or mutation",
+    "COMPARE": "Select current, planned, held, deferred, debt, blocked or different",
+    "ACQUIRE": "Download, extract or build only when Different and apply",
+    "PREIMAGE": "Optionally capture rollback state",
+    "ACT": "Act with authorization and invocation key",
+    "VERIFY": "Read back; restore preimage on verification failure",
+    "STAMP_ATTEST": "Append band, module, step, tool, atom, disposition and touched evidence"
+  },
+  "compare_outcomes": [
+    "Current",
+    "Planned",
+    "Held",
+    "Deferred",
+    "Debt",
+    "Blocked",
+    "Different"
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "schema": "harmonia.command.v1",
+  "path": "commands/interactable/list",
+  "command": "interactable/list",
+  "tier": 1,
+  "cli_tokens": [
+    "interactable",
+    "list"
+  ],
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {
+      "proposal_feed": {
+        "type": "string",
+        "source": "ledger database path selected by crate::ledger::database_path()"
+      }
+    }
+  },
+  "flags": {
+    "required": [],
+    "optional": [
+      "--json",
+      "--silenced",
+      "--debug"
+    ],
+    "fields": {
+      "--json": {
+        "type": "boolean",
+        "meaning": "Prints the filtered proposal feed as JSON; absent --silenced, JSON mode includes silenced items."
+      },
+      "--silenced": {
+        "type": "boolean",
+        "meaning": "Restricts results to silenced proposals; without it text mode hides silenced proposals."
+      },
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": "harmonia.config_proposals.feed.v1"
+  },
+  "six_lines": {
+    "declared": "Tier 1 path commands/interactable/list (no .json); exact tokens are harmonia interactable list; optional flags are --json, --silenced, and global --debug.",
+    "admitted": "Public read-only projection of the existing proposal feed; it does not accept or execute proposals.",
+    "struck": "No ledger writes. Filtering always excludes proposals whose JSON key is already satisfied; text mode hides silenced entries unless --silenced selects them, while JSON mode includes them unless --silenced is set.",
+    "done": "Loads the ledger feed and returns either proposal summary lines or the filtered feed JSON; --silenced filters to silenced items.",
+    "received": "Current JSON payload and text schema token are harmonia.config_proposals.feed.v1. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "home": "Public harmonia. File schema/commands/interactable/list.json; source src/interactables.rs:381-449; dispatcher read-only classification src/lib.rs:604-621."
+  },
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
+}
