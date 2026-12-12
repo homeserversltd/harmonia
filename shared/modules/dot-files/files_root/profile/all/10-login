@@ -1,0 +1,119 @@
+# One service-driven entry for interactive terminal logins.
+if case $- in *i*) true ;; *) false ;; esac &&
+   { if [ -n "${ZSH_VERSION-}" ]; then [[ -o login ]]; else case $0 in -*) true ;; *) false ;; esac; fi; } &&
+   [ -t 0 ] && [ -t 1 ] && [ -z "${TMUX-}" ] &&
+   [ -z "${NO_LOGIN_SERVE+x}" ] && [ -z "${_LOGIN_SERVE_SEEN+x}" ]; then
+    _LOGIN_SERVE_SEEN=1
+    (
+        set +ax
+        command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || exit 0
+        _login_reply=
+        if [ "${CADUCEUS_LOGIN_PORT+x}" ]; then
+            set -- "$CADUCEUS_LOGIN_PORT"
+        else
+            set -- 3014 8787
+        fi
+        for _login_port do
+            _login_reply=$(curl -q --noproxy '*' -fsS --connect-timeout 1 --max-time 2 -H 'Content-Type: application/json' --data-binary '{}' "http://127.0.0.1:${_login_port}/api/v1/shell/login" 2>/dev/null) || { _login_reply=; continue; }
+            if printf '%s' "$_login_reply" | python3 -c 'import json,sys; r=json.load(sys.stdin); sys.exit(not (isinstance(r,dict) and r.get("ok") is True))' >/dev/null 2>&1; then
+                break
+            fi
+            _login_reply=
+        done
+        [ -n "$_login_reply" ] || exit 0
+        _login_field() {
+            printf '%s' "$_login_reply" | python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+o=r.get("observed") if isinstance(r.get("observed"),dict) else {}
+key=sys.argv[1]
+v=r.get(key, o.get(key))
+if key in ("vault", "session"):
+    v=v if isinstance(v,dict) else {}
+    fallback=o.get(key) if isinstance(o.get(key),dict) else {}
+    v=v.get(sys.argv[2], fallback.get(sys.argv[2]))
+if key == "vault":
+    if v is True: print("true")
+elif isinstance(v,str): print(v, end="")
+' "$@" 2>/dev/null
+        }
+        if [ "$(_login_field vault unlock_required)" = true ] && [ -z "${NO_VAULT_STAGE+x}" ]; then
+            (
+                unset _vault_password
+                _vault_tty=$(stty -g) || exit 0
+                trap 'unset _vault_password; stty "$_vault_tty" 2>/dev/null' 0
+                trap 'exit 1' HUP INT TERM
+                stty -echo || exit 0
+                printf 'Vault password: ' >&2
+                IFS= read -r _vault_password || exit 0
+                stty "$_vault_tty" 2>/dev/null
+                printf '\n' >&2
+                _vault_reply=$(printf '%s' "$_vault_password" | python3 -c 'import json,sys; json.dump({"password":sys.stdin.read()},sys.stdout)' | curl -q --noproxy '*' -fsS --connect-timeout 1 --max-time 300 -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:${_login_port}/api/v1/storage/vault/unlock" 2>/dev/null)
+                _vault_status=$?
+                unset _vault_password
+                if [ "$_vault_status" -ne 0 ]; then
+                    printf '%s\n' 'Vault service unavailable; login will continue.'
+                else
+                    printf '%s' "$_vault_reply" | python3 -c 'import json,sys; r=json.load(sys.stdin); print("Vault unlocked." if r.get("success") is True else "Vault unlock refused."); print(r["message"]) if r.get("message") else None; print(r["warning"]) if r.get("warning") else None' 2>/dev/null || printf '%s\n' 'Vault unlock failed; login will continue.'
+                fi
+            )
+        fi
+        _login_banner=$(_login_field banner)
+        [ -z "$_login_banner" ] || printf '%s\n' "$_login_banner"
+        [ -z "${NO_AUTO_TMUX:-}" ] && command -v tmux >/dev/null 2>&1 || exit 0
+        _login_mode=$(_login_field session mode)
+        _session_name=$(_login_field session name)
+        case $_login_mode in
+            tmux-default)
+                tmux attach-session -t "${_session_name:-default}" || tmux new-session -s "${_session_name:-default}"
+                ;;
+            tmux-hermes)
+                # Reopen a detached conversation without disturbing another client.
+                hermes_bin=$(command -v hermes) || exit 0
+                tty_name=$(tty) || exit 0
+                preferred="ssh-$(printf '%s' "${tty_name#/dev/}" | tr '/' '-')"
+                sessions=$(tmux list-sessions -F '#{session_name}|#{session_attached}|#{session_activity}|#{session_last_attached}' 2>/dev/null)
+                panes=$(tmux list-panes -a -F '#{session_name}|#{pane_current_command}' 2>/dev/null)
+                best=$(printf '%s\n' "$sessions" | awk -F '|' -v preferred="$preferred" -v panes="$panes" '
+                  BEGIN {
+                    count = split(panes, rows, "\n")
+                    for (i = 1; i <= count; i++) {
+                      split(rows[i], p, "|")
+                      if (p[2] == "hermes" || p[2] == "python" || p[2] == "python3") good[p[1]] = 1
+                    }
+                    best_pane = best_activity = best_last = -1
+                  }
+                  $2 == "0" && ($1 ~ /^hermes/ || $1 ~ /^ssh-/) {
+                    if ($1 == preferred) { exact = $1; next }
+                    if (!good[$1]) next
+                    pane = good[$1] + 0; activity = $3 + 0; last = $4 + 0
+                    if (pane > best_pane || (pane == best_pane && activity > best_activity) ||
+                        (pane == best_pane && activity == best_activity && last > best_last)) {
+                      best = $1; best_pane = pane; best_activity = activity; best_last = last
+                    }
+                  }
+                  END { if (exact != "") print exact; else if (best != "") print best }
+                ')
+                fresh="hermes-$(date +%H%M%S)-$$"
+                if [ -n "$best" ]; then
+                    session_id=$(tmux display-message -p -t "=$best:" '#{session_id}' 2>/dev/null) || session_id=
+                    if [ -n "$session_id" ]; then
+                        quoted_hermes=$(printf '%s' "$hermes_bin" | sed "s/'/'\\\\''/g")
+                        tmux if-shell -F -t "${session_id}:" '#{==:#{session_attached},0}' \
+                          "attach-session -t '$session_id'" \
+                          "new-session -s '$fresh' /usr/bin/env '$quoted_hermes'" 2>/dev/null && exit 0
+                        if tmux has-session -t "$session_id" 2>/dev/null; then
+                            exec tmux new-session -s "${fresh}-retry" /usr/bin/env "$hermes_bin"
+                        fi
+                    fi
+                fi
+                if tmux has-session -t '=hermes' 2>/dev/null; then
+                    exec tmux new-session -s "$fresh" /usr/bin/env "$hermes_bin"
+                fi
+                tmux new-session -s hermes /usr/bin/env "$hermes_bin" 2>/dev/null && exit 0
+                tmux has-session -t '=hermes' 2>/dev/null || exit 0
+                exec tmux new-session -s "$fresh" /usr/bin/env "$hermes_bin"
+                ;;
+        esac
+    )
+fi

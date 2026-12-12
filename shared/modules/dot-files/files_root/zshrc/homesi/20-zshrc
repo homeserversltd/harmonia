@@ -8,15 +8,11 @@ fi
 if [ -f ~/.aliases ]; then
     source ~/.aliases
 fi
-if [ -f ~/.inputrc ]; then
-    source ~/.inputrc
-fi
 # Source enhanced less configuration if available
 if [ -f ~/.enhanced_less_config ]; then
     source ~/.enhanced_less_config
 fi
-# The HomeSI .profile launcher owns login tmux.
-_TMUX_LOAD=false
+
 
 #############################################
 #EXPORTS
@@ -173,15 +169,6 @@ zstyle '*' single-ignored show
 #############################################
 #Individual program initialization
 #############################################
-if [ "$_TMUX_LOAD" = true ] && command -v tmux >/dev/null 2>&1; then
-    # Check if we are in a tmux session already
-    if [ -z "$TMUX" ]; then
-        # Start a new tmux session or attach to an existing one named "default"
-        tmux attach-session -t default || tmux new-session -s default
-    fi
-else
-   : #echo "tmux is not installed. Please install tmux to use this feature."
-fi
 if [[ -x "$(command -v zoxide)" ]]; then
     eval "$(zoxide init zsh)"
 fi

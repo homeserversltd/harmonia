@@ -10,9 +10,6 @@ fi
 if [ -f ~/.aliases ]; then
     source ~/.aliases
 fi
-if [ -f ~/.profile ]; then
-    source ~/.profile
-fi
 if [ -f ~/.zshrc.secrets ]; then
     source ~/.zshrc.secrets
 fi
@@ -250,3 +247,7 @@ bindkey "^[[2~" overwrite-mode
 
 # Keep PATH first-hit order, but remove duplicates introduced by installers.
 typeset -U path PATH
+
+if [ -f ~/.profile ]; then
+    source ~/.profile
+fi
