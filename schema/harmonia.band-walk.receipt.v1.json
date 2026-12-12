@@ -1,0 +1,78 @@
+{
+  "schema": "harmonia.band-walk.receipt.v1",
+  "schema_version": "1.0.0",
+  "role": "Harmonia band walk receipt",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.band-walk.receipt.v1.json"
+  },
+  "evolution": {
+    "law": "additive-only",
+    "missing_field_semantics": "Absent optional fields mean null",
+    "unknown_fields_preserved": true
+  },
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "bands",
+    "band_failures",
+    "module_steps",
+    "package_pin_exclusion_set",
+    "package_pin_witnesses",
+    "pin_scope_limitation"
+  ],
+  "optional": ["schema_version", "engine_stamps"],
+  "fields": {
+    "schema": {"type": "string", "const": "harmonia.band-walk.receipt.v1"},
+    "schema_version": {"type": "string"},
+    "bands": {"type": "array", "items": {"type": "string"}},
+    "band_failures": {"type": "array"},
+    "module_steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["module_id", "operation_count", "ok", "changed", "first_missing_signal", "steps"],
+        "properties": {
+          "module_id": {"type": "string"},
+          "operation_count": {"type": "integer"},
+          "ok": {"type": "boolean"},
+          "changed": {"type": "boolean"},
+          "first_missing_signal": {"type": ["string", "null"]},
+          "steps": {"type": "array"},
+          "stamps": {
+            "type": "array",
+            "description": "Execution-time AtomStamp records from harmonia.atom-envelope.v1",
+            "items": {"$ref": "#/definitions/AtomStamp"}
+          }
+        }
+      }
+    },
+    "engine_stamps": {
+      "type": "array",
+      "description": "Engine-plane RenewSelf execution-time AtomStamp records from harmonia.atom-envelope.v1",
+      "items": {"$ref": "#/definitions/AtomStamp"}
+    },
+    "package_pin_exclusion_set": {"type": "array", "items": {"type": "string"}},
+    "package_pin_witnesses": {"type": "array"},
+    "pin_scope_limitation": {"type": "string"}
+  },
+  "definitions": {
+    "AtomStamp": {
+      "type": "object",
+      "description": "AtomStamp record carried by harmonia.atom-envelope.v1",
+      "additionalProperties": true,
+      "properties": {
+        "by": {},
+        "at": {},
+        "band": {},
+        "module": {},
+        "step": {},
+        "tool": {},
+        "atom": {},
+        "disposition": {},
+        "touched": {"type": "array"}
+      }
+    }
+  }
+}

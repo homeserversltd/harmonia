@@ -41,6 +41,10 @@
       "file": "schema/harmonia.atom-envelope.v1.json",
       "schema_version": "1.0.0"
     },
+    "harmonia.band-walk.receipt.v1": {
+      "file": "schema/harmonia.band-walk.receipt.v1.json",
+      "schema_version": "1.0.0"
+    },
     "harmonia.command.v1": {
       "file": "schema/harmonia.command.v1.json",
       "schema_version": "1.0.0"
