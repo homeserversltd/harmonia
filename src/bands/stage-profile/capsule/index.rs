@@ -149,6 +149,27 @@ pub(crate) fn capsule_pack_with_invocation(
     harmonia_root: &Path,
     key: &InvocationKey,
 ) -> Result<(), String> {
+    let receipt = capsule_pack_inner(profile_id, output_dir, harmonia_root, key)?;
+    print_pack_receipt(&receipt);
+    Ok(())
+}
+
+pub(crate) fn capsule_pack_value(
+    profile_id: &str,
+    output_dir: &Path,
+    harmonia_root: &Path,
+    key: &InvocationKey,
+) -> Result<Value, String> {
+    let receipt = capsule_pack_inner(profile_id, output_dir, harmonia_root, key)?;
+    serde_json::to_value(receipt).map_err(|error| error.to_string())
+}
+
+fn capsule_pack_inner(
+    profile_id: &str,
+    output_dir: &Path,
+    harmonia_root: &Path,
+    key: &InvocationKey,
+) -> Result<CapsulePackReceipt, String> {
     validate_harmonia_root(harmonia_root)?;
     // Build in a fresh sibling. The prior destination is untouched until the
     // complete staged tree and its manifest/receipt have been produced.
@@ -341,6 +362,10 @@ pub(crate) fn capsule_pack_with_invocation(
         },
     )?;
     stage_guard.active = false;
+    Ok(receipt)
+}
+
+fn print_pack_receipt(receipt: &CapsulePackReceipt) {
     println!("schema=harmonia.capsule.pack.v1");
     hyalos::forward_receipt(
         "schema=harmonia.capsule.pack.v1",
@@ -360,13 +385,26 @@ pub(crate) fn capsule_pack_with_invocation(
         println!("excluded_module_ids={}", module_ids.join(","));
     }
     println!("lock_count={}", receipt.lock_count);
-    println!("capsule_dir={}", output_dir.display());
+    println!("capsule_dir={}", receipt.capsule_dir);
     println!("created_from={}", receipt.created_from);
     println!("first_missing_signal=none");
-    Ok(())
 }
 
 pub(crate) fn capsule_verify(capsule_dir: &Path) -> Result<(), String> {
+    let receipt = capsule_verify_inner(capsule_dir)?;
+    print_verify_receipt(&receipt);
+    if receipt.ok { Ok(()) } else { Err(receipt.first_missing_signal) }
+}
+
+pub(crate) fn capsule_verify_value(capsule_dir: &Path) -> Result<Value, (String, Option<Value>)> {
+    let receipt = capsule_verify_inner(capsule_dir).map_err(|error| (error, None))?;
+    let ok = receipt.ok;
+    let signal = receipt.first_missing_signal.clone();
+    let value = serde_json::to_value(receipt).map_err(|error| (error.to_string(), None))?;
+    if ok { Ok(value) } else { Err((signal, Some(value))) }
+}
+
+fn capsule_verify_inner(capsule_dir: &Path) -> Result<CapsuleVerifyReceipt, String> {
     let manifest = load_capsule_manifest(capsule_dir)?;
     verify_capsule_structure(capsule_dir, &manifest)?;
     let mut ok = true;
@@ -480,6 +518,14 @@ pub(crate) fn capsule_verify(capsule_dir: &Path) -> Result<(), String> {
         first_missing_signal: first.clone(),
     };
     write_receipt_json_atomic(&capsule_dir.join("verify-receipt.json"), &receipt)?;
+    Ok(receipt)
+}
+
+fn print_verify_receipt(receipt: &CapsuleVerifyReceipt) {
+    print_verify_summary(receipt.ok, &receipt.profile_id, receipt.modules.len(), &receipt.first_missing_signal);
+}
+
+fn print_verify_summary(ok: bool, profile_id: &str, module_count: usize, first: &str) {
     println!("schema=harmonia.capsule.verify.v1");
     hyalos::forward_receipt(
         "schema=harmonia.capsule.verify.v1",
@@ -489,14 +535,9 @@ pub(crate) fn capsule_verify(capsule_dir: &Path) -> Result<(), String> {
             None,
 );
     println!("ok={}", ok);
-    println!("profile_id={}", receipt.profile_id);
-    println!("module_count={}", receipt.modules.len());
+    println!("profile_id={}", profile_id);
+    println!("module_count={}", module_count);
     println!("first_missing_signal={}", first);
-    if ok {
-        Ok(())
-    } else {
-        Err(first)
-    }
 }
 
 pub(crate) fn capsule_install_with_invocation(
@@ -508,10 +549,33 @@ pub(crate) fn capsule_install_with_invocation(
     if apply && invocation.is_none() {
         return Err("capsule-install-invocation-missing".to_string());
     }
-    match capsule_verify(capsule_dir) {
-        Ok(()) => (),
-        Err(err) => return Err(err),
-    };
+    capsule_verify(capsule_dir)?;
+    let (receipt, receipt_path) = capsule_install_after_verify(capsule_dir, config_dir, apply, invocation)?;
+    print_install_receipt(&receipt, &receipt_path);
+    Ok(())
+}
+
+pub(crate) fn capsule_install_value(
+    capsule_dir: &Path,
+    config_dir: &Path,
+    apply: bool,
+    invocation: Option<&InvocationKey>,
+) -> Result<Value, (String, Option<Value>)> {
+    if apply && invocation.is_none() {
+        return Err(("capsule-install-invocation-missing".to_string(), None));
+    }
+    capsule_verify_value(capsule_dir)?;
+    let (receipt, _) = capsule_install_after_verify(capsule_dir, config_dir, apply, invocation)
+        .map_err(|error| (error, None))?;
+    serde_json::to_value(receipt).map_err(|error| (error.to_string(), None))
+}
+
+fn capsule_install_after_verify(
+    capsule_dir: &Path,
+    config_dir: &Path,
+    apply: bool,
+    invocation: Option<&InvocationKey>,
+) -> Result<(CapsuleInstallReceipt, PathBuf), String> {
     let manifest = load_capsule_manifest(capsule_dir)?;
     validate_install_target_ancestors(config_dir, &manifest, apply)?;
     let run_id = run_id_from_stamp();
@@ -704,6 +768,10 @@ pub(crate) fn capsule_install_with_invocation(
         capsule_dir.join("install-plan-receipt.json")
     };
     write_receipt_json_atomic(&receipt_path, &receipt)?;
+    Ok((receipt, receipt_path))
+}
+
+fn print_install_receipt(receipt: &CapsuleInstallReceipt, receipt_path: &Path) {
     println!("schema=harmonia.capsule.install.v1");
     hyalos::forward_receipt(
         "schema=harmonia.capsule.install.v1",
@@ -713,8 +781,8 @@ pub(crate) fn capsule_install_with_invocation(
             None,
 );
     println!("ok=true");
-    println!("apply={}", apply);
-    println!("profile_id={}", manifest.profile_id);
+    println!("apply={}", receipt.apply);
+    println!("profile_id={}", receipt.profile_id);
     println!("lane=capsule");
     println!("change_count={}", receipt.changes.len());
     println!("prune_count={}", receipt.prunes.len());
@@ -732,7 +800,6 @@ pub(crate) fn capsule_install_with_invocation(
     println!("subscription_updated={}", receipt.subscription_updated);
     println!("receipt={}", receipt_path.display());
     println!("first_missing_signal=none");
-    Ok(())
 }
 
 fn validate_existing_target_ancestors(config_dir: &Path, relative: &Path) -> Result<(), String> {

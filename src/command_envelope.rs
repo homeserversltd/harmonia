@@ -83,8 +83,9 @@ fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Va
     let observed = if ok { payload.clone() } else { json!({"first_missing_signal": signal}) };
     let mutating = matches!(command.as_str(), "interactable/run" | "interactable/silence"
         | "interactable/unsilence" | "interactable/reconcile" | "timer/install"
-        | "timer/uninstall" | "rollback-dismiss" | "ruyi/announce")
-        || (command == "renew-self" && flag(&envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true));
+        | "timer/uninstall" | "rollback-dismiss" | "ruyi/announce" | "capsule/pack" | "molt")
+        || (command == "renew-self" && flag(&envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true))
+        || (command == "capsule/install" && command_apply(&envelope).ok() == Some(true));
     let stamps = if stamped {
         vec![AtomStamp {
             by: json!("harmonia"), at: json!(timestamp()), band: json!("cli"),
@@ -330,6 +331,14 @@ fn diagnostic_required<'a>(envelope: &'a Value, name: &str, cli: &str) -> Result
     diagnostic_field(envelope, name, cli)?.ok_or_else(|| format!("diagnostic-{name}-missing"))
 }
 
+fn command_apply(envelope: &Value) -> Result<bool, String> {
+    match envelope.pointer("/target/apply").filter(|v| !v.is_null())
+        .or_else(|| flag(envelope, "apply", "--apply")) {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| "capsule-apply-invalid".into()),
+    }
+}
+
 fn diagnostic_number(envelope: &Value, name: &str, cli: &str, default: u64) -> Result<u64, String> {
     match flag(envelope, name, cli) {
         None => Ok(default),
@@ -358,6 +367,37 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
         false
     };
     match command {
+        "capsule/pack" => {
+            let profile = plain!(required("profile_id", "--profile-id"));
+            let out = plain!(required("output_dir", "--out"));
+            let root = plain!(field("harmonia_root", "--harmonia-root")).unwrap_or(crate::SOURCE_ROOT);
+            let invocation = crate::invocation_face::mint(&["capsule".into(), "pack".into()]);
+            let key = invocation.key().ok_or_else(|| ("capsule-pack-invocation-key-missing".into(), None))?;
+            Ok(plain!(crate::capsule_pack_value(profile, Path::new(out), Path::new(root), key)))
+        }
+        "capsule/verify" => {
+            let dir = plain!(required("capsule_dir", "--capsule-dir"));
+            crate::capsule_verify_value(Path::new(dir))
+        }
+        "capsule/install" => {
+            let dir = plain!(required("capsule_dir", "--capsule-dir"));
+            let config = plain!(field("config_dir", "--config-dir")).unwrap_or("/etc/harmonia");
+            let apply = plain!(command_apply(envelope));
+            let invocation = if apply {
+                Some(crate::invocation_face::mint(&["capsule".into(), "install".into(), "--apply".into()]))
+            } else { None };
+            crate::capsule_install_value(Path::new(dir), Path::new(config), apply,
+                invocation.as_ref().and_then(|value| value.key()))
+        }
+        "molt" => {
+            let profile = plain!(required("profile_id", "--profile-id"));
+            let out = PathBuf::from(plain!(required("output_dir", "--out")));
+            let root = plain!(field("harmonia_root", "--harmonia-root")).unwrap_or(crate::SOURCE_ROOT);
+            let receipt_dir = plain!(field("receipt_dir", "--receipt-dir"))
+                .map(PathBuf::from).unwrap_or_else(|| out.join("receipts"));
+            let mode = plain!(crate::MoltMode::parse(plain!(field("mode", "--mode")).map(str::to_owned)));
+            Ok(plain!(crate::molt_value(Path::new(root), profile, &out, &receipt_dir, mode)))
+        }
         "renew-self" => {
             let dir = flag(envelope, "receipt_dir", "--receipt-dir")
                 .and_then(Value::as_str).filter(|s| !s.is_empty())
@@ -466,7 +506,8 @@ fn dispatch(envelope: Value) -> i32 {
         "timer/uninstall" => timer_payload(&envelope, false),
         "rollback-dismiss" => rollback_dismiss_payload(&envelope),
         "ledger" | "beam" | "xenia/plan" | "subscription/show" | "validate-ladder"
-        | "inspect-profile" | "plan-run" | "renew-self" => match diagnostic(&envelope, &transition) {
+        | "inspect-profile" | "plan-run" | "renew-self" | "capsule/pack" | "capsule/verify"
+        | "capsule/install" | "molt" => match diagnostic(&envelope, &transition) {
             Ok(value) => Ok(value),
             Err((error, payload)) => { failure_payload = payload; Err(error) }
         },

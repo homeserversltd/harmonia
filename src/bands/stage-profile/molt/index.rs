@@ -148,7 +148,21 @@ pub(crate) fn molt_at_subscription_path_for_modules(
         mode,
         forced_modules,
         MoltSourceKind::EngineSource,
-    )
+    ).map(|receipt| print_molt_receipt(&receipt, receipt_dir))
+}
+
+pub(crate) fn molt_value(
+    harmonia_root: &Path,
+    profile_id: &str,
+    output_dir: &Path,
+    receipt_dir: &Path,
+    mode: MoltMode,
+) -> Result<serde_json::Value, String> {
+    let receipt = molt_from_source_kind(
+        harmonia_root, profile_id, output_dir, receipt_dir, &subscription_path(), mode,
+        &BTreeSet::new(), MoltSourceKind::EngineSource,
+    )?;
+    serde_json::to_value(receipt).map_err(|error| error.to_string())
 }
 
 pub(crate) fn molt_standing_profile_at_subscription_path(
@@ -188,7 +202,7 @@ pub(crate) fn molt_standing_profile_at_subscription_path_for_modules(
         mode,
         forced_modules,
         MoltSourceKind::StandingProfile,
-    )
+    ).map(|receipt| print_molt_receipt(&receipt, receipt_dir))
 }
 
 fn molt_from_source_kind(
@@ -200,7 +214,7 @@ fn molt_from_source_kind(
     mode: MoltMode,
     forced_modules: &BTreeSet<String>,
     source_kind: MoltSourceKind,
-) -> Result<(), String> {
+) -> Result<MoltReceipt, String> {
     let key = crate::invocation_face::mint(&["molt".into(), "--apply".into()])
         .0
         .ok_or_else(|| "molt-invocation-key-missing".to_string())?;
@@ -218,7 +232,7 @@ fn molt_from_source_kind(
         &mut link_rollback_journal,
     );
     match result {
-        Ok(()) => Ok(()),
+        Ok(receipt) => Ok(receipt),
         Err(error) => match rollback_link_exports(&key, &link_rollback_journal) {
             Ok(()) => Err(error),
             Err(rollback) => Err(format!("{error}; link-rollback-failed {rollback}")),
@@ -237,7 +251,7 @@ fn molt_from_source_kind_inner(
     source_kind: MoltSourceKind,
     key: &crate::tools::files::InvocationKey,
     link_rollback_journal: &mut Vec<LinkExportRollback>,
-) -> Result<(), String> {
+) -> Result<MoltReceipt, String> {
     match source_kind {
         MoltSourceKind::EngineSource => validate_harmonia_config_root(harmonia_root)?,
         MoltSourceKind::StandingProfile => {
@@ -608,7 +622,10 @@ fn molt_from_source_kind_inner(
         &receipt_dir.join("molt.json"),
         &serde_json::from_str(&receipt_text).map_err(|e| e.to_string())?,
     )?;
+    Ok(receipt)
+}
 
+fn print_molt_receipt(receipt: &MoltReceipt, receipt_dir: &Path) {
     println!("schema=harmonia.molt.v1");
     hyalos::forward_receipt(
         "schema=harmonia.molt.v1",
@@ -618,12 +635,12 @@ fn molt_from_source_kind_inner(
             None,
 );
     println!("ok=true");
-    println!("profile_id={}", profile.id);
-    println!("identity={}", profile.identity);
-    if let Some(base_id) = extension.as_deref() {
+    println!("profile_id={}", receipt.profile_id);
+    println!("identity={}", receipt.identity);
+    if let Some(base_id) = receipt.extends.as_deref() {
         println!("extends={base_id}");
         println!("base_profile_id={base_id}");
-        println!("union_module_count={}", profile.modules.len());
+        println!("union_module_count={}", receipt.union_module_count.expect("extended profile count"));
     }
     if let Some(module_ids) = receipt.excluded_module_ids.as_ref() {
         println!("excluded_module_ids={}", module_ids.join(","));
@@ -634,12 +651,11 @@ fn molt_from_source_kind_inner(
     println!("pruned_count={}", receipt.pruned_paths.len());
     println!("pruned_module_count={}", receipt.pruned_modules.len());
     println!("pruned_modules={}", receipt.pruned_modules.join(","));
-    println!("output_dir={}", output_dir.display());
+    println!("output_dir={}", receipt.output_dir);
     println!("receipt_dir={}", receipt_dir.display());
     println!("subscription_path={}", receipt.subscription_path);
     println!("subscription_updated={}", receipt.subscription_updated);
     println!("first_missing_signal=molt-none");
-    Ok(())
 }
 
 
