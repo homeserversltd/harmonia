@@ -101,7 +101,12 @@ pub(crate) fn reconcile(
         |observed, _| {
             let first = first.borrow();
             let first = first.as_ref().ok_or("change-owner-observation-missing")?;
-            Ok(Some(json!({"identity":observed["identity"], "uid":first.prior_uid, "gid":first.prior_gid, "mode":first.preimage.mode})))
+            let path = CString::new(plan.path.as_os_str().as_bytes()).map_err(|_| "change-owner-path-nul")?;
+            if unsafe { libc::llistxattr(path.as_ptr(), std::ptr::null_mut(), 0) } < 0 {
+                return Err(format!("change-owner-preimage-xattrs-failed: {}", std::io::Error::last_os_error()));
+            }
+            Ok(Some(json!({"identity":observed["identity"], "uid":first.prior_uid, "gid":first.prior_gid, "mode":first.preimage.mode,
+                "xattrs":first.preimage.xattrs.iter().map(|x| json!({"name":x.name,"value":x.value})).collect::<Vec<_>>()})))
         },
         |authorization, key, _, _, _| {
             attempted.set(true);
@@ -117,8 +122,22 @@ pub(crate) fn reconcile(
             let mode = before["mode"].as_u64().ok_or("change-owner-rollback-mode-missing")? as u32;
             crate::atoms::projectio::act_owner(authorization, &plan.path, uid, gid).map_err(|e| format!("change-owner-rollback-failed: {e}"))?;
             crate::atoms::projectio::act_mode(authorization, &plan.path, mode).map_err(|e| format!("change-owner-rollback-mode-failed: {e}"))?;
+            let first = first.borrow();
+            let original = first.as_ref().ok_or("change-owner-observation-missing")?;
+            let current = crate::atoms::ask::change_owner::probe(&plan.path, Some(uid), Some(gid))?;
+            if metadata_state(&current)["identity"] != before["identity"] { return Err("change-owner-rollback-identity-changed".into()); }
+            for attr in &current.preimage.xattrs {
+                if !original.preimage.xattrs.iter().any(|old| old.name == attr.name) {
+                    crate::atoms::projectio::act_xattr_remove(authorization, &plan.path, std::ffi::OsStr::from_bytes(&attr.name)).map_err(|e| format!("change-owner-rollback-xattr-remove-failed: {e}"))?;
+                }
+            }
+            for attr in &original.preimage.xattrs {
+                crate::atoms::projectio::act_xattr_set(authorization, &plan.path, std::ffi::OsStr::from_bytes(&attr.name), &attr.value).map_err(|e| format!("change-owner-rollback-xattr-set-failed: {e}"))?;
+            }
             let restored = crate::atoms::ask::change_owner::probe(&plan.path, Some(uid), Some(gid))?;
-            if metadata_state(&restored)["identity"] != before["identity"] || restored.prior_uid != Some(uid) || restored.prior_gid != Some(gid) || restored.preimage.mode != Some(mode) { return Err("change-owner-rollback-readback-failed".into()); }
+            let xattrs_match = restored.preimage.xattrs.len() == original.preimage.xattrs.len()
+                && original.preimage.xattrs.iter().all(|old| restored.preimage.xattrs.contains(old));
+            if metadata_state(&restored)["identity"] != before["identity"] || restored.prior_uid != Some(uid) || restored.prior_gid != Some(gid) || restored.preimage.mode != Some(mode) || !xattrs_match { return Err("change-owner-rollback-readback-failed".into()); }
             Ok(())
         },
     );
