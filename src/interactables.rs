@@ -2581,11 +2581,9 @@ fn run_toolchain_ratchet(
     );
     let commands = std::cell::RefCell::new(Vec::<Value>::new());
     let receipt_state = std::cell::RefCell::new(receipt);
-    let remove_item = std::cell::Cell::new(false);
     let apply_failed = std::cell::Cell::new(false);
     let action_failure = std::cell::RefCell::new(None::<String>);
     let rollback_failure = std::cell::RefCell::new(None::<String>);
-    let post_action_readback = std::cell::RefCell::new(None::<Value>);
     let observe_count = std::cell::Cell::new(0usize);
 
     // Keep the existing root/apply refusal ahead of the rustup preimage read.
@@ -2612,13 +2610,13 @@ fn run_toolchain_ratchet(
                 if observe_count.replace(1) == 0 {
                     return Ok(current_readback.clone());
                 }
-                // The rustup switch's native readback is the same observation
-                // used by the legacy receipt. Reuse it rather than adding a
-                // command or changing the recorded command sequence.
-                post_action_readback
-                    .borrow()
-                    .clone()
-                    .ok_or_else(|| "toolchain-ratchet-verification-readback-absent".to_string())
+                // The child apply can itself affect the installed toolchain.
+                // Verify after it exits, before declaring success or removing the item.
+                let readback = run_rustc_readback(&mut *commands.borrow_mut())?;
+                let mut receipt = receipt_state.borrow_mut();
+                receipt["readback"] = readback.clone();
+                receipt["after"] = readback.get("release").cloned().unwrap_or(Value::Null);
+                Ok(readback)
             },
             |state| {
                 let release = state
@@ -2699,8 +2697,6 @@ fn run_toolchain_ratchet(
                     action_key,
                     &mut *command_rows,
                     &mut *receipt,
-                    &post_action_readback,
-                    &remove_item,
                     &apply_failed,
                 );
                 if let Err(error) = &result {
@@ -2751,7 +2747,12 @@ fn run_toolchain_ratchet(
     })();
 
     let result: Result<(), String> = match envelope_result {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            let mut receipt = receipt_state.borrow_mut();
+            receipt["ok"] = Value::Bool(true);
+            receipt["first_missing_signal"] = serde_json::json!("none");
+            Ok(())
+        },
         Err(error) => {
             let original = action_failure.borrow().clone();
             if apply_failed.get() {
@@ -2779,7 +2780,7 @@ fn run_toolchain_ratchet(
     }
     let commands = commands.into_inner();
     let mut receipt = receipt_state.into_inner();
-    let remove_item = remove_item.get();
+    let remove_item = result.is_ok();
     let disposition = if result.is_ok() { "Different" } else { "Blocked" };
     let stamp = crate::module_dispatch::execution_stamp(
         "",
@@ -2824,8 +2825,6 @@ fn run_toolchain_ratchet_action(
     invocation_key: &crate::atoms::r#do::InvocationKey,
     commands: &mut Vec<Value>,
     receipt: &mut Value,
-    post_action_readback: &std::cell::RefCell<Option<Value>>,
-    remove_item: &std::cell::Cell<bool>,
     apply_failed: &std::cell::Cell<bool>,
 ) -> Result<Value, String> {
     let files = ["rustc", "cargo", "rustup"]
@@ -2910,8 +2909,6 @@ fn run_toolchain_ratchet_action(
         receipt["first_missing_signal"] = serde_json::json!(error);
         return Err(error);
     }
-    *post_action_readback.borrow_mut() = Some(readback);
-
     let receipt_dir = PathBuf::from("/var/lib/harmonia/receipts/toolchain-ratchet-latest");
     let engine_witness = crate::atoms::projectio::engine_state_witness();
     if let Err(error) = crate::atoms::projectio::engine_make_dir(&engine_witness, &receipt_dir) {
@@ -2991,9 +2988,6 @@ fn run_toolchain_ratchet_action(
         apply_failed.set(true);
         return Err("toolchain-ratchet-apply-failed".into());
     }
-    receipt["ok"] = Value::Bool(true);
-    receipt["first_missing_signal"] = serde_json::json!("none");
-    remove_item.set(true);
     Ok(serde_json::json!({"completed": true}))
 }
 
