@@ -563,7 +563,9 @@ pub(crate) fn rolling_update_run(
         });
     carrier.borrow_mut().device_module_policy = Some(policy);
     let notify_outcome = RefCell::new(if apply { serde_json::json!([]) } else { serde_json::json!("report-only") });
-    let run = || {
+    // Retain the scope through the lifecycle projection after this closure.
+    let mut touch_scope = None;
+    let mut run = || {
         carrier.borrow_mut().rung_promoted.clear();
         carrier.borrow_mut().known_good_pointer_moves.clear();
         carrier.borrow_mut().terminal_deed_emitted = false;
@@ -583,7 +585,7 @@ pub(crate) fn rolling_update_run(
             )?;
             let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
             let execution_projection = projection.clone();
-            let _touch = crate::atoms::touch::TouchGuard::start();
+            touch_scope = Some(crate::atoms::touch::TouchGuard::start());
             return run_profile_engine_with_projection(
                 profile,
                 module_root,
@@ -622,7 +624,7 @@ pub(crate) fn rolling_update_run(
         )?;
         let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
         let execution_projection = projection.clone();
-        let _touch = crate::atoms::touch::TouchGuard::start();
+        touch_scope = Some(crate::atoms::touch::TouchGuard::start());
         let transaction = run_profile_engine_with_projection(
             profile,
             module_root,
@@ -1097,6 +1099,7 @@ pub(crate) fn rolling_update_run(
         }
     };
     let mut run_result = run();
+    drop(run);
     if let Err(error) = crate::atoms::r#do::ritual::close_shadow() {
         let close_error = format!("rollback-shadow-close-failed: {error}");
         run_result = Err(match run_result { Ok(()) => close_error, Err(prior) => format!("{prior}; {close_error}") });
@@ -1218,6 +1221,7 @@ pub(crate) fn rolling_update_run(
     if !receipt_warnings.is_empty() {
         eprintln!("receipt-lifecycle-warning: {}", receipt_warnings.join("; "));
     }
+    drop(touch_scope);
     run_result
 }
 
