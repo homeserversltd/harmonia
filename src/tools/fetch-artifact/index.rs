@@ -646,6 +646,12 @@ fn execute_with_module_provenance(
             false,
             &format!("state=Drift; care=release digest/marker comparison only; after=Drift (planned); observed={observed_identity}; desired={desired_identity}; diff=nonempty; movement=none{profile_receipt_fields}"),
         )?;
+        let stamp = crate::module_dispatch::execution_stamp(
+            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""),
+            "fetch-artifact", "fetch-artifact", "Planned",
+        );
+        crate::receipts::record_atom_stamp(stamp);
         return Ok(FetchArtifactExecution {
             outcome: crate::OperationOutcome {
                 ok: true,
@@ -824,6 +830,12 @@ fn execute_with_module_provenance(
             false,
             &format!("state=Drift; care=manifest and digest verified; after=Drift (planned){profile_receipt_fields}"),
         )?;
+        let stamp = crate::module_dispatch::execution_stamp(
+            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""),
+            "fetch-artifact", "fetch-artifact", "Planned",
+        );
+        crate::receipts::record_atom_stamp(stamp);
         return Ok(FetchArtifactExecution {
             outcome: crate::OperationOutcome {
                 ok: true,
@@ -841,42 +853,68 @@ fn execute_with_module_provenance(
     let staged_artifact = xenia_stage.as_ref().map(XeniaStage::artifact);
     let destination = staged_artifact.as_deref().unwrap_or(destination);
     let release_staging = if xenia_artifact { None } else { release_staging };
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    let mut envelope = AtomEnvelope::for_active_press(
+        "fetch-artifact", serde_json::json!({"component": component, "destination": destination}), true,
+    );
     // Force Drift only for the pre-act observation; allow convergence afterward.
-    let mut force_stage_pre_act = true;
-    let result = crate::atoms::comparison::execute(
-        "fetch-artifact",
+    let force_stage_pre_act = std::cell::Cell::new(true);
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope,
+        Some(invocation),
         || {
-            if std::mem::take(&mut force_stage_pre_act) {
-                Ok(false)
+            if force_stage_pre_act.replace(false) {
+                Ok(serde_json::json!(false))
             } else {
-                Ok(crate::known_good_ledger::sha256_file(destination)
+                Ok(serde_json::json!(crate::known_good_ledger::sha256_file(destination)
                     .is_ok_and(|digest| digest == download.manifest.sha256)
                     || crate::atoms::ask::fetch_artifact::identity_matches(
                         destination, &effective_source_sha, &download.identity, component,
-                    ))
+                    )))
             }
         },
-        |seen| {
-            if *seen {
-                crate::atoms::comparison::DiffDecision::Empty
-            } else {
-                crate::atoms::comparison::DiffDecision::Different
-            }
-        },
-        |authorization, _| {
+        |seen| Ok(if seen.as_bool() == Some(true) {
+            CompareOutcome::Current
+        } else {
+            CompareOutcome::Different
+        }),
+        |_| Ok(Value::Null),
+        |_, _| Ok(None),
+        |authorization, key, _, _, _| {
             crate::atoms::r#do::fetch_artifact::install_release_staging(
                 &authorization,
-                invocation,
+                key,
                 destination,
                 &download,
                 release_staging,
                 xenia_artifact,
-            )
+            )?;
+            Ok(Value::Null)
         },
+        |_, _, _| Ok(()),
     );
+    let disposition = match &result {
+        Ok(outcome) => format!("{outcome:?}"),
+        Err(_) => "Blocked".into(),
+    };
+    let stamp = crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "fetch-artifact", "fetch-artifact", &disposition,
+    );
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
     let run = match result {
         Ok(run) => run,
         Err(error) => {
+            let error = if envelope.movement.get("verification_error")
+                .and_then(Value::as_str)
+                .is_some_and(|signal| signal.starts_with("envelope-act-did-not-converge:"))
+            {
+                "fetch-artifact-act-did-not-converge".to_string()
+            } else {
+                error
+            };
             let _ = crate::atoms::attest::fetch_artifact::attest(
                 &receipt_dir.join("harmonia-atoms.log"),
                 false,
@@ -887,7 +925,7 @@ fn execute_with_module_provenance(
         }
     };
     match run {
-        crate::atoms::comparison::ComparisonRun::Current { .. } => {
+        CompareOutcome::Current => {
             crate::atoms::attest::fetch_artifact::attest(
                 &receipt_dir.join("harmonia-atoms.log"),
                 true,
@@ -907,7 +945,7 @@ fn execute_with_module_provenance(
                 artifact_path: destination.to_path_buf(),
             })
         }
-        crate::atoms::comparison::ComparisonRun::Moved { movement: (), .. } => {
+        CompareOutcome::Different => {
             let supplier = if release_known {
                 "release"
             } else if matches!(source_policy, "source" | "developer") {
@@ -940,6 +978,7 @@ fn execute_with_module_provenance(
                 artifact_path: destination.to_path_buf(),
             })
         }
+        other => Err(format!("fetch-artifact-envelope-unexpected-outcome: {other:?}")),
     }
 }
 
