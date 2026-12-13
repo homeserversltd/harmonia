@@ -864,10 +864,16 @@ pub(crate) fn run_profile_engine_with_projection(
                     }
                 }
                 state.module_count = active_profile.modules.len();
-                run_stale_interactables_epilogue(
+                // The first walk error was already recorded at its originating
+                // band; the epilogue still observes it but must not record it twice.
+                let walk_failed = walk_propose_result.is_err();
+                let epilogue_result = run_stale_interactables_epilogue(
                     &active_profile, &active_projection, &device_module_policy.disabled_modules,
                     &mut state.module_states, &halted_modules, &halted_steps, walk_propose_result,
-                )?;
+                );
+                if !walk_failed {
+                    epilogue_result?;
+                }
             }
             EngineBreath::ReportHome => {
                 let target_carrier = carrier.or_else(|| context.map(|value| &value.carrier));
