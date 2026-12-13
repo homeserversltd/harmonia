@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn files_validated_sudoers_converge_step(
+pub(crate) fn files_validated_sudoers_converge_step(
     step: &ValidatedStep,
     manifest: &LadderManifest,
     module_dir: &Path,

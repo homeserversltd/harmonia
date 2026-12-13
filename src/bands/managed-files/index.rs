@@ -26,4 +26,4 @@ pub(crate) use crate::atoms::r#do::batch_prune::{
 };
 use fragments::absent_config_offer_persisted;
 use dispatch::{optional_string_arg, string_arg, string_array_arg};
-use sudoers_step::files_validated_sudoers_converge_step;
+pub(crate) use sudoers_step::files_validated_sudoers_converge_step;
