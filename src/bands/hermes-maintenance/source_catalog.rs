@@ -1,5 +1,6 @@
 //! Ordered declared source selection for the native Hermes updater.
-use super::{official_url, run_owner_command, OFFICIAL_URL};
+use super::{official_url, OFFICIAL_URL};
+use super::transact_update::run_owner_command;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;

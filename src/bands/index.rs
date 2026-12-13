@@ -25,6 +25,8 @@ pub(crate) mod restart_services;
 pub(crate) mod stage_profile;
 #[path = "xenia/index.rs"]
 pub(crate) mod xenia;
+#[path = "hermes-maintenance/index.rs"]
+pub(crate) mod hermes_maintenance;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Band {
