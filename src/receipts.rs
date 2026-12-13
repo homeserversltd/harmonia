@@ -52,7 +52,16 @@ impl ReceiptCarrierGuard {
     }
 }
 impl Drop for ReceiptCarrierGuard {
-    fn drop(&mut self) { ACTIVE_RECEIPT.with(|active| { active.replace(self.previous.take()); }); }
+    fn drop(&mut self) {
+        if let Some(outer) = &self.previous {
+            if let Some(inner) = active_receipt() {
+                outer.borrow_mut().atom_stamps.extend(
+                    std::mem::take(&mut inner.borrow_mut().atom_stamps),
+                );
+            }
+        }
+        ACTIVE_RECEIPT.with(|active| { active.replace(self.previous.take()); });
+    }
 }
 
 // Field guards share a carrier, creating a temporary one only when needed.

@@ -1,5 +1,6 @@
 use crate::atoms::command::{authorized_capture, capture_with_options, CaptureOptions, DEFAULT_TIMEOUT_SECS};
-use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+use crate::atoms::comparison::{self, DiffDecision};
+use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use crate::atoms::r#do::InvocationKey;
 use crate::tools::ladder::ValidatedStep;
 use crate::{CmdResult, OperationOutcome};
@@ -244,16 +245,26 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
     };
     let argv = vec!["-B".into(), door.to_string_lossy().into_owned(), act_intent.into(), json.clone()];
     let attempted = Cell::new(false);
-    let action = comparison::execute_once("staff-ask", || Ok::<_, String>(decision),
-        |decision| *decision,
-        |authorization, _| {
-            let key = invocation.ok_or("invocation-key-missing")?;
+    let mut atom = AtomEnvelope::for_active_press("staff-ask", serde_json::json!({"intent": act_intent}), true);
+    let movement = std::cell::RefCell::new(None);
+    let action = comparison::execute_envelope_once(&mut atom, invocation,
+        || Ok(serde_json::json!(decision == DiffDecision::Different)),
+        |different| Ok(if different.as_bool() == Some(true) { CompareOutcome::Different } else { CompareOutcome::Current }),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
             attempted.set(true);
-            authorized_capture(&authorization, key, PYTHON, &argv, None,
-                Duration::from_secs(timeout), None, None)
-        });
-    let movement = match action {
-        Ok(ComparisonRun::Moved { movement, .. }) => movement,
+            let value = authorized_capture(&authorization, key, PYTHON, &argv, None,
+                Duration::from_secs(timeout), None, None)?;
+            *movement.borrow_mut() = Some(value);
+            Ok(Value::Null)
+        }, |_, _, _| Ok(()));
+    let disposition = match &action { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "staff", "staff-ask", &disposition);
+    atom.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let movement = match (action, movement.into_inner()) {
+        (Ok(CompareOutcome::Different), Some(movement)) => movement,
         _ => return Ok(result(act_intent, diff, attempted.get(), &id, Some("staff-ask-act-failed"), false, false,
             if attempted.get() { None } else { last })),
     };

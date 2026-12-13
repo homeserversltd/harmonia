@@ -1,7 +1,8 @@
 //! One transaction-local observation of the slot lever; no settings or history writer.
 use crate::atoms::ask::backfill_file::{BackupPolicy, DeclaredOwnership};
 use crate::atoms::ask::change_unit;
-use crate::atoms::comparison::{self, DiffDecision};
+use crate::atoms::comparison;
+use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use crate::atoms::r#do::{backfill_file, change_unit::UnitVerb, InvocationKey};
 use crate::OperationOutcome;
 use serde::Serialize;
@@ -205,24 +206,30 @@ pub(crate) fn plan(module_dir: &Path) -> Result<Plan, String> {
 }
 
 fn change(unit: &str, action: &str, invocation: &InvocationKey) -> Result<bool, String> {
-    let moved = comparison::execute_once(
-        "model-slot-unit",
-        || observe_unit(unit),
+    let mut envelope = AtomEnvelope::for_active_press("model-slot-unit", serde_json::json!({"unit": unit, "action": action}), true);
+    let after_state: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
+    let moved = comparison::execute_envelope_once(
+        &mut envelope, Some(invocation),
+        || {
+            if let Some(value) = after_state.borrow().as_ref() { return Ok(value.clone()); }
+            serde_json::to_value(observe_unit(unit)?).map_err(|error| error.to_string())
+        },
         |state| {
             let different = match action {
-                "enable" => !state.enabled,
-                "disable" => state.enabled,
-                "start" => !state.active,
-                "stop" | "restart" => state.active,
+                "enable" => state["enabled"].as_bool() == Some(false),
+                "disable" => state["enabled"].as_bool() == Some(true),
+                "start" => state["active"].as_bool() == Some(false),
+                "stop" | "restart" => state["active"].as_bool() == Some(true),
                 _ => false,
             };
-            if different {
-                DiffDecision::Different
+            Ok(if different {
+                CompareOutcome::Different
             } else {
-                DiffDecision::Empty
-            }
+                CompareOutcome::Current
+            })
         },
-        |authorization, _| {
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
             let verb = match action {
                 "enable" => UnitVerb::Enable,
                 "disable" => UnitVerb::Disable,
@@ -233,7 +240,7 @@ fn change(unit: &str, action: &str, invocation: &InvocationKey) -> Result<bool, 
             };
             let result = crate::atoms::r#do::change_unit::unit_change_scoped(
                 &authorization,
-                invocation,
+                key,
                 unit,
                 verb,
                 false,
@@ -254,13 +261,17 @@ fn change(unit: &str, action: &str, invocation: &InvocationKey) -> Result<bool, 
             if !current {
                 return Err(format!("model-slots-{action}-readback-failed:{unit}"));
             }
-            Ok(true)
+            *after_state.borrow_mut() = Some(serde_json::to_value(after).map_err(|error| error.to_string())?);
+            Ok(serde_json::json!(true))
         },
-    )?;
-    Ok(matches!(
-        moved,
-        comparison::ComparisonRun::Moved { movement: true, .. }
-    ))
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &moved { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slot-unit", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    Ok(moved? == CompareOutcome::Different)
 }
 
 pub(crate) fn execute(
@@ -296,20 +307,22 @@ pub(crate) fn execute(
             changed |= file.movement.changed();
             template_moved = file.movement.changed();
             if template_moved {
-                comparison::execute_once(
-                    "model-slots-daemon-reload",
-                    || Ok::<_, String>(template_moved),
+                let mut envelope = AtomEnvelope::for_active_press("model-slots-daemon-reload", serde_json::json!({"unit": ""}), true);
+                let result = comparison::execute_envelope_once(
+                    &mut envelope, Some(invocation),
+                    || Ok(serde_json::json!(template_moved)),
                     |moved| {
-                        if *moved {
-                            DiffDecision::Different
+                        Ok(if moved.as_bool() == Some(true) {
+                            CompareOutcome::Different
                         } else {
-                            DiffDecision::Empty
-                        }
+                            CompareOutcome::Current
+                        })
                     },
-                    |authorization, _| {
+                    |_| Ok(Value::Null), |_, _| Ok(None),
+                    |authorization, key, _, _, _| {
                         let result = crate::atoms::r#do::change_unit::unit_change_scoped(
                             &authorization,
-                            invocation,
+                            key,
                             "",
                             UnitVerb::DaemonReload,
                             false,
@@ -317,12 +330,18 @@ pub(crate) fn execute(
                             30,
                         )?;
                         if result.ok {
-                            Ok(())
+                            Ok(Value::Null)
                         } else {
                             Err("model-slots-daemon-reload-failed".into())
                         }
-                    },
-                )?;
+                    }, |_, _, _| Ok(()),
+                );
+                let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
+                let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+                    crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slots-daemon-reload", &disposition);
+                envelope.record_stamp(stamp.clone());
+                crate::receipts::record_atom_stamp(stamp);
+                result?;
             }
         }
     }

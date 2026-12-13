@@ -86,14 +86,15 @@ fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Va
         | "timer/uninstall" | "rollback-dismiss" | "ruyi/announce" | "capsule/pack" | "molt")
         || (command == "renew-self" && flag(&envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true))
         || (command == "capsule/install" && command_apply(&envelope).ok() == Some(true));
-    let stamps = if stamped {
-        vec![AtomStamp {
+    let mut stamps = crate::receipts::take_atom_stamps();
+    if stamped {
+        stamps.push(AtomStamp {
             by: json!("harmonia"), at: json!(timestamp()), band: json!("cli"),
             tool: json!(command), atom: json!(if mutating { "execute" } else { "observe" }),
             disposition: json!(if ok { if mutating { "completed" } else { "observed" } } else { "blocked" }),
             ..Default::default()
-        }]
-    } else { Vec::new() };
+        });
+    }
     // The receipt seat requires an object, even when the rejected input is not one.
     let envelope = if envelope.is_object() { envelope } else { json!({}) };
     (json!({
@@ -311,8 +312,15 @@ fn dispatch_update(envelope: Value, command: &str) -> i32 {
         other => other,
     };
     let (mut answer, code) = receipt(envelope, result.map(|_| payload.clone()), false);
+    let remaining = answer["final_receipt"]["stamps"].as_array().cloned().unwrap_or_default();
     for key in ["observed", "could_change_to", "attempt", "final_receipt", "run_id"] {
         if let Some(value) = payload.get(key) { answer[key] = value.clone(); }
+    }
+    if payload.get("final_receipt").is_some() && !remaining.is_empty() {
+        if !answer["final_receipt"]["stamps"].is_array() {
+            answer["final_receipt"]["stamps"] = json!([]);
+        }
+        answer["final_receipt"]["stamps"].as_array_mut().expect("stamps array").extend(remaining);
     }
     answer["payload"] = payload;
     println!("{answer}");

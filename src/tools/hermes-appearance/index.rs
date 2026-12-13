@@ -257,15 +257,17 @@ pub(crate) fn execute_validated_step(
 pub(crate) fn run_interactable(
     state_path: &Path,
     item: &Interactable,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<(), String> {
-    run_interactable_value(state_path, item).print_legacy()
+    run_interactable_value(state_path, item, invocation).print_legacy()
 }
 
 pub(crate) fn run_interactable_value(
     state_path: &Path,
     item: &Interactable,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> crate::interactables::ActionOutcome {
-    match run_interactable_value_inner(state_path, item) {
+    match run_interactable_value_inner(state_path, item, invocation) {
         Ok(outcome) => outcome,
         Err(reason) => crate::interactables::ActionOutcome::failure(reason),
     }
@@ -274,7 +276,9 @@ pub(crate) fn run_interactable_value(
 fn run_interactable_value_inner(
     state_path: &Path,
     item: &Interactable,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<crate::interactables::ActionOutcome, String> {
+    if invocation.is_none() { return Err("hermes-appearance-invocation-key-missing".into()); }
     let witness = projectio::owner_acceptance(crate::interactables::operator_hand());
     if item.kind != KIND || item.module_id != MODULE_ID {
         return Err("hermes-appearance-interactable-identity-invalid".into());
@@ -388,7 +392,7 @@ fn run_interactable_value_inner(
             continue;
         }
         if !plan.home.skins.exists() {
-            match create_skins_dir(&witness, &plan.home) {
+            match create_skins_dir(&witness, &plan.home, invocation) {
                 Ok(created) => plan.created_skins_dir = created,
                 Err(_) => {
                     failure = Some("hermes-appearance-skins-directory-create-failed");
@@ -396,7 +400,7 @@ fn run_interactable_value_inner(
                 }
             }
         }
-        match install_asset(&witness, &plan.home, &asset_bytes, item, state_path) {
+        match install_asset(&witness, &plan.home, &asset_bytes, item, state_path, invocation) {
             Ok(change) => {
                 plan.skin_changed = true;
                 if let Some(change) = change {
@@ -447,7 +451,7 @@ fn run_interactable_value_inner(
         }
     }
     if let Some(signal) = failure {
-        let rollback_signal = rollback(&witness, &runtime, &mut plans, &mut asset_changes, &asset_bytes, item, state_path);
+        let rollback_signal = rollback(&witness, &runtime, &mut plans, &mut asset_changes, &asset_bytes, item, state_path, invocation);
         let actual = observe_final_homes(&runtime, &plans);
         let mut receipt = build_receipt(item, false, false, &evidence, &plans, Some(signal));
         apply_actual_rows(&mut receipt, &plans, &actual, false);
@@ -474,7 +478,7 @@ fn run_interactable_value_inner(
         item_id: item.id.clone(),
         receipt: receipt.clone(),
     }) {
-        let rollback_signal = rollback(&witness, &runtime, &mut plans, &mut asset_changes, &asset_bytes, item, state_path);
+        let rollback_signal = rollback(&witness, &runtime, &mut plans, &mut asset_changes, &asset_bytes, item, state_path, invocation);
         let actual = observe_final_homes(&runtime, &plans);
         let mut failed = build_receipt(item, false, false, &evidence, &plans, Some("hermes-appearance-completion-persist-failed"));
         apply_actual_rows(&mut failed, &plans, &actual, false);
@@ -807,7 +811,47 @@ fn remove_skins_dir(witness: &OwnerAcceptance, home: &Home) -> std::io::Result<(
     projectio::act_at_unlink(witness, &parent, OsStr::new("skins"), true, Some(&home.skins))
 }
 
-fn create_skins_dir(witness: &OwnerAcceptance, home: &Home) -> Result<bool, String> {
+// The caller has already compared the exact target and owns the enclosing
+// multi-home rollback. Keep OwnerAcceptance at the actual projectio crossing.
+fn owner_atom<T>(operation: &str, target: &Path, invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    mut observe: impl FnMut() -> Result<Value, String>,
+    compare: impl FnMut(&Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+    act: impl FnOnce() -> Result<(T, Value), String>) -> Result<Option<T>, String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path": target}), true);
+    let result_value = std::cell::RefCell::new(None);
+    // The native action already performed its own readback. Reuse that
+    // witness so a second observation cannot lose an already-made change.
+    let observed_after = std::cell::RefCell::new(None::<Value>);
+    let result = crate::atoms::comparison::execute_envelope_once(&mut envelope, invocation,
+        || match observed_after.borrow().as_ref() { Some(value) => Ok(value.clone()), None => observe() }, compare,
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |_, _, _, _, _| { let (value, after) = act()?; *observed_after.borrow_mut() = Some(after); *result_value.borrow_mut() = Some(value); Ok(Value::Null) },
+        |_, _, _| Ok(()));
+    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "hermes-appearance", operation, &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    match result? {
+        CompareOutcome::Current => Ok(None),
+        CompareOutcome::Different => result_value.into_inner().map(Some).ok_or_else(|| format!("{operation}-not-executed")),
+        outcome => Err(format!("{operation}-unexpected-outcome:{outcome:?}")),
+    }
+}
+
+fn create_skins_dir(witness: &OwnerAcceptance, home: &Home, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Result<bool, String> {
+    owner_atom("create-skins-dir", &home.skins, invocation,
+        || match fs::symlink_metadata(&home.skins) {
+            Ok(_) => { preflight_home(home)?; Ok(json!(true)) },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!(false)),
+            Err(_) => Err("hermes-skins-directory-stat-failed".into()),
+        },
+        |value| Ok(if value.as_bool() == Some(true) { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
+        || create_skins_dir_inner(witness, home).map(|created| (created, json!(true)))).map(|created| created.unwrap_or(false))
+}
+
+fn create_skins_dir_inner(witness: &OwnerAcceptance, home: &Home) -> Result<bool, String> {
     let parent = open_directory(&home.path).map_err(|_| "hermes-skins-directory-create-failed")?;
     let dir = match projectio::act_at_make_dir(witness, &parent, OsStr::new("skins"), 0o700, Some(&home.skins)) {
         Ok(dir) => dir,
@@ -827,7 +871,7 @@ fn create_skins_dir(witness: &OwnerAcceptance, home: &Home) -> Result<bool, Stri
     result.map(|()| true)
 }
 
-fn install_asset(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], item: &Interactable, state_path: &Path) -> Result<Option<AssetChange>, String> {
+fn install_asset(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], item: &Interactable, state_path: &Path, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Result<Option<AssetChange>, String> {
     match fs::symlink_metadata(&home.asset) {
         Ok(meta) => {
             if !meta.is_file() || meta.file_type().is_symlink() || meta.uid() != home.uid || meta.gid() != home.gid {
@@ -839,16 +883,33 @@ fn install_asset(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], item: &In
             let backup = create_asset_backup_path(state_path, &item.id, home);
             let backup_root = backup.parent().and_then(Path::parent).ok_or("hermes-appearance-backup-path-invalid")?;
             ensure_no_symlink_components(backup_root)?;
-            let receipt = crate::atoms::projectio::strike(crate::atoms::projectio::Request {
+            let prior_hash = format!("{:x}", Sha256::digest(&prior_bytes));
+            let receipt = owner_atom("replace-skin-asset", &home.asset, invocation,
+                || Ok(json!(hash_file(&home.asset)?)),
+                |value| match value.as_str() {
+                    Some(hash) if hash == SKIN_SHA256 => Ok(crate::atoms::envelope::CompareOutcome::Current),
+                    Some(hash) if hash == prior_hash => Ok(crate::atoms::envelope::CompareOutcome::Different),
+                    _ => Err("hermes-skin-asset-stale".into()),
+                }, || crate::atoms::projectio::strike(crate::atoms::projectio::Request {
                 target: &home.asset, desired_bytes: bytes, mode: meta.mode() as u32 & 0o7777,
                 uid: meta.uid(), gid: meta.gid(), backup_path: &backup,
                 witness: crate::atoms::projectio::owner_acceptance(crate::interactables::operator_hand()),
-            })?;
-            Ok(Some(AssetChange::Replaced { home: home.clone(), prior_bytes, mode: meta.mode() as u32 & 0o7777, backup: receipt.backup_path }))
+            }).map(|receipt| { let after = json!(receipt.readback_sha256); (receipt, after) }))?;
+            Ok(receipt.map(|receipt| AssetChange::Replaced { home: home.clone(), prior_bytes, mode: meta.mode() as u32 & 0o7777, backup: receipt.backup_path }))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            create_asset_new(witness, home, bytes)?;
-            Ok(Some(AssetChange::Created { home: home.clone() }))
+            let created = owner_atom("create-skin-asset", &home.asset, invocation,
+                || match fs::symlink_metadata(&home.asset) {
+                    Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() && meta.uid() == home.uid && meta.gid() == home.gid => Ok(json!(hash_file(&home.asset)?)),
+                    Ok(_) => Err("hermes-skin-asset-unsafe".into()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+                    Err(_) => Err("hermes-skin-asset-stat-failed".into()),
+                },
+                |value| if value.is_null() { Ok(crate::atoms::envelope::CompareOutcome::Different) }
+                    else if value.as_str() == Some(SKIN_SHA256) { Ok(crate::atoms::envelope::CompareOutcome::Current) }
+                    else { Err("hermes-skin-asset-stale".into()) },
+                || create_asset_new(witness, home, bytes).map(|()| ((), json!(SKIN_SHA256))))?;
+            Ok(created.map(|()| AssetChange::Created { home: home.clone() }))
         }
         Err(_) => Err("hermes-skin-asset-stat-failed".into()),
     }
@@ -899,7 +960,7 @@ fn create_asset_new(witness: &OwnerAcceptance, home: &Home, bytes: &[u8]) -> Res
     result
 }
 
-fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan], assets: &mut Vec<AssetChange>, source: &[u8], item: &Interactable, state_path: &Path) -> Option<&'static str> {
+fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan], assets: &mut Vec<AssetChange>, source: &[u8], item: &Interactable, state_path: &Path, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Option<&'static str> {
     let mut failed = false;
     for plan in plans.iter_mut().rev() {
         if plan.config_attempted {
@@ -931,11 +992,18 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
                 let current_meta = match fs::symlink_metadata(&home.asset) { Ok(meta) => meta, Err(_) => { failed = true; continue; } };
                 let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
                 let rollback_path = state_path.parent().unwrap_or_else(|| Path::new(".")).join("interactables-backups").join(&item.id).join(format!("{stamp}-rollback-{}.yaml", home.name));
-                if crate::atoms::projectio::strike(crate::atoms::projectio::Request {
+                let prior_hash = format!("{:x}", Sha256::digest(&prior_bytes));
+                if owner_atom("restore-skin-asset", &home.asset, invocation,
+                    || Ok(json!(hash_file(&home.asset)?)),
+                    |value| match value.as_str() {
+                        Some(hash) if hash == prior_hash => Ok(crate::atoms::envelope::CompareOutcome::Current),
+                        Some(hash) if hash == SKIN_SHA256 => Ok(crate::atoms::envelope::CompareOutcome::Different),
+                        _ => Err("hermes-skin-asset-stale".into()),
+                    }, || crate::atoms::projectio::strike(crate::atoms::projectio::Request {
                     target: &home.asset, desired_bytes: &prior_bytes, mode,
                     uid: current_meta.uid(), gid: current_meta.gid(), backup_path: &rollback_path,
                     witness: crate::atoms::projectio::owner_acceptance(crate::interactables::operator_hand()),
-                }).is_err() { failed = true; }
+                }).map(|receipt| { let after = json!(receipt.readback_sha256); (receipt, after) })).is_err() { failed = true; }
             }
         }
     }

@@ -633,7 +633,7 @@ fn interactable_run_args_value(
         match item.kind.as_str() {
             "ruyi-bump" => return run_ruyi_bump(&path, &mut feed, position, &item),
             "household-trust-renew" => return run_household_trust_renew(&path, &item),
-            "hermes-appearance" => return Ok(crate::tools::hermes_appearance::run_interactable_value(&path, &item)),
+            "hermes-appearance" => return Ok(crate::tools::hermes_appearance::run_interactable_value(&path, &item, invocation.and_then(crate::Invocation::key))),
             "toolchain-ratchet" => {
                 return run_toolchain_ratchet(&path, &mut feed, position, &item, invocation)
             }
@@ -2561,7 +2561,7 @@ fn run_toolchain_ratchet(
             return persist_toolchain_preflight_refusal(path, item, format!("toolchain-ratchet-shim-source-missing {}", source.display()), observed);
         }
     }
-    let mut receipt = serde_json::json!({
+    let receipt = serde_json::json!({
         "schema": "harmonia.config_state.receipt.v1", "config_state": "interactable",
         "id": item.id, "target": null, "reference_id": null, "score": null,
         "actuator": {
@@ -2574,278 +2574,223 @@ fn run_toolchain_ratchet(
         "commands": [], "readback": Value::Null, "apply": Value::Null,
         "ok": false, "first_missing_signal": "toolchain-ratchet-not-completed"
     });
-    let mut commands = Vec::<Value>::new();
-    let mut remove_item = false;
-    let result: Result<(), String> = (|| {
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "toolchain-ratchet",
+        serde_json::json!({"id": item.id, "lane": lane}),
+        true,
+    );
+    let commands = std::cell::RefCell::new(Vec::<Value>::new());
+    let receipt_state = std::cell::RefCell::new(receipt);
+    let remove_item = std::cell::Cell::new(false);
+    let apply_failed = std::cell::Cell::new(false);
+    let action_failure = std::cell::RefCell::new(None::<String>);
+    let rollback_failure = std::cell::RefCell::new(None::<String>);
+    let post_action_readback = std::cell::RefCell::new(None::<Value>);
+    let observe_count = std::cell::Cell::new(0usize);
+
+    // Keep the existing root/apply refusal ahead of the rustup preimage read.
+    let envelope_result: Result<(), String> = (|| {
         if lane != "rustup" || module_id != "rust-build-toolchain" {
             return Err("toolchain-ratchet-lane-module-mismatch".into());
         }
         if unsafe { libc::geteuid() } != 0 {
             return Err("toolchain-ratchet-requires-root".into());
         }
-        let (mode, invocation_key) = match crate::UpdateMode::from_apply_flag_with_invocation(true, Some(key)) {
-            crate::UpdateMode::ApplySoftware(auth, key) => (auth, key),
-            crate::UpdateMode::Observe => return Err("toolchain-ratchet-apply-authorization-missing".into()),
-        };
-        let toolchains = run_logged("/opt/cargo/bin/rustup", &["toolchain", "list"], &mut commands)?
-            .get("stdout")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let prior_toolchain = toolchains
-            .lines()
-            .find_map(|line| {
-                let (toolchain, flags) = rustup_list_flags(line)?;
-                flags
-                    .iter()
-                    .any(|flag| *flag == "default")
-                    .then(|| toolchain.to_owned())
-            })
-            .ok_or_else(|| "rustup-default-toolchain-unreadable".to_string())?;
-        let existed = toolchains.lines().any(|line| {
-            line.split_whitespace()
-                .next()
-                .is_some_and(|toolchain| rustup_toolchain_matches_watermark(toolchain, watermark))
-        });
-        let files = ["rustc", "cargo", "rustup"]
-            .into_iter()
-            .map(|name| crate::tools::files::FileSpec {
-                relative_path: PathBuf::from(format!("usr/local/bin/{name}")),
-                mode: None,
-            })
-            .collect();
-        let request = crate::tools::files::FileConvergenceRequest {
-            #[cfg(not(test))]
-            prior_head: crate::bands::renew_self::content_prior_head(),
-            source_root: files_root,
-            target_root: PathBuf::from("/"),
-            files,
-            backup_existing: true,
-            receipt_name: "toolchain-ratchet-latest".into(),
-            owner: Some("root".into()),
-            group: Some("root".into()),
-        };
-        let file_receipt_dir = PathBuf::from(
-            "/var/lib/harmonia/receipts/toolchain-ratchet-files-latest"
-        );
-        let outcome = match crate::atoms::r#do::place_file::converge_files_authorized(
-            &request,
-            &file_receipt_dir,
-            Some(&mode),
-            invocation_key,
-        ) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                receipt["shim_convergence"] = serde_json::json!({
-                    "ok": false,
-                    "first_missing_signal": error,
+        let (mode, invocation_key) =
+            match crate::UpdateMode::from_apply_flag_with_invocation(true, Some(key)) {
+                crate::UpdateMode::ApplySoftware(auth, key) => (auth, key),
+                crate::UpdateMode::Observe => {
+                    return Err("toolchain-ratchet-apply-authorization-missing".into())
+                }
+            };
+        let invocation_key = invocation_key
+            .ok_or("toolchain-ratchet-apply-authorization-missing")?;
+        let outcome = crate::atoms::comparison::execute_envelope(
+            &mut envelope,
+            Some(invocation_key),
+            || {
+                if observe_count.replace(1) == 0 {
+                    return Ok(current_readback.clone());
+                }
+                // The rustup switch's native readback is the same observation
+                // used by the legacy receipt. Reuse it rather than adding a
+                // command or changing the recorded command sequence.
+                post_action_readback
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| "toolchain-ratchet-verification-readback-absent".to_string())
+            },
+            |state| {
+                let release = state
+                    .get("release")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "toolchain-ratchet-readback-release-absent".to_string())?;
+                Ok(if release == watermark {
+                    crate::atoms::envelope::CompareOutcome::Current
+                } else {
+                    crate::atoms::envelope::CompareOutcome::Different
+                })
+            },
+            |_| {
+                let row = run_logged(
+                    "/opt/cargo/bin/rustup",
+                    &["toolchain", "list"],
+                    &mut *commands.borrow_mut(),
+                )?;
+                let toolchains = row
+                    .get("stdout")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let prior_toolchain = toolchains
+                    .lines()
+                    .find_map(|line| {
+                        let (toolchain, flags) = rustup_list_flags(line)?;
+                        flags
+                            .iter()
+                            .any(|flag| *flag == "default")
+                            .then(|| toolchain.to_owned())
+                    })
+                    .ok_or_else(|| "rustup-default-toolchain-unreadable".to_string())?;
+                let existed = toolchains.lines().any(|line| {
+                    line.split_whitespace().next().is_some_and(|toolchain| {
+                        rustup_toolchain_matches_watermark(toolchain, watermark)
+                    })
                 });
-                let rollback = restore_rustup_default(
-                    &prior_toolchain,
-                    installed_before,
+                Ok(serde_json::json!({
+                    "toolchains": toolchains,
+                    "prior_toolchain": prior_toolchain,
+                    "existed": existed,
+                }))
+            },
+            |state, acquired| {
+                let release = state
+                    .get("release")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "toolchain-ratchet-preimage-release-absent".to_string())?;
+                if release != installed_before {
+                    return Err(format!(
+                        "toolchain-ratchet-feed-stale expected={installed_before} actual={release}"
+                    ));
+                }
+                let prior_toolchain = acquired
+                    .get("prior_toolchain")
+                    .and_then(Value::as_str)
+                    .filter(|toolchain| !toolchain.is_empty())
+                    .ok_or_else(|| "rustup-default-toolchain-unreadable".to_string())?;
+                let existed = acquired
+                    .get("existed")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| "rustup-toolchain-existence-unreadable".to_string())?;
+                Ok(Some(serde_json::json!({
+                    "installed_before": installed_before,
+                    "prior_toolchain": prior_toolchain,
+                    "watermark": watermark,
+                    "existed": existed,
+                })))
+            },
+            |_authorization, action_key, _observed, _acquired, _preimage| {
+                let mut command_rows = commands.borrow_mut();
+                let mut receipt = receipt_state.borrow_mut();
+                let result = run_toolchain_ratchet_action(
                     watermark,
-                    existed,
-                    &mut commands,
-                    &mut receipt,
+                    &files_root,
+                    &mode,
+                    action_key,
+                    &mut *command_rows,
+                    &mut *receipt,
+                    &post_action_readback,
+                    &remove_item,
+                    &apply_failed,
                 );
-                if let Err(failure) = rollback {
-                    receipt["rollback_failure"] = serde_json::json!(failure);
+                if let Err(error) = &result {
+                    *action_failure.borrow_mut() = Some(error.clone());
                 }
-                return Err(error);
-            }
-        };
-        receipt["shim_convergence"] = serde_json::to_value(&outcome).unwrap_or(Value::Null);
-        if !outcome.ok {
-            let missing = if !outcome.missing.is_empty() {
-                "missing-target-file".to_string()
-            } else {
-                outcome.message.clone()
-            };
-            receipt["shim_convergence"]["first_missing_signal"] =
-                serde_json::json!(missing);
-            receipt["first_missing_signal"] = serde_json::json!(missing);
-            let rollback = restore_rustup_default(
-                &prior_toolchain,
-                installed_before,
-                watermark,
-                existed,
-                &mut commands,
-                &mut receipt,
-            );
-            if let Err(failure) = rollback {
-                receipt["rollback_failure"] = serde_json::json!(failure);
-            }
-            return Err(missing);
-        }
-
-        if let Err(error) = run_logged_env("/usr/local/bin/rustup", &["toolchain", "install", watermark, "--profile", "minimal"], &mut commands) {
-            receipt["first_missing_signal"] = original_tool_sentence(&commands, &error);
-            let rollback = restore_rustup_default(&prior_toolchain, installed_before, watermark, existed, &mut commands, &mut receipt);
-            if let Err(failure) = rollback {
-                receipt["rollback_failure"] = serde_json::json!(failure);
-            }
-            return Err(error);
-        }
-        if let Err(error) = run_logged("/usr/local/bin/rustup", &["default", watermark], &mut commands) {
-            receipt["first_missing_signal"] = original_tool_sentence(&commands, &error);
-            let rollback = restore_rustup_default(&prior_toolchain, installed_before, watermark, existed, &mut commands, &mut receipt);
-            if let Err(failure) = rollback {
-                receipt["rollback_failure"] = serde_json::json!(failure);
-            }
-            return Err(error);
-        }
-        let readback = match run_rustc_readback(&mut commands) {
-            Ok(readback) => readback,
-            Err(error) => {
-                receipt["first_missing_signal"] = serde_json::json!(error);
-                let rollback = restore_rustup_default(&prior_toolchain, installed_before, watermark, existed, &mut commands, &mut receipt);
-                if let Err(failure) = rollback {
-                    receipt["rollback_failure"] = serde_json::json!(failure);
+                result
+            },
+            |_authorization, _action_key, image| {
+                let rollback = (|| {
+                    let prior_toolchain = image
+                        .get("prior_toolchain")
+                        .and_then(Value::as_str)
+                        .filter(|toolchain| !toolchain.is_empty())
+                        .ok_or_else(|| "toolchain-ratchet-rollback-preimage-default-absent".to_string())?;
+                    let installed_before = image
+                        .get("installed_before")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "toolchain-ratchet-rollback-preimage-release-absent".to_string())?;
+                    let watermark = image
+                        .get("watermark")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "toolchain-ratchet-rollback-preimage-watermark-absent".to_string())?;
+                    let existed = image
+                        .get("existed")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| "toolchain-ratchet-rollback-preimage-existence-absent".to_string())?;
+                    restore_rustup_default(
+                        prior_toolchain,
+                        installed_before,
+                        watermark,
+                        existed,
+                        &mut *commands.borrow_mut(),
+                        &mut *receipt_state.borrow_mut(),
+                    )
+                })();
+                if let Err(error) = &rollback {
+                    receipt_state.borrow_mut()["rollback_failure"] = serde_json::json!(error);
+                    *rollback_failure.borrow_mut() = Some(error.clone());
                 }
-                return Err(error);
-            }
-        };
-        receipt["readback"] = readback.clone();
-        receipt["after"] = readback.get("release").cloned().unwrap_or(Value::Null);
-        let readback_version = readback.get("release").and_then(Value::as_str).unwrap_or("");
-        if readback_version != watermark {
-            let error = format!("toolchain-ratchet-readback-mismatch expected={watermark} actual={readback_version}");
-            receipt["first_missing_signal"] = serde_json::json!(error);
-            let rollback = restore_rustup_default(&prior_toolchain, installed_before, watermark, existed, &mut commands, &mut receipt);
-            if let Err(failure) = rollback {
-                receipt["rollback_failure"] = serde_json::json!(failure);
-            }
-            return Err(error);
-        }
-
-        let receipt_dir = PathBuf::from(
-            "/var/lib/harmonia/receipts/toolchain-ratchet-latest"
+                rollback
+            },
         );
-        let engine_witness = crate::atoms::projectio::engine_state_witness();
-        if let Err(error) = crate::atoms::projectio::engine_make_dir(&engine_witness, &receipt_dir) {
-            let failure = format!("toolchain-ratchet-receipt-dir-failed: {error}");
-            receipt["first_missing_signal"] = serde_json::json!(failure);
-            let rollback = restore_rustup_default(
-                &prior_toolchain,
-                installed_before,
-                watermark,
-                existed,
-                &mut commands,
-                &mut receipt,
-            );
-            if let Err(rollback_failure) = rollback {
-                receipt["rollback_failure"] = serde_json::json!(rollback_failure);
-            }
-            return Err(failure);
+        match outcome {
+            Ok(crate::atoms::envelope::CompareOutcome::Different) => Ok(()),
+            Ok(other) => Err(format!("toolchain-ratchet-envelope-outcome-unexpected {other:?}")),
+            Err(error) => Err(error),
         }
-        let executable = match std::env::current_exe() {
-            Ok(executable) => executable,
-            Err(error) => {
-                let failure = format!("toolchain-ratchet-current-exe-failed: {error}");
-                receipt["first_missing_signal"] = serde_json::json!(failure);
-                let rollback = restore_rustup_default(
-                    &prior_toolchain,
-                    installed_before,
-                    watermark,
-                    existed,
-                    &mut commands,
-                    &mut receipt,
-                );
-                if let Err(rollback_failure) = rollback {
-                    receipt["rollback_failure"] = serde_json::json!(rollback_failure);
-                }
-                return Err(failure);
-            }
-        };
-        let mut command = std::process::Command::new(executable);
-        command.arg("update")
-            .arg("--apply")
-            .arg("--receipt-dir")
-            .arg(&receipt_dir)
-            .env("RUSTUP_HOME", "/opt/rustup")
-            .env("CARGO_HOME", "/opt/cargo")
-            .env("HARMONIA_TOOLCHAIN_RATCHET_HANDOFF", "1");
-        if crate::hyalos::debug_enabled() {
-            command.arg(crate::DEBUG_FLAG);
-        }
-        let output = match command.output() {
-            Ok(output) => output,
-            Err(error) => {
-                let failure = format!("toolchain-ratchet-apply-spawn-failed: {error}");
-                receipt["first_missing_signal"] = serde_json::json!(failure);
-                let rollback = restore_rustup_default(
-                    &prior_toolchain,
-                    installed_before,
-                    watermark,
-                    existed,
-                    &mut commands,
-                    &mut receipt,
-                );
-                if let Err(rollback_failure) = rollback {
-                    receipt["rollback_failure"] = serde_json::json!(rollback_failure);
-                }
-                return Err(failure);
-            }
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        let run_path = receipt_dir.join("run.json");
-        let run: Value = fs::read_to_string(&run_path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or(Value::Null);
-        let stdout_lines: Vec<&str> = stdout.lines().collect();
-        let current_run = run.get("run_id").and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .is_some_and(|id| stdout_lines.windows(2).any(|lines| {
-                lines[0] == "schema=harmonia.run_profile.v1"
-                    && lines[1].strip_prefix("run_id=") == Some(id)
-            }));
-        receipt["apply"] = serde_json::json!({
-            "command": "harmonia update --apply",
-            "exit_code": output.status.code(),
-            "stdout": stdout,
-            "stderr": stderr,
-            "run_id": run.get("run_id"),
-            "ok": run.get("ok"),
-            "current_run": current_run,
-            "first_missing_signal": run.get("first_missing_signal"),
-            "receipt_path": run_path,
-        });
-        if !output.status.success() || !current_run || run.get("ok").and_then(Value::as_bool) != Some(true) {
-            receipt["first_missing_signal"] = if !current_run {
-                serde_json::json!("toolchain-ratchet-apply-receipt-not-current")
-            } else {
-                run.get("first_missing_signal")
-                    .cloned()
-                    .or_else(|| (!stderr.trim().is_empty()).then(|| serde_json::json!(stderr.trim())))
-                    .unwrap_or_else(|| serde_json::json!("toolchain-ratchet-apply-failed"))
-            };
-            let rollback = restore_rustup_default(
-                &prior_toolchain,
-                installed_before,
-                watermark,
-                existed,
-                &mut commands,
-                &mut receipt,
-            );
-            if let Err(rollback_failure) = rollback {
-                receipt["first_missing_signal"] = serde_json::json!(rollback_failure);
-                receipt["rollback_failure"] = serde_json::json!(rollback_failure);
-                return Err(format!("toolchain-ratchet-rollback-failed: {rollback_failure}"));
-            }
-            return Err("toolchain-ratchet-apply-failed".into());
-        }
-        receipt["ok"] = Value::Bool(true);
-        receipt["first_missing_signal"] = serde_json::json!("none");
-        remove_item = true;
-        Ok(())
     })();
+
+    let result: Result<(), String> = match envelope_result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let original = action_failure.borrow().clone();
+            if apply_failed.get() {
+                if let Some(failure) = rollback_failure.borrow().clone() {
+                    receipt_state.borrow_mut()["first_missing_signal"] =
+                        serde_json::json!(failure);
+                    Err(format!("toolchain-ratchet-rollback-failed: {failure}"))
+                } else {
+                    Err(original.unwrap_or(error))
+                }
+            } else {
+                Err(original.unwrap_or(error))
+            }
+        }
+    };
     if let Err(reason) = &result {
-        if receipt["first_missing_signal"] == "toolchain-ratchet-not-completed" {
-            receipt["first_missing_signal"] = serde_json::json!(reason);
+        let needs_signal = {
+            let receipt = receipt_state.borrow();
+            receipt["first_missing_signal"] == "toolchain-ratchet-not-completed"
+                || receipt["first_missing_signal"] == "none"
+        };
+        if needs_signal {
+            receipt_state.borrow_mut()["first_missing_signal"] = serde_json::json!(reason);
         }
     }
+    let commands = commands.into_inner();
+    let mut receipt = receipt_state.into_inner();
+    let remove_item = remove_item.get();
+    let disposition = if result.is_ok() { "Different" } else { "Blocked" };
+    let stamp = crate::module_dispatch::execution_stamp(
+        "",
+        crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "interactables",
+        "toolchain-ratchet",
+        disposition,
+    );
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
     receipt["commands"] = Value::Array(commands.clone());
     let after = receipt.get("after").cloned().unwrap_or(Value::Null);
     receipt["actuator"] = serde_json::json!({
@@ -2870,6 +2815,186 @@ fn run_toolchain_ratchet(
     };
     crate::bands::propose_edits::persist_feed_with_intent(path, intent)?;
     ActionOutcome::receipt(receipt, true, result.err())
+}
+
+fn run_toolchain_ratchet_action(
+    watermark: &str,
+    files_root: &Path,
+    mode: &crate::SoftwareApplyAuthorization,
+    invocation_key: &crate::atoms::r#do::InvocationKey,
+    commands: &mut Vec<Value>,
+    receipt: &mut Value,
+    post_action_readback: &std::cell::RefCell<Option<Value>>,
+    remove_item: &std::cell::Cell<bool>,
+    apply_failed: &std::cell::Cell<bool>,
+) -> Result<Value, String> {
+    let files = ["rustc", "cargo", "rustup"]
+        .into_iter()
+        .map(|name| crate::tools::files::FileSpec {
+            relative_path: PathBuf::from(format!("usr/local/bin/{name}")),
+            mode: None,
+        })
+        .collect();
+    let request = crate::tools::files::FileConvergenceRequest {
+        #[cfg(not(test))]
+        prior_head: crate::bands::renew_self::content_prior_head(),
+        source_root: files_root.to_path_buf(),
+        target_root: PathBuf::from("/"),
+        files,
+        backup_existing: true,
+        receipt_name: "toolchain-ratchet-latest".into(),
+        owner: Some("root".into()),
+        group: Some("root".into()),
+    };
+    let file_receipt_dir = PathBuf::from(
+        "/var/lib/harmonia/receipts/toolchain-ratchet-files-latest",
+    );
+    let outcome = match crate::atoms::r#do::place_file::converge_files_authorized(
+        &request,
+        &file_receipt_dir,
+        Some(mode),
+        Some(invocation_key),
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            receipt["shim_convergence"] = serde_json::json!({
+                "ok": false,
+                "first_missing_signal": error,
+            });
+            return Err(error);
+        }
+    };
+    receipt["shim_convergence"] = serde_json::to_value(&outcome).unwrap_or(Value::Null);
+    if !outcome.ok {
+        let missing = if !outcome.missing.is_empty() {
+            "missing-target-file".to_string()
+        } else {
+            outcome.message.clone()
+        };
+        receipt["shim_convergence"]["first_missing_signal"] =
+            serde_json::json!(missing);
+        receipt["first_missing_signal"] = serde_json::json!(missing);
+        return Err(missing);
+    }
+
+    if let Err(error) = run_logged_env(
+        "/usr/local/bin/rustup",
+        &["toolchain", "install", watermark, "--profile", "minimal"],
+        commands,
+    ) {
+        receipt["first_missing_signal"] = original_tool_sentence(commands, &error);
+        return Err(error);
+    }
+    if let Err(error) = run_logged(
+        "/usr/local/bin/rustup",
+        &["default", watermark],
+        commands,
+    ) {
+        receipt["first_missing_signal"] = original_tool_sentence(commands, &error);
+        return Err(error);
+    }
+    let readback = match run_rustc_readback(commands) {
+        Ok(readback) => readback,
+        Err(error) => {
+            receipt["first_missing_signal"] = serde_json::json!(error);
+            return Err(error);
+        }
+    };
+    receipt["readback"] = readback.clone();
+    receipt["after"] = readback.get("release").cloned().unwrap_or(Value::Null);
+    let readback_version = readback.get("release").and_then(Value::as_str).unwrap_or("");
+    if readback_version != watermark {
+        let error = format!(
+            "toolchain-ratchet-readback-mismatch expected={watermark} actual={readback_version}"
+        );
+        receipt["first_missing_signal"] = serde_json::json!(error);
+        return Err(error);
+    }
+    *post_action_readback.borrow_mut() = Some(readback);
+
+    let receipt_dir = PathBuf::from("/var/lib/harmonia/receipts/toolchain-ratchet-latest");
+    let engine_witness = crate::atoms::projectio::engine_state_witness();
+    if let Err(error) = crate::atoms::projectio::engine_make_dir(&engine_witness, &receipt_dir) {
+        let failure = format!("toolchain-ratchet-receipt-dir-failed: {error}");
+        receipt["first_missing_signal"] = serde_json::json!(failure);
+        return Err(failure);
+    }
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            let failure = format!("toolchain-ratchet-current-exe-failed: {error}");
+            receipt["first_missing_signal"] = serde_json::json!(failure);
+            return Err(failure);
+        }
+    };
+    let mut command = std::process::Command::new(executable);
+    command
+        .arg("update")
+        .arg("--apply")
+        .arg("--receipt-dir")
+        .arg(&receipt_dir)
+        .env("RUSTUP_HOME", "/opt/rustup")
+        .env("CARGO_HOME", "/opt/cargo")
+        .env("HARMONIA_TOOLCHAIN_RATCHET_HANDOFF", "1");
+    if crate::hyalos::debug_enabled() {
+        command.arg(crate::DEBUG_FLAG);
+    }
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => {
+            let failure = format!("toolchain-ratchet-apply-spawn-failed: {error}");
+            receipt["first_missing_signal"] = serde_json::json!(failure);
+            return Err(failure);
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let run_path = receipt_dir.join("run.json");
+    let run: Value = fs::read_to_string(&run_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    let stdout_lines: Vec<&str> = stdout.lines().collect();
+    let current_run = run
+        .get("run_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .is_some_and(|id| {
+            stdout_lines.windows(2).any(|lines| {
+                lines[0] == "schema=harmonia.run_profile.v1"
+                    && lines[1].strip_prefix("run_id=") == Some(id)
+            })
+        });
+    receipt["apply"] = serde_json::json!({
+        "command": "harmonia update --apply",
+        "exit_code": output.status.code(),
+        "stdout": stdout,
+        "stderr": stderr,
+        "run_id": run.get("run_id"),
+        "ok": run.get("ok"),
+        "current_run": current_run,
+        "first_missing_signal": run.get("first_missing_signal"),
+        "receipt_path": run_path,
+    });
+    if !output.status.success()
+        || !current_run
+        || run.get("ok").and_then(Value::as_bool) != Some(true)
+    {
+        receipt["first_missing_signal"] = if !current_run {
+            serde_json::json!("toolchain-ratchet-apply-receipt-not-current")
+        } else {
+            run.get("first_missing_signal")
+                .cloned()
+                .or_else(|| (!stderr.trim().is_empty()).then(|| serde_json::json!(stderr.trim())))
+                .unwrap_or_else(|| serde_json::json!("toolchain-ratchet-apply-failed"))
+        };
+        apply_failed.set(true);
+        return Err("toolchain-ratchet-apply-failed".into());
+    }
+    receipt["ok"] = Value::Bool(true);
+    receipt["first_missing_signal"] = serde_json::json!("none");
+    remove_item.set(true);
+    Ok(serde_json::json!({"completed": true}))
 }
 
 fn restore_rustup_default(
