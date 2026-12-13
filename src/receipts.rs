@@ -1,22 +1,75 @@
 use crate::*;
 use serde_json::json;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Default)]
+pub(crate) struct ReceiptCarrier {
+    run_id: Option<String>,
+    intent_id: Option<String>,
+    json_run_stdout: bool,
+    receipt_directory: Option<PathBuf>,
+    proposal_observation: Option<Option<usize>>,
+    config_witnesses: BTreeMap<(String, String, String, String), serde_json::Value>,
+    config_recognitions: BTreeMap<String, serde_json::Value>,
+}
+
+type ReceiptRef = Rc<RefCell<ReceiptCarrier>>;
 thread_local! {
-    static ACTIVE_RUN_ID: RefCell<Option<String>> = const { RefCell::new(None) };
-    static ACTIVE_INTENT_ID: RefCell<Option<String>> = const { RefCell::new(None) };
-    static JSON_RUN_STDOUT: Cell<bool> = const { Cell::new(false) };
-    static ACTIVE_RECEIPT_DIRECTORY: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
-    // Outer Option marks an active press; inner Option is the observation result.
-    static ACTIVE_PROPOSAL_OBSERVATION: RefCell<Option<Option<usize>>> = const { RefCell::new(None) };
+    static ACTIVE_RECEIPT: RefCell<Option<ReceiptRef>> = const { RefCell::new(None) };
+}
+
+fn active_receipt() -> Option<ReceiptRef> {
+    ACTIVE_RECEIPT.with(|active| active.borrow().clone())
+}
+
+/// Install a fresh press while inheriting the enclosing invocation's identity.
+pub(crate) struct ReceiptCarrierGuard {
+    previous: Option<ReceiptRef>,
+}
+impl ReceiptCarrierGuard {
+    pub(crate) fn start() -> Self {
+        let previous = active_receipt();
+        let mut carrier = ReceiptCarrier::default();
+        if let Some(outer) = &previous {
+            let outer = outer.borrow();
+            carrier.run_id = outer.run_id.clone();
+            carrier.intent_id = outer.intent_id.clone();
+            carrier.json_run_stdout = outer.json_run_stdout;
+            carrier.receipt_directory = outer.receipt_directory.clone();
+            carrier.proposal_observation = outer.proposal_observation;
+        }
+        ACTIVE_RECEIPT.with(|active| active.replace(Some(Rc::new(RefCell::new(carrier)))));
+        Self { previous }
+    }
+}
+impl Drop for ReceiptCarrierGuard {
+    fn drop(&mut self) { ACTIVE_RECEIPT.with(|active| { active.replace(self.previous.take()); }); }
+}
+
+// Field guards share a carrier, creating a temporary one only when needed.
+struct ReceiptLease { carrier: ReceiptRef, installed: bool }
+impl ReceiptLease {
+    fn acquire() -> Self {
+        if let Some(carrier) = active_receipt() { return Self { carrier, installed: false }; }
+        let carrier = Rc::new(RefCell::new(ReceiptCarrier::default()));
+        ACTIVE_RECEIPT.with(|active| { active.replace(Some(Rc::clone(&carrier))); });
+        Self { carrier, installed: true }
+    }
+}
+impl Drop for ReceiptLease {
+    fn drop(&mut self) {
+        if self.installed { ACTIVE_RECEIPT.with(|active| { active.replace(None); }); }
+    }
 }
 
 pub(crate) struct ProposalObservationGuard {
+    lease: ReceiptLease,
     previous: Option<Option<usize>>,
 }
 
@@ -28,53 +81,47 @@ fn observe_pending_proposals() -> Option<usize> {
 
 impl ProposalObservationGuard {
     pub(crate) fn enter() -> Self {
-        let previous = ACTIVE_PROPOSAL_OBSERVATION.with(|active| *active.borrow());
+        let lease = ReceiptLease::acquire();
+        let previous = lease.carrier.borrow().proposal_observation;
         let observed = previous.unwrap_or_else(observe_pending_proposals);
-        ACTIVE_PROPOSAL_OBSERVATION.with(|active| { active.replace(Some(observed)); });
-        Self { previous }
+        lease.carrier.borrow_mut().proposal_observation = Some(observed);
+        Self { lease, previous }
     }
 }
 
 impl Drop for ProposalObservationGuard {
     fn drop(&mut self) {
-        ACTIVE_PROPOSAL_OBSERVATION.with(|active| { active.replace(self.previous); });
+        self.lease.carrier.borrow_mut().proposal_observation = self.previous;
     }
 }
 
-pub(crate) struct RunIdGuard(Option<String>);
+pub(crate) struct RunIdGuard { lease: ReceiptLease, previous: Option<String> }
 
 impl RunIdGuard {
     pub(crate) fn enter(run_id: &str) -> Self {
-        let previous = ACTIVE_RUN_ID.with(|active| active.replace(Some(run_id.to_owned())));
-        Self(previous)
+        let lease = ReceiptLease::acquire();
+        let previous = lease.carrier.borrow_mut().run_id.replace(run_id.to_owned());
+        Self { lease, previous }
     }
 }
-
 impl Drop for RunIdGuard {
-    fn drop(&mut self) {
-        let previous = self.0.take();
-        ACTIVE_RUN_ID.with(|active| {
-            active.replace(previous);
-        });
-    }
+    fn drop(&mut self) { self.lease.carrier.borrow_mut().run_id = self.previous.take(); }
 }
 
-pub(crate) struct IntentIdGuard(Option<String>);
-
+pub(crate) struct IntentIdGuard { lease: ReceiptLease, previous: Option<String> }
 impl IntentIdGuard {
     pub(crate) fn enter(intent_id: Option<&str>) -> Self {
-        Self(ACTIVE_INTENT_ID.with(|active| active.replace(intent_id.map(str::to_owned))))
+        let lease = ReceiptLease::acquire();
+        let previous = std::mem::replace(&mut lease.carrier.borrow_mut().intent_id, intent_id.map(str::to_owned));
+        Self { lease, previous }
     }
 }
-
 impl Drop for IntentIdGuard {
-    fn drop(&mut self) {
-        ACTIVE_INTENT_ID.with(|active| active.replace(self.0.take()));
-    }
+    fn drop(&mut self) { self.lease.carrier.borrow_mut().intent_id = self.previous.take(); }
 }
 
 pub(crate) fn active_intent_id() -> Option<String> {
-    ACTIVE_INTENT_ID.with(|active| active.borrow().clone())
+    active_receipt().and_then(|carrier| carrier.borrow().intent_id.clone())
 }
 
 pub(crate) fn bind_run_intent(receipt: &mut serde_json::Value) {
@@ -83,22 +130,19 @@ pub(crate) fn bind_run_intent(receipt: &mut serde_json::Value) {
     }
 }
 
-pub(crate) struct JsonRunStdoutGuard(bool);
-
+pub(crate) struct JsonRunStdoutGuard { lease: ReceiptLease, previous: bool }
 impl JsonRunStdoutGuard {
     pub(crate) fn enter(enabled: bool) -> Self {
-        Self(JSON_RUN_STDOUT.with(|active| active.replace(enabled)))
+        let lease = ReceiptLease::acquire();
+        let previous = std::mem::replace(&mut lease.carrier.borrow_mut().json_run_stdout, enabled);
+        Self { lease, previous }
     }
 }
-
 impl Drop for JsonRunStdoutGuard {
-    fn drop(&mut self) {
-        JSON_RUN_STDOUT.with(|active| active.set(self.0));
-    }
+    fn drop(&mut self) { self.lease.carrier.borrow_mut().json_run_stdout = self.previous; }
 }
-
 pub(crate) fn json_run_stdout() -> bool {
-    JSON_RUN_STDOUT.with(Cell::get)
+    active_receipt().is_some_and(|carrier| carrier.borrow().json_run_stdout)
 }
 
 pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
@@ -107,7 +151,7 @@ pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), S
 
 /// Observe the current run without minting a new one.
 pub(crate) fn active_run_id() -> Option<String> {
-    ACTIVE_RUN_ID.with(|active| active.borrow().clone())
+    active_receipt().and_then(|carrier| carrier.borrow().run_id.clone())
 }
 
 pub(crate) fn run_id_from_stamp() -> String {
@@ -121,20 +165,16 @@ pub(crate) fn run_id_from_stamp() -> String {
     format!("run-{nanos}")
 }
 
-pub(crate) struct ReceiptScopeGuard(Option<PathBuf>);
-
+pub(crate) struct ReceiptScopeGuard { lease: ReceiptLease, previous: Option<PathBuf> }
 impl ReceiptScopeGuard {
     pub(crate) fn enter(path: &Path) -> Self {
-        let path = absolute_receipt_path(path);
-        Self(ACTIVE_RECEIPT_DIRECTORY.with(|active| active.replace(Some(path))))
+        let lease = ReceiptLease::acquire();
+        let previous = lease.carrier.borrow_mut().receipt_directory.replace(absolute_receipt_path(path));
+        Self { lease, previous }
     }
 }
-
 impl Drop for ReceiptScopeGuard {
-    fn drop(&mut self) {
-        let previous = self.0.take();
-        ACTIVE_RECEIPT_DIRECTORY.with(|active| { active.replace(previous); });
-    }
+    fn drop(&mut self) { self.lease.carrier.borrow_mut().receipt_directory = self.previous.take(); }
 }
 
 fn absolute_receipt_path(path: &Path) -> PathBuf {
@@ -147,15 +187,15 @@ fn absolute_receipt_path(path: &Path) -> PathBuf {
 pub(crate) fn receipt_run_id(path: &Path) -> Option<String> {
     let path = absolute_receipt_path(path);
     let in_receipts = path.starts_with("/var/lib/harmonia/receipts")
-        || ACTIVE_RECEIPT_DIRECTORY.with(|active| active.borrow().as_ref().is_some_and(|root| path.starts_with(root)));
+        || active_receipt().is_some_and(|carrier| carrier.borrow().receipt_directory.as_ref().is_some_and(|root| path.starts_with(root)));
     if !in_receipts { return None; }
     active_run_id()
 }
 
 pub(crate) fn is_current_run_receipt(receipt: &serde_json::Value) -> bool {
-    ACTIVE_RUN_ID.with(|active| active.borrow().as_ref().is_none_or(|run_id| {
+    active_run_id().as_ref().is_none_or(|run_id| {
         receipt.get("run_id").and_then(serde_json::Value::as_str) == Some(run_id.as_str())
-    }))
+    })
 }
 
 pub(crate) fn receipt_root_for(receipt_dir: &Path) -> PathBuf {
@@ -272,23 +312,29 @@ pub(crate) fn write_tool_receipt(
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
 struct ConfigSurfaceReceipt { config_state: String, score: f64, reference_id: String, id: String, target: String }
 
-thread_local! {
-    // Single-invocation evidence, consumed by the reply's run projection.
-    static CONFIG_WITNESSES: RefCell<BTreeMap<(String,String,String,String),serde_json::Value>> = const { RefCell::new(BTreeMap::new()) };
+pub(crate) fn reset_config_state_recognitions() {
+    if let Some(carrier) = active_receipt() { carrier.borrow_mut().config_recognitions.clear(); }
+}
+pub(crate) fn take_config_state_recognitions() -> BTreeMap<String, serde_json::Value> {
+    active_receipt().map(|carrier| std::mem::take(&mut carrier.borrow_mut().config_recognitions)).unwrap_or_default()
+}
+pub(crate) fn with_config_state_recognitions<R>(f: impl FnOnce(&mut BTreeMap<String, serde_json::Value>) -> R) -> R {
+    if let Some(carrier) = active_receipt() { f(&mut carrier.borrow_mut().config_recognitions) }
+    else { f(&mut BTreeMap::new()) }
 }
 
 pub(crate) fn clear_config_state_receipts(_receipt_dir: &Path) -> Result<(), String> {
     crate::bands::propose_edits::reset_config_state_recognitions();
-    CONFIG_WITNESSES.with(|state|state.borrow_mut().clear());
+    if let Some(carrier) = active_receipt() { carrier.borrow_mut().config_witnesses.clear(); }
     Ok(())
 }
 
 pub(crate) fn retain_config_witness(witness: &crate::atoms::attest::ConfigPlaneWitness) -> Result<(), String> {
     let value=serde_json::to_value(witness).map_err(|error|error.to_string())?;
-    CONFIG_WITNESSES.with(|state| {
-        state.borrow_mut().entry((witness.module_id.clone(),witness.path.clone(),value["category"].as_str().unwrap_or_default().to_owned(),value["disposition"].as_str().unwrap_or_default().to_owned()))
+    if let Some(carrier) = active_receipt() {
+        carrier.borrow_mut().config_witnesses.entry((witness.module_id.clone(),witness.path.clone(),value["category"].as_str().unwrap_or_default().to_owned(),value["disposition"].as_str().unwrap_or_default().to_owned()))
             .or_insert(value);
-    });
+    }
     Ok(())
 }
 
@@ -318,7 +364,7 @@ fn collect_config_surfaces(_receipt_dir: &Path) -> Vec<serde_json::Value> {
             .then_with(|| a.2.to_string().cmp(&b.2.to_string()))
     });
 
-    let typed = CONFIG_WITNESSES.with(|state| std::mem::take(&mut *state.borrow_mut()))
+    let typed = active_receipt().map(|carrier| std::mem::take(&mut carrier.borrow_mut().config_witnesses)).unwrap_or_default()
         .into_iter().map(|((module,path,category,disposition),value)|(module,path,category,disposition,value))
         .collect::<Vec<_>>();
 
@@ -483,7 +529,7 @@ fn project_run_alkahest_with_stamps(
         json!({"module":module.get("module"), "step":step, "ok":module_ok,
             "changed":outcome.get("changed"), "signal":signal})
     }).collect();
-    let pending = ACTIVE_PROPOSAL_OBSERVATION.with(|active| *active.borrow())
+    let pending = active_receipt().and_then(|carrier| carrier.borrow().proposal_observation)
         .unwrap_or_else(observe_pending_proposals);
     let ok = receipt.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false);
     let steps_ok = steps.iter().all(|module| {

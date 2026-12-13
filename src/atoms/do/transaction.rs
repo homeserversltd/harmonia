@@ -446,6 +446,8 @@ pub(crate) fn rolling_update_run(
     materialize_receipt: fn(&Path, &str) -> Result<PathBuf, String>,
     try_acquire_lock: fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockBusy>,
 ) -> Result<(), String> {
+    let _receipt_carrier = crate::receipts::ReceiptCarrierGuard::start();
+    let _deed_carrier = crate::deeds::DeedCarrierGuard::press();
     let run_started = std::time::Instant::now();
     let _mint_seats = crate::atoms::ask::mint_seats::at_start();
     let apply = mode.is_software_apply();

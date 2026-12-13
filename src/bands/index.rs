@@ -337,6 +337,8 @@ pub(crate) fn run_profile_engine_with_projection(
     materialize_on_stage: bool,
 ) -> Result<(), String> {
     // Rolling transactions own the surrounding scope through rollback.
+    let _receipt_carrier = carrier.is_none().then(crate::receipts::ReceiptCarrierGuard::start);
+    let _deed_carrier = carrier.is_none().then(crate::deeds::DeedCarrierGuard::press);
     let _touch = if carrier.is_none() {
         Some(crate::atoms::touch::TouchGuard::start())
     } else {

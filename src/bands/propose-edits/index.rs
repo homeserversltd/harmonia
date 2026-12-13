@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 thread_local! {
-    static CURRENT_CONFIG_RECOGNITIONS: RefCell<BTreeMap<String, Value>> = RefCell::new(BTreeMap::new());
     static CONFIG_SOURCE_STEP: RefCell<Option<String>> = const { RefCell::new(None) };
     static CONFIG_ACTIVE_LANE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -55,18 +54,18 @@ impl Drop for ConfigSourceStepGuard {
 }
 
 pub(crate) fn reset_config_state_recognitions() {
-    CURRENT_CONFIG_RECOGNITIONS.with(|state| state.borrow_mut().clear());
+    crate::receipts::reset_config_state_recognitions();
 }
 
 pub(crate) fn take_config_state_recognitions() -> BTreeMap<String, Value> {
-    CURRENT_CONFIG_RECOGNITIONS.with(|state| std::mem::take(&mut *state.borrow_mut()))
+    crate::receipts::take_config_state_recognitions()
 }
 
 /// A key-level offer was observed by this invocation. Keep its identity for
 /// pruning, never its private preimage in the public config-surface reply.
 pub(crate) fn remember_config_proposal(id: &str) {
-    CURRENT_CONFIG_RECOGNITIONS.with(|state| {
-        state.borrow_mut().entry(id.to_owned()).or_insert(Value::Null);
+    crate::receipts::with_config_state_recognitions(|state| {
+        state.entry(id.to_owned()).or_insert(Value::Null);
     });
 }
 
@@ -742,7 +741,7 @@ fn prune_stale_interactables_with_observations(
     projection: Option<&ProfileProjection>,
 ) -> Result<Vec<(String, String)>, String> {
     let active = profile.modules.iter().cloned().collect::<BTreeSet<_>>();
-    let recognized: BTreeSet<String> = CURRENT_CONFIG_RECOGNITIONS.with(|state| state.borrow().keys().cloned().collect());
+    let recognized: BTreeSet<String> = crate::receipts::with_config_state_recognitions(|state| state.keys().cloned().collect());
     // Import before taking the preimage, not inside the later prune transaction.
     drop(crate::ledger::writer()?);
     let snapshot = interactables::load_feed_raw(path)?.interactables.into_iter()
@@ -1025,8 +1024,8 @@ fn refresh_interactables_at_path_with_policy_and_step(
             });
         if score < threshold {
             // A refusal is an observation, not a proposal row.
-            CURRENT_CONFIG_RECOGNITIONS.with(|state| {
-                state.borrow_mut().insert(id.clone(), config_state.clone());
+            crate::receipts::with_config_state_recognitions(|state| {
+                state.insert(id.clone(), config_state.clone());
             });
             remove_ids.extend(
                 feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()),
@@ -1091,8 +1090,8 @@ fn refresh_interactables_at_path_with_policy_and_step(
             recognitions.push(owner_kept());
             continue;
         }
-        CURRENT_CONFIG_RECOGNITIONS.with(|state| {
-            state.borrow_mut().insert(id.clone(), config_state.clone());
+        crate::receipts::with_config_state_recognitions(|state| {
+            state.insert(id.clone(), config_state.clone());
         });
         let proposal_diff_text = proposal_diff(&entry.target, &live_bytes, &proposal_bytes);
         config.push(crate::ledger::ConfigProposal {
@@ -1337,8 +1336,8 @@ pub(crate) fn refresh_validated_symlink(
             state.get("validated_symlink") == Some(&observed)
                 && state.get("config_act_binding") == Some(&binding)
         }) {
-            CURRENT_CONFIG_RECOGNITIONS.with(|state| {
-                state.borrow_mut().insert(id.clone(), recognition.clone());
+            crate::receipts::with_config_state_recognitions(|state| {
+                state.insert(id.clone(), recognition.clone());
             });
             return Ok(true);
         }
@@ -1388,8 +1387,8 @@ pub(crate) fn refresh_validated_symlink(
             sort_by_id: true,
         })?;
         crate::ledger::save_proposals_on(connection, &feed, &config)?;
-        CURRENT_CONFIG_RECOGNITIONS.with(|state| {
-            state.borrow_mut().insert(id, recognition);
+        crate::receipts::with_config_state_recognitions(|state| {
+            state.insert(id, recognition);
         });
         Ok(true)
     })
