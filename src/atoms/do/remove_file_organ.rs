@@ -68,35 +68,84 @@ pub(crate) fn execute(
     let mut failure = None;
     for relative_path in paths {
         let target = target_root.join(relative_path);
-        let run = crate::atoms::declaration::execute(
-            "remove-file",
-            "remove-file",
-            || probe::file(&target),
-            |state| match state {
-                RemovalObservation::RegularFile => {
-                    crate::atoms::comparison::DiffDecision::Different
-                }
-                RemovalObservation::Absent => crate::atoms::comparison::DiffDecision::Empty,
+        use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+        use std::cell::RefCell;
+        let first = RefCell::new(None);
+        let mut envelope = AtomEnvelope::for_active_press("remove-file", json!({"path":target}), apply);
+        let result = crate::atoms::comparison::execute_envelope(
+            &mut envelope, invocation,
+            || {
+                let observation = atoms::ask::remove_file::probe(&target)
+                    .map_err(|error| format!("files-remove-metadata-failed {}: {error}", target.display()))?;
+                let state = if !observation.preimage.present { RemovalObservation::Absent }
+                    else if observation.preimage.kind == Some(atoms::ask::FsKind::File) { RemovalObservation::RegularFile }
+                    else { return Err(format!("files-remove-target-not-regular-file {}", target.display())); };
+                if first.borrow().is_none() { *first.borrow_mut() = Some(observation); }
+                Ok(json!({"state":state.as_str()}))
             },
-            |authorization, _| {
-            let authorization = &authorization;
-                let Some(invocation) = invocation else {
-                    return Ok(false);
-                };
-                mutation::remove(
-                    authorization,
-                    invocation,
-                    &target,
-                    atoms::r#do::remove_file::RemovePolicy {
-                        no_follow,
-                        collision_refuse: collision_policy == "refuse",
-                        rollback_exact: rollback_policy == "exact",
-                    },
-                )
+            |observed| Ok(if observed["state"] == "absent" { CompareOutcome::Current } else { CompareOutcome::Different }),
+            |_| Ok(serde_json::Value::Null),
+            |_, _| {
+                let first = first.borrow();
+                let old = &first.as_ref().ok_or("remove-file-preimage-missing")?.preimage;
+                use std::os::unix::ffi::OsStrExt;
+                let path = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|_| "remove-file-path-nul")?;
+                if unsafe { libc::llistxattr(path.as_ptr(), std::ptr::null_mut(), 0) } < 0 {
+                    return Err(format!("remove-file-preimage-xattrs-failed: {}", std::io::Error::last_os_error()));
+                }
+                Ok(Some(json!({"bytes":old.bytes, "mode":old.mode, "uid":old.uid, "gid":old.gid,
+                    "xattrs":old.xattrs.iter().map(|x| json!({"name":x.name,"value":x.value})).collect::<Vec<_>>()})))
+            },
+            |authorization, key, _, _, _| {
+                let first = first.borrow();
+                let old = first.as_ref().ok_or("remove-file-preimage-missing")?;
+                let now = atoms::ask::remove_file::probe(&target)?;
+                if now != *old { return Err("remove-file-preimage-changed".into()); }
+                mutation::remove(&authorization, key, &target, atoms::r#do::remove_file::RemovePolicy {
+                    no_follow, collision_refuse: collision_policy == "refuse", rollback_exact: rollback_policy == "exact",
+                })?;
+                Ok(json!(true))
+            },
+            |authorization, _key, _before| {
+                use std::os::unix::ffi::OsStrExt;
+                let first = first.borrow();
+                let old = first.as_ref().ok_or("remove-file-preimage-missing")?;
+                let now = atoms::ask::remove_file::probe(&target)?;
+                if now.parent != old.parent { return Err("remove-file-rollback-parent-changed".into()); }
+                if now.preimage.present {
+                    if now.preimage == old.preimage { return Ok(()); }
+                    return Err("remove-file-rollback-foreign-image".into());
+                }
+                let image = &old.preimage;
+                atoms::projectio::act_create(authorization, &target, image.bytes.as_deref().ok_or("remove-file-preimage-bytes-missing")?, image.mode.ok_or("remove-file-preimage-mode-missing")?, image.uid.ok_or("remove-file-preimage-uid-missing")?, image.gid.ok_or("remove-file-preimage-gid-missing")?)?;
+                let created = atoms::ask::remove_file::probe(&target)?;
+                for attr in &created.preimage.xattrs {
+                    if !image.xattrs.iter().any(|old| old.name == attr.name) {
+                        atoms::projectio::act_xattr_remove(authorization, &target, std::ffi::OsStr::from_bytes(&attr.name)).map_err(|e| e.to_string())?;
+                    }
+                }
+                for attr in &image.xattrs {
+                    atoms::projectio::act_xattr_set(authorization, &target, std::ffi::OsStr::from_bytes(&attr.name), &attr.value).map_err(|e| e.to_string())?;
+                }
+                let restored = atoms::ask::remove_file::probe(&target)?;
+                let actual = &restored.preimage;
+                if restored.parent != old.parent || actual.kind != image.kind || actual.bytes != image.bytes || actual.mode != image.mode || actual.uid != image.uid || actual.gid != image.gid || actual.xattrs != image.xattrs { return Err("remove-file-rollback-readback-failed".into()); }
+                Ok(())
             },
         );
-        let run = match run {
-            Ok(run) => run,
+        let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
+        let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "remove-file", &disposition);
+        envelope.record_stamp(stamp.clone());
+        crate::receipts::record_atom_stamp(stamp);
+        let run = match result {
+            Ok(outcome) => {
+                let state = if envelope.observed["state"] == "absent" { RemovalObservation::Absent } else { RemovalObservation::RegularFile };
+                if outcome == CompareOutcome::Current {
+                    crate::atoms::comparison::ComparisonRun::Current { observation: state, decision: crate::atoms::comparison::DiffDecision::Empty }
+                } else {
+                    crate::atoms::comparison::ComparisonRun::Moved { observation: state, decision: crate::atoms::comparison::DiffDecision::Different, movement: outcome == CompareOutcome::Different }
+                }
+            }
             Err(error) => {
                 failure = Some(error);
                 break;
@@ -115,23 +164,9 @@ pub(crate) fn execute(
             crate::atoms::comparison::ComparisonRun::Moved { .. } => ("report-only", false),
         };
         if truthful_changed {
-            match probe::file(&target) {
-                Ok(RemovalObservation::Absent) => {
-                    removed += 1;
-                    changed = true;
-                }
-                Ok(RemovalObservation::RegularFile) => {
-                    failure = Some(format!(
-                        "files-remove-post-remove-readback-failed {}",
-                        target.display()
-                    ));
-                    break;
-                }
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
-            }
+            // execute_envelope has already observed absence and verified Current.
+            removed += 1;
+            changed = true;
         }
         let state = state.as_str();
         entries.push(FileRemovalEntry {
@@ -233,27 +268,6 @@ pub fn remove_declared_files(
     )
 }
 
-
-mod probe {
-    use super::*;
-
-    pub(super) fn file(path: &Path) -> Result<RemovalObservation, String> {
-        match atoms::ask::remove_file::probe(path) {
-            Ok(observation) if observation.preimage.kind == Some(atoms::ask::FsKind::File) => {
-                Ok(RemovalObservation::RegularFile)
-            }
-            Ok(observation) if !observation.preimage.present => Ok(RemovalObservation::Absent),
-            Ok(_) => Err(format!(
-                "files-remove-target-not-regular-file {}",
-                path.display()
-            )),
-            Err(error) => Err(format!(
-                "files-remove-metadata-failed {}: {error}",
-                path.display()
-            )),
-        }
-    }
-}
 
 mod mutation {
     use super::*;

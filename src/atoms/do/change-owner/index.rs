@@ -75,40 +75,70 @@ pub(crate) fn reconcile(
 ) -> Result<Value, String> {
     let desired_uid = plan.uid;
     let desired_gid = plan.gid;
-    let mut observed_before = None;
-    let mut compared_different = None;
-    let mut movement_attempted = false;
-    let run = crate::atoms::comparison::execute_once(
-        "change-owner",
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::{Cell, RefCell};
+    let first = RefCell::new(None);
+    let compared = Cell::new(None);
+    let attempted = Cell::new(false);
+    let mut envelope = AtomEnvelope::for_active_press("change-owner", json!({"path":plan.path}), apply);
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope, invocation,
         || {
-            let observation =
-                crate::atoms::ask::change_owner::probe(&plan.path, desired_uid, desired_gid)?;
-            observed_before = Some(observation.clone());
+            let observation = crate::atoms::ask::change_owner::probe(&plan.path, desired_uid, desired_gid)?;
+            if first.borrow().is_none() { *first.borrow_mut() = Some(observation.clone()); }
             valid_metadata_preimage(&observation.preimage)?;
-            Ok(observation)
+            Ok(metadata_state(&observation))
         },
-        |observation| {
-            let decision =
-                if observation.prior_uid == desired_uid && observation.prior_gid == desired_gid {
-                    crate::atoms::comparison::DiffDecision::Empty
-                } else {
-                    crate::atoms::comparison::DiffDecision::Different
-                };
-            compared_different =
-                Some(decision == crate::atoms::comparison::DiffDecision::Different);
-            decision
+        |observed| {
+            let first = first.borrow();
+            let original = first.as_ref().ok_or("change-owner-observation-missing")?;
+            if observed["identity"] != metadata_state(original)["identity"] { return Err("change-owner-identity-changed".into()); }
+            let different = observed.get("uid") != Some(&json!(desired_uid)) || observed.get("gid") != Some(&json!(desired_gid));
+            if compared.get().is_none() { compared.set(Some(different)); }
+            Ok(if different { CompareOutcome::Different } else { CompareOutcome::Current })
         },
-        |authorization, _observation| -> Result<bool, String> {
-            if !apply {
-                return Ok(false);
-            }
-            let invocation =
-                invocation.ok_or_else(|| "change-owner-invocation-key-missing".to_string())?;
-            movement_attempted = true;
-            change(&authorization, invocation, plan)?;
-            Ok(true)
+        |_| Ok(Value::Null),
+        |observed, _| {
+            let first = first.borrow();
+            let first = first.as_ref().ok_or("change-owner-observation-missing")?;
+            Ok(Some(json!({"identity":observed["identity"], "uid":first.prior_uid, "gid":first.prior_gid, "mode":first.preimage.mode})))
+        },
+        |authorization, key, _, _, _| {
+            attempted.set(true);
+            change(&authorization, key, plan)?;
+            Ok(json!(true))
+        },
+        |authorization, _key, before| {
+            let now = crate::atoms::ask::change_owner::probe(&plan.path, desired_uid, desired_gid)?;
+            valid_metadata_preimage(&now.preimage)?;
+            if metadata_state(&now)["identity"] != before["identity"] { return Err("change-owner-rollback-identity-changed".into()); }
+            let uid = before["uid"].as_u64().ok_or("change-owner-rollback-uid-missing")? as u32;
+            let gid = before["gid"].as_u64().ok_or("change-owner-rollback-gid-missing")? as u32;
+            let mode = before["mode"].as_u64().ok_or("change-owner-rollback-mode-missing")? as u32;
+            crate::atoms::projectio::act_owner(authorization, &plan.path, uid, gid).map_err(|e| format!("change-owner-rollback-failed: {e}"))?;
+            crate::atoms::projectio::act_mode(authorization, &plan.path, mode).map_err(|e| format!("change-owner-rollback-mode-failed: {e}"))?;
+            let restored = crate::atoms::ask::change_owner::probe(&plan.path, Some(uid), Some(gid))?;
+            if metadata_state(&restored)["identity"] != before["identity"] || restored.prior_uid != Some(uid) || restored.prior_gid != Some(gid) || restored.preimage.mode != Some(mode) { return Err("change-owner-rollback-readback-failed".into()); }
+            Ok(())
         },
     );
+    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "change-owner", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let observed_before = first.into_inner();
+    let compared_different = compared.get();
+    let movement_attempted = attempted.get();
+    let run = match result {
+        Ok(outcome) => {
+            let observation = observed_before.clone().ok_or("change-owner-observation-missing")?;
+            let decision = if compared_different == Some(true) { crate::atoms::comparison::DiffDecision::Different } else { crate::atoms::comparison::DiffDecision::Empty };
+            if outcome == CompareOutcome::Current { Ok(crate::atoms::comparison::ComparisonRun::Current { observation, decision }) }
+            else { Ok(crate::atoms::comparison::ComparisonRun::Moved { observation, decision, movement: movement_attempted }) }
+        }
+        Err(error) if error == "envelope-apply-requires-invocation-key" => Err("change-owner-invocation-key-missing".to_string()),
+        Err(error) => Err(error),
+    };
     let (observation, decision, attempted) = match run {
         Ok(crate::atoms::comparison::ComparisonRun::Current {
             observation,

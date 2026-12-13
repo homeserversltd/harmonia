@@ -88,41 +88,63 @@ pub(crate) fn reconcile(
     receipt_log: &Path,
 ) -> Result<Value, String> {
     let desired_mode = plan.mode;
-    let mut observed_before = None;
-    let mut compared_different = None;
-    let mut movement_attempted = false;
-    let run = crate::atoms::comparison::execute_once(
-        "change-mode",
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::{Cell, RefCell};
+    let first = RefCell::new(None);
+    let compared = Cell::new(None);
+    let attempted = Cell::new(false);
+    let mut envelope = AtomEnvelope::for_active_press("change-mode", json!({"path":plan.path}), apply);
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope, invocation,
         || {
-            let observation = crate::atoms::ask::change_mode::probe(
-                &plan.path,
-                desired_mode.unwrap_or_default(),
-            )?;
-            observed_before = Some(observation.clone());
+            let observation = crate::atoms::ask::change_mode::probe(&plan.path, desired_mode.unwrap_or_default())?;
+            if first.borrow().is_none() { *first.borrow_mut() = Some(observation.clone()); }
             valid_metadata_preimage(&observation.preimage)?;
-            Ok(observation)
+            Ok(metadata_state(&observation))
         },
-        |observation| {
-            let decision = if observation.prior_mode == desired_mode {
-                crate::atoms::comparison::DiffDecision::Empty
-            } else {
-                crate::atoms::comparison::DiffDecision::Different
-            };
-            compared_different =
-                Some(decision == crate::atoms::comparison::DiffDecision::Different);
-            decision
+        |observed| {
+            let first = first.borrow();
+            let original = first.as_ref().ok_or("change-mode-observation-missing")?;
+            if observed["identity"] != metadata_state(original)["identity"] { return Err("change-mode-identity-changed".into()); }
+            let different = observed.get("mode") != Some(&json!(desired_mode));
+            if compared.get().is_none() { compared.set(Some(different)); }
+            Ok(if different { CompareOutcome::Different } else { CompareOutcome::Current })
         },
-        |authorization, _observation| -> Result<bool, String> {
-            if !apply {
-                return Ok(false);
-            }
-            let invocation =
-                invocation.ok_or_else(|| "change-mode-invocation-key-missing".to_string())?;
-            movement_attempted = true;
-            change(&authorization, invocation, plan)?;
-            Ok(true)
+        |_| Ok(Value::Null),
+        |observed, _| Ok(Some(observed.clone())),
+        |authorization, key, _, _, _| {
+            attempted.set(true);
+            change(&authorization, key, plan)?;
+            Ok(json!(true))
+        },
+        |authorization, _key, before| {
+            let now = crate::atoms::ask::change_mode::probe(&plan.path, desired_mode.unwrap_or_default())?;
+            valid_metadata_preimage(&now.preimage)?;
+            if metadata_state(&now)["identity"] != before["identity"] { return Err("change-mode-rollback-identity-changed".into()); }
+            let mode = before["mode"].as_u64().ok_or("change-mode-rollback-mode-missing")? as u32;
+            crate::atoms::projectio::act_mode(authorization, &plan.path, mode).map_err(|e| format!("change-mode-rollback-failed: {e}"))?;
+            let restored = crate::atoms::ask::change_mode::probe(&plan.path, mode)?;
+            if metadata_state(&restored)["identity"] != before["identity"] || restored.prior_mode != Some(mode) { return Err("change-mode-rollback-readback-failed".into()); }
+            Ok(())
         },
     );
+    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "change-mode", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let observed_before = first.into_inner();
+    let compared_different = compared.get();
+    let movement_attempted = attempted.get();
+    let run = match result {
+        Ok(outcome) => {
+            let observation = observed_before.clone().ok_or("change-mode-observation-missing")?;
+            let decision = if compared_different == Some(true) { crate::atoms::comparison::DiffDecision::Different } else { crate::atoms::comparison::DiffDecision::Empty };
+            if outcome == CompareOutcome::Current { Ok(crate::atoms::comparison::ComparisonRun::Current { observation, decision }) }
+            else { Ok(crate::atoms::comparison::ComparisonRun::Moved { observation, decision, movement: movement_attempted }) }
+        }
+        Err(error) if error == "envelope-apply-requires-invocation-key" => Err("change-mode-invocation-key-missing".to_string()),
+        Err(error) => Err(error),
+    };
     let (observation, decision, attempted) = match run {
         Ok(crate::atoms::comparison::ComparisonRun::Current {
             observation,
