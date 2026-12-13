@@ -168,21 +168,14 @@ pub(crate) fn execute_manifest_band(
     Ok(result)
 }
 
-pub(crate) fn execute_manifest_modules(
+pub(crate) fn evaluate_global_beam_gate(
     profile: &Profile,
     receipt_dir: &Path,
-    mode: &UpdateMode,
     mode_apply: bool,
-    disabled_modules: &BTreeSet<String>,
     projection: &mut ProfileProjection,
     carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
     states: &mut BTreeMap<String, ModuleExecution>,
-    routines: &mut BTreeMap<String, BTreeMap<String, crate::ModuleWalkState>>,
     halted: &mut BTreeSet<String>,
-    halted_steps: &mut crate::bands::HaltedSteps,
-    module_count: &mut usize,
-    operation_count: &mut usize,
-    changed: &mut bool,
     ok: &mut bool,
     outside_module_failure: &mut bool,
     first_missing_signal: &mut String,
@@ -273,6 +266,26 @@ pub(crate) fn execute_manifest_modules(
             *first_missing_signal = beam.first_missing_signal.to_string();
         }
     }
+    Ok(())
+}
+
+pub(crate) fn execute_manifest_modules(
+    profile: &Profile,
+    receipt_dir: &Path,
+    mode: &UpdateMode,
+    mode_apply: bool,
+    disabled_modules: &BTreeSet<String>,
+    projection: &ProfileProjection,
+    states: &mut BTreeMap<String, ModuleExecution>,
+    routines: &mut BTreeMap<String, BTreeMap<String, crate::ModuleWalkState>>,
+    halted: &mut BTreeSet<String>,
+    halted_steps: &mut crate::bands::HaltedSteps,
+    module_count: &mut usize,
+    operation_count: &mut usize,
+    changed: &mut bool,
+    ok: &mut bool,
+    first_missing_signal: &mut String,
+) -> Result<(), String> {
     for module_id in &profile.modules {
         if disabled_modules.contains(module_id)
             || halted.contains(module_id)

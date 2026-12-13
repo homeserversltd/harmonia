@@ -263,6 +263,42 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
+fn run_stale_interactables_epilogue(
+    profile: &Profile,
+    projection: &ProfileProjection,
+    disabled_modules: &BTreeSet<String>,
+    states: &mut BTreeMap<String, ModuleExecution>,
+    halted_modules: &BTreeSet<String>,
+    halted_steps: &HaltedSteps,
+    propose_result: Result<(), String>,
+) -> Result<(), String> {
+    let observed_modules = states.iter()
+        .filter(|(id, result)| result.ok && !halted_modules.contains(*id))
+        .map(|(id, _)| id.clone()).collect();
+    let eligible_modules = states.iter()
+        .filter(|(id, result)| propose_result.is_ok() && result.ok && result.operation_count > 0
+            && !halted_modules.contains(*id)
+            && !disabled_modules.contains(*id)
+            && !projection.authority_excluded.contains(*id)
+            && projection.modules.contains_key(*id)
+            && !halted_steps.keys().any(|(module, _)| module == *id))
+        .map(|(id, _)| id.clone()).collect();
+    let prune_result = crate::bands::propose_edits::prune_stale_interactables(
+        profile, &observed_modules, &eligible_modules, projection,
+    );
+    propose_result?;
+    for (module, id) in prune_result? {
+        if let Some(result) = states.get_mut(&module) {
+            result.placements.push(serde_json::json!({
+                "step_id":"prune-stale-interactables", "tool":"interactables",
+                "band":"ProposeEdits", "module":module, "id":id,
+                "status":"retired", "reason":"target-undeclared", "ok":true, "changed":true
+            }));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run_profile_engine(
     profile: &Profile,
     module_root: &Path,
@@ -605,9 +641,6 @@ pub(crate) fn run_profile_engine_with_projection(
                         crate::atoms::r#do::ritual::arm_shadow(&transaction.sealed.snapshot, &transaction.sealed.services);
                     }
                 }
-            }
-            crate::bands::Band::Compare => {
-                record_downstream_blocked(&mut state, &halted_modules, &halt_origins, &halted_steps, band);
                 if let Some(target_carrier) =
                     carrier.or_else(|| context.map(|value| &value.carrier))
                 {
@@ -622,14 +655,32 @@ pub(crate) fn run_profile_engine_with_projection(
                 // A renew-self re-exec starts a new press; earlier writes are not
                 // present in this process's collector. Load only after staging.
                 crate::atoms::touch::attach(crate::atoms::touch::load(&touch_root, &active_profile.id));
+                let beam_result = crate::bands::compare::evaluate_global_beam_gate(
+                    &active_profile,
+                    receipt_dir,
+                    apply,
+                    &mut active_projection,
+                    carrier.or_else(|| context.map(|value| &value.carrier)),
+                    &mut state.module_states,
+                    &mut halted_modules,
+                    &mut state.ok,
+                    &mut state.outside_module_failure,
+                    &mut state.first_missing_signal,
+                );
+                // The gate used to belong to Compare; retain that origin for
+                // malformed-beam blocked placements, even though it runs earlier.
+                remember_halt_origins(&halted_modules, &mut halt_origins, crate::bands::Band::Compare);
+                beam_result?;
+            }
+            crate::bands::Band::Compare => {
+                record_downstream_blocked(&mut state, &halted_modules, &halt_origins, &halted_steps, band);
                 crate::bands::compare::execute_manifest_modules(
                     &active_profile,
                     receipt_dir,
                     mode,
                     apply,
                     &device_module_policy.disabled_modules,
-                    &mut active_projection,
-                    carrier.or_else(|| context.map(|value| &value.carrier)),
+                    &active_projection,
                     &mut state.module_states,
                     &mut routine_states,
                     &mut halted_modules,
@@ -638,7 +689,6 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.operation_count,
                     &mut state.changed,
                     &mut state.ok,
-                    &mut state.outside_module_failure,
                     &mut state.first_missing_signal,
                 )?;
             }
@@ -745,33 +795,15 @@ pub(crate) fn run_profile_engine_with_projection(
                         &mut state.first_missing_signal,
                         context.map(|value| value.face.as_str()),
                     );
-                let observed_modules = state.module_states.iter()
-                    .filter(|(id, result)| result.ok && !halted_modules.contains(*id))
-                    .map(|(id, _)| id.clone()).collect();
-                let eligible_modules = state.module_states.iter()
-                    .filter(|(id, result)| propose_result.is_ok() && result.ok && result.operation_count > 0
-                        && !halted_modules.contains(*id)
-                        && !device_module_policy.disabled_modules.contains(*id)
-                        && !active_projection.authority_excluded.contains(*id)
-                        && active_projection.modules.contains_key(*id)
-                        && !halted_steps.keys().any(|(module, _)| module == *id))
-                    .map(|(id, _)| id.clone()).collect();
-                let prune_result = crate::bands::propose_edits::prune_stale_interactables(
+                run_stale_interactables_epilogue(
                     &active_profile,
-                    &observed_modules,
-                    &eligible_modules,
                     &active_projection,
-                );
-                propose_result?;
-                for (module, id) in prune_result? {
-                    if let Some(result) = state.module_states.get_mut(&module) {
-                        result.placements.push(serde_json::json!({
-                            "step_id":"prune-stale-interactables", "tool":"interactables",
-                            "band":"ProposeEdits", "module":module, "id":id,
-                            "status":"retired", "reason":"target-undeclared", "ok":true, "changed":true
-                        }));
-                    }
-                }
+                    &device_module_policy.disabled_modules,
+                    &mut state.module_states,
+                    &halted_modules,
+                    &halted_steps,
+                    propose_result,
+                )?;
             }
             crate::bands::Band::ReportHome => {
                 let target_carrier = carrier.or_else(|| context.map(|value| &value.carrier));
