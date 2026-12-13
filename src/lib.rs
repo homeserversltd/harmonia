@@ -1022,7 +1022,7 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
                 .unwrap_or_else(|| PathBuf::from("target/harmonia-pinned-artifacts"));
             let lock_path =
                 value_arg(&args, "--lock").unwrap_or_else(|| default_pinned_lock_path(&profile));
-            pinned_artifacts_command(action, &profile, &lock_path, &receipt_dir, &args)
+            pinned_artifacts_command(action, &profile, &lock_path, &receipt_dir, &args, invocation.key())
         }
         Some("homeserver-update") => {
             let path = args

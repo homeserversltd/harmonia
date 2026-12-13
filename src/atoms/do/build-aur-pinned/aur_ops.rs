@@ -1,10 +1,16 @@
 pub(crate) use crate::atoms::ask::build_aur_pinned::{
     ArtifactLockObservation, Observation, Verdict,
 };
-use crate::atoms::comparison::{self, DiffDecision};
+use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use crate::{OperationOutcome, Profile};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+pub(crate) struct BuildRun {
+    pub observation: Observation,
+    pub outcome: CompareOutcome,
+    pub movement: Option<OperationOutcome>,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_pinned(
@@ -20,39 +26,41 @@ pub(crate) fn build_pinned(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     pins: &BTreeMap<String, String>,
-) -> Result<comparison::ComparisonRun<Observation, OperationOutcome>, String> {
-    crate::atoms::declaration::execute(
-        "ratchet-aur-package",
-        "ratchet-aur-package",
-        || crate::atoms::ask::build_aur_pinned::probe::ratchet(package, lock_path, None, install),
-        |observation| {
-            if apply && observation.verdict == Verdict::BehindPin {
-                DiffDecision::Different
-            } else {
-                DiffDecision::Empty
-            }
+) -> Result<BuildRun, String> {
+    let declaration = crate::atoms::declaration::get("ratchet-aur-package")?
+        .ok_or("unknown-declaration-ratchet-aur-package")?;
+    let mut envelope = AtomEnvelope::for_active_press("ratchet-aur-package", serde_json::json!({"package": package}), apply);
+    let observation = std::cell::RefCell::new(None::<Observation>);
+    let movement = std::cell::RefCell::new(None::<OperationOutcome>);
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "build-aur-pinned", "");
+    let outcome = declaration.execute_envelope_once(
+        &mut envelope, stamp, invocation,
+        || {
+            let value = crate::atoms::ask::build_aur_pinned::probe::ratchet(package, lock_path, None, install)?;
+            let projected = serde_json::json!({"verdict": value.verdict.as_str(), "installed_version": value.installed_version,
+                "pinned_version": value.lock.pinned_version, "pinned_pkgbuild_sha": value.lock.pkgbuild_sha});
+            *observation.borrow_mut() = Some(value);
+            Ok(projected)
         },
-        |authorization, observation| {
-            let invocation = invocation
-                .ok_or_else(|| "ratchet-aur-package-build-invocation-key-missing".to_string())?;
-            mutation::build_pinned(
-                &authorization,
-                invocation,
-                receipt_dir,
-                receipt_name,
-                package,
-                lock_path,
-                build_root,
-                source_dir,
-                builder_user,
-                timeout_secs,
-                install,
-                apply,
-                observation,
-                pins,
-            )
+        |_| Ok(match observation.borrow().as_ref().ok_or("aur-observation-missing")?.verdict {
+            Verdict::Current => CompareOutcome::Current,
+            Verdict::BehindPin => CompareOutcome::Different,
+            Verdict::UpstreamMovedPastPin => CompareOutcome::Blocked,
+        }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let observed = observation.borrow();
+            let result = mutation::build_pinned(&authorization, key, receipt_dir, receipt_name, package,
+                lock_path, build_root, source_dir, builder_user, timeout_secs, install, apply,
+                observed.as_ref().ok_or("aur-observation-missing")?, pins)?;
+            let value = serde_json::json!({"ok": result.ok, "changed": result.changed, "skipped": result.skipped, "message": result.message});
+            *movement.borrow_mut() = Some(result);
+            Ok(value)
         },
-    )
+        |_, _, _| Ok(()),
+    )?;
+    Ok(BuildRun { observation: observation.into_inner().ok_or("aur-observation-missing")?, outcome, movement: movement.into_inner() })
 }
 
 pub(crate) fn report(
@@ -120,6 +128,7 @@ pub(crate) fn pinned_artifacts_command(
     lock_path: &Path,
     receipt_dir: &Path,
     args: &[String],
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<(), String> {
     if action != "bless" {
         let witness = crate::atoms::projectio::engine_state_witness();
@@ -158,7 +167,7 @@ pub(crate) fn pinned_artifacts_command(
             }
         }
         "nudge" => mutation::pinned_artifacts_nudge(profile, lock_path, receipt_dir, args),
-        "bless" => mutation::pinned_artifacts_bless(profile, lock_path, receipt_dir, args),
+        "bless" => mutation::pinned_artifacts_bless(profile, lock_path, receipt_dir, args, invocation),
         other => Err(format!("unsupported pinned-artifacts action {other}")),
     }
 }
@@ -237,6 +246,7 @@ mod mutation {
                     target_pinned: pins.contains_key(package),
                 },
                 apply,
+                Some(invocation),
             )
         })
     }
@@ -337,6 +347,7 @@ mod mutation {
         lock_path: &Path,
         receipt_dir: &Path,
         args: &[String],
+        invocation: Option<&atoms::r#do::InvocationKey>,
     ) -> Result<(), String> {
         let mut lock = load_pinned_lock(lock_path)?;
         if lock.profile != profile.id {
@@ -361,9 +372,7 @@ mod mutation {
             Ok(metadata) if !metadata.is_file() => return Err("aur-bless-install-not-regular".into()),
             Ok(_) => (),
         }
-        let mut changed = false;
-        if apply {
-            let bytes = fs::read(&candidate).map_err(|e| format!("candidate-read-failed: {e}"))?;
+        let bytes = fs::read(&candidate).map_err(|e| format!("candidate-read-failed: {e}"))?;
             if !atoms::file_sha256(&bytes).eq_ignore_ascii_case(&expected_sha) {
                 return Err("candidate-sha256-mismatch".into());
             }
@@ -377,36 +386,47 @@ mod mutation {
                     && pin.sha256 == new_pin.sha256 && pin.policy == new_pin.policy
                     && pin.source == new_pin.source
             });
-            let run = comparison::execute_once(
-                "aur-bless",
+            let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+                "aur-bless", json!({"artifact": name, "install_path": install_path}), apply);
+            let run = comparison::execute_envelope_once(
+                &mut envelope, invocation,
                 || {
                     let metadata = fs::symlink_metadata(&install_path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "aur-bless-install-absent-refused".to_string() } else { format!("aur-bless-install-read-failed: {e}") })?;
                     if !metadata.is_file() { return Err("aur-bless-install-not-regular".to_string()); }
                     let installed = fs::read(&install_path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "aur-bless-install-absent-refused".to_string() } else { format!("aur-bless-install-read-failed: {e}") })?;
-                    Ok((installed, metadata.permissions().mode() & 0o7777, old.clone()))
+                    Ok(json!({"bytes_differ": installed != bytes, "mode": metadata.permissions().mode() & 0o7777, "pin_matches": pin_matches(&old)}))
                 },
-                |(installed, mode, pin)| if installed != &bytes || *mode != 0o755 || !pin_matches(pin) { comparison::DiffDecision::Different } else { comparison::DiffDecision::Empty },
-                |authorization, (installed, mode, pin)| {
-                    if installed != &bytes {
+                |observed| Ok(if observed["bytes_differ"] == true || observed["mode"] != 0o755 || observed["pin_matches"] == false {
+                    crate::atoms::envelope::CompareOutcome::Different
+                } else { crate::atoms::envelope::CompareOutcome::Current }),
+                |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+                |authorization, _, observed, _, _| {
+                    if observed["bytes_differ"] == true {
                         let backup_path = install_path.with_extension("harmonia-prev");
                         if backup_path.exists() { projectio::act_scratch_remove(&authorization, &backup_path).map_err(|e| format!("backup-failed {}: {e}", backup_path.display()))?; }
                         projectio::act_scratch_copy(&authorization, &install_path, &backup_path, None)
                             .map_err(|e| format!("backup-failed {}: {e}", backup_path.display()))?;
                         projectio::act_put(&authorization, &install_path, &bytes, Some(0o755), None, None)
                             .map_err(|e| format!("install-failed {}: {e}", install_path.display()))?;
-                    } else if *mode != 0o755 {
+                    } else if observed["mode"] != 0o755 {
                         projectio::act_mode(&authorization, &install_path, 0o755)
                             .map_err(|e| format!("install-mode-failed {}: {e}", install_path.display()))?;
                     }
-                    if !pin_matches(pin) {
+                    if observed["pin_matches"] == false {
                         lock.artifacts.insert(name.clone(), new_pin.clone());
                         write_pinned_lock(lock_path, &lock)?;
                     }
-                    Ok(())
+                    Ok(serde_json::Value::Null)
                 },
-            )?;
-            changed = matches!(run, comparison::ComparisonRun::Moved { .. });
-        }
+                |_, _, _| Ok(()),
+            );
+        let disposition = run.as_ref().map(|outcome| format!("{outcome:?}")).unwrap_or_else(|_| "Blocked".into());
+        let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "aur-bless", &disposition);
+        envelope.record_stamp(stamp.clone());
+        crate::receipts::record_atom_stamp(stamp);
+        let run = run?;
+        let changed = run == crate::atoms::envelope::CompareOutcome::Different;
         let witness = projectio::engine_state_witness();
         projectio::engine_make_dir(&witness, receipt_dir).map_err(|e| e.to_string())?;
         crate::atoms::attest::build_aur_pinned::write_pinned_artifacts_receipt(
@@ -425,7 +445,7 @@ mod mutation {
                 "sha256": expected_sha,
                 "install_path": install_path,
                 "first_missing_signal": "none",
-                "meaning": if changed { "known-good lock advanced and artifact relocked" } else if apply { "artifact already current" } else { "bless planned; rerun with --apply to advance lock" },
+                "meaning": if changed { "known-good lock advanced and artifact relocked" } else if run == crate::atoms::envelope::CompareOutcome::Current { "artifact already current" } else { "bless planned; rerun with --apply to advance lock" },
             }),
         )?;
         println!("schema=harmonia.pinned_artifacts.bless.v1");

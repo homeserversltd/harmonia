@@ -1,7 +1,7 @@
 use crate::OperationOutcome;
 use crate::atoms::aur::{augment_comparison_receipt, first_blocker, read_lock, write_build_receipt, AurBuildReceipt, AurCheckReceipt, AurRatchetLock, DEFAULT_AUR_BASE_URL};
 use crate::atoms::r#do::install_aur::{bounded_timeout, package_pin_witness};
-use crate::atoms::comparison::{self, DiffDecision};
+use crate::atoms::comparison::DiffDecision;
 use std::collections::BTreeMap;
 use crate::atoms::command;
 use std::env;
@@ -286,12 +286,10 @@ pub(crate) fn build_pinned(
         invocation,
         pins,
     )?;
-    let decision = run.decision();
-    let observed = run.observation().installed_version.clone();
-    let movement = match &run {
-        comparison::ComparisonRun::Current { .. } => None,
-        comparison::ComparisonRun::Moved { movement, .. } => Some(movement),
-    };
+    use crate::atoms::envelope::CompareOutcome;
+    let decision = if run.outcome == CompareOutcome::Current { DiffDecision::Empty } else { DiffDecision::Different };
+    let observed = run.observation.installed_version.clone();
+    let movement = run.movement.as_ref();
     let outcome = if let Some(movement) = movement {
         movement.clone()
     } else {
@@ -299,14 +297,15 @@ pub(crate) fn build_pinned(
             schema: "harmonia.aur.build_pinned.v1", package: package.to_string(),
             pinned_version: lock.pinned_version.clone(), pinned_pkgbuild_sha: lock.pkgbuild_sha.clone(),
             build_dir, produced_package_path: None, artifact_sha256: None, installed_version_before: observed.clone(),
-            install_requested: install, installed_converged: true, first_blocker: None,
+            install_requested: install, installed_converged: run.outcome == CompareOutcome::Current,
+            first_blocker: (run.outcome == CompareOutcome::Blocked).then(|| "upstream-moved-past-pin".into()),
             pkgver_neutralized: false, timeout_policy: format!("bounded-timeout-seconds={timeout_secs}"),
             safety_posture: "bounded-timeout;no-curl-pipe-bash;no-partial-db-sync;exact-pkgbuild-sha;unprivileged-makepkg".into(),
-            unprivileged_builder: builder, ok: true, changed: false, command: None,
+            unprivileged_builder: builder, ok: run.outcome != CompareOutcome::Blocked, changed: false, command: None,
             install_command: None, install_verify_command: None,
         };
         write_build_receipt(receipt_dir, receipt_name, &receipt)?;
-        if install {
+        if install && run.outcome == CompareOutcome::Current {
             write_build_receipt_json(
                 &receipt_dir.join(format!("{receipt_name}.install.json")),
                 &serde_json::json!({
@@ -318,10 +317,14 @@ pub(crate) fn build_pinned(
             )?;
         }
         OperationOutcome {
-            ok: true,
+            ok: run.outcome != CompareOutcome::Blocked,
             changed: false,
-            skipped: false,
-            message: format!("aur build-pinned idle {package}"),
+            skipped: run.outcome == CompareOutcome::Planned,
+            message: match run.outcome {
+                CompareOutcome::Current => format!("aur build-pinned idle {package}"),
+                CompareOutcome::Planned => format!("aur build-pinned planned {package}"),
+                _ => format!("aur build-pinned blocked {} {package}", run.observation.verdict.as_str()),
+            },
             command: None,
         }
     };
@@ -336,7 +339,7 @@ pub(crate) fn build_pinned(
     crate::atoms::attest::build_aur_pinned::report(
         &receipt_dir.join(format!("{receipt_name}")),
         &receipt_dir.join(format!("{receipt_name}.json")),
-        run.observation().verdict.as_str(),
+        run.observation.verdict.as_str(),
         outcome.ok,
         outcome.message.clone(),
     )?;

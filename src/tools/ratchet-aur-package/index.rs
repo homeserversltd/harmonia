@@ -4,6 +4,7 @@ pub(crate) fn pinned_artifacts_command(
     lock_path: &std::path::Path,
     receipt_dir: &std::path::Path,
     args: &[String],
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<(), String> {
     crate::atoms::r#do::build_aur_pinned::aur_ops::pinned_artifacts_command(
         action,
@@ -11,6 +12,7 @@ pub(crate) fn pinned_artifacts_command(
         lock_path,
         receipt_dir,
         args,
+        invocation,
     )
 }
 
