@@ -1,10 +1,11 @@
 //! Press-scoped Harmonia touch declarations and non-refusing collection.
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::rc::Rc;
 
 const TOUCH_SCHEMA: &str = "harmonia.touch.resolved.v1";
 const HOOKED: [&str; 16] = [
@@ -483,7 +484,7 @@ pub fn check(declaration: &Declaration, path: &str) -> Value {
 }
 
 #[derive(Debug)]
-struct Collector {
+pub(crate) struct TouchCarrier {
     declaration: Declaration,
     press_declared: Vec<(String, &'static str)>,
     writes: Vec<Touch>,
@@ -499,37 +500,63 @@ struct Touch {
     made_directory: bool,
 }
 
-static COLLECTOR: OnceLock<Mutex<Option<Collector>>> = OnceLock::new();
+thread_local! {
+    static ACTIVE_TOUCH: RefCell<Option<Rc<RefCell<TouchCarrier>>>> = const { RefCell::new(None) };
+}
 
-fn collector_lock() -> MutexGuard<'static, Option<Collector>> {
-    let mutex = COLLECTOR.get_or_init(|| Mutex::new(None));
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+/// A press owns its carrier and restores any enclosing scope on exit.
+pub(crate) struct TouchGuard {
+    _carrier: Rc<RefCell<TouchCarrier>>,
+    previous: Option<Rc<RefCell<TouchCarrier>>>,
+}
+
+impl TouchGuard {
+    pub(crate) fn start() -> Self {
+        let carrier = Rc::new(RefCell::new(TouchCarrier {
+            declaration: Declaration::empty(LoadState::Absent, None, None, "", None),
+            press_declared: Vec::new(),
+            writes: Vec::new(),
+        }));
+        let previous = ACTIVE_TOUCH.with(|active| active.replace(Some(Rc::clone(&carrier))));
+        Self { _carrier: carrier, previous }
     }
 }
 
-/// Start a fresh press. Starting again discards every prior target and receipt.
-pub fn start() {
-    let mut state = collector_lock();
-    *state = Some(Collector {
-        declaration: Declaration::empty(LoadState::Absent, None, None, "", None),
-        press_declared: Vec::new(),
-        writes: Vec::new(),
-    });
+impl Drop for TouchGuard {
+    fn drop(&mut self) {
+        ACTIVE_TOUCH.with(|active| { active.replace(self.previous.take()); });
+    }
+}
+
+fn active_touch() -> Option<Rc<RefCell<TouchCarrier>>> {
+    ACTIVE_TOUCH.with(|active| active.borrow().clone())
 }
 
 pub fn attach(declaration: Declaration) {
-    if let Some(collector) = collector_lock().as_mut() {
-        collector.declaration = declaration;
+    if let Some(carrier) = active_touch() {
+        carrier.borrow_mut().attach(declaration);
+    }
+}
+
+impl TouchCarrier {
+    fn attach(&mut self, declaration: Declaration) {
+        self.declaration = declaration;
+    }
+
+    fn declare_press_target(&mut self, target: String, lane: &'static str) {
+        self.press_declared.push((target, lane));
+    }
+
+    fn record_write(&mut self, touch: Touch) {
+        self.writes.push(touch);
     }
 }
 
 /// Declare one literal target for this press, without changing `check`.
 pub(crate) fn declare_press_target(path: &Path, lane: &'static str) {
     if let Some(target) = normalize_absolute(&path.to_string_lossy()) {
-        if let Some(collector) = collector_lock().as_mut() {
-            collector.press_declared.push((target, lane));
+        if let Some(carrier) = active_touch() {
+            carrier.borrow_mut().declare_press_target(target, lane);
         }
     }
 }
@@ -578,8 +605,7 @@ fn lane_hint(normalized_target: Option<&str>, owner_accept: bool) -> Option<&'st
 }
 
 fn record_inner(path: &Path, step: Option<&str>, owner_accept: bool, explicit_lane: Option<&'static str>, made_directory: bool) {
-    let mut state = collector_lock();
-    let Some(collector) = state.as_mut() else {
+    let Some(carrier) = active_touch() else {
         return;
     };
 
@@ -590,7 +616,7 @@ fn record_inner(path: &Path, step: Option<&str>, owner_accept: bool, explicit_la
             .flatten();
     let active_step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(crate::deeds::active_step_id))
         .ok().flatten();
-    collector.writes.push(Touch {
+    carrier.borrow_mut().record_write(Touch {
         module,
         step: step.map(str::to_owned).or(active_step),
         target,
@@ -600,7 +626,7 @@ fn record_inner(path: &Path, step: Option<&str>, owner_accept: bool, explicit_la
     });
 }
 
-/// Record is deliberately non-refusing and inactive until [`start`] is called.
+/// Record is deliberately non-refusing and inactive outside a press.
 pub fn record(path: &Path, step: Option<&str>, owner_accept: bool) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         record_inner(path, step, owner_accept, None, false);
@@ -621,10 +647,16 @@ pub(crate) fn record_made_directory(path: &Path, lane: &'static str) {
 
 /// Return this press's touch receipt, or null before collection has started.
 pub fn receipt() -> Value {
-    let state = collector_lock();
-    let Some(collector) = state.as_ref() else {
+    let Some(carrier) = active_touch() else {
         return Value::Null;
     };
+    let value = carrier.borrow().receipt();
+    value
+}
+
+impl TouchCarrier {
+fn receipt(&self) -> Value {
+    let collector = self;
     let mut seen_targets: HashMap<String, usize> = HashMap::new();
     let mut undeclared: Vec<Value> = Vec::new();
     for touch in &collector.writes {
@@ -670,4 +702,5 @@ pub fn receipt() -> Value {
         "hooked": HOOKED,
         "undeclared": undeclared,
     })
+}
 }

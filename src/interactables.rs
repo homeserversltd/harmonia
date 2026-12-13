@@ -582,7 +582,7 @@ fn interactable_run_args_value(
     args: &[String],
     invocation: Option<&crate::Invocation>,
 ) -> ActionOutcome {
-    crate::atoms::touch::start();
+    let _touch = crate::atoms::touch::TouchGuard::start();
     let (profile_id, profile_error) = match crate::device_profile::resolve_certificate_profile() {
         Ok((profile, _)) => {
             crate::atoms::touch::attach(crate::atoms::touch::load(

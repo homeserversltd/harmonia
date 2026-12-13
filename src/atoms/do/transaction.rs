@@ -583,6 +583,7 @@ pub(crate) fn rolling_update_run(
             )?;
             let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
             let execution_projection = projection.clone();
+            let _touch = crate::atoms::touch::TouchGuard::start();
             return run_profile_engine_with_projection(
                 profile,
                 module_root,
@@ -621,6 +622,7 @@ pub(crate) fn rolling_update_run(
         )?;
         let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
         let execution_projection = projection.clone();
+        let _touch = crate::atoms::touch::TouchGuard::start();
         let transaction = run_profile_engine_with_projection(
             profile,
             module_root,

@@ -336,7 +336,12 @@ pub(crate) fn run_profile_engine_with_projection(
     requested_latest_alias: Option<&Path>,
     materialize_on_stage: bool,
 ) -> Result<(), String> {
-    crate::atoms::touch::start();
+    // Rolling transactions own the surrounding scope through rollback.
+    let _touch = if carrier.is_none() {
+        Some(crate::atoms::touch::TouchGuard::start())
+    } else {
+        None
+    };
     let _observation_guard = crate::deeds::ObservationGuard::enter(!mode.is_software_apply());
     let _config_lane = propose_edits::ConfigActiveLaneGuard::enter(
         context.map(|value| value.face.as_str()),
