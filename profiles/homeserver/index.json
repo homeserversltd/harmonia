@@ -47,6 +47,7 @@
   },
   "identity": "homeserver",
   "modules": [
+    "system-packages",
     "harmonia",
     "nginx",
     "postgres",
@@ -77,7 +78,6 @@
     "samba",
     "vaultwarden",
     "udev",
-    "system-packages",
     "synapse",
     "element",
     "searx",
