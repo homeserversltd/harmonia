@@ -312,9 +312,23 @@ fn diagnostic_number(envelope: &Value, name: &str, cli: &str, default: u64) -> R
 
 fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<Value>)> {
     macro_rules! plain { ($value:expr) => { $value.map_err(|error| (error.to_string(), None))? }; }
+    for name in ["target", "flags"] {
+        if let Some(value) = envelope.get(name) {
+            if !value.is_null() && !value.is_object() {
+                return Err((format!("diagnostic-{name}-invalid"), None));
+            }
+        }
+    }
     let field = |name, cli| diagnostic_field(envelope, name, cli);
     let required = |name, cli| diagnostic_required(envelope, name, cli);
-    let categories = flag(envelope, "require_categories", "--require-categories").and_then(Value::as_bool) == Some(true);
+    let categories = if matches!(command, "validate-ladder" | "plan-run") {
+        match flag(envelope, "require_categories", "--require-categories") {
+            None => false,
+            Some(value) => value.as_bool().ok_or_else(|| ("diagnostic-require_categories-invalid".into(), None))?,
+        }
+    } else {
+        false
+    };
     match command {
         "ledger" => {
             let module = plain!(field("module", "--module"));
