@@ -57,6 +57,7 @@ pub fn generate() {
     let mut intents = Vec::new();
     let mut resolved = Vec::new();
     let mut routes: Vec<(Vec<String>, String)> = Vec::new();
+    let mut variants: Vec<(String, Vec<String>, bool)> = Vec::new();
     for path in files {
         if path == Path::new("schema/index.json") { continue; }
         let (raw, value) = read_object(&path);
@@ -77,6 +78,28 @@ pub fn generate() {
             if let Some(aliases) = value.get("legacy_aliases") {
                 for alias in aliases.as_array().expect("legacy_aliases array") {
                     routes.push((vec![alias.as_str().filter(|s| !s.is_empty()).expect("non-empty legacy alias").to_owned()], name.clone()));
+                }
+            }
+            if let Some(declared) = value.get("variants") {
+                for variant in declared.as_array().expect("variants array") {
+                    let variant_name = variant.get("path").and_then(Value::as_str)
+                        .filter(|v| v.starts_with(&format!("{name}/"))).expect("variant path");
+                    let variant_tokens: Vec<String> = variant.get("cli_tokens").and_then(Value::as_array)
+                        .expect("variant cli_tokens array").iter().map(|v| v.as_str()
+                            .filter(|s| !s.is_empty()).expect("variant cli token").to_owned()).collect();
+                    assert!(!variant_tokens.is_empty(), "empty variant cli_tokens: {variant_name}");
+                    let mutates = variant.get("mutation_allowed").and_then(Value::as_bool)
+                        .expect("variant mutation_allowed");
+                    // Pack creates an artifact tree even though it does not mutate appliance configuration.
+                    let read_only = !mutates && variant_name != "capsule/pack";
+                    let mut seat = variant.clone();
+                    let object = seat.as_object_mut().expect("variant object");
+                    object.insert("schema".into(), Value::String("harmonia.command.v1".into()));
+                    object.insert("command".into(), Value::String(variant_name.to_owned()));
+                    object.insert("read_only".into(), Value::Bool(read_only));
+                    commands.push((variant_name.to_owned(), serde_json::to_string(&seat).expect("variant JSON")));
+                    routes.push((variant_tokens.clone(), variant_name.to_owned()));
+                    variants.push((variant_name.to_owned(), variant_tokens, read_only));
                 }
             }
             commands.push((name, raw));
@@ -104,7 +127,11 @@ pub fn generate() {
     for pair in routes.windows(2) {
         assert!(pair[0].0 != pair[1].0 || pair[0].1 == pair[1].1, "ambiguous command route {:?}", pair[0].0);
     }
-    let mut table = String::from("pub static COMMAND_NAMES: &[&str] = &[\n");
+    let mut table = String::from("pub struct CommandSeat { pub name: &'static str, pub cli_tokens: &'static [&'static str], pub read_only: bool }\npub static VARIANT_SEATS: &[CommandSeat] = &[\n");
+    for (name, tokens, read_only) in &variants {
+        table.push_str(&format!("    CommandSeat {{ name: {name:?}, cli_tokens: &{:?}, read_only: {read_only} }},\n", tokens));
+    }
+    table.push_str("];\npub static COMMAND_NAMES: &[&str] = &[\n");
     for (name, _) in &commands { table.push_str(&format!("    {name:?},\n")); }
     table.push_str("];\npub fn route_for_cli(args: &[String]) -> Option<&'static str> {\n");
     for (tokens, name) in routes {

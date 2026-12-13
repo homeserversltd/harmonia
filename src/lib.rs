@@ -475,25 +475,214 @@ pub fn validate_update_target(
     }
 }
 
+fn diagnostic_value(lines: Vec<String>) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    for line in &lines {
+        if let Some((key, value)) = line.split_once('=') {
+            let value = match key {
+                "ok" | "mutation" => value.parse::<bool>().map(|v| json!(v)).unwrap_or_else(|_| json!(value)),
+                "module_count" | "union_module_count" | "step_count" => value.parse::<u64>().map(|v| json!(v)).unwrap_or_else(|_| json!(value)),
+                _ => json!(value),
+            };
+            object.insert(key.to_owned(), value);
+        }
+    }
+    object.insert("legacy_lines".into(), json!(lines));
+    serde_json::Value::Object(object)
+}
+
+fn print_diagnostic(value: &serde_json::Value) {
+    if let Some(lines) = value.get("legacy_lines").and_then(serde_json::Value::as_array) {
+        for line in lines { if let Some(line) = line.as_str() { println!("{line}"); } }
+    }
+}
+
+pub(crate) fn inspect_profile_value(path: &str) -> Result<serde_json::Value, String> {
+    let mut lines = Vec::<String>::new();
+    let profile_path = Path::new(path);
+    let profile = load_profile(profile_path).map_err(|e| e.to_string())?;
+    let module_root = default_module_root(profile_path);
+    let projection = load_profile_projection(
+        &profile, &module_root, &std::collections::BTreeSet::new(),
+    )?;
+    if let Some((id, error)) = projection.errors.iter().next() {
+        return Err(format!("module-unresolved id={id} {error}"));
+    }
+    let module_seats = profile
+        .modules
+        .iter()
+        .map(|module_id| {
+            let module_dir =
+                crate::bands::stage_profile::resolve_module_dir(&module_root, module_id)?;
+            if !lawful_module_manifest_exists(&module_dir) {
+                return Err(format!(
+                    "module-missing id={} local_root={} shared_root={}",
+                    module_id,
+                    module_root.display(),
+                    crate::bands::stage_profile::shared_module_root(&module_root)
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "none".to_string())
+                ));
+            }
+            let seat = if projection.authority_excluded.contains(module_id) {
+                "authority-excluded"
+            } else if crate::bands::stage_profile::module_uses_shared_seat(
+                &module_root,
+                &module_dir,
+            ) {
+                "shared"
+            } else {
+                "profile"
+            };
+            Ok(format!("{module_id}:{seat}"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let extension = crate::bands::stage_profile::profile_extends(&module_root)?;
+    let excluded_module_ids =
+        crate::bands::stage_profile::profile_excludes(&module_root)?;
+    let plan = projection.derive_standing_update_plan(&profile, &module_root)?;
+    let module_is_member = |member: &str, module_id: &str| {
+        plan.member_modules
+            .get(member)
+            .is_some_and(|modules| modules.iter().any(|id| id.as_str() == module_id))
+    };
+    let pinned_module_membership = profile
+        .modules
+        .iter()
+        .map(|module_id| {
+            let classification = if module_is_member("caduceus", module_id) {
+                "caduceus"
+            } else if module_is_member("sbin", module_id) {
+                "sbin"
+            } else if module_is_member("sudoers", module_id) {
+                "sudoers"
+            } else if module_is_member("keyman", module_id) {
+                "keyman"
+            } else if plan
+                .gui_member
+                .as_deref()
+                .is_some_and(|member| module_is_member(member, module_id))
+            {
+                "gui-face"
+            } else {
+                "unpinned"
+            };
+            format!("{module_id}:{classification}")
+        })
+        .collect::<Vec<_>>();
+    lines.push(format!("schema=harmonia.profile.inspect.v1"));
+    lines.push(format!("ok=true"));
+    lines.push(format!("profile_id={}", profile.id));
+    lines.push(format!("identity={}", profile.identity));
+    lines.push(format!("module_count={}", profile.modules.len()));
+    if let Some(base_id) = extension.as_deref() {
+        lines.push(format!("extends={base_id}"));
+        lines.push(format!("base_profile_id={base_id}"));
+        lines.push(format!("union_module_count={}", profile.modules.len()));
+    }
+    if let Some(module_ids) = excluded_module_ids.as_ref() {
+        lines.push(format!("excluded_module_ids={}", module_ids.join(",")));
+    }
+    if let Some(authority) = &profile.package_authority {
+        lines.push(format!("package_authority={}/{}", authority.os_family, authority.package_manager));
+    }
+    lines.push(format!("modules={}", profile.modules.join(",")));
+    lines.push(format!("module_seats={}", module_seats.join(",")));
+    lines.push(format!("module_status={}", profile.modules.iter().map(|id| {
+        let status = if projection.authority_excluded.contains(id) {
+            "authority-excluded"
+        } else {
+            "resolved"
+        };
+        format!("{id}:{status}")
+    }).collect::<Vec<_>>().join(",")));
+    lines.push(format!(
+        "pinned_module_membership={}",
+        pinned_module_membership.join(",")
+    ));
+    let safe_modules = crate::bands::stage_profile::groups::read_device_module_policy()
+        .map(|policy| policy.safe_modules).unwrap_or_default();
+    let census = profile.modules.iter()
+        .filter(|id| !projection.outside_set(id, true) && projection.modules.contains_key(*id))
+        .map(|id| {
+            let targets = plan.targets.iter().filter(|target| &target.module == id && safe_modules.contains(id)).count();
+            let services = plan.services.iter().filter(|service| &service.module == id && safe_modules.contains(id)).count();
+            format!("{id}:{targets}/{services}")
+        }).collect::<Vec<_>>();
+    lines.push(format!("census={}", census.join(",")));
+    Ok(diagnostic_value(lines))
+}
+
+pub(crate) fn plan_run_value(path: &str, receipt_dir: PathBuf, require_categories: bool) -> Result<serde_json::Value, String> {
+    let mut lines = Vec::<String>::new();
+    let profile_path = Path::new(path);
+    let profile = load_profile(profile_path).map_err(|e| e.to_string())?;
+    let module_root = default_module_root(profile_path);
+    let profile_requires_categories = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("categories_required")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false);
+    validate_profile_managed_file_categories(
+        &profile,
+        &module_root,
+        profile_requires_categories || require_categories,
+    )?;
+    let observe = UpdateMode::Observe;
+    crate::bands::stage_profile::reconcile_legacy_module_seats(
+        &profile,
+        &module_root,
+        &receipt_dir,
+        &observe,
+    )?;
+    write_plan_receipts(&profile, &module_root, &receipt_dir).map_err(|e| e.to_string())?;
+    lines.push(format!("schema=harmonia.plan_run.v1"));
+    lines.push(format!("ok=true"));
+    lines.push(format!("profile_id={}", profile.id));
+    lines.push(format!("receipt_dir={}", receipt_dir.display()));
+    lines.push(format!("mutation=false"));
+    Ok(diagnostic_value(lines))
+}
+
+pub(crate) fn validate_ladder_value(path: &str, require_categories: bool, profile_index: Option<&Path>) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
+    let manifest = load_ladder_manifest_with_context(Path::new(path), require_categories, profile_index)
+        .map_err(|error| (error, None))?;
+    let mut lines = vec!["schema=harmonia.ladder.validate.v1".to_owned()];
+    match validate_ladder(&manifest) {
+        Ok(steps) => {
+            lines.extend(["ok=true".into(), format!("module_id={}", manifest.id),
+                format!("version={}", manifest.version), format!("step_count={}", steps.len()),
+                "first_missing_signal=none".into()]);
+            Ok(diagnostic_value(lines))
+        }
+        Err(err) => {
+            let signal = err.first_missing_signal();
+            lines.extend(["ok=false".into(), format!("module_id={}", manifest.id),
+                format!("version={}", manifest.version), format!("first_missing_signal={signal}")]);
+            Err((format!("module-invalid {signal}"), Some(diagnostic_value(lines))))
+        }
+    }
+}
+
+pub(crate) fn xenia_plan_value(register: &Path, schema_base: Option<&str>) -> Result<crate::tools::ladder::LadderManifest, String> {
+    std::env::set_var("HARMONIA_XENIA_REGISTER", register);
+    if let Some(base) = schema_base { crate::bands::xenia::set_debug_schema_base(base)?; }
+    load_ladder_manifest(&Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("profiles/homeserver/modules/xenia/manifest.json"))
+}
+
 fn xenia_command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("plan") => {
-            let register =
-                value_arg(args, "--register").ok_or("xenia plan requires --register <path>")?;
+            let register = value_arg(args, "--register").ok_or("xenia plan requires --register <path>")?;
             let schema_base = value_arg_string(args, "--schema-base");
-            std::env::set_var("HARMONIA_XENIA_REGISTER", &register);
-            if let Some(base) = schema_base {
-                crate::bands::xenia::set_debug_schema_base(&base)?;
-            }
-            let manifest = load_ladder_manifest(
-                &Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("profiles/homeserver/modules/xenia/manifest.json"),
-            )?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&manifest)
-                    .map_err(|e| format!("xenia-plan-serialize-failed: {e}"))?
-            );
+            let manifest = xenia_plan_value(&register, schema_base.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&manifest)
+                .map_err(|e| format!("xenia-plan-serialize-failed: {e}"))?);
             Ok(())
         }
         _ => Err("xenia requires plan".into()),
@@ -675,188 +864,24 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
         Some("explain") => explain(),
         Some("toolbelt") | Some("list-tools") => toolbelt(),
         Some("validate-ladder") => {
-            let path = args
-                .get(1)
-                .ok_or("validate-ladder requires <manifest.json>")?;
-            let selected_profile_index = value_arg(&args, "--profile-index");
-            let manifest = load_ladder_manifest_with_context(
-                Path::new(path),
-                args.iter().any(|arg| arg == "--require-categories"),
-                selected_profile_index.as_deref(),
-            )?;
-            match validate_ladder(&manifest) {
-                Ok(steps) => {
-                    println!("schema=harmonia.ladder.validate.v1");
-                    println!("ok=true");
-                    println!("module_id={}", manifest.id);
-                    println!("version={}", manifest.version);
-                    println!("step_count={}", steps.len());
-                    println!("first_missing_signal=none");
-                    Ok(())
-                }
-                Err(err) => {
-                    println!("schema=harmonia.ladder.validate.v1");
-                    println!("ok=false");
-                    println!("module_id={}", manifest.id);
-                    println!("version={}", manifest.version);
-                    println!("first_missing_signal={}", err.first_missing_signal());
-                    Err(format!("module-invalid {}", err.first_missing_signal()))
-                }
+            let path = args.get(1).ok_or("validate-ladder requires <manifest.json>")?;
+            let selected = value_arg(&args, "--profile-index");
+            match validate_ladder_value(path, args.iter().any(|arg| arg == "--require-categories"), selected.as_deref()) {
+                Ok(value) => { print_diagnostic(&value); Ok(()) }
+                Err((error, payload)) => { if let Some(value) = payload { print_diagnostic(&value); } Err(error) }
             }
         }
         Some("inspect-profile") => {
-            let path = args
-                .get(1)
-                .ok_or("inspect-profile requires <profile-index-json>")?;
-            let profile_path = Path::new(path);
-            let profile = load_profile(profile_path).map_err(|e| e.to_string())?;
-            let module_root = default_module_root(profile_path);
-            let projection = load_profile_projection(
-                &profile, &module_root, &std::collections::BTreeSet::new(),
-            )?;
-            if let Some((id, error)) = projection.errors.iter().next() {
-                return Err(format!("module-unresolved id={id} {error}"));
-            }
-            let module_seats = profile
-                .modules
-                .iter()
-                .map(|module_id| {
-                    let module_dir =
-                        crate::bands::stage_profile::resolve_module_dir(&module_root, module_id)?;
-                    if !lawful_module_manifest_exists(&module_dir) {
-                        return Err(format!(
-                            "module-missing id={} local_root={} shared_root={}",
-                            module_id,
-                            module_root.display(),
-                            crate::bands::stage_profile::shared_module_root(&module_root)
-                                .map(|path| path.display().to_string())
-                                .unwrap_or_else(|| "none".to_string())
-                        ));
-                    }
-                    let seat = if projection.authority_excluded.contains(module_id) {
-                        "authority-excluded"
-                    } else if crate::bands::stage_profile::module_uses_shared_seat(
-                        &module_root,
-                        &module_dir,
-                    ) {
-                        "shared"
-                    } else {
-                        "profile"
-                    };
-                    Ok(format!("{module_id}:{seat}"))
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            let extension = crate::bands::stage_profile::profile_extends(&module_root)?;
-            let excluded_module_ids =
-                crate::bands::stage_profile::profile_excludes(&module_root)?;
-            let plan = projection.derive_standing_update_plan(&profile, &module_root)?;
-            let module_is_member = |member: &str, module_id: &str| {
-                plan.member_modules
-                    .get(member)
-                    .is_some_and(|modules| modules.iter().any(|id| id.as_str() == module_id))
-            };
-            let pinned_module_membership = profile
-                .modules
-                .iter()
-                .map(|module_id| {
-                    let classification = if module_is_member("caduceus", module_id) {
-                        "caduceus"
-                    } else if module_is_member("sbin", module_id) {
-                        "sbin"
-                    } else if module_is_member("sudoers", module_id) {
-                        "sudoers"
-                    } else if module_is_member("keyman", module_id) {
-                        "keyman"
-                    } else if plan
-                        .gui_member
-                        .as_deref()
-                        .is_some_and(|member| module_is_member(member, module_id))
-                    {
-                        "gui-face"
-                    } else {
-                        "unpinned"
-                    };
-                    format!("{module_id}:{classification}")
-                })
-                .collect::<Vec<_>>();
-            println!("schema=harmonia.profile.inspect.v1");
-            println!("ok=true");
-            println!("profile_id={}", profile.id);
-            println!("identity={}", profile.identity);
-            println!("module_count={}", profile.modules.len());
-            if let Some(base_id) = extension.as_deref() {
-                println!("extends={base_id}");
-                println!("base_profile_id={base_id}");
-                println!("union_module_count={}", profile.modules.len());
-            }
-            if let Some(module_ids) = excluded_module_ids.as_ref() {
-                println!("excluded_module_ids={}", module_ids.join(","));
-            }
-            if let Some(authority) = &profile.package_authority {
-                println!("package_authority={}/{}", authority.os_family, authority.package_manager);
-            }
-            println!("modules={}", profile.modules.join(","));
-            println!("module_seats={}", module_seats.join(","));
-            println!("module_status={}", profile.modules.iter().map(|id| {
-                let status = if projection.authority_excluded.contains(id) {
-                    "authority-excluded"
-                } else {
-                    "resolved"
-                };
-                format!("{id}:{status}")
-            }).collect::<Vec<_>>().join(","));
-            println!(
-                "pinned_module_membership={}",
-                pinned_module_membership.join(",")
-            );
-            let safe_modules = crate::bands::stage_profile::groups::read_device_module_policy()
-                .map(|policy| policy.safe_modules).unwrap_or_default();
-            let census = profile.modules.iter()
-                .filter(|id| !projection.outside_set(id, true) && projection.modules.contains_key(*id))
-                .map(|id| {
-                    let targets = plan.targets.iter().filter(|target| &target.module == id && safe_modules.contains(id)).count();
-                    let services = plan.services.iter().filter(|service| &service.module == id && safe_modules.contains(id)).count();
-                    format!("{id}:{targets}/{services}")
-                }).collect::<Vec<_>>();
-            println!("census={}", census.join(","));
+            let path = args.get(1).ok_or("inspect-profile requires <profile-index-json>")?;
+            let value = inspect_profile_value(path)?;
+            print_diagnostic(&value);
             Ok(())
         }
         Some("plan-run") => {
-            let path = args
-                .get(1)
-                .ok_or("plan-run requires <profile-index-json>")?;
-            let receipt_dir =
-                receipt_dir_arg(&args).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
-            let profile_path = Path::new(path);
-            let profile = load_profile(profile_path).map_err(|e| e.to_string())?;
-            let module_root = default_module_root(profile_path);
-            let profile_requires_categories = std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|value| {
-                    value
-                        .get("categories_required")
-                        .and_then(serde_json::Value::as_bool)
-                })
-                .unwrap_or(false);
-            validate_profile_managed_file_categories(
-                &profile,
-                &module_root,
-                profile_requires_categories || args.iter().any(|arg| arg == "--require-categories"),
-            )?;
-            let observe = UpdateMode::Observe;
-            crate::bands::stage_profile::reconcile_legacy_module_seats(
-                &profile,
-                &module_root,
-                &receipt_dir,
-                &observe,
-            )?;
-            write_plan_receipts(&profile, &module_root, &receipt_dir).map_err(|e| e.to_string())?;
-            println!("schema=harmonia.plan_run.v1");
-            println!("ok=true");
-            println!("profile_id={}", profile.id);
-            println!("receipt_dir={}", receipt_dir.display());
-            println!("mutation=false");
+            let path = args.get(1).ok_or("plan-run requires <profile-index-json>")?;
+            let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
+            let value = plan_run_value(path, receipt_dir, args.iter().any(|arg| arg == "--require-categories"))?;
+            print_diagnostic(&value);
             Ok(())
         }
         Some("run-profile") => {
@@ -1340,26 +1365,24 @@ fn beam_command(args: &[String]) -> Result<(), String> {
         }
         index += 2;
     }
-    let door_url = door_url.or_else(|| crate::atoms::ask::beam::door_url().ok());
+    let (receipt, result) = beam_value(lock_path.as_deref(), door_url.as_deref())?;
+    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?);
+    result
+}
+
+pub(crate) fn beam_value(lock_path: Option<&Path>, door_url: Option<&str>) -> Result<(bands::compare::BeamCompareReceipt, Result<(), String>), String> {
+    let door_url = door_url.map(str::to_owned).or_else(|| crate::atoms::ask::beam::door_url().ok());
     let receipt = match door_url.as_deref() {
-        Some(url) => bands::compare::beam_receipt(lock_path.as_deref(), url)?,
+        Some(url) => bands::compare::beam_receipt(lock_path, url)?,
         None => bands::compare::beam_bind_undeclared_receipt(),
     };
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?
-    );
-    match receipt.first_missing_signal {
+    let result = match receipt.first_missing_signal {
         "beam-door-unreachable" | "beam-lock-absent" => Ok(()),
-        "beam-lock-malformed" | "beam-door-malformed" => {
-            Err(receipt.first_missing_signal.to_string())
-        }
-        _ if receipt.first_divergent_member.is_some() => Err(receipt
-            .first_divergent_member
-            .unwrap_or("beam-divergent")
-            .to_string()),
+        "beam-lock-malformed" | "beam-door-malformed" => Err(receipt.first_missing_signal.to_string()),
+        _ if receipt.first_divergent_member.is_some() => Err(receipt.first_divergent_member.unwrap_or("beam-divergent").to_string()),
         _ => Ok(()),
-    }
+    };
+    Ok((receipt, result))
 }
 
 pub(crate) fn usage() -> Result<(), String> {

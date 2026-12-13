@@ -10,7 +10,7 @@ mod commands {
     include!(concat!(env!("OUT_DIR"), "/command_table.rs"));
 }
 
-pub use commands::{route_for_cli, COMMAND_NAMES};
+pub use commands::{route_for_cli, CommandSeat, COMMAND_NAMES, VARIANT_SEATS};
 pub use embedded::EMBEDDED_INDEX;
 
 pub struct SchemaRegistry {

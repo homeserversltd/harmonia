@@ -290,6 +290,78 @@ fn dispatch_update(envelope: Value, command: &str) -> i32 {
     code
 }
 
+fn diagnostic_field<'a>(envelope: &'a Value, name: &str, cli: &str) -> Result<Option<&'a str>, String> {
+    let cli_name = cli.trim_start_matches('-').replace('-', "_");
+    let value = envelope.get("target").and_then(|target| target.get(name)).filter(|v| !v.is_null())
+        .or_else(|| flag(envelope, name, cli))
+        .or_else(|| envelope.get("flags").and_then(|flags| flags.get(&cli_name)).filter(|v| !v.is_null()));
+    value.map(|v| v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| format!("diagnostic-{name}-invalid"))).transpose()
+}
+
+fn diagnostic_required<'a>(envelope: &'a Value, name: &str, cli: &str) -> Result<&'a str, String> {
+    diagnostic_field(envelope, name, cli)?.ok_or_else(|| format!("diagnostic-{name}-missing"))
+}
+
+fn diagnostic_number(envelope: &Value, name: &str, cli: &str, default: u64) -> Result<u64, String> {
+    match flag(envelope, name, cli) {
+        None => Ok(default),
+        Some(value) => value.as_u64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+            .filter(|n| *n > 0).ok_or_else(|| format!("diagnostic-{name}-invalid")),
+    }
+}
+
+fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<Value>)> {
+    macro_rules! plain { ($value:expr) => { $value.map_err(|error| (error.to_string(), None))? }; }
+    let field = |name, cli| diagnostic_field(envelope, name, cli);
+    let required = |name, cli| diagnostic_required(envelope, name, cli);
+    let categories = flag(envelope, "require_categories", "--require-categories").and_then(Value::as_bool) == Some(true);
+    match command {
+        "ledger" => {
+            let module = plain!(field("module", "--module"));
+            let page = plain!(diagnostic_number(envelope, "page", "--page", 1));
+            let per_page = plain!(diagnostic_number(envelope, "per_page", "--per-page", 25));
+            Ok(plain!(crate::ledger::ledger_value(module, page, per_page)))
+        }
+        "subscription/show" => {
+            let path = plain!(field("subscription_record", "--subscription-record"))
+                .map(PathBuf::from).unwrap_or_else(crate::subscription::subscription_path);
+            let value = plain!(crate::subscription::show_value(&path));
+            let ok = value.ok;
+            let payload = plain!(serde_json::to_value(value));
+            if ok { Ok(payload) } else { Err(("subscription-record-absent".into(), Some(payload))) }
+        }
+        "beam" => {
+            let lock = plain!(field("lock_path", "--lock"));
+            let url = plain!(field("door_url", "--door-url"));
+            let (value, result) = plain!(crate::beam_value(lock.map(Path::new), url));
+            let payload = plain!(serde_json::to_value(value));
+            result.map(|_| payload.clone()).map_err(|error| (error, Some(payload)))
+        }
+        "xenia/plan" => {
+            let register = plain!(required("register", "--register"));
+            let base = plain!(field("schema_base", "--schema-base"));
+            let value = plain!(crate::xenia_plan_value(Path::new(register), base));
+            Ok(plain!(serde_json::to_value(value)))
+        }
+        "validate-ladder" => {
+            let path = plain!(required("manifest", "--manifest"));
+            let profile = plain!(field("profile_index", "--profile-index"));
+            crate::validate_ladder_value(path, categories, profile.map(Path::new))
+        }
+        "inspect-profile" => {
+            let profile = plain!(required("profile_index", "--profile-index"));
+            Ok(plain!(crate::inspect_profile_value(profile)))
+        }
+        "plan-run" => {
+            let profile = plain!(required("profile_index", "--profile-index"));
+            let dir = plain!(field("receipt_dir", "--receipt-dir"))
+                .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
+            Ok(plain!(crate::plan_run_value(profile, dir, categories)))
+        }
+        _ => Err((format!("command-envelope-unwired:{command}"), None)),
+    }
+}
+
 fn dispatch(envelope: Value) -> i32 {
     if !crate::schema::accepts("harmonia.command.v1", &envelope) {
         return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
@@ -299,7 +371,10 @@ fn dispatch(envelope: Value) -> i32 {
         return dispatch_update(envelope, &transition);
     }
     let read_only = matches!(transition.as_str(), "toolbelt" | "explain" | "touch/check"
-        | "interactable/list" | "interactable/inspect" | "update-check");
+        | "interactable/list" | "interactable/inspect" | "update-check"
+        | "ledger" | "beam" | "xenia/plan" | "subscription/show" | "validate-ladder"
+        | "inspect-profile" | "plan-run")
+        || crate::schema::VARIANT_SEATS.iter().any(|seat| seat.name == transition && seat.read_only);
     let _read_forwarding = read_only.then(|| crate::hyalos::ReadGuard::enter(true));
     let _read_deeds = read_only.then(|| crate::deeds::ObservationGuard::enter(true));
     let mut failure_payload = None;
@@ -332,6 +407,11 @@ fn dispatch(envelope: Value) -> i32 {
         "timer/install" => timer_payload(&envelope, true),
         "timer/uninstall" => timer_payload(&envelope, false),
         "rollback-dismiss" => rollback_dismiss_payload(&envelope),
+        "ledger" | "beam" | "xenia/plan" | "subscription/show" | "validate-ladder"
+        | "inspect-profile" | "plan-run" => match diagnostic(&envelope, &transition) {
+            Ok(value) => Ok(value),
+            Err((error, payload)) => { failure_payload = payload; Err(error) }
+        },
         _ if crate::schema::command(&transition).is_some() =>
             return print_receipt(envelope, Err(format!("command-envelope-unwired:{transition}")), false),
         _ => return print_receipt(envelope, Err(format!("command-unknown:{transition}")), false),

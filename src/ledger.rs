@@ -477,6 +477,14 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
         }
     }
     if !json_requested { return Err("ledger-json-required".into()); }
+    let page = ledger_value(module, page, per_page)?;
+    println!("{}", serde_json::to_string(&page).map_err(|error| error.to_string())?);
+    Ok(())
+}
+
+pub(crate) fn ledger_value(module: Option<&str>, mut page: u64, per_page: u64) -> Result<Value, String> {
+    if page == 0 || per_page == 0 { return Err("ledger-page-value-invalid".into()); }
+    let per_page = per_page.min(25);
     let seats = seats()?;
     let connection = reader()?;
     let total: u64 = match connection.as_ref() {
@@ -522,8 +530,7 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
         "entries":entries,"ok":true,
         "firstMissingSignal":if total==0 {"caduceus-ledger-empty"} else {"none"}});
     if let Some(seat) = &seats.page { seat.validate_ruyi(&page)?; }
-    println!("{}", serde_json::to_string(&page).map_err(|error| error.to_string())?);
-    Ok(())
+    Ok(page)
 }
 
 fn config_reader() -> Result<Option<Connection>, String> {

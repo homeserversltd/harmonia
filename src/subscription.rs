@@ -60,9 +60,9 @@ pub(crate) struct SubscriptionModuleStatus {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct SubscriptionShowReceipt {
+pub(crate) struct SubscriptionShowReceipt {
     schema: &'static str,
-    ok: bool,
+    pub(crate) ok: bool,
     path: String,
     record: Option<Value>,
     first_missing_signal: String,
@@ -270,6 +270,13 @@ pub(crate) fn update_subscription_record_with_invocation(
 }
 
 pub(crate) fn subscription_show(path: &Path) -> Result<(), String> {
+    let receipt = show_value(path)?;
+    let text = serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?;
+    println!("{text}");
+    if receipt.ok { Ok(()) } else { Err("subscription-record-absent".to_string()) }
+}
+
+pub(crate) fn show_value(path: &Path) -> Result<SubscriptionShowReceipt, String> {
     let record_value = if path.exists() {
         let text = fs::read_to_string(path)
             .map_err(|e| format!("subscription-read-failed {}: {e}", path.display()))?;
@@ -291,13 +298,7 @@ pub(crate) fn subscription_show(path: &Path) -> Result<(), String> {
             "subscription-record-absent".to_string()
         },
     };
-    let text = serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?;
-    println!("{text}");
-    if receipt.ok {
-        Ok(())
-    } else {
-        Err("subscription-record-absent".to_string())
-    }
+    Ok(receipt)
 }
 
 pub(crate) fn update_engine_plane(
