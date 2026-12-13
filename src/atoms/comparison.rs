@@ -47,32 +47,6 @@ impl<Observed, Movement> CeilingComparisonRun<Observed, Movement> {
     }
 }
 
-pub(crate) fn execute_with_ceiling<Observed, Movement, Error>(
-    _operation: &str,
-    mut observe: impl FnMut() -> Result<Observed, Error>,
-    mut compare: impl FnMut(&Observed) -> CeilingComparison,
-    act: impl FnOnce(ActionAuthorization, CeilingAuthorization, &Observed) -> Result<Movement, Error>,
-) -> Result<CeilingComparisonRun<Observed, Movement>, Error>
-where
-    Error: From<String>,
-{
-    let observation = observe()?;
-    let comparison = compare(&observation);
-    match comparison {
-        CeilingComparison::Empty
-        | CeilingComparison::CeilingExceeded
-        | CeilingComparison::Incomparable => Ok(CeilingComparisonRun::Current { observation, comparison }),
-        CeilingComparison::DifferentAndWithinCeiling => {
-            crate::atoms::r#do::ritual::authorize_shadow().map_err(Error::from)?;
-            Ok(CeilingComparisonRun::Moved {
-                movement: act(ActionAuthorization(()), CeilingAuthorization(()), &observation)?,
-                observation,
-                comparison,
-            })
-        },
-    }
-}
-
 /// Ceiling variant with an optional post-action observation and ordered failure receipt.
 pub(crate) fn execute_with_ceiling_failure_receipt<Observed, Movement, Error>(
     operation: &str,
@@ -514,30 +488,6 @@ mod tests {
         .expect("different comparison");
         assert_eq!(actions.get(), 1);
         assert_eq!(result.decision(), DiffDecision::Different);
-    }
-
-    #[test]
-    fn package_ceiling_empty_never_invokes_action() {
-        let result = execute_with_ceiling("package", || Ok::<_, String>(1_u8), |_| CeilingComparison::Empty, |_, _, _| -> Result<(), String> { panic!("ceiling empty action") });
-        assert_eq!(result.unwrap().comparison(), CeilingComparison::Empty);
-    }
-
-    #[test]
-    fn package_ceiling_within_requires_both_authorizations() {
-        let result = execute_with_ceiling("package", || Ok::<_, String>(2_u8), |_| CeilingComparison::DifferentAndWithinCeiling, |_, _, value| Ok::<_, String>(*value + 1)).unwrap();
-        assert!(matches!(result, CeilingComparisonRun::Moved { movement: 3, .. }));
-    }
-
-    #[test]
-    fn package_ceiling_exceeded_preserves_state_and_blocks_action() {
-        let result = execute_with_ceiling::<_, (), String>("package", || Ok(9_u8), |_| CeilingComparison::CeilingExceeded, |_, _, _| panic!("exceeded action"));
-        assert_eq!(result.unwrap().comparison(), CeilingComparison::CeilingExceeded);
-    }
-
-    #[test]
-    fn package_ceiling_incomparable_is_named_blocker() {
-        let result = execute_with_ceiling::<_, (), String>("package", || Ok(9_u8), |_| CeilingComparison::Incomparable, |_, _, _| panic!("incomparable action"));
-        assert_eq!(result.unwrap().comparison(), CeilingComparison::Incomparable);
     }
 
 }

@@ -15,6 +15,20 @@ use crate::write_json;
 use crate::CmdResult;
 
 const NAME: &str = "package";
+
+fn record_package_envelope_stamp(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    operation: &str,
+    result: &Result<crate::atoms::envelope::CompareOutcome, String>,
+) {
+    let disposition = match result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
+    let module = crate::deeds::active_module_id();
+    let step = crate::deeds::active_step_id();
+    let stamp = crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""),
+        step.as_deref().unwrap_or(""), "package", operation, &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+}
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -424,47 +438,73 @@ fn package_tool_with_policy_for_backend_and_ceilings_inner(
     } else {
         comparison
     };
-    let run = crate::atoms::comparison::execute_with_ceiling(
-        "package",
-        || Ok::<_, String>(()),
-        |_| action_comparison,
-        |_action_authorization, ceiling_authorization, _| {
-            package_update_tool(
-                receipt_dir,
-                name,
-                action,
-                packages,
-                apply,
-                timeout_secs,
-                PackageBackend::Apt,
-                pins,
-                invocation,
-                Some(&ceiling_authorization),
-                kernel_only,
-            )
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use crate::atoms::comparison::CeilingComparison;
+    let mut envelope = AtomEnvelope::for_active_press("package-ceiling", serde_json::json!({"name": name, "action": action}), apply);
+    let initial = std::cell::RefCell::new(Some((entries, first_blocker.clone(), action_comparison)));
+    let last = std::cell::RefCell::new((action_comparison, first_blocker.clone()));
+    let movement = std::cell::RefCell::new(None);
+    let result = crate::atoms::comparison::execute_envelope_with_ceiling(
+        &mut envelope, invocation,
+        || {
+            let (entries, blocker, decision) = if let Some(initial) = initial.borrow_mut().take() {
+                initial
+            } else {
+                let (entries, blocker) = evaluate_package_ceiling(action, packages, ceilings, timeout, &mut runner);
+                let mut decision = aggregate_ceiling_comparison(&entries);
+                if kernel_only && decision == CeilingComparison::Empty {
+                    let probe = command::capture_with_timeout(&apt_program(), &["-s", "autoremove"], timeout_secs);
+                    if !probe.ok { return Err(format!("kernel-purge-probe-unavailable: {}", probe.stderr.trim())); }
+                    if !crate::atoms::ask::kernel_purge::kernel_plan(&probe.stdout).is_empty() {
+                        decision = CeilingComparison::DifferentAndWithinCeiling;
+                    }
+                }
+                (entries, blocker, decision)
+            };
+            *last.borrow_mut() = (decision, blocker.clone());
+            Ok(serde_json::json!({"entries": entries, "first_blocker": blocker}))
         },
-    )?;
+        |_| last.borrow().clone(),
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(None),
+        |_, ceiling_authorization, key, _, _, _| {
+            let outcome = package_update_tool(receipt_dir, name, action, packages, apply, timeout_secs,
+                PackageBackend::Apt, pins, Some(key), Some(&ceiling_authorization), kernel_only)?;
+            let value = serde_json::json!({"ok": outcome.ok, "changed": outcome.changed,
+                "skipped": outcome.skipped, "message": outcome.message, "command": outcome.command});
+            *movement.borrow_mut() = Some(outcome);
+            Ok(value)
+        },
+        |_, _, _| Ok(()),
+    );
+    record_package_envelope_stamp(&mut envelope, "package-ceiling", &result);
+    let outcome = result?;
+    if outcome == CompareOutcome::Planned {
+        return Ok(OperationOutcome { ok: false, changed: false, skipped: true,
+            message: format!("apt package {action} planned within declared ceiling"), command: None });
+    }
+    let decision = last.borrow().0;
+    let run = match outcome {
+        CompareOutcome::Different => crate::atoms::comparison::CeilingComparisonRun::Moved {
+            observation: envelope.observed.clone(), comparison: decision,
+            movement: movement.into_inner().ok_or("package-ceiling-movement-missing")?,
+        },
+        CompareOutcome::Current | CompareOutcome::Blocked => crate::atoms::comparison::CeilingComparisonRun::Current {
+            observation: envelope.observed.clone(), comparison: decision,
+        },
+        other => return Err(format!("package-ceiling-unexpected-outcome: {other:?}")),
+    };
     match run {
         crate::atoms::comparison::CeilingComparisonRun::Moved { movement, .. } => Ok(movement),
         crate::atoms::comparison::CeilingComparisonRun::Current { comparison, .. } => match comparison {
-            crate::atoms::comparison::CeilingComparison::Empty => Ok(OperationOutcome {
-                ok: true,
-                changed: false,
-                skipped: true,
-                message: format!("apt package {action} already current within declared ceiling"),
-                command: None,
-            }),
-            crate::atoms::comparison::CeilingComparison::CeilingExceeded => Err(format!(
-                "package-ceiling-{}",
-                first_blocker.as_deref().unwrap_or("ceiling-exceeded")
-            )),
-            crate::atoms::comparison::CeilingComparison::Incomparable => Err(format!(
-                "package-ceiling-{}",
-                first_blocker.as_deref().unwrap_or("version-incomparable")
-            )),
-            crate::atoms::comparison::CeilingComparison::DifferentAndWithinCeiling => {
-                Err("package-ceiling-internal-current-within-ceiling".into())
+            CeilingComparison::Empty => Ok(OperationOutcome { ok: true, changed: false, skipped: true,
+                message: format!("apt package {action} already current within declared ceiling"), command: None }),
+            CeilingComparison::CeilingExceeded | CeilingComparison::Incomparable => {
+                let blocker = last.borrow().1.clone();
+                Err(format!("package-ceiling-{}", blocker.as_deref().unwrap_or(if comparison == CeilingComparison::CeilingExceeded {
+                    "ceiling-exceeded" } else { "version-incomparable" })))
             }
+            CeilingComparison::DifferentAndWithinCeiling => Err("package-ceiling-internal-current-within-ceiling".into()),
         },
     }
 }
@@ -1505,14 +1545,24 @@ fn package_update_tool_inner(
             log_mark("/var/log/apt/history.log"),
             log_mark("/var/log/apt/term.log"),
         ];
-        let authorized = comparison::execute_once(
-            "package-update",
-            || Ok::<_, String>(pre.clone()),
-            |_| DiffDecision::Different,
-            |authorization, _| {
+        let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+            "package-update", serde_json::json!({"name": n, "action": a, "backend": b.name()}), true);
+        let observed_once = std::cell::Cell::new(false);
+        let post_observation = std::cell::RefCell::new(None);
+        let movement = std::cell::RefCell::new(None);
+        let authorized = comparison::execute_envelope_once(
+            &mut envelope, invocation,
+            || {
+                let observed = if observed_once.replace(true) { observe_update(r, a, t, b, pins) } else { pre.clone() };
+                let value = serde_json::to_value(&observed).map_err(|e| e.to_string())?;
+                *post_observation.borrow_mut() = Some(observed);
+                Ok(value)
+            },
+            |_| Ok(crate::atoms::envelope::CompareOutcome::Different),
+            |_| Ok(serde_json::Value::Null),
+            |_, _| Ok(None),
+            |authorization, invocation, _, _, _| {
                 let authorization = &authorization;
-                let invocation = invocation
-                    .ok_or_else(|| "package-mutation-invocation-missing".to_string())?;
                 let pair = match b {
                     PackageBackend::Pacman => (
                         None,
@@ -1552,13 +1602,17 @@ fn package_update_tool_inner(
                 let purge = if b == PackageBackend::Apt && a == "upgrade" && pair.1.ok {
                     Some(purge_removable_kernels(authorization, ceiling_authorization, invocation, r, n, t, pins))
                 } else { None };
-                Ok((pair.0, pair.1, purge))
+                let value = serde_json::json!({"refresh": pair.0, "command": pair.1, "purge": purge});
+                *movement.borrow_mut() = Some((pair.0, pair.1, purge));
+                Ok(value)
             },
-        )?;
-        let (refresh, act, purge) = match authorized {
-            comparison::ComparisonRun::Moved { movement, .. } => movement,
-            comparison::ComparisonRun::Current { .. } => unreachable!("different update must act"),
-        };
+            |_, _, _| Ok(()),
+        );
+        record_package_envelope_stamp(&mut envelope, "package-update", &authorized);
+        authorized.map_err(|error| if error == "envelope-apply-requires-invocation-key" {
+            "package-mutation-invocation-missing".to_string()
+        } else { error })?;
+        let (refresh, act, purge) = movement.into_inner().ok_or("package-update-movement-missing")?;
         let texts = match b {
             PackageBackend::Pacman => vec![read_appended(&pm).unwrap_or_default()],
             PackageBackend::Apt => am
@@ -1570,7 +1624,7 @@ fn package_update_tool_inner(
         if !kernel_only && upgraded.is_empty() && act.ok {
             upgraded = fallback_upgraded(b, &pre.pending, t);
         }
-        let post = observe_update(r, a, t, b, pins);
+        let post = post_observation.into_inner().ok_or("package-update-post-observation-missing")?;
         let purged = match &purge {
             Some(Ok(names)) => names.clone(),
             _ => Vec::new(),
@@ -1712,61 +1766,72 @@ fn keyring_repair_tool_inner(
         desired_state: format!("keyring-repaired:{package_name}"),
         current,
     };
-    let run = comparison::execute_with_failure_receipt(
-        "package",
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "package-keyring-repair", serde_json::json!({"name": name, "package": package_name}), apply);
+    let before = std::cell::RefCell::new(None::<PackageObservation>);
+    let after = std::cell::RefCell::new(None::<PackageObservation>);
+    let movement = std::cell::RefCell::new(None::<OperationOutcome>);
+    let result = comparison::execute_envelope(
+        &mut envelope, invocation,
         || {
             let current = if pacman_present && pacman_key_present {
                 Some(command::capture(&pacman, &["-Q", package_name]))
             } else {
                 None
             };
-            Ok(PackageObservation {
+            let observed = PackageObservation {
                 observed_state: observation.observed_state.clone(),
                 desired_state: observation.desired_state.clone(),
                 current,
-            })
+            };
+            let value = serde_json::to_value(&observed).map_err(|e| e.to_string())?;
+            if before.borrow().is_none() { *before.borrow_mut() = Some(observed.clone()); }
+            *after.borrow_mut() = Some(observed);
+            Ok(value)
         },
-        |current| {
-            if !pacman_present
-                || !pacman_key_present
+        |_| {
+            let observed = after.borrow();
+            let current = observed.as_ref().ok_or("keyring-observation-missing")?;
+            Ok(if !pacman_present || !pacman_key_present
                 || current.current.as_ref().is_some_and(|result| !result.ok)
-            {
-                DiffDecision::Different
-            } else {
-                DiffDecision::Empty
-            }
+            { crate::atoms::envelope::CompareOutcome::Different }
+            else { crate::atoms::envelope::CompareOutcome::Current })
         },
-        |authorization, _| {
-            let authorization = &authorization;
-            let invocation = invocation.ok_or_else(|| "keyring-repair-invocation-missing".to_string())?;
-            keyring_repair_action(authorization, invocation, receipt_dir, name, package_name, apply, timeout_secs, pins)
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let outcome = keyring_repair_action(Some(&authorization), Some(key), receipt_dir, name, package_name, apply, timeout_secs, pins)?;
+            let value = serde_json::json!({"ok": outcome.ok, "changed": outcome.changed, "skipped": outcome.skipped,
+                "message": outcome.message, "command": outcome.command});
+            *movement.borrow_mut() = Some(outcome);
+            Ok(value)
         },
-        |before, movement, after| {
-            let mut _receipt = package_receipt_fields(
-                before,
-                DiffDecision::Different,
-                Some(movement),
-                movement.changed,
-            );
-            if let Some(fields) = _receipt.as_object_mut() {
-                fields.insert(
-                    "observed_before".into(),
-                    serde_json::to_value(before).map_err(|e| e.to_string())?,
-                );
-                fields.insert("act".into(), serde_json::json!({"ok": movement.ok, "changed": movement.changed, "skipped": movement.skipped, "message": movement.message, "command": movement.command}));
-                fields.insert(
-                    "observed_after".into(),
-                    serde_json::to_value(after).map_err(|e| e.to_string())?,
-                );
-            }
-            crate::atoms::attest::install_package::write_guard_receipts(receipt_dir, name, before, movement, after)
-        },
-    )?;
-    let (decision, movement) = match run {
-        comparison::ComparisonRun::Current { decision, .. } => (decision, None),
-        comparison::ComparisonRun::Moved {
-            decision, movement, ..
-        } => (decision, Some(movement)),
+        |_, _, _| Ok(()),
+    );
+    record_package_envelope_stamp(&mut envelope, "package-keyring-repair", &result);
+    let mut result = result.map_err(|error| if error == "envelope-apply-requires-invocation-key" {
+        "keyring-repair-invocation-missing".to_string()
+    } else { error });
+    if matches!(result, Ok(crate::atoms::envelope::CompareOutcome::Planned)) {
+        if invocation.is_none() { return Err("keyring-repair-invocation-missing".into()); }
+        let outcome = keyring_repair_action(None, None, receipt_dir, name, package_name, false, timeout_secs, pins)?;
+        *movement.borrow_mut() = Some(outcome);
+        let current = if pacman_present && pacman_key_present { Some(command::capture(&pacman, &["-Q", package_name])) } else { None };
+        let observed = PackageObservation { observed_state: observation.observed_state.clone(), desired_state: observation.desired_state.clone(), current };
+        let different = !pacman_present || !pacman_key_present || observed.current.as_ref().is_some_and(|v| !v.ok);
+        *after.borrow_mut() = Some(observed);
+        result = if different { Err("package-act-did-not-converge".into()) } else { Ok(crate::atoms::envelope::CompareOutcome::Different) };
+    }
+    if result.as_ref().err().is_some_and(|error| error == "package-act-did-not-converge" || error.starts_with("envelope-act-did-not-converge:")) {
+        if let (Some(before), Some(movement), Some(after)) = (before.borrow().as_ref(), movement.borrow().as_ref(), after.borrow().as_ref()) {
+            crate::atoms::attest::install_package::write_guard_receipts(receipt_dir, name, before, movement, after)?;
+        }
+        return Err("package-act-did-not-converge".into());
+    }
+    let (decision, movement) = match result? {
+        crate::atoms::envelope::CompareOutcome::Current => (DiffDecision::Empty, None),
+        crate::atoms::envelope::CompareOutcome::Different => (DiffDecision::Different, movement.into_inner()),
+        other => return Err(format!("keyring-repair-unexpected-outcome: {other:?}")),
     };
     let outcome = movement.clone().unwrap_or(OperationOutcome {
         ok: true,
@@ -1807,8 +1872,8 @@ fn keyring_repair_tool_inner(
 }
 
 fn keyring_repair_action(
-    authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    authorization: Option<&ActionAuthorization>,
+    invocation: Option<&InvocationKey>,
     receipt_dir: &Path,
     name: &str,
     package_name: &str,
@@ -1854,6 +1919,8 @@ fn keyring_repair_action(
         command::capture(&pacman, &["-Q", package_name]),
     ));
     if apply {
+        let authorization = authorization.ok_or("keyring-repair-authorization-missing")?;
+        let invocation = invocation.ok_or("keyring-repair-invocation-missing")?;
         commands.push((
             "pacman-key-init",
             command::capture_with_timeout(&pacman_key, &["--init"], timeout_secs),
