@@ -302,8 +302,17 @@ pub(crate) fn symlink_converge(
     let mut observed_source_before = None;
     let mut captured_first_observation = false;
     let central_attested = Cell::new(false);
-    let observation_result = crate::atoms::comparison::execute(
-        "files",
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+
+    let mut envelope = AtomEnvelope::for_active_press(
+        "symlink-converge", json!({"target": request.target, "source": request.source}), apply,
+    );
+    let observed = RefCell::new(None::<SymlinkComparisonObservation>);
+    let movement = RefCell::new(None::<crate::OperationOutcome>);
+    let result = comparison::execute_envelope(
+        &mut envelope, invocation,
         || {
             let before = crate::atoms::files::observe_symlink_path(&request.target)?;
             let source = crate::atoms::files::read_symlink_source(
@@ -315,28 +324,44 @@ pub(crate) fn symlink_converge(
                 observed_source_before = source.as_ref().ok().cloned();
                 captured_first_observation = true;
             }
-            Ok::<_, String>(SymlinkComparisonObservation {
-                before,
-                source,
-                desired_uid,
-                desired_gid,
-            })
+            let value = SymlinkComparisonObservation { before, source, desired_uid, desired_gid };
+            let json = json!({"before": value.before, "source": value.source,
+                "desired_uid": value.desired_uid, "desired_gid": value.desired_gid});
+            *observed.borrow_mut() = Some(value);
+            Ok(json)
         },
-        |observation| symlink_diff_decision(observation, request),
-        |authorization, _| {
+        |_| {
+            let borrowed = observed.borrow();
+            let value = borrowed.as_ref().ok_or("symlink-converge-observation-missing")?;
+            Ok(if symlink_diff_decision(value, request) == DiffDecision::Empty {
+                CompareOutcome::Current
+            } else { CompareOutcome::Different })
+        },
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
             action_entered = true;
-            let authorization = &authorization;
-            symlink_converge_action(
-                authorization,
-                invocation,
-                request,
-                receipt_dir,
-                apply,
-                &central_attested,
-                &movement_attempted,
-            )
+            let value = symlink_converge_action(
+                &authorization, Some(key), request, receipt_dir, apply,
+                &central_attested, &movement_attempted,
+            )?;
+            let json = json!({"ok": value.ok, "changed": value.changed, "skipped": value.skipped, "message": value.message});
+            *movement.borrow_mut() = Some(value);
+            Ok(json)
         },
+        |_, _, _| Ok(()),
     );
+    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "symlink-converge", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let observation_result = match result {
+        Ok(CompareOutcome::Current) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).map(|observation| ComparisonRun::Current { observation, decision: DiffDecision::Empty }),
+        Ok(CompareOutcome::Different) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).and_then(|observation| Ok(ComparisonRun::Moved { observation, decision: DiffDecision::Different, movement: movement.into_inner().ok_or("symlink-converge-movement-missing")? })),
+        Ok(CompareOutcome::Planned) => Err("files-act-did-not-converge".into()),
+        Ok(other) => Err(format!("symlink-converge-unexpected-outcome-{other:?}")),
+        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("envelope-act-did-not-converge:")) => Err("files-act-did-not-converge".into()),
+        Err(error) => Err(error),
+    };
     let observation = match observation_result {
         Ok(observation) => observation,
         Err(error) => {

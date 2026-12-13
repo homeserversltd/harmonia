@@ -342,35 +342,60 @@ pub(crate) fn execute(
     if request.apply && invocation.is_none() {
         return Err("validated-file-symlink-apply-invocation-required".into());
     }
-    let run = crate::atoms::comparison::execute_mode(
-        "make-symlink",
-        || observe_symlink(&request),
-        |observation| {
-            if observation.desired.as_slice()
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+
+    let mut envelope = AtomEnvelope::for_active_press(
+        "make-symlink", json!({"link": request.target, "source": request.source}), request.apply,
+    );
+    let observed = RefCell::new(None::<SymlinkObservation>);
+    let movement = RefCell::new(None::<OperationOutcome>);
+    let result = comparison::execute_envelope(
+        &mut envelope, invocation,
+        || {
+            let value = observe_symlink(&request)?;
+            let json = json!({"desired": value.desired, "desired_mode": value.desired_mode,
+                "source_bytes": value.source.bytes, "source_mode": value.source.mode,
+                "link_target": value.link.target});
+            *observed.borrow_mut() = Some(value);
+            Ok(json)
+        },
+        |_| {
+            let borrowed = observed.borrow();
+            let observation = borrowed.as_ref().ok_or("make-symlink-observation-missing")?;
+            Ok(if observation.desired.as_slice()
                 == observation.source.bytes.as_deref().unwrap_or_default()
                 && observation.link.target.as_deref() == Some(request.source)
                 && observation.desired_mode == observation.source.mode.unwrap_or_default()
-            {
-                crate::atoms::comparison::DiffDecision::Empty
-            } else {
-                crate::atoms::comparison::DiffDecision::Different
-            }
+            { CompareOutcome::Current } else { CompareOutcome::Different })
         },
-        |authorization, observation| {
-            let authorization = &authorization;
-            if !request.apply {
-                return write_receipt(&request, TerminalReceipt::no_change(true));
-            }
-            let Some(invocation) = invocation else {
-                return write_receipt(
-                    &request,
-                    TerminalReceipt::refusal("validated-file-symlink-apply-invocation-required"),
-                );
-            };
-            execute_action(authorization, invocation, request, observation)
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let borrowed = observed.borrow();
+            let observation = borrowed.as_ref().ok_or("make-symlink-observation-missing")?;
+            let value = execute_action(&authorization, key, request, observation)?;
+            let json = json!({"ok": value.ok, "changed": value.changed, "skipped": value.skipped, "message": value.message});
+            *movement.borrow_mut() = Some(value);
+            Ok(json)
         },
-        request.apply,
-    )?;
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "make-symlink", "make-symlink", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let run = match result {
+        Ok(CompareOutcome::Current | CompareOutcome::Planned) => return write_receipt(&request, TerminalReceipt::no_change(true)),
+        Ok(CompareOutcome::Different) => ComparisonRun::Moved {
+            observation: observed.into_inner().ok_or("make-symlink-observation-missing")?,
+            decision: DiffDecision::Different,
+            movement: movement.into_inner().ok_or("make-symlink-movement-missing")?,
+        },
+        Ok(other) => return Err(format!("make-symlink-unexpected-outcome-{other:?}")),
+        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("envelope-act-did-not-converge:")) => return Err("make-symlink-act-did-not-converge".into()),
+        Err(error) => return Err(error),
+    };
     match run {
         crate::atoms::comparison::ComparisonRun::Current { .. } => {
             write_receipt(&request, TerminalReceipt::no_change(true))
