@@ -1,0 +1,793 @@
+use super::*;
+
+pub(crate) fn is_content_seat_failure(signal: &str) -> bool {
+    matches!(
+        signal,
+        "engine-content-seat-move-failed" | "engine-content-seat-head-mismatch"
+    )
+}
+
+pub(super) fn write_source_possession_receipt(
+    receipt_dir: &Path,
+    result: &CmdResult,
+    source_dir: &Path,
+    candidate: &tools::git_artifact::SourceCandidate,
+    apply: bool,
+) -> Result<(), String> {
+    // Source authority is appliance configuration; this receipt records only the
+    // resulting owner-lane operation and local destination mechanics.
+    write_json(
+        &receipt_dir.join("source-possession.json"),
+        &json!({
+            "schema": "harmonia.command_receipt.v1",
+            "name": "source-possession",
+            "ok": result.ok,
+            "exit_code": result.code,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "skipped": result.stdout.contains("skipped=true"),
+            "first_missing_signal": if result.ok { "none" } else { "engine-possession-failed" },
+        }),
+    )?;
+    write_json(
+        &receipt_dir.join("source-possession-details.json"),
+        &json!({
+            "schema": "harmonia.source_possession.v1",
+            "name": "source-possession-details",
+            "ok": result.ok,
+            "exit_code": result.code,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "first_missing_signal": if result.ok { "none" } else { "engine-possession-failed" },
+            "apply": apply,
+            "source_authority": "appliance-config-sources",
+            "candidate_kind": format!("{:?}", candidate.kind),
+            "candidate_locator": candidate.locator,
+            "destination": source_dir,
+            "read_only_custody": !apply,
+            "credential_selector": "validated-and-ignored",
+            "git_bearer": "owner",
+        }),
+    )
+}
+
+pub(super) fn write_bearer_command_receipt(
+    receipt_dir: &Path,
+    name: &str,
+    result: &CmdResult,
+    bearer: &str,
+) -> Result<(), String> {
+    write_json(
+        &receipt_dir.join(format!("{name}.json")),
+        &json!({
+            "schema": "harmonia.command_receipt.v1",
+            "name": name,
+            "ok": result.ok,
+            "exit_code": result.code,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "first_missing_signal": if result.ok { "none" } else { "command-failed" },
+            "bearer": bearer,
+        }),
+    )
+}
+
+pub(super) fn engine_source_gate_for_component(
+    certificate_path: &Path,
+    component: &str,
+) -> Result<(String, crate::bands::pull_source::SourceResolution), String> {
+    let config_path = crate::bands::pull_source::appliance_config_path();
+    engine_source_gate_for_component_at(&config_path, certificate_path, component)
+}
+
+pub(super) fn engine_source_gate_for_component_at(
+    config_path: &Path,
+    certificate_path: &Path,
+    component: &str,
+) -> Result<(String, crate::bands::pull_source::SourceResolution), String> {
+    let resolution_receipt = crate::bands::pull_source::resolve_source(
+        crate::bands::pull_source::SourceAuthority::ApplianceConfig {
+            config_path,
+            profile_path: certificate_path,
+        },
+        component,
+        "engine-plane",
+        "source-acquisition",
+        None,
+        None,
+    );
+    if let Some(blocker) = resolution_receipt.blocker {
+        if blocker == format!("source-component-undeclared component={component}") {
+            return Err(format!(
+                "appliance-config-source-absent component={component}"
+            ));
+        }
+        return Err(blocker);
+    }
+    let resolution = resolution_receipt
+        .resolution
+        .ok_or_else(|| "engine-source-resolution-blocked".to_string())?;
+    Ok((component.to_string(), resolution))
+}
+
+pub(super) fn engine_source_gate(
+    certificate_path: &Path,
+) -> Result<(String, crate::bands::pull_source::SourceResolution), String> {
+    engine_source_gate_for_component(certificate_path, crate::COMPILED_COMPONENT)
+}
+
+pub(super) fn source_fallback_plan(
+    resolution: &crate::bands::pull_source::SourceResolution,
+    expected_commit: &str,
+) -> crate::tools::git_artifact::SourcePlan {
+    crate::bands::pull_source::bridge_acquisition_plan(
+        resolution,
+        engine_source_root(),
+        Some(expected_commit.to_owned()),
+    )
+}
+
+pub(super) fn exact_source_fallback_plan(
+    resolution: &crate::bands::pull_source::SourceResolution,
+    expected_commit: &str,
+) -> crate::tools::git_artifact::SourcePlan {
+    let mut pinned_resolution = resolution.clone();
+    pinned_resolution.requested_ref = expected_commit.to_owned();
+    source_fallback_plan(&pinned_resolution, expected_commit)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ContentSeatObservation {
+    pub(super) observed_head: Option<String>,
+    pub(super) matches: bool,
+    pub(super) move_ok: bool,
+    pub(super) changed: bool,
+}
+
+thread_local! {
+    // Outer Some marks a capture, including an absent destination head.
+    static CONTENT_PRIOR_HEAD: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn content_prior_head() -> Option<String> {
+    CONTENT_PRIOR_HEAD.with(|slot| slot.borrow().as_ref().cloned().unwrap_or(None))
+}
+
+pub(super) fn clear_content_prior_head() {
+    CONTENT_PRIOR_HEAD.with(|slot| {
+        slot.replace(None);
+    });
+}
+
+pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::SourcePlan, preflight_dir: &Path) -> Result<(), String> {
+    let already_captured = CONTENT_PRIOR_HEAD.with(|slot| slot.borrow().is_some());
+    if already_captured {
+        return Ok(());
+    }
+
+    if self_update_reexec_guard_active() {
+        let prior = read_self_update_reexec_handoff(preflight_dir)?
+            .and_then(|handoff| handoff.prior_head);
+        CONTENT_PRIOR_HEAD.with(|slot| slot.replace(Some(prior)));
+        return Ok(());
+    }
+
+    let content_seat_path = preflight_dir.join("content-seat.json");
+    // A process replacement loses thread-local state; resume only this press's receipt.
+    // Its absent/null prior_head is still authoritative, since rereading now could
+    // mistake the acquired destination head for the pre-acquisition head.
+    let previous = crate::receipts::receipt_run_id(&content_seat_path).and_then(|run_id| {
+        fs::read_to_string(&content_seat_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(|seat| seat.get("run_id").and_then(Value::as_str) == Some(run_id.as_str()))
+    });
+    let prior = if let Some(seat) = previous {
+        seat.get("prior_head")
+            .and_then(Value::as_str)
+            .filter(|head| crate::atoms::git_artifact::is_lower_hex_sha(head))
+            .map(str::to_owned)
+    } else {
+        let observed = crate::atoms::ask::pull_repo::source_head(&plan.destination, &plan.bearer);
+        let head = observed
+            .ok
+            .then(|| observed.stdout.trim().to_owned())
+            .filter(|head| crate::atoms::git_artifact::is_lower_hex_sha(head));
+        if head.is_none() {
+            match fs::symlink_metadata(plan.destination.join(".git")) {
+                Ok(_) => return Err("engine-content-prior-head-unobservable".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("engine-content-prior-head-check-failed: {error}")),
+            }
+        }
+        head
+    };
+    CONTENT_PRIOR_HEAD.with(|slot| slot.replace(Some(prior)));
+    Ok(())
+}
+
+pub(super) fn write_content_seat_observation(
+    plan: &crate::tools::git_artifact::SourcePlan,
+    expected_head: &str,
+    apply: bool,
+    outcome: &crate::tools::git_artifact::SourceOutcome,
+    preflight_dir: &Path,
+) -> Result<ContentSeatObservation, String> {
+    let local = crate::atoms::ask::pull_repo::source_head(&plan.destination, &plan.bearer);
+    let observed_head = local
+        .ok
+        .then(|| local.stdout.trim().to_owned())
+        .filter(|head| crate::atoms::git_artifact::is_lower_hex_sha(head));
+    let matches = outcome.ok && observed_head.as_deref() == Some(expected_head);
+    let signal = if !outcome.ok {
+        Some("engine-content-seat-move-failed")
+    } else if !matches {
+        Some("engine-content-seat-head-mismatch")
+    } else {
+        None
+    };
+    write_json(
+        &preflight_dir.join("content-seat.json"),
+        &json!({
+            "schema": "harmonia.engine.content_seat.v1",
+            "expected_head": expected_head,
+            "requested_ref": plan.reference,
+            "expected_commit": plan.expected_commit,
+            "prior_head": content_prior_head(),
+            "observed_head": observed_head,
+            "matches": matches,
+            "observed": true,
+            "could_change": apply,
+            "attempt": if apply { "acquire-exact-source-head" } else { "observe-only" },
+            "attempts": outcome.receipt.attempts,
+            "final": if matches { "paired" } else { "mismatch" },
+            "first_missing_signal": signal,
+            "promotion_allowed": signal.is_none(),
+            "source_mutation": apply && outcome.changed,
+            "promotion": outcome.receipt.promotion,
+        }),
+    )?;
+    Ok(ContentSeatObservation {
+        observed_head,
+        matches,
+        move_ok: outcome.ok,
+        changed: apply && outcome.changed,
+    })
+}
+
+pub(super) fn observe_or_acquire_content_seat(
+    resolution: &crate::bands::pull_source::SourceResolution,
+    expected_head: &str,
+    apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    preflight_dir: &Path,
+) -> Result<ContentSeatObservation, String> {
+    let plan = exact_source_fallback_plan(resolution, expected_head);
+    capture_content_prior_head(&plan, preflight_dir)?;
+    let outcome = crate::bands::pull_source::execute_source(&plan, apply, invocation);
+    write_content_seat_observation(&plan, expected_head, apply, &outcome, preflight_dir)
+}
+
+pub(super) fn ignored_engine_component(certificate_path: &Path, compiled_component: &str) -> Option<String> {
+    crate::device_profile::legacy_engine_component_at(certificate_path)
+        .ok()
+        .flatten()
+        .filter(|value| value != compiled_component)
+}
+
+pub(super) fn ignored_engine_component_receipt_line(value: Option<&str>) -> String {
+    value
+        .map(|value| format!("engine_component_ignored: {value}"))
+        .unwrap_or_default()
+}
+
+pub(crate) fn run_engine_preflight(
+    module_root: &Path,
+    receipt_dir: &Path,
+    apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+) -> Result<ModuleExecution, String> {
+    clear_content_prior_head();
+    let preflight_dir = receipt_dir.join("engine-preflight");
+    crate::atoms::attest::prepare_receipt_parent(&preflight_dir)?;
+    let certificate_path = crate::device_profile::device_profile_certificate_path();
+    let engine_component_ignored =
+        ignored_engine_component(&certificate_path, crate::COMPILED_COMPONENT);
+    let source_gate = engine_source_gate(&certificate_path);
+    let component_for_receipt = source_gate
+        .as_ref()
+        .ok()
+        .map(|(component, _)| component.clone())
+        .unwrap_or_else(|| crate::COMPILED_COMPONENT.to_string());
+    let (component, resolution) = match source_gate {
+        Ok(resolved) => resolved,
+        Err(signal) => {
+            let handoff_signal = match read_self_update_reexec_handoff(&preflight_dir) {
+                Ok(handoff) => handoff,
+                Err(error) => {
+                    let signal = format!("{signal}; engine-reexec-handoff-invalid: {error}");
+                    emit_preflight_receipt(
+                        module_root,
+                        &preflight_dir,
+                        &component_for_receipt,
+                        engine_component_ignored.as_deref(),
+                        None,
+                        None,
+                        install_bin_fingerprint(&engine_install_bin()).as_deref(),
+                        false,
+                        apply,
+                        false,
+                        &signal,
+                        0,
+                        None,
+                        false,
+                        None,
+                    )?;
+                    update_engine_preflight_contract(&preflight_dir, None, None, Some(&signal))?;
+                    forward_preflight_receipt(
+                        false,
+                        apply,
+                        false,
+                        &signal,
+                        &component_for_receipt,
+                        engine_component_ignored.as_deref(),
+                    );
+                    return Ok(failed_execution(&signal));
+                }
+            };
+            emit_preflight_receipt(
+                module_root,
+                &preflight_dir,
+                &component_for_receipt,
+                engine_component_ignored.as_deref(),
+                None,
+                None,
+                install_bin_fingerprint(&engine_install_bin()).as_deref(),
+                false,
+                apply,
+                false,
+                &signal,
+                0,
+                None,
+                false,
+                None,
+            )?;
+            if let Some(handoff) = handoff_signal.as_ref() {
+                compose_self_update_reexec_receipt(&preflight_dir, handoff)?;
+            }
+            update_engine_preflight_contract(&preflight_dir, None, None, Some(&signal))?;
+            forward_preflight_receipt(
+                false,
+                apply,
+                handoff_signal.is_some(),
+                &signal,
+                &component_for_receipt,
+                engine_component_ignored.as_deref(),
+            );
+            return Ok(ModuleExecution {
+                ok: false,
+                changed: handoff_signal.is_some(),
+                operation_count: 0,
+                first_missing_signal: Some(signal),
+                placements: Vec::new(),
+                stamps: Vec::new(),
+            });
+        }
+    };
+    let mut source_head: Option<String> = None;
+    let mut resolved_sha: Option<String> = None;
+    let mut lane: Option<String> = None;
+    let mut blocked_target: Option<String> = None;
+    let mut operation_count = 1usize;
+    let mut changed = false;
+    let mut first_missing_signal = "none".to_string();
+    let install_bin = engine_install_bin();
+    let install_before = install_bin_fingerprint(&install_bin);
+    let staged = staged_bin();
+    let mut staged_sha = None;
+    let mut staged_build_identity = None;
+    let mut build = CmdResult {
+        ok: false,
+        code: -1,
+        stdout: String::new(),
+        stderr: "engine build skipped before source acquisition".to_string(),
+    };
+    let mut staged_from_artifact = false;
+    let mut artifact_download = None;
+    let mut release_candidate_receipts = Vec::new();
+
+    match resolution.source_policy.as_str() {
+        "artifact" => {
+            lane = Some("artifact".into());
+            let source_plan = crate::bands::pull_source::bridge_acquisition_plan(
+                &resolution,
+                engine_source_root(),
+                None,
+            );
+            // A guarded child may close Current only after validating the entire
+            // generation-zero handoff, including running and installed identities.
+            // An invalid or unavailable handoff retains the existing guarded path.
+            let guarded = self_update_reexec_guard_active();
+            let handoff = if guarded {
+                read_self_update_reexec_handoff(&preflight_dir).ok().flatten()
+            } else {
+                None
+            };
+            let mut observation = None;
+            if !guarded || handoff.is_some() {
+                if let (Some(installed), Some(candidate)) =
+                    (install_before.as_deref(), source_plan.candidates.first())
+                {
+                    let running = running_binary_fingerprint();
+                    if running.as_deref() == Some(installed) {
+                        if let Ok(source) = engine_release_source_for_candidate(candidate) {
+                            let stamp = crate::atoms::ask::collective_stamp::current();
+                            if let Ok(Some(seen)) =
+                                crate::atoms::ask::fetch_artifact::observe_module_release_identity(
+                                    source.provider.name(), &component, &source.repository,
+                                    &source.api_root, "harmonia-x86_64", "harmonia-x86_64.sha256",
+                                    None, stamp.target(&component), None,
+                                )
+                            {
+                                let observed_head = seen.source_sha.clone();
+                                let desired = seen.digest.clone();
+                                if desired == installed {
+                                    let seat = observe_or_acquire_content_seat(
+                                        &resolution, &observed_head, apply, invocation, &preflight_dir,
+                                    )?;
+                                    operation_count += 1;
+                                    // The release and content-seat reads can take time.
+                                    // If the installed binary changed meanwhile, do not
+                                    // publish the earlier snapshot as Current.
+                                    if install_bin_fingerprint(&install_bin).as_deref() == Some(installed) {
+                                        let signal = if !seat.move_ok {
+                                            "engine-content-seat-move-failed"
+                                        } else if !seat.matches {
+                                            "engine-content-seat-head-mismatch"
+                                        } else {
+                                            "none"
+                                        };
+                                        let ok = signal == "none";
+                                        emit_preflight_receipt(
+                                            module_root, &preflight_dir, &component,
+                                            engine_component_ignored.as_deref(), Some(&observed_head),
+                                            None, Some(installed), ok, apply, seat.changed, signal,
+                                            operation_count, None, false, None,
+                                        )?;
+                                        update_engine_preflight_contract(
+                                            &preflight_dir, Some("artifact"), Some(&observed_head), None,
+                                        )?;
+                                        let path = preflight_dir.join("run.json");
+                                        let mut receipt: Value = serde_json::from_str(
+                                            &fs::read_to_string(&path)
+                                                .map_err(|e| format!("engine-preflight-receipt-read-failed: {e}"))?,
+                                        ).map_err(|e| format!("engine-preflight-receipt-parse-failed: {e}"))?;
+                                        receipt["observed_sha256"] = json!(installed);
+                                        receipt["desired_sha256"] = json!(desired);
+                                        receipt["running_sha256"] = json!(running);
+                                        receipt["diff"] = json!("empty");
+                                        receipt["engine_movement"] = json!("none");
+                                        receipt["movement"] = json!(if seat.changed { "content-seat" } else { "none" });
+                                        if ok {
+                                            receipt["successor_promoted_only_after"] = json!("no-engine-change");
+                                            receipt["presses_per_engine_change"] = json!(0);
+                                        }
+                                        write_json(&path, &receipt)?;
+                                        let whole_press_handoff = handoff.as_ref().filter(|record| {
+                                            apply && installed == record.to_sha.as_str()
+                                        });
+                                        if let Some(record) = whole_press_handoff {
+                                            compose_self_update_reexec_receipt(&preflight_dir, record)?;
+                                        }
+                                        let whole_press_changed = seat.changed || whole_press_handoff.is_some();
+                                        forward_preflight_receipt(
+                                            ok, apply, whole_press_changed, signal, &component,
+                                            engine_component_ignored.as_deref(),
+                                        );
+                                        return Ok(ModuleExecution {
+                                            ok, changed: whole_press_changed, operation_count,
+                                            first_missing_signal: (!ok).then(|| signal.to_string()),
+                                            placements: Vec::new(),
+                                            stamps: Vec::new(),
+                                        });
+                                    }
+                                } else {
+                                    observation = Some(seen);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let probe = probe_engine_release_candidates(
+                &component,
+                &source_plan.candidates,
+                "harmonia-x86_64",
+                "harmonia-x86_64.sha256",
+                None,
+                None,
+                None,
+                ReleaseCandidateReceiptMode::Engine,
+                None,
+                observation.as_ref(),
+            );
+            release_candidate_receipts = probe.receipts;
+            if let Some(download) = probe.download {
+                let selected_sha = download.manifest.source_sha.clone();
+                source_head = Some(selected_sha.clone());
+                resolved_sha = Some(selected_sha.clone());
+                let content_seat = observe_or_acquire_content_seat(
+                    &resolution,
+                    &selected_sha,
+                    apply,
+                    invocation,
+                    &preflight_dir,
+                )?;
+                operation_count += 1;
+                if !content_seat.move_ok {
+                    first_missing_signal = "engine-content-seat-move-failed".into();
+                } else if !content_seat.matches {
+                    first_missing_signal = "engine-content-seat-head-mismatch".into();
+                }
+                artifact_download = Some(download);
+            } else if source_plan.candidates.is_empty() {
+                blocked_target = Some("configured-source@newest-engine-release".into());
+                first_missing_signal =
+                    "engine-artifact-refused target=configured-source@newest-engine-release: source-candidates-absent"
+                        .into();
+                build.stderr = first_missing_signal.clone();
+            } else {
+                blocked_target = Some("configured-source@ordered-engine-release-candidates".into());
+                first_missing_signal = format!(
+                    "engine-artifact-candidates-exhausted count={}",
+                    source_plan.candidates.len()
+                );
+                build.stderr = first_missing_signal.clone();
+            }
+        }
+        "developer" => {
+            lane = Some("source".into());
+            let mut developer_resolution = resolution.clone();
+            developer_resolution.requested_ref = "main".to_owned();
+            let source_plan = crate::bands::pull_source::bridge_acquisition_plan(
+                &developer_resolution,
+                engine_source_root(),
+                None,
+            );
+            let remote_probe = crate::atoms::ask::pull_repo::probe_declared_remote_head(&source_plan);
+            let target = format!(
+                "{}@{}",
+                remote_probe.locator.as_deref()
+                    .or_else(|| source_plan.candidates.first().map(|candidate| candidate.locator.as_str()))
+                    .unwrap_or("configured-source"),
+                "main"
+            );
+            let source_sha = remote_probe.remote_sha.as_deref()
+                    .filter(|sha| crate::atoms::git_artifact::is_lower_hex_sha(sha))
+                    .map(str::to_owned);
+            if let Some(source_sha) = source_sha {
+                source_head = Some(source_sha.clone());
+                resolved_sha = Some(source_sha.clone());
+                let pinned_plan = source_fallback_plan(&developer_resolution, &source_sha);
+                capture_content_prior_head(&pinned_plan, &preflight_dir)?;
+                let source = crate::bands::pull_source::execute_source(
+                    &pinned_plan,
+                    apply,
+                    invocation,
+                );
+                let source_command = CmdResult {
+                    ok: source.ok,
+                    code: if source.ok { 0 } else { -1 },
+                    stdout: source.receipt.promotion.clone(),
+                    stderr: if source.ok { String::new() } else { source.receipt.promotion.clone() },
+                };
+                let content_seat = write_content_seat_observation(
+                    &pinned_plan,
+                    &source_sha,
+                    apply,
+                    &source,
+                    &preflight_dir,
+                )?;
+                if let Some(candidate) = pinned_plan.candidates.first() {
+                    write_source_possession_receipt(
+                        &preflight_dir,
+                        &source_command,
+                        &pinned_plan.destination,
+                        candidate,
+                        apply,
+                    )?;
+                }
+                operation_count += 1;
+                if !source.ok {
+                    first_missing_signal = "engine-content-seat-move-failed".into();
+                } else if !content_seat.matches {
+                    first_missing_signal = if content_seat.observed_head.is_none() {
+                        "engine-content-seat-move-failed".into()
+                    } else {
+                        "engine-content-seat-head-mismatch".into()
+                    };
+                } else {
+                    changed = source.changed;
+                }
+            } else {
+                blocked_target = Some(target.clone());
+                first_missing_signal = format!("engine-source-head-unresolved target={target}");
+                build.stderr = first_missing_signal.clone();
+            }
+        }
+        policy => {
+            first_missing_signal = format!("engine-source-policy-invalid policy={policy}");
+            build.stderr = first_missing_signal.clone();
+        }
+    }
+
+    if lane.as_deref() == Some("artifact")
+        && artifact_download.is_none()
+        && first_missing_signal != "none"
+    {
+        build.stderr = first_missing_signal.clone();
+    }
+    if let Some(download) = artifact_download.as_ref() {
+        if apply {
+            if first_missing_signal != "none" {
+                build = CmdResult {
+                    ok: false,
+                    code: -1,
+                    stdout: String::new(),
+                    stderr: format!("engine-artifact-stage-skipped: {first_missing_signal}"),
+                };
+            } else {
+                let invocation = invocation
+                    .ok_or_else(|| "engine-artifact-stage-invocation-missing".to_string())?;
+                if let Some(parent) = staged.parent() {
+                    let witness = crate::atoms::projectio::engine_state_witness();
+                    crate::atoms::projectio::act_scratch_make_dir(&witness, parent)
+                        .map_err(|error| format!("engine-artifact-stage-parent-failed: {error}"))?;
+                }
+                let target = format!(
+                    "selected-engine-release@{}",
+                    resolved_sha.as_deref().unwrap_or("unknown")
+                );
+                let placed = crate::place_file::execute(crate::place_file::PlaceFileRequest {
+                    path: &staged,
+                    declared_bytes: &download.bytes,
+                    mode: Some(0o755),
+                    ownership: crate::place_file::DeclaredOwnership {
+                        uid: None,
+                        gid: None,
+                    },
+                    backup: crate::place_file::BackupPolicy::To(
+                        &preflight_dir.join("backups/prior-staged-binary"),
+                    ),
+                    invocation: Some(invocation),
+                    pre_write_validator: None,
+                });
+                match placed {
+                    Ok(placed) => {
+                        if !placed.receipt.ok || placed.movement.changed() {
+                            crate::atoms::attest::attest(
+                                &preflight_dir.join("harmonia"),
+                                &placed.receipt,
+                                &[], placed.movement.changed())?;
+                        }
+                        build = CmdResult {
+                            ok: placed.receipt.ok,
+                            code: if placed.receipt.ok { 0 } else { -1 },
+                            stdout: format!(
+                                "artifact placement {} bytes={} mode=0755 changed={} backed_up={}",
+                                staged.display(),
+                                download.bytes.len(),
+                                placed.movement.changed(),
+                                placed.movement.backed_up.is_some()
+                            ),
+                            stderr: String::new(),
+                        };
+                        staged_from_artifact = placed.receipt.ok;
+                        changed = placed.movement.changed();
+                    }
+                    Err(error) => {
+                        build = CmdResult {
+                            ok: false,
+                            code: -1,
+                            stdout: String::new(),
+                            stderr: format!(
+                                "engine-artifact-stage-failed target={target}: {error}"
+                            ),
+                        };
+                        first_missing_signal = "engine-artifact-stage-failed".into();
+                    }
+                }
+            }
+        } else if first_missing_signal == "none" {
+            build = CmdResult {
+                ok: true,
+                code: 0,
+                stdout: format!(
+                    "planned artifact placement {} bytes={} mode=0755",
+                    staged.display(),
+                    download.bytes.len()
+                ),
+                stderr: String::new(),
+            };
+        }
+        write_command_receipt(&preflight_dir, "staged-build", &build)?;
+    }
+    if lane.as_deref() == Some("source") && first_missing_signal == "none" {
+        let Some(source_head) = source_head.as_deref() else {
+            first_missing_signal = "engine-source-head-absent".to_string();
+            update_engine_preflight_contract(
+                &preflight_dir,
+                lane.as_deref(),
+                None,
+                blocked_target.as_deref(),
+            )?;
+            return Ok(failed_execution(&first_missing_signal));
+        };
+        let build_identity = capture_build_environment(source_head)?;
+        let observation = crate::build_crate::run_build_with_mode(
+            &engine_source_root(),
+            source_head,
+            install_before.as_deref(),
+            &install_bin,
+            &staged,
+            apply,
+            &build_identity.environment,
+            crate::atoms::r#do::build_crate::DEFAULT_TIMEOUT_SECS,
+            &preflight_dir.join("harmonia"),
+            "owner",
+            invocation,
+            crate::build_crate::IdentityMode::RegularExecutable,
+        )?;
+        build = observation
+            .map(|value| CmdResult {
+                ok: value.ok,
+                code: value.code.unwrap_or(-1),
+                stdout: value.stdout,
+                stderr: value.stderr,
+            })
+            .unwrap_or(CmdResult {
+                ok: true,
+                code: 0,
+                stdout: "build-crate converged-quiet skipped=true".into(),
+                stderr: String::new(),
+            });
+        operation_count += 1;
+        write_bearer_command_receipt(&preflight_dir, "staged-build", &build, "owner")?;
+        staged_build_identity = Some(build_identity);
+        if !build.ok {
+            first_missing_signal = "engine-staged-build-failed".to_string();
+        } else if let Ok(value) = sha256_file(&staged) {
+            staged_sha = Some(value);
+        }
+    } else if staged_from_artifact {
+        staged_sha = sha256_file(&staged).ok();
+        operation_count += 1;
+    } else {
+        write_command_receipt(&preflight_dir, "staged-build", &build)?;
+        operation_count += 1;
+    }
+
+    let execution = post_stage_preflight(
+        module_root,
+        &preflight_dir,
+        &install_bin,
+        &staged,
+        install_before,
+        component,
+        engine_component_ignored,
+        source_head.clone(),
+        apply,
+        invocation,
+        lane,
+        resolved_sha.as_deref(),
+        blocked_target,
+        operation_count,
+        changed,
+        first_missing_signal,
+        staged_sha,
+        staged_build_identity,
+        |plan, invocation| crate::atoms::r#do::replace_process::replace(plan, invocation),
+    )?;
+    update_engine_release_candidate_receipts(&preflight_dir, &release_candidate_receipts)?;
+    Ok(execution)
+}
