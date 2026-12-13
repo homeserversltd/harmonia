@@ -21,15 +21,88 @@ use crate::atoms::{self, Drift, Receipt};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
+trait BackfillEnvelopeObservation {
+    fn envelope_value(&self) -> serde_json::Value;
+}
+impl BackfillEnvelopeObservation for BackfillFileObservation {
+    fn envelope_value(&self) -> serde_json::Value {
+        json!({"existed": self.existed, "backup_exists": self.backup_exists, "regular": self.regular,
+            "bytes_equal": self.bytes_equal, "mode": self.mode, "mode_equal": self.mode_equal,
+            "uid": self.uid, "gid": self.gid, "owner_equal": self.owner_equal, "group_equal": self.group_equal})
+    }
+}
+impl BackfillEnvelopeObservation for ManagedFileObservation {
+    fn envelope_value(&self) -> serde_json::Value {
+        json!({"path": self.path, "target_exists_before": self.target_exists_before, "parent_is_dir": self.parent_is_dir,
+            "mode": self.mode, "content_equal": self.content_equal, "mode_equal": self.mode_equal,
+            "owner_equal": self.owner_equal, "group_equal": self.group_equal})
+    }
+}
+trait BackfillEnvelopeMovement {
+    fn envelope_value(&self) -> serde_json::Value;
+}
+impl BackfillEnvelopeMovement for BackfillFileMovement {
+    fn envelope_value(&self) -> serde_json::Value { json!(self) }
+}
+impl BackfillEnvelopeMovement for ManagedFileMovement {
+    fn envelope_value(&self) -> serde_json::Value { json!(self.as_str()) }
+}
+
+// Adapt typed observations without replacing the envelope's real observe/act path.
+fn backfill_envelope<O: Clone + BackfillEnvelopeObservation, M: BackfillEnvelopeMovement>(
+    operation: &str, path: &Path, invocation: Option<&atoms::r#do::InvocationKey>,
+    apply: bool, declaration: bool, planned: Option<M>,
+    mut observe: impl FnMut() -> Result<O, String>,
+    mut compare: impl FnMut(&O) -> crate::atoms::comparison::DiffDecision,
+    act: impl FnOnce(crate::atoms::comparison::ActionAuthorization, &O) -> Result<M, String>,
+) -> Result<crate::atoms::comparison::ComparisonRun<O, M>, String> {
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+    let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path": path}), apply);
+    let observed = RefCell::new(None::<O>);
+    let movement = RefCell::new(None::<M>);
+    let observe_json = || { let value = observe()?; let json = value.envelope_value(); *observed.borrow_mut() = Some(value); Ok(json) };
+    let compare_json = |_: &serde_json::Value| Ok(if compare(observed.borrow().as_ref().ok_or("backfill-observation-missing")?) == DiffDecision::Empty { CompareOutcome::Current } else { CompareOutcome::Different });
+    let act_json = |authorization, _: &atoms::r#do::InvocationKey, _: &serde_json::Value, _: &serde_json::Value, _: Option<&serde_json::Value>| {
+        let value = act(authorization, observed.borrow().as_ref().ok_or("backfill-observation-missing")?)?;
+        let json = value.envelope_value(); *movement.borrow_mut() = Some(value); Ok(json)
+    };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), operation, operation, "");
+    let result = if declaration {
+        let seat = crate::atoms::declaration::get("backfill-file")?.ok_or("unknown-declaration-backfill-file")?;
+        seat.execute_envelope(&mut envelope, stamp, invocation, observe_json, compare_json,
+            |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_json, |_, _, _| Ok(()))
+    } else {
+        let result = comparison::execute_envelope(&mut envelope, invocation, observe_json, compare_json,
+            |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_json, |_, _, _| Ok(()));
+        let mut stamp = stamp;
+        stamp.disposition = match &result { Ok(outcome) => json!(outcome), Err(_) => json!("Blocked") };
+        envelope.record_stamp(stamp.clone());
+        crate::receipts::record_atom_stamp(stamp);
+        result
+    };
+    match result {
+        Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("backfill-observation-missing")?, decision: DiffDecision::Empty }),
+        Ok(CompareOutcome::Planned) => match planned {
+            Some(movement) => Ok(ComparisonRun::Moved { observation: observed.into_inner().ok_or("backfill-observation-missing")?, decision: DiffDecision::Different, movement }),
+            None => Err(format!("{operation}-act-did-not-converge")),
+        },
+        Ok(CompareOutcome::Different) => Ok(ComparisonRun::Moved { observation: observed.into_inner().ok_or("backfill-observation-missing")?, decision: DiffDecision::Different, movement: movement.into_inner().ok_or("backfill-movement-missing")? }),
+        Ok(other) => Err(format!("{operation}-unexpected-outcome-{other:?}")),
+        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("envelope-act-did-not-converge:")) => Err(format!("{operation}-act-did-not-converge")),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn execute(request: BackfillFileRequest<'_>) -> Result<BackfillFileOutcome, String> {
     crate::atoms::ask::backfill_file::validate_target(request.path)?;
     let backup_path = match request.backup {
         BackupPolicy::Observed(path) => Some(path),
         BackupPolicy::None => None,
     };
-    let run = crate::atoms::declaration::execute(
-        "backfill-file",
-        "backfill-file",
+    let run = backfill_envelope(
+        "backfill-file", request.path, request.invocation, request.invocation.is_some(), true, None,
         || {
             crate::atoms::ask::backfill_file::probe::file(
                 request.path,
@@ -293,8 +366,8 @@ pub(crate) fn converge_managed_files(
     let desired_gid = request.group.map(resolve_gid).transpose()?;
     for file in request.files {
         let desired = file.content.as_bytes();
-        let run = match crate::atoms::comparison::execute_mode(
-            "files",
+        let run = match backfill_envelope(
+            "files", Path::new(&file.path), invocation, apply, false, Some(ManagedFileMovement::ReportOnly),
             || {
                 let path = PathBuf::from(&file.path);
                 let mode = file.mode.unwrap_or(0o644);
@@ -367,7 +440,6 @@ pub(crate) fn converge_managed_files(
                     ManagedFileMovement::Ownership
                 })
             },
-            apply,
         ) {
             Ok(run) => run,
             Err(error) => {

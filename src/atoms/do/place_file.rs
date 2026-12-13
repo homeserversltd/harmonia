@@ -81,6 +81,64 @@ pub(crate) struct PlaceFileOutcome {
     pub receipt: Receipt,
 }
 
+trait FileEnvelopeObservation {
+    fn envelope_value(&self) -> serde_json::Value;
+}
+impl FileEnvelopeObservation for PlaceFileObservation {
+    fn envelope_value(&self) -> serde_json::Value { observation_projection(self) }
+}
+impl FileEnvelopeObservation for (PathBuf, PathBuf) {
+    fn envelope_value(&self) -> serde_json::Value { json!({"source_root": self.0, "target_root": self.1}) }
+}
+trait FileEnvelopeMovement {
+    fn envelope_value(&self) -> serde_json::Value;
+}
+impl FileEnvelopeMovement for PlaceFileMovement {
+    fn envelope_value(&self) -> serde_json::Value { movement_projection(self) }
+}
+impl FileEnvelopeMovement for () {
+    fn envelope_value(&self) -> serde_json::Value { serde_json::Value::Null }
+}
+
+// Keep typed caller projections while the actual observation and movement flow
+// through the press envelope. A dry-run has no actuator capability.
+fn file_envelope<O: Clone + FileEnvelopeObservation, M: FileEnvelopeMovement>(
+    operation: &str,
+    path: &Path,
+    invocation: Option<&atoms::r#do::InvocationKey>,
+    mut observe: impl FnMut() -> Result<O, String>,
+    mut compare: impl FnMut(&O) -> crate::atoms::comparison::DiffDecision,
+    act: impl FnOnce(crate::atoms::comparison::ActionAuthorization, &O) -> Result<M, String>,
+    _require_convergence: bool,
+) -> Result<crate::atoms::comparison::ComparisonRun<O, M>, String> {
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+    let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path": path}), invocation.is_some());
+    let observed = RefCell::new(None::<O>);
+    let movement = RefCell::new(None::<M>);
+    let result = comparison::execute_envelope(
+        &mut envelope, invocation,
+        || { let value = observe()?; let json = value.envelope_value(); *observed.borrow_mut() = Some(value); Ok(json) },
+        |_| Ok(if compare(observed.borrow().as_ref().ok_or("place-file-observation-missing")?) == DiffDecision::Empty { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| { let value = act(authorization, observed.borrow().as_ref().ok_or("place-file-observation-missing")?)?; let json = value.envelope_value(); *movement.borrow_mut() = Some(value); Ok(json) },
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", operation, &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    match result {
+        Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Empty }),
+        Ok(CompareOutcome::Planned) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Different }),
+        Ok(CompareOutcome::Different) => Ok(ComparisonRun::Moved { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Different, movement: movement.into_inner().ok_or("place-file-movement-missing")? }),
+        Ok(other) => Err(format!("{operation}-unexpected-outcome-{other:?}")),
+        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("envelope-act-did-not-converge:")) => Err(format!("{operation}-act-did-not-converge")),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn execute(request: PlaceFileRequest<'_>) -> Result<PlaceFileOutcome, String> {
     execute_with_authority(request, Authority::Machine)
 }
@@ -150,8 +208,8 @@ fn execute_with_authority(
         }
     }
     let mut before_observation = None;
-    let run = crate::atoms::comparison::execute_mode(
-        "place-file",
+    let run = file_envelope(
+        "place-file", request.path, request.invocation,
         || {
             let observation = probe::file(
                 request.path,
@@ -419,15 +477,28 @@ pub(crate) fn execute_strict(
             pre_write_validator: None,
         });
     }
-    let run = crate::atoms::comparison::execute_once(
-        "place-file-strict",
-        || Ok::<_, String>(old.clone()),
-        |observed| if observed.existed && observed.bytes == request.declared_bytes
-            && observed.mode == request.mode && observed.uid == request.uid
-            && observed.gid == request.gid && observed.xattrs == *request.xattrs {
-                crate::atoms::comparison::DiffDecision::Empty
-            } else { crate::atoms::comparison::DiffDecision::Different },
-        |authorization, _| {
+    let written = std::cell::RefCell::new(None);
+    let action_failed = std::cell::Cell::new(false);
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "place-file-strict", json!({"path": request.path}), true,
+    );
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope, Some(request.invocation),
+        || {
+            let image = strict_preimage(request.path)?;
+            Ok(json!({"existed": image.existed, "sha256": atoms::file_sha256(&image.bytes),
+                "mode": image.mode, "uid": image.uid, "gid": image.gid, "xattrs": image.xattrs.into_iter().collect::<Vec<_>>() }))
+        },
+        |observed| Ok(if observed["existed"] == true
+            && observed["sha256"] == atoms::file_sha256(request.declared_bytes)
+            && observed["mode"] == request.mode && observed["uid"] == request.uid
+            && observed["gid"] == request.gid && observed["xattrs"] == json!(request.xattrs.iter().collect::<Vec<_>>()) {
+                crate::atoms::envelope::CompareOutcome::Current
+            } else { crate::atoms::envelope::CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(Some(json!({"existed": old.existed,
+            "bytes": old.bytes, "mode": old.mode, "uid": old.uid, "gid": old.gid,
+            "xattrs": old.xattrs.iter().collect::<Vec<_>>() }))),
+        |authorization, _, _, _, _| {
     let result: Result<PlaceFileOutcome, String> = (|| {
         let out = execute(PlaceFileRequest {
             path: request.path,
@@ -458,8 +529,9 @@ pub(crate) fn execute_strict(
         Ok(out)
     })();
     match result {
-        Ok(v) => Ok(v),
+        Ok(v) => { *written.borrow_mut() = Some(v); Ok(json!({"changed": true})) },
         Err(e) => {
+            action_failed.set(true);
             let rollback = strict_restore(&authorization, request.path, &old);
             match rollback {
                 Ok(()) => Err(format!("{e}; exact-rollback=ok")),
@@ -468,10 +540,24 @@ pub(crate) fn execute_strict(
         }
     }
         },
-    )?;
-    match run {
-        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => Ok(movement),
-        crate::atoms::comparison::ComparisonRun::Current { .. } => Err("place-file-strict-unexpected-current".into()),
+        |authorization, _, _| {
+            if action_failed.get() { return Ok(()); }
+            let now = strict_preimage(request.path).map_err(|_| "rollback-refused-foreign-image".to_string())?;
+            if !now.existed || atoms::file_sha256(&now.bytes) != atoms::file_sha256(request.declared_bytes)
+                || now.mode != request.mode || now.uid != request.uid || now.gid != request.gid
+                || now.xattrs != *request.xattrs {
+                return Err("rollback-refused-foreign-image".into());
+            }
+            strict_restore(authorization, request.path, &old)
+        },
+    );
+    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", "place-file-strict", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    match result? {
+        crate::atoms::envelope::CompareOutcome::Different => written.into_inner().ok_or_else(|| "place-file-strict-movement-missing".into()),
+        _ => Err("place-file-strict-unexpected-current".into()),
     }
 }
 
@@ -1212,8 +1298,8 @@ pub(crate) fn same_root_directory_sync(
     if !allowed || source_root != target_root {
         return Ok(None);
     }
-    let observed = crate::atoms::comparison::execute(
-        "directory-sync",
+    let observed = file_envelope(
+        "directory-sync", source_root, None,
         || {
             let source = source_root.canonicalize().map_err(|error| {
                 format!("directory-sync-source-root-observation-failed: {error}")
@@ -1234,7 +1320,10 @@ pub(crate) fn same_root_directory_sync(
             }
         },
         |_, _| Err::<(), String>("directory-sync-same-root-drift".into()),
-    );
+        true,
+    ).and_then(|run| if run.decision() == crate::atoms::comparison::DiffDecision::Different {
+        Err("directory-sync-same-root-drift".into())
+    } else { Ok(run) });
     let (observed_state, diff_decision, ok, blocker): (serde_json::Value, &str, bool, String) = match observed {
         Ok(crate::atoms::comparison::ComparisonRun::Current { observation, decision }) => (
             json!({"source_root":observation.0,"target_root":observation.1,"same_root":true}),
