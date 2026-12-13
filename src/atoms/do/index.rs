@@ -1,6 +1,8 @@
 //! Authorized mutation atom index.
 #![allow(dead_code, unused_imports)]
 
+pub(crate) mod batch_prune;
+
 #[path = "backfill_file.rs"]
 pub(crate) mod backfill_file;
 

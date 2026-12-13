@@ -1,0 +1,29 @@
+// Managed-files band: compatibility exports and shared vocabulary.
+use crate::atoms;
+use crate::atoms::command;
+use crate::tools::ladder::{LadderManifest, ProjectedRoutineChild};
+use crate::tools::routine::ValidatedStep;
+use crate::OperationOutcome;
+
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+mod dispatch;
+mod fragments;
+mod config_plane;
+mod sudoers_step;
+
+pub(crate) use dispatch::*;
+pub(crate) use fragments::*;
+pub(crate) use config_plane::*;
+pub(crate) use crate::atoms::r#do::batch_prune::{
+    snapshot_unselected_sudoers_preimages, SudoersSnapshotPreimage,
+};
+use fragments::absent_config_offer_persisted;
+use dispatch::{optional_string_arg, string_arg, string_array_arg};
+use sudoers_step::files_validated_sudoers_converge_step;

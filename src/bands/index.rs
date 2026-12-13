@@ -1,3 +1,5 @@
+#[path = "managed-files/index.rs"]
+pub(crate) mod managed_files;
 #[path = "backfill-files/index.rs"]
 pub(crate) mod backfill_files;
 #[path = "compare/index.rs"]
