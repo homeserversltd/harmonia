@@ -1309,34 +1309,32 @@ fn demo_command(args: &[String], _invocation: Invocation) -> Result<(), String> 
 
 fn ruyi_command(args: &[String]) -> Result<(), String> {
     let output = match args.first().map(String::as_str) {
-        None | Some("show") if args.len() <= 1 => {
-            let row = crate::atoms::ask::ruyi::read_perspective()?;
-            serde_json::to_string_pretty(&row)
-        }
-        Some("announce") if args.len() == 1 => {
-            let row = crate::atoms::ask::ruyi::announce()?;
-            let mut deed = serde_json::Map::new();
-            // Encoded string budgets leave room for keys, a u64 wait, and the newline.
-            for (key, budget) in [
-                ("event", 64),
-                ("state", 64),
-                ("first_missing_signal", 256),
-                ("detail", 512),
-            ] {
-                if let Some(text) = row.get(key).and_then(serde_json::Value::as_str) {
-                    deed.insert(key.into(), json!(hyalos::bounded_json_string(text, budget)));
-                }
-            }
-            if let Some(wait_ms) = row["staff_start_wait_ms"].as_u64() {
-                deed.insert("staff_start_wait_ms".into(), json!(wait_ms));
-            }
-            serde_json::to_string(&deed)
-        }
+        None | Some("show") if args.len() <= 1 => serde_json::to_string_pretty(&ruyi_show_value()?),
+        Some("announce") if args.len() == 1 => serde_json::to_string(&ruyi_announce_value()?),
         _ => return Err("usage: harmonia ruyi [show|announce]".into()),
     }
     .map_err(|e| e.to_string())?;
     println!("{output}");
     Ok(())
+}
+
+pub(crate) fn ruyi_show_value() -> Result<serde_json::Value, String> {
+    crate::atoms::ask::ruyi::read_perspective()
+}
+
+pub(crate) fn ruyi_announce_value() -> Result<serde_json::Value, String> {
+    let row = crate::atoms::ask::ruyi::announce()?;
+    let mut deed = serde_json::Map::new();
+    // Encoded string budgets leave room for keys, a u64 wait, and the newline.
+    for (key, budget) in [("event", 64), ("state", 64), ("first_missing_signal", 256), ("detail", 512)] {
+        if let Some(text) = row.get(key).and_then(serde_json::Value::as_str) {
+            deed.insert(key.into(), json!(hyalos::bounded_json_string(text, budget)));
+        }
+    }
+    if let Some(wait_ms) = row["staff_start_wait_ms"].as_u64() {
+        deed.insert("staff_start_wait_ms".into(), json!(wait_ms));
+    }
+    Ok(serde_json::Value::Object(deed))
 }
 
 fn beam_command(args: &[String]) -> Result<(), String> {
@@ -1691,18 +1689,21 @@ fn renew_self_command(args: &[String], invocation: &Invocation) -> Result<(), St
     let receipt_dir =
         value_arg(args, "--receipt-dir").ok_or("renew-self-requires---receipt-dir-<path>")?;
     let module_root = value_arg(args, "--module-root").unwrap_or_default();
-    let execution = bands::renew_self::run(&module_root, &receipt_dir, apply, invocation.key())?;
+    let result = renew_self_value(&receipt_dir, &module_root, apply, invocation);
+    if let Ok(output) | Err((_, Some(output))) = &result {
+        println!("{}", serde_json::to_string_pretty(output).map_err(|e| e.to_string())?);
+    }
+    result.map(|_| ()).map_err(|(signal, _)| signal)
+}
+
+pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: &Path, apply: bool, invocation: &Invocation) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
+    let execution = bands::renew_self::run(module_root, receipt_dir, apply, invocation.key())
+        .map_err(|signal| (signal, None))?;
     let output = json!({"schema": bands::renew_self::PREFLIGHT_SCHEMA, "ok": execution.ok, "apply": apply, "changed": execution.changed, "operation_count": execution.operation_count, "first_missing_signal": execution.first_missing_signal.as_deref().unwrap_or("none"), "receipt_dir": receipt_dir, "module_root": module_root, "authority": "engine-preflight-only", "module_bands": false});
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
-    );
     if execution.ok {
-        Ok(())
+        Ok(output)
     } else {
-        Err(execution
-            .first_missing_signal
-            .unwrap_or_else(|| "engine-preflight-failed".into()))
+        Err((execution.first_missing_signal.unwrap_or_else(|| "engine-preflight-failed".into()), Some(output)))
     }
 }
 

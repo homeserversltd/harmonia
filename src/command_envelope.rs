@@ -8,6 +8,32 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    static STDIN_ENVELOPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+struct StdinEnvelopeGuard(Option<String>);
+
+impl StdinEnvelopeGuard {
+    fn enter(text: Option<String>) -> Self {
+        Self(STDIN_ENVELOPE.with(|slot| slot.replace(text)))
+    }
+}
+
+impl Drop for StdinEnvelopeGuard {
+    fn drop(&mut self) {
+        STDIN_ENVELOPE.with(|slot| { slot.replace(self.0.take()); });
+    }
+}
+
+pub(crate) fn materialize_stdin_envelope(argv: &mut [String]) {
+    if let Some(index) = argv.windows(2).position(|pair| pair[0] == "--envelope" && pair[1] == "-") {
+        STDIN_ENVELOPE.with(|slot| {
+            if let Some(text) = slot.borrow().as_ref() { argv[index + 1] = text.clone(); }
+        });
+    }
+}
+
 fn timestamp() -> Option<String> {
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     let seconds = libc::time_t::try_from(seconds).ok()?;
@@ -32,7 +58,7 @@ pub(crate) fn build_cli_envelope(command: &str, target: Value, flags: Value) -> 
     })
 }
 
-fn read_envelope(arg: &str) -> Result<Value, String> {
+fn read_envelope(arg: &str) -> Result<(Value, Option<String>), String> {
     let text = if arg == "-" {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text)
@@ -43,7 +69,8 @@ fn read_envelope(arg: &str) -> Result<Value, String> {
     } else {
         std::fs::read_to_string(arg).map_err(|e| format!("command-envelope-read-failed:{e}"))?
     };
-    serde_json::from_str(&text).map_err(|e| format!("command-envelope-json-invalid:{e}"))
+    let envelope = serde_json::from_str(&text).map_err(|e| format!("command-envelope-json-invalid:{e}"))?;
+    Ok((envelope, (arg == "-").then_some(text)))
 }
 
 fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Value, i32) {
@@ -56,7 +83,8 @@ fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Va
     let observed = if ok { payload.clone() } else { json!({"first_missing_signal": signal}) };
     let mutating = matches!(command.as_str(), "interactable/run" | "interactable/silence"
         | "interactable/unsilence" | "interactable/reconcile" | "timer/install"
-        | "timer/uninstall" | "rollback-dismiss");
+        | "timer/uninstall" | "rollback-dismiss" | "ruyi/announce")
+        || (command == "renew-self" && flag(&envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true));
     let stamps = if stamped {
         vec![AtomStamp {
             by: json!("harmonia"), at: json!(timestamp()), band: json!("cli"),
@@ -330,6 +358,20 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
         false
     };
     match command {
+        "renew-self" => {
+            let dir = flag(envelope, "receipt_dir", "--receipt-dir")
+                .and_then(Value::as_str).filter(|s| !s.is_empty())
+                .ok_or_else(|| ("renew-self-receipt-dir-missing-or-invalid".into(), None))?;
+            let root = plain!(field("module_root", "--module-root")).unwrap_or("");
+            let apply = match flag(envelope, "apply", "--apply") {
+                None => false,
+                Some(value) => value.as_bool().ok_or_else(|| ("renew-self-apply-invalid".into(), None))?,
+            };
+            let mut args = vec!["renew-self".into()];
+            if apply { args.push("--apply".into()); }
+            let invocation = crate::invocation_face::mint(&args);
+            crate::renew_self_value(Path::new(dir), Path::new(root), apply, &invocation)
+        }
         "ledger" => {
             let module = plain!(field("module", "--module"));
             let page = plain!(diagnostic_number(envelope, "page", "--page", 1));
@@ -397,6 +439,8 @@ fn dispatch(envelope: Value) -> i32 {
         "explain" => explain_payload(),
         "touch/check" => touch_payload(&envelope),
         "update-check" => crate::atoms::ask::update_check::observe_value(),
+        "ruyi/show" => crate::ruyi_show_value(),
+        "ruyi/announce" => crate::ruyi_announce_value(),
         "interactable/list" => crate::interactables::list_value(
             (flag(&envelope, "silenced", "--silenced").and_then(Value::as_bool) == Some(true)).then_some(true)
         ).and_then(|feed| serde_json::to_value(feed).map_err(|e| e.to_string())),
@@ -422,7 +466,7 @@ fn dispatch(envelope: Value) -> i32 {
         "timer/uninstall" => timer_payload(&envelope, false),
         "rollback-dismiss" => rollback_dismiss_payload(&envelope),
         "ledger" | "beam" | "xenia/plan" | "subscription/show" | "validate-ladder"
-        | "inspect-profile" | "plan-run" => match diagnostic(&envelope, &transition) {
+        | "inspect-profile" | "plan-run" | "renew-self" => match diagnostic(&envelope, &transition) {
             Ok(value) => Ok(value),
             Err((error, payload)) => { failure_payload = payload; Err(error) }
         },
@@ -498,7 +542,10 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) == Some("--envelope") {
         return Some(match args.get(1) {
             Some(arg) => match read_envelope(arg) {
-                Ok(envelope) => dispatch(envelope),
+                Ok((envelope, stdin_text)) => {
+                    let _stdin = StdinEnvelopeGuard::enter(stdin_text);
+                    dispatch(envelope)
+                },
                 Err(error) => print_receipt(json!({}), Err(error), false),
             },
             None => print_receipt(json!({}), Err("command-envelope-argument-missing".into()), false),

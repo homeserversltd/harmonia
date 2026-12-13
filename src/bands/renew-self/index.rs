@@ -3497,6 +3497,7 @@ fn post_stage_preflight(
                                             rollback_mode,
                                         );
                                         plan.argv = env::args().skip(1).collect();
+                                        crate::command_envelope::materialize_stdin_envelope(&mut plan.argv);
                                         env::set_var(
                                             SELF_UPDATE_REEXEC_RECORD_ENV,
                                             &handoff_path,
