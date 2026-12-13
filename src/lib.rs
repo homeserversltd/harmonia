@@ -1691,14 +1691,20 @@ fn renew_self_command(args: &[String], invocation: &Invocation) -> Result<(), St
     let module_root = value_arg(args, "--module-root").unwrap_or_default();
     let result = renew_self_value(&receipt_dir, &module_root, apply, invocation);
     if let Ok(output) | Err((_, Some(output))) = &result {
-        println!("{}", serde_json::to_string_pretty(output).map_err(|e| e.to_string())?);
+        // A preflight that could not return an execution never printed a legacy summary.
+        if !output["operation_count"].is_null() {
+            println!("{}", serde_json::to_string_pretty(output).map_err(|e| e.to_string())?);
+        }
     }
     result.map(|_| ()).map_err(|(signal, _)| signal)
 }
 
 pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: &Path, apply: bool, invocation: &Invocation) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
     let execution = bands::renew_self::run(module_root, receipt_dir, apply, invocation.key())
-        .map_err(|signal| (signal, None))?;
+        .map_err(|signal| {
+            let output = json!({"schema": bands::renew_self::PREFLIGHT_SCHEMA, "ok": false, "apply": apply, "changed": null, "operation_count": null, "first_missing_signal": signal, "receipt_dir": receipt_dir, "module_root": module_root, "authority": "engine-preflight-only", "module_bands": false});
+            (signal, Some(output))
+        })?;
     let output = json!({"schema": bands::renew_self::PREFLIGHT_SCHEMA, "ok": execution.ok, "apply": apply, "changed": execution.changed, "operation_count": execution.operation_count, "first_missing_signal": execution.first_missing_signal.as_deref().unwrap_or("none"), "receipt_dir": receipt_dir, "module_root": module_root, "authority": "engine-preflight-only", "module_bands": false});
     if execution.ok {
         Ok(output)
