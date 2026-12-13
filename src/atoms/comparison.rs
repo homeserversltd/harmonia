@@ -361,6 +361,124 @@ pub(crate) fn execute_envelope(
     Ok(outcome)
 }
 
+/// Execute a ceiling-gated envelope, retaining blocker reasons in the diff.
+#[allow(dead_code)]
+pub(crate) fn execute_envelope_with_ceiling(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    observe: impl FnMut() -> Result<serde_json::Value, String>,
+    mut compare_ceiling: impl FnMut(&serde_json::Value) -> (CeilingComparison, Option<String>),
+    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
+    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
+    act: impl FnOnce(ActionAuthorization, CeilingAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
+    rollback: impl FnOnce(&serde_json::Value) -> Result<(), String>,
+) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+    use crate::atoms::envelope::CompareOutcome;
+    use std::cell::RefCell;
+
+    let reason = RefCell::new(None);
+    let result = execute_envelope(
+        envelope, invocation, observe,
+        |observed| {
+            let (decision, blocker) = compare_ceiling(observed);
+            let outcome = match decision {
+                CeilingComparison::Empty => CompareOutcome::Current,
+                CeilingComparison::DifferentAndWithinCeiling => CompareOutcome::Different,
+                CeilingComparison::CeilingExceeded | CeilingComparison::Incomparable => {
+                    *reason.borrow_mut() = blocker;
+                    CompareOutcome::Blocked
+                }
+            };
+            Ok(outcome)
+        },
+        acquire, preimage,
+        |authorization, key, observed, acquired, before| {
+            act(authorization, CeilingAuthorization(()), key, observed, acquired, before)
+        },
+        rollback,
+    );
+    if let Some(reason) = reason.into_inner() {
+        envelope.diff = serde_json::json!({"outcome": CompareOutcome::Blocked, "reason": reason});
+    }
+    result
+}
+
+/// Execute a one-shot action while retaining observation and rollback errors.
+#[allow(dead_code)]
+pub(crate) fn execute_envelope_once(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    mut observe: impl FnMut() -> Result<serde_json::Value, String>,
+    mut compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
+    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
+    rollback: impl FnOnce(&serde_json::Value) -> Result<(), String>,
+) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+    use crate::atoms::envelope::CompareOutcome;
+    use serde_json::{json, Value};
+
+    envelope.observed = Value::Null;
+    envelope.diff = Value::Null;
+    envelope.acquire = Value::Null;
+    envelope.preimage = Value::Null;
+    envelope.movement = Value::Null;
+    envelope.observed = observe()?;
+    let mut outcome = compare(&envelope.observed)?;
+    let apply = envelope.flags.get("apply").and_then(Value::as_bool).unwrap_or(false);
+    if outcome == CompareOutcome::Different && !apply {
+        outcome = CompareOutcome::Planned;
+    }
+    envelope.diff = json!(outcome);
+    if outcome != CompareOutcome::Different {
+        return Ok(outcome);
+    }
+    let invocation = invocation.ok_or_else(|| "envelope-apply-requires-invocation-key".to_string())?;
+    envelope.acquire = acquire(&envelope.observed)?;
+    let before = preimage(&envelope.observed, &envelope.acquire)?;
+    envelope.preimage = before.clone().unwrap_or(Value::Null);
+    crate::atoms::r#do::ritual::authorize_shadow()?;
+    let movement = match act(ActionAuthorization(()), invocation, &envelope.observed, &envelope.acquire, before.as_ref()) {
+        Ok(movement) => movement,
+        Err(error) => {
+            let restored = before.as_ref().map(rollback);
+            envelope.movement = json!({"action_error": error, "rollback": match &restored {
+                Some(Ok(())) => json!("restored"),
+                Some(Err(e)) => json!({"error": e}),
+                None => Value::Null,
+            }});
+            return Err(match restored {
+                Some(Err(e)) => format!("{error}; rollback-failed: {e}"),
+                _ => error,
+            });
+        }
+    };
+    envelope.movement = json!({"action": movement});
+    let verification = observe().and_then(|after| {
+        let result = compare(&after)?;
+        envelope.movement = json!({"action": movement, "observed_after": after, "verification": result});
+        Ok(())
+    });
+    if let Err(error) = verification {
+        let restored = match before.as_ref() {
+            Some(image) => Some(rollback(image)),
+            None => None,
+        };
+        let rollback_error = restored.as_ref().and_then(|r| r.as_ref().err()).cloned();
+        envelope.movement["verification_error"] = json!(error);
+        envelope.movement["rollback"] = match restored {
+            Some(Ok(())) => json!("restored"),
+            Some(Err(ref e)) => json!({"error": e}),
+            None => Value::Null,
+        };
+        return Err(match rollback_error {
+            Some(rollback_error) => format!("{error}; rollback-failed: {rollback_error}"),
+            None => error,
+        });
+    }
+    Ok(outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
