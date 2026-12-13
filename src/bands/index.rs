@@ -429,6 +429,7 @@ pub(crate) fn run_profile_engine_with_projection(
     let mut routine_states: BTreeMap<String, BTreeMap<String, crate::ModuleWalkState>> =
         BTreeMap::new();
     let mut final_result: Option<Result<(), String>> = None;
+    let mut compare_gate_error: Option<String> = None;
     let carried_policy = carrier.or_else(|| context.map(|value| &value.carrier))
         .and_then(|value| value.borrow().device_module_policy.clone());
     let device_module_policy = match carried_policy {
@@ -547,6 +548,9 @@ pub(crate) fn run_profile_engine_with_projection(
                 )?;
             }
             crate::bands::Band::StageProfile => {
+                // A failed stage still reaches the global Compare prelude, as it
+                // did when the prelude ran later in the band walk.
+                let stage_result = (|| -> Result<(), String> {
                 if apply && materialize_on_stage {
                     let engine_source_root = crate::bands::renew_self::engine_source_root();
                     let standing_profile_root = module_root
@@ -641,6 +645,19 @@ pub(crate) fn run_profile_engine_with_projection(
                         crate::atoms::r#do::ritual::arm_shadow(&transaction.sealed.snapshot, &transaction.sealed.services);
                     }
                 }
+                Ok(())
+                })();
+                // The walk used to record a stage failure before Compare ran.
+                if let Err(error) = &stage_result {
+                    if !device_module_policy.safe_modules.is_empty() {
+                        crate::atoms::r#do::ritual::refuse_shadow(error.clone());
+                    }
+                    state.ok = false;
+                    state.outside_module_failure = true;
+                    if state.first_missing_signal == "none" {
+                        state.first_missing_signal = format!("band={band:?} failure={error}");
+                    }
+                }
                 if let Some(target_carrier) =
                     carrier.or_else(|| context.map(|value| &value.carrier))
                 {
@@ -670,10 +687,16 @@ pub(crate) fn run_profile_engine_with_projection(
                 // The gate used to belong to Compare; retain that origin for
                 // malformed-beam blocked placements, even though it runs earlier.
                 remember_halt_origins(&halted_modules, &mut halt_origins, crate::bands::Band::Compare);
-                beam_result?;
+                // Report a gate error at its former Compare boundary. A stage
+                // error retains precedence and its own shadow refusal path.
+                compare_gate_error = beam_result.err();
+                stage_result?;
             }
             crate::bands::Band::Compare => {
                 record_downstream_blocked(&mut state, &halted_modules, &halt_origins, &halted_steps, band);
+                if let Some(error) = compare_gate_error.take() {
+                    return Err(error);
+                }
                 crate::bands::compare::execute_manifest_modules(
                     &active_profile,
                     receipt_dir,
@@ -867,9 +890,6 @@ pub(crate) fn run_profile_engine_with_projection(
             remember_halt_origins(&halted_modules, &mut halt_origins, band);
         }
         if let Err(error) = band_result {
-            if matches!(band, crate::bands::Band::StageProfile) && !device_module_policy.safe_modules.is_empty() {
-                crate::atoms::r#do::ritual::refuse_shadow(error.clone());
-            }
             let named = format!("band={band:?} failure={error}");
             state.ok = false;
             state.outside_module_failure = true;
