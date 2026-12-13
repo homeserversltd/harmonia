@@ -94,26 +94,32 @@ pub(crate) fn restore_service_state(
     if !needs_enabled && !needs_active {
         return Ok(());
     }
-    let result = crate::atoms::comparison::execute_once(
-        "systemd-state-restore",
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "systemd-state-restore", serde_json::json!({"unit": state_before.name}), true,
+    );
+    let result = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(invocation),
         || {
-            Ok::<_, String>(crate::atoms::ask::change_unit::snapshot_service_state(
+            let observed = crate::atoms::ask::change_unit::snapshot_service_state(
                 &state_before.name,
                 state_before.user,
                 state_before.target_user.as_deref(),
-            )?)
+            )?;
+            Ok(serde_json::json!({"enabled": observed.enabled, "active": observed.active}))
         },
         |observed| {
-            if observed.enabled == state_before.enabled && observed.active == state_before.active {
-                crate::atoms::comparison::DiffDecision::Empty
+            Ok(if observed["enabled"].as_bool() == Some(state_before.enabled) && observed["active"].as_bool() == Some(state_before.active) {
+                crate::atoms::envelope::CompareOutcome::Current
             } else {
-                crate::atoms::comparison::DiffDecision::Different
-            }
+                crate::atoms::envelope::CompareOutcome::Different
+            })
         },
-        |authorization, observed| {
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(None),
+        |authorization, invocation, observed, _, _| {
             let authorization = &authorization;
             let target_user = state_before.target_user.as_deref();
-            if observed.enabled != state_before.enabled {
+            if observed["enabled"].as_bool() != Some(state_before.enabled) {
                 let verb = if state_before.enabled {
                     UnitVerb::Enable
                 } else {
@@ -146,7 +152,7 @@ pub(crate) fn restore_service_state(
                     ));
                 }
             }
-            if observed.active != state_before.active {
+            if observed["active"].as_bool() != Some(state_before.active) {
                 let verb = if state_before.active {
                     UnitVerb::Start
                 } else {
@@ -179,10 +185,16 @@ pub(crate) fn restore_service_state(
                     ));
                 }
             }
-            Ok(())
+            Ok(serde_json::Value::Null)
         },
-    )?;
-    let _ = result;
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-state-restore", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    result?;
     let final_state = crate::atoms::ask::change_unit::snapshot_service_state(
         &state_before.name,
         state_before.user,

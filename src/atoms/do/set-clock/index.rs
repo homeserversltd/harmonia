@@ -102,17 +102,49 @@ pub(crate) fn run(
                     desired.as_deref(),
                 )
             };
+    let declaration = crate::tools::declaration::get("set-clock")?.ok_or("unknown-declaration-set-clock")?;
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "set-clock", serde_json::json!({"operation": request.operation, "timezone": request.timezone}), apply,
+    );
+    let latest = std::cell::RefCell::new(None::<crate::atoms::ask::set_clock::ClockObservation>);
+    let movement = std::cell::RefCell::new(None::<CmdResult>);
+    let observe_envelope = || {
+        let current = observe()?;
+        let value = serde_json::json!({"timezone": current.timezone, "timesync": current.timesync,
+            "local_state": current.local_state, "remote_state": current.remote_state});
+        *latest.borrow_mut() = Some(current);
+        Ok(value)
+    };
+    let compare_envelope = |_: &serde_json::Value| {
+        let current = latest.borrow();
+        let decision = compare(current.as_ref().ok_or("set-clock-observation-missing")?);
+        Ok(if decision == DiffDecision::Empty { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different })
+    };
+    let act_envelope = |authorization, _key: &atoms::r#do::InvocationKey, _: &serde_json::Value, _: &serde_json::Value, _: Option<&serde_json::Value>| {
+        let current = latest.borrow();
+        let result = act(authorization, current.as_ref().ok_or("set-clock-observation-missing")?)?;
+        let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+        *movement.borrow_mut() = Some(result);
+        Ok(value)
+    };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "set-clock", "set-clock", "");
     let run = if matches!(request.operation, "resolve" | "watch-and-set") {
-        crate::tools::declaration::execute_once("set-clock", "set-clock", observe, compare, act)
+        declaration.execute_envelope_once(&mut envelope, stamp, invocation, observe_envelope, compare_envelope,
+            |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
     } else {
-        crate::tools::declaration::execute("set-clock", "set-clock", observe, compare, act)
-    }?;
+        declaration.execute_envelope(&mut envelope, stamp, invocation, observe_envelope, compare_envelope,
+            |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
+    }.map_err(|error| {
+        if error == "envelope-apply-requires-invocation-key" { "set-clock-invocation-key-missing".to_string() } else { error }
+    })?;
     let result = match run {
-        crate::tools::comparison::ComparisonRun::Current { observation, .. } => observation
-            .remote_state
-            .clone()
-            .unwrap_or_else(|| crate::atoms::ask::set_clock::current_receipt(&observation)),
-        crate::tools::comparison::ComparisonRun::Moved { movement, .. } => movement,
+        crate::atoms::envelope::CompareOutcome::Current => {
+            let current = latest.into_inner().ok_or("set-clock-observation-missing")?;
+            current.remote_state.clone().unwrap_or_else(|| crate::atoms::ask::set_clock::current_receipt(&current))
+        }
+        crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or("set-clock-movement-missing")?,
+        other => return Err(format!("set-clock-unexpected-outcome-{other:?}")),
     };
     if request.operation == "resolve" && (!result.ok || serde_json::from_str::<serde_json::Value>(&result.stdout)
         .ok().and_then(|value| value.get("ok").and_then(serde_json::Value::as_bool)) == Some(false)) {

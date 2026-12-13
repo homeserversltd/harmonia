@@ -1480,13 +1480,29 @@ fn execute_validated_step_inner(
         if let Some(failure) = observation_failure {
             (Some(crate::CmdResult {ok:false, code:-1, stdout:String::new(), stderr:failure}), false)
         } else if do_apply {
-            let outcome = crate::atoms::comparison::execute_once(
-                "run-command",
-                || Ok::<_, String>(same),
-                |current| if *current { crate::atoms::comparison::DiffDecision::Empty } else { crate::atoms::comparison::DiffDecision::Different },
-                |authorization, _| {
-                    let invocation = invocation.ok_or("invocation-key-missing")?;
-                    authorized_capture(
+            let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+                "run-command", serde_json::json!({"program": program, "args": argv}), do_apply,
+            );
+            let first_observation = std::cell::Cell::new(true);
+            let readback = std::cell::RefCell::new(None);
+            let failed_action = std::cell::RefCell::new(None);
+            let outcome = crate::atoms::comparison::execute_envelope_once(
+                &mut envelope, invocation,
+                || {
+                    if first_observation.replace(false) {
+                        Ok(serde_json::json!(same))
+                    } else {
+                        let after = observe_after_command(observation, source_module_dir, timeout, resolved_observation_bearer.as_ref())?;
+                        let current = after.as_ref().map(|(_, current)| *current).unwrap_or(same);
+                        *readback.borrow_mut() = after;
+                        Ok(serde_json::json!(current))
+                    }
+                },
+                |current| Ok(if current.as_bool() == Some(true) { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
+                |_| Ok(serde_json::Value::Null),
+                |_, _| Ok(None),
+                |authorization, invocation, _, _, _| {
+                    let result = authorized_capture(
                         &authorization,
                         invocation,
                         &program,
@@ -1495,25 +1511,39 @@ fn execute_validated_step_inner(
                         Duration::from_secs(timeout),
                         attest_log.as_deref(),
                         step_bearer.is_explicit().then_some(&step_bearer),
-                    )
+                    )?;
+                    if !result.ok {
+                        *failed_action.borrow_mut() = Some(result);
+                        return Err("run-command-action-failed".into());
+                    }
+                    serde_json::to_value(result).map_err(|e| e.to_string())
                 },
-            )?;
-            match outcome {
-                crate::atoms::comparison::ComparisonRun::Current { .. } => (None, false),
-                crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => {
+                |_, _, _| Ok(()),
+            );
+            let disposition = match &outcome { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
+            let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+                crate::deeds::active_step_id().as_deref().unwrap_or(""), "command", "run-command", &disposition);
+            envelope.record_stamp(stamp.clone());
+            crate::receipts::record_atom_stamp(stamp);
+            if let Some(movement) = failed_action.into_inner() {
+                (Some(crate::CmdResult {
+                    ok: movement.ok, code: movement.code.unwrap_or(-1),
+                    stdout: movement.stdout, stderr: movement.stderr,
+                }), bearer_resolved)
+            } else { match outcome.map_err(|error| {
+                if error == "envelope-apply-requires-invocation-key" { "invocation-key-missing".to_string() } else { error }
+            })? {
+                crate::atoms::envelope::CompareOutcome::Current => (None, false),
+                crate::atoms::envelope::CompareOutcome::Different => {
+                    let movement = &envelope.movement["action"];
                     let mut moved = crate::CmdResult {
-                        ok: movement.ok,
-                        code: movement.code.unwrap_or(-1),
-                        stdout: movement.stdout,
-                        stderr: movement.stderr,
+                        ok: movement["ok"].as_bool().unwrap_or(false),
+                        code: movement["code"].as_i64().and_then(|v| i32::try_from(v).ok()).unwrap_or(-1),
+                        stdout: movement["stdout"].as_str().unwrap_or_default().to_owned(),
+                        stderr: movement["stderr"].as_str().unwrap_or_default().to_owned(),
                     };
                     if moved.ok {
-                        if let Some((final_state, converged)) = observe_after_command(
-                            observation,
-                            source_module_dir,
-                            timeout,
-                            resolved_observation_bearer.as_ref(),
-                        )? {
+                        if let Some((final_state, converged)) = readback.into_inner() {
                             final_observed_state = final_state.clone();
                             if !converged {
                                 moved.ok = false;
@@ -1527,7 +1557,8 @@ fn execute_validated_step_inner(
                     }
                     (Some(moved), bearer_resolved)
                 },
-            }
+                other => return Err(format!("run-command-unexpected-outcome-{other:?}")),
+            }}
         } else {
             (None, false)
         }

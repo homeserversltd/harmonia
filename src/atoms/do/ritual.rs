@@ -1208,22 +1208,27 @@ fn mutate_rollback_verification_root(s: &Snapshot) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witness: &crate::atoms::projectio::RollbackWitness) -> Result<(), String> {
+fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witness: &crate::atoms::projectio::RollbackWitness, key: &InvocationKey) -> Result<(), String> {
     let shadow_root = shadow_name(root, false)?;
     let relative = node.path.strip_prefix(root).map_err(|e| e.to_string())?;
     let shadow = if relative.as_os_str().is_empty() { shadow_root } else { shadow_root.join(relative) };
-    crate::atoms::comparison::execute_once(
-        "ritual-restore-write",
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "ritual-restore-write", serde_json::json!({"path": node.path}), true,
+    );
+    let result = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(key),
         || {
             let metadata = match fs::symlink_metadata(&node.path) {
                 Ok(metadata) if metadata.file_type().is_file() => metadata,
-                _ => return Ok::<_, String>(false),
+                _ => return Ok::<_, String>(serde_json::json!(false)),
             };
-            Ok(metadata.mode() == node.mode && metadata.uid() == node.uid && metadata.gid() == node.gid
-                && hash_regular_nofollow(&node.path).ok().as_ref() == Some(hash))
+            Ok(serde_json::json!(metadata.mode() == node.mode && metadata.uid() == node.uid && metadata.gid() == node.gid
+                && hash_regular_nofollow(&node.path).ok().as_ref() == Some(hash)))
         },
-        |current| if *current { crate::atoms::comparison::DiffDecision::Empty } else { crate::atoms::comparison::DiffDecision::Different },
-        |authorization, _| {
+        |current| Ok(if current.as_bool() == Some(true) { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(None),
+        |authorization, _, _, _, _| {
             let pinned = fs::OpenOptions::new().read(true)
                 .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
                 .open(&shadow).map_err(|e| format!("rollback-shadow-missing {}: {e}", node.path.display()))?;
@@ -1265,9 +1270,16 @@ fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witnes
             if m.mode() & 0o7777 != node.mode & 0o7777 {
                 crate::atoms::projectio::act_mode(&authorization, &node.path, node.mode & 0o7777).map_err(|e| e.to_string())?;
             }
-            Ok(())
+            Ok(serde_json::Value::Null)
         },
-    ).map(|_| ())
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "ritual", "ritual-restore-write", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    result.map(|_| ())
 }
 
 // Reject a failed or replaced ancestor before any operation can follow it.
@@ -1447,7 +1459,7 @@ pub(crate) fn restore(
                             crate::atoms::projectio::rollback_mode(&witness, &n.path, (m.mode() & 0o7777) | 0o700).map_err(|e| e.to_string())?;
                         }
                     },
-                    Kind::File(hash) => comparison_authorized_write(n, root, hash, &witness)?,
+                    Kind::File(hash) => comparison_authorized_write(n, root, hash, &witness, key)?,
                     Kind::Special => return Err(format!("rollback-shadow-special-file {}", n.path.display())),
                     Kind::Symlink(target) => restore_link(n, target, &witness)?,
                 }

@@ -526,38 +526,59 @@ fn run_mask(
             command: Some(command),
         });
     }
-    let run = match comparison::execute_with_failure_receipt(
-        "systemd-mask",
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "systemd-mask", json!({"service": service, "user": user, "target_user": target_user}), true,
+    );
+    let movement = std::cell::RefCell::new(None);
+    let result = comparison::execute_envelope(
+        &mut envelope, invocation,
         || {
             change_unit::state("is-enabled", service, user, target_user, timeout_secs)
-                .ok_or_else(|| "systemd-mask-state-read-failed".to_string())
+                .map(serde_json::Value::String).ok_or_else(|| "systemd-mask-state-read-failed".to_string())
         },
         |observed| {
-            if observed == "masked" {
-                DiffDecision::Empty
+            Ok(if observed.as_str() == Some("masked") {
+                crate::atoms::envelope::CompareOutcome::Current
             } else {
-                DiffDecision::Different
-            }
+                crate::atoms::envelope::CompareOutcome::Different
+            })
         },
-        |authorization, _observed| {
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(None),
+        |authorization, invocation, _, _, _| {
             let result = crate::atoms::r#do::change_unit::unit_change_scoped(
                 &authorization,
-                invocation.ok_or("invocation-key-missing")?,
+                invocation,
                 service,
                 crate::atoms::r#do::change_unit::UnitVerb::Mask,
                 user,
                 target_user,
                 timeout_secs,
             )?;
-            Ok(CmdResult {
+            let command = CmdResult {
                 ok: result.ok,
                 code: result.code.unwrap_or(if result.ok { 0 } else { -1 }),
                 stdout: result.stdout,
                 stderr: result.stderr,
-            })
+            };
+            let value = serde_json::to_value(&command).map_err(|e| e.to_string())?;
+            *movement.borrow_mut() = Some(command);
+            Ok(value)
         },
-        |_before, _movement, _after| Ok(()),
-    ) {
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-mask", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let run = match result.map_err(|error| {
+        if error == "envelope-act-did-not-converge: Different" {
+            "systemd-mask-act-did-not-converge".to_string()
+        } else if error == "envelope-apply-requires-invocation-key" {
+            "invocation-key-missing".to_string()
+        } else { error }
+    }) {
         Ok(run) => run,
         Err(error) => {
             let command = CmdResult {
@@ -589,7 +610,7 @@ fn run_mask(
         }
     };
     let (command, attempted) = match run {
-        comparison::ComparisonRun::Current { .. } => (
+        crate::atoms::envelope::CompareOutcome::Current => (
             CmdResult {
                 ok: true,
                 code: 0,
@@ -598,7 +619,8 @@ fn run_mask(
             },
             false,
         ),
-        comparison::ComparisonRun::Moved { movement, .. } => (movement, true),
+        crate::atoms::envelope::CompareOutcome::Different => (movement.into_inner().ok_or("systemd-mask-movement-missing")?, true),
+        other => return Err(format!("systemd-mask-unexpected-outcome-{other:?}")),
     };
     attest_change_unit::write_systemd_receipt(
         receipt_dir,
@@ -823,23 +845,39 @@ fn run_action_with_material_gate(
             change_unit::observe_systemd_state(action, service, user, target_user, timeout_secs)
         }
     };
-    let run = match comparison::execute(
-        "systemd",
-        || Ok::<_, String>(observe()),
-        |observation| {
-            if edge_triggered && acted.get() {
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "systemd", json!({"service": service, "action": action, "user": user, "target_user": target_user}), apply,
+    );
+    let latest = std::cell::RefCell::new(None::<change_unit::Observation>);
+    let movement = std::cell::RefCell::new(None::<SystemdMovement>);
+    let result = comparison::execute_envelope(
+        &mut envelope, invocation,
+        || {
+            let value = observe();
+            let json = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+            *latest.borrow_mut() = Some(value);
+            Ok(json)
+        },
+        |_| {
+            let observation = latest.borrow();
+            let observation = observation.as_ref().ok_or("systemd-observation-missing")?;
+            let decision = if edge_triggered && acted.get() {
                 DiffDecision::Empty
             } else {
                 decide_action(action, observation, service_material_changed)
-            }
+            };
+            Ok(if decision == DiffDecision::Empty { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different })
         },
-        |authorization, before| {
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(None),
+        |authorization, invocation, _, _, _| {
+            let before = latest.borrow().as_ref().ok_or("systemd-observation-missing")?.clone();
             let authorization = &authorization;
             let result: Result<CmdResult, String> = if apply {
                 let command = if direct_account {
                     if action != "restart" { return Err("systemd-account-action-unsupported".into()); }
                     crate::atoms::r#do::change_unit::unit_restart_account(
-                        authorization, invocation.ok_or("invocation-key-missing")?, service,
+                        authorization, invocation, service,
                         target_user.expect("account scope"), timeout_secs,
                     ).map(|result| CmdResult {
                         ok: result.ok, code: result.code.unwrap_or(if result.ok { 0 } else { -1 }),
@@ -848,7 +886,7 @@ fn run_action_with_material_gate(
                 } else if action == "enable-now" {
                     crate::atoms::r#do::change_unit::unit_change_scoped(
                         authorization,
-                        invocation.ok_or("invocation-key-missing")?,
+                        invocation,
                         service,
                         if service_material_changed {
                             crate::atoms::r#do::change_unit::UnitVerb::EnableNow
@@ -868,7 +906,7 @@ fn run_action_with_material_gate(
                 } else if matches!(action, "disable-stop" | "disable-stop-remove") {
                     crate::atoms::r#do::change_unit::unit_change_scoped(
                         authorization,
-                        invocation.ok_or("invocation-key-missing")?,
+                        invocation,
                         service,
                         crate::atoms::r#do::change_unit::UnitVerb::DisableNow,
                         user,
@@ -882,7 +920,6 @@ fn run_action_with_material_gate(
                         stderr: result.stderr,
                     })
                 } else {
-                    let invocation = invocation.ok_or("invocation-key-missing")?;
                     let verb = match action {
                         "daemon-reload" => crate::atoms::r#do::change_unit::UnitVerb::DaemonReload,
                         "restart" => crate::atoms::r#do::change_unit::UnitVerb::Restart,
@@ -925,7 +962,7 @@ fn run_action_with_material_gate(
             };
             let result = result?;
             let after = observe();
-            let restart_decision = decide_restart_for_observation(before, service_material_changed);
+            let restart_decision = decide_restart_for_observation(&before, service_material_changed);
             let changed = apply
                 && result.ok
                 && (before.enabled != after.enabled
@@ -937,7 +974,7 @@ fn run_action_with_material_gate(
                         && restart_decision.execute
                         && (service_material_changed
                             || restart_decision.reason == "unit-not-active")));
-            Ok(SystemdMovement {
+            let result = SystemdMovement {
                 outcome: OperationOutcome {
                     ok: result.ok,
                     changed,
@@ -954,9 +991,49 @@ fn run_action_with_material_gate(
                 },
                 before: before.clone(),
                 after,
-            })
+            };
+            let value = json!({"before": result.before, "after": result.after, "command": result.outcome.command});
+            *movement.borrow_mut() = Some(result);
+            Ok(value)
         },
-    ) {
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
+    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd", &disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let result = result.map_err(|error| {
+        if error == "envelope-act-did-not-converge: Different" {
+            "systemd-act-did-not-converge".to_string()
+        } else if error == "envelope-apply-requires-invocation-key" {
+            "invocation-key-missing".to_string()
+        } else { error }
+    }).and_then(|outcome| {
+        let observation = latest.into_inner().ok_or("systemd-observation-missing")?;
+        match outcome {
+            crate::atoms::envelope::CompareOutcome::Current => Ok(comparison::ComparisonRun::Current { observation, decision: DiffDecision::Empty }),
+            crate::atoms::envelope::CompareOutcome::Different => Ok(comparison::ComparisonRun::Moved {
+                observation, decision: DiffDecision::Different,
+                movement: movement.into_inner().ok_or("systemd-movement-missing")?,
+            }),
+            crate::atoms::envelope::CompareOutcome::Planned => {
+                let after = observe();
+                if !edge_triggered && decide_action(action, &after, service_material_changed) != DiffDecision::Empty {
+                    return Err("systemd-act-did-not-converge".into());
+                }
+                let restart_decision = decide_restart_for_observation(&observation, service_material_changed);
+                let movement = SystemdMovement { before: observation.clone(), after: after.clone(), outcome: OperationOutcome {
+                    ok: true, changed: false, skipped: true,
+                    message: if action == "restart" { restart_decision.reason.to_string() } else { format!("systemd{} {action} {service}", if user { " --user" } else { "" }) },
+                    command: Some(CmdResult { ok: true, code: 0, stdout: format!("planned systemd {action} {service}"), stderr: String::new() }),
+                }};
+                Ok(comparison::ComparisonRun::Moved { observation: after, decision: DiffDecision::Different, movement })
+            }
+            other => Err(format!("systemd-unexpected-outcome-{other:?}")),
+        }
+    });
+    let run = match result {
         Ok(run) => run,
         Err(error) => {
             if !persist_receipt { return Err(error); }
