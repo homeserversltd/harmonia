@@ -291,7 +291,7 @@ pub(crate) fn execute_envelope(
     acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
     preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
     act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
-    rollback: impl FnOnce(&serde_json::Value) -> Result<(), String>,
+    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
 ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
     use crate::atoms::envelope::CompareOutcome;
     use serde_json::{json, Value};
@@ -316,10 +316,11 @@ pub(crate) fn execute_envelope(
     let before = preimage(&envelope.observed, &envelope.acquire)?;
     envelope.preimage = before.clone().unwrap_or(Value::Null);
     crate::atoms::r#do::ritual::authorize_shadow()?;
+    let rollback_authorization = ActionAuthorization(());
     let movement = match act(ActionAuthorization(()), invocation, &envelope.observed, &envelope.acquire, before.as_ref()) {
         Ok(movement) => movement,
         Err(error) => {
-            let restored = before.as_ref().map(rollback);
+            let restored = before.as_ref().map(|image| rollback(&rollback_authorization, invocation, image));
             envelope.movement = json!({"action_error": error, "rollback": match &restored {
                 Some(Ok(())) => json!("restored"),
                 Some(Err(e)) => json!({"error": e}),
@@ -343,7 +344,7 @@ pub(crate) fn execute_envelope(
     });
     if let Err(error) = verification {
         let restored = match before.as_ref() {
-            Some(image) => Some(rollback(image)),
+            Some(image) => Some(rollback(&rollback_authorization, invocation, image)),
             None => None,
         };
         let rollback_error = restored.as_ref().and_then(|r| r.as_ref().err()).cloned();
@@ -371,7 +372,7 @@ pub(crate) fn execute_envelope_with_ceiling(
     acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
     preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
     act: impl FnOnce(ActionAuthorization, CeilingAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
-    rollback: impl FnOnce(&serde_json::Value) -> Result<(), String>,
+    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
 ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
     use crate::atoms::envelope::CompareOutcome;
     use std::cell::RefCell;
@@ -413,7 +414,7 @@ pub(crate) fn execute_envelope_once(
     acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
     preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
     act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
-    rollback: impl FnOnce(&serde_json::Value) -> Result<(), String>,
+    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
 ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
     use crate::atoms::envelope::CompareOutcome;
     use serde_json::{json, Value};
@@ -438,10 +439,11 @@ pub(crate) fn execute_envelope_once(
     let before = preimage(&envelope.observed, &envelope.acquire)?;
     envelope.preimage = before.clone().unwrap_or(Value::Null);
     crate::atoms::r#do::ritual::authorize_shadow()?;
+    let rollback_authorization = ActionAuthorization(());
     let movement = match act(ActionAuthorization(()), invocation, &envelope.observed, &envelope.acquire, before.as_ref()) {
         Ok(movement) => movement,
         Err(error) => {
-            let restored = before.as_ref().map(rollback);
+            let restored = before.as_ref().map(|image| rollback(&rollback_authorization, invocation, image));
             envelope.movement = json!({"action_error": error, "rollback": match &restored {
                 Some(Ok(())) => json!("restored"),
                 Some(Err(e)) => json!({"error": e}),
@@ -461,7 +463,7 @@ pub(crate) fn execute_envelope_once(
     });
     if let Err(error) = verification {
         let restored = match before.as_ref() {
-            Some(image) => Some(rollback(image)),
+            Some(image) => Some(rollback(&rollback_authorization, invocation, image)),
             None => None,
         };
         let rollback_error = restored.as_ref().and_then(|r| r.as_ref().err()).cloned();

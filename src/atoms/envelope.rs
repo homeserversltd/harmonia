@@ -75,6 +75,20 @@ impl AtomEnvelope {
         }
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn for_active_press(transition: &str, target: Value, apply: bool) -> Self {
+        let kernel = crate::receipts::active_kernel().unwrap_or_else(|| serde_json::json!({
+            "intent_id": crate::receipts::active_intent_id(), "transition": transition,
+        }));
+        let mut envelope = Self::new(kernel);
+        envelope.routine = serde_json::json!({
+            "module": crate::deeds::active_module_id(), "step": crate::deeds::active_step_id(),
+        });
+        envelope.target = target;
+        envelope.flags = serde_json::json!({"apply": apply});
+        envelope
+    }
+
     pub(crate) fn record_stamp(&mut self, stamp: AtomStamp) {
         self.stamps.push(stamp);
     }

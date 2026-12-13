@@ -462,6 +462,12 @@ fn dispatch(envelope: Value) -> i32 {
     if !crate::schema::accepts("harmonia.command.v1", &envelope) {
         return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
     }
+    let projected_kernel = json!({
+        "schema": envelope["schema"], "intent_id": envelope["intent_id"],
+        "transition": envelope["transition"], "version": envelope["version"],
+        "timestamp": envelope["timestamp"],
+    });
+    let _kernel = crate::receipts::KernelGuard::enter(Some(projected_kernel));
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
     if matches!(transition.as_str(), "update" | "update-module") {
         return dispatch_update(envelope, &transition);

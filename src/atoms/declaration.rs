@@ -440,7 +440,7 @@ impl Declaration {
         acquire: impl FnOnce(&Value) -> Result<Value, String>,
         preimage: impl FnOnce(&Value, &Value) -> Result<Option<Value>, String>,
         act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &Value, &Value, Option<&Value>) -> Result<Value, String>,
-        rollback: impl FnOnce(&Value) -> Result<(), String>,
+        rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &Value) -> Result<(), String>,
     ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
         let registered = get(self.tool)?.ok_or_else(|| format!("unknown-declaration-{}", self.tool))?;
         if registered != self {
@@ -459,7 +459,8 @@ impl Declaration {
             Ok(outcome) => serde_json::json!(outcome),
             Err(_) => Value::String("Blocked".into()),
         };
-        envelope.record_stamp(stamp);
+        envelope.record_stamp(stamp.clone());
+        crate::receipts::record_atom_stamp(stamp);
         result
     }
 
@@ -475,7 +476,7 @@ impl Declaration {
         acquire: impl FnOnce(&Value) -> Result<Value, String>,
         preimage: impl FnOnce(&Value, &Value) -> Result<Option<Value>, String>,
         act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &Value, &Value, Option<&Value>) -> Result<Value, String>,
-        rollback: impl FnOnce(&Value) -> Result<(), String>,
+        rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &Value) -> Result<(), String>,
     ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
         let registered = get(self.tool)?.ok_or_else(|| format!("unknown-declaration-{}", self.tool))?;
         if registered != self {
@@ -494,7 +495,8 @@ impl Declaration {
             Ok(outcome) => serde_json::json!(outcome),
             Err(_) => Value::String("Blocked".into()),
         };
-        envelope.record_stamp(stamp);
+        envelope.record_stamp(stamp.clone());
+        crate::receipts::record_atom_stamp(stamp);
         result
     }
 }

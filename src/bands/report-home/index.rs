@@ -699,6 +699,7 @@ pub(crate) fn settle(
         .map_err(|error| format!("report-engine-debt-serialize-failed: {error}"))?;
     let stamps: Vec<_> = state.engine_stamps.iter().cloned()
         .chain(state.module_states.values().flat_map(|s| s.stamps.iter().cloned()))
+        .chain(crate::receipts::take_atom_stamps())
         .collect();
     if state.defer_terminal {
         let Some(carrier) = carrier else {

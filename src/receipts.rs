@@ -12,6 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(crate) struct ReceiptCarrier {
     run_id: Option<String>,
     intent_id: Option<String>,
+    active_kernel: Option<serde_json::Value>,
+    atom_stamps: Vec<crate::atoms::envelope::AtomStamp>,
     json_run_stdout: bool,
     receipt_directory: Option<PathBuf>,
     proposal_observation: Option<Option<usize>>,
@@ -40,6 +42,7 @@ impl ReceiptCarrierGuard {
             let outer = outer.borrow();
             carrier.run_id = outer.run_id.clone();
             carrier.intent_id = outer.intent_id.clone();
+            carrier.active_kernel = outer.active_kernel.clone();
             carrier.json_run_stdout = outer.json_run_stdout;
             carrier.receipt_directory = outer.receipt_directory.clone();
             carrier.proposal_observation = outer.proposal_observation;
@@ -66,6 +69,32 @@ impl Drop for ReceiptLease {
     fn drop(&mut self) {
         if self.installed { ACTIVE_RECEIPT.with(|active| { active.replace(None); }); }
     }
+}
+
+pub(crate) struct KernelGuard { lease: ReceiptLease, previous: Option<serde_json::Value> }
+impl KernelGuard {
+    pub(crate) fn enter(kernel: Option<serde_json::Value>) -> Self {
+        let lease = ReceiptLease::acquire();
+        let previous = std::mem::replace(&mut lease.carrier.borrow_mut().active_kernel, kernel);
+        Self { lease, previous }
+    }
+}
+impl Drop for KernelGuard {
+    fn drop(&mut self) { self.lease.carrier.borrow_mut().active_kernel = self.previous.take(); }
+}
+
+#[allow(dead_code)]
+pub(crate) fn active_kernel() -> Option<serde_json::Value> {
+    active_receipt().and_then(|carrier| carrier.borrow().active_kernel.clone())
+}
+
+#[allow(dead_code)]
+pub(crate) fn record_atom_stamp(stamp: crate::atoms::envelope::AtomStamp) {
+    if let Some(carrier) = active_receipt() { carrier.borrow_mut().atom_stamps.push(stamp); }
+}
+
+pub(crate) fn take_atom_stamps() -> Vec<crate::atoms::envelope::AtomStamp> {
+    active_receipt().map(|carrier| std::mem::take(&mut carrier.borrow_mut().atom_stamps)).unwrap_or_default()
 }
 
 pub(crate) struct ProposalObservationGuard {
