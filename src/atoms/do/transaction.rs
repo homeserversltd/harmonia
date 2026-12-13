@@ -1231,12 +1231,15 @@ fn write_transaction_failure_run_receipt(
     carrier: &RunCarrierRef,
     run_started: std::time::Instant,
 ) -> Result<(), String> {
-    let module_steps = carrier.borrow().deferred_terminal_summary.as_ref()
+    let (module_steps, stamps) = carrier.borrow().deferred_terminal_summary.as_ref()
         .filter(|summary| summary.run_id == crate::receipts::run_id_from_stamp()
             && summary.profile_id == profile.id)
-        .map(|summary| summary.module_steps.clone())
-        .or_else(|| valid_run_receipt(receipt_dir)
-            .and_then(|run| run.get("steps").and_then(serde_json::Value::as_array).cloned()));
+        .map(|summary| (Some(summary.module_steps.clone()), summary.stamps.clone()))
+        .unwrap_or_else(|| {
+            let module_steps = valid_run_receipt(receipt_dir)
+                .and_then(|run| run.get("steps").and_then(serde_json::Value::as_array).cloned());
+            (module_steps, Vec::new())
+        });
     let signal = transaction_failure_signal(error, fallback_signal);
     // Record before projecting so even an unavailable deed sink is in run.json.
     let _ = crate::deeds::record("transaction",&profile.id,false,changed,Some(run_started.elapsed().as_millis()),None,None,Some("transaction-failed"),None);
@@ -1246,7 +1249,7 @@ fn write_transaction_failure_run_receipt(
         .map_err(|error| format!("transaction-engine-debt-serialize-failed: {error}"))?;
     let module_artifact_debt =
         crate::bands::module_artifact_debt::collect_exhaustion_receipts(receipt_dir)?;
-    crate::receipts::write_engine_run_receipt_with_duration_and_steps_and_debt(
+    crate::receipts::write_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         true,
@@ -1261,6 +1264,8 @@ fn write_transaction_failure_run_receipt(
         module_steps.as_deref(),
         engine_debt.as_ref(),
         Some(&module_artifact_debt),
+        &stamps,
+        None,
     )?;
     let mut run = serde_json::from_reader::<_, serde_json::Value>(
         fs::File::open(receipt_dir.join("run.json")).map_err(|e| e.to_string())?,

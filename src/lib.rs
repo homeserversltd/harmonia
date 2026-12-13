@@ -612,6 +612,14 @@ pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, 
 }
 
 pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
+    run_inner(args, invocation, false)
+}
+
+pub(crate) fn run_envelope_update(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
+    run_inner(args, invocation, true)
+}
+
+fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -> Result<(), String> {
     // Read routes share one invocation-local boundary, including their helpers.
     // Mixed command families are classified by their subcommand instead.
     let read_only = match args.first().map(String::as_str) {
@@ -627,8 +635,8 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
         Some("pinned-artifacts") => args.get(1).is_some_and(|arg| arg == "check"),
         _ => false,
     };
-    let _read_forwarding = hyalos::ReadGuard::enter(read_only);
-    let _read_deeds = deeds::ObservationGuard::enter(read_only);
+    let _read_forwarding = (!envelope_update).then(|| hyalos::ReadGuard::enter(read_only));
+    let _read_deeds = (!envelope_update).then(|| deeds::ObservationGuard::enter(read_only));
     let run_id = crate::receipts::run_id_from_stamp();
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&run_id);
     let _receipt_scope = receipt_dir_arg(&args).map(|path| crate::receipts::ReceiptScopeGuard::enter(&path));
@@ -1043,7 +1051,7 @@ pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), Strin
             crate::interactables::household_zone::reconcile_for_update(&profile);
             hometv_update(&profile, &module_root, &receipt_dir, mode)
         }
-        Some("update-module") => update_module_command(&args, invocation.key()),
+        Some("update-module") => update_module_command(&args, invocation.key(), envelope_update),
         Some("homeconsole-sync") => {
             let path = args
                 .get(1)
@@ -1468,6 +1476,7 @@ fn parse_update_module_args(args: &[String]) -> Result<UpdateModuleArgs, String>
 fn update_module_command(
     args: &[String],
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    envelope_update: bool,
 ) -> Result<(), String> {
     let parsed = parse_update_module_args(args)?;
     let mut profile = load_profile(&parsed.profile_path).map_err(|e| e.to_string())?;
@@ -1613,6 +1622,15 @@ fn update_module_command(
         });
         receipt["module_count"] = json!(1);
         bind_run_intent(&mut receipt);
+    }
+    if envelope_update {
+        let mut stamps = serde_json::to_value(&execution.stamps)
+            .map_err(|error| format!("update-module-stamps-serialize-failed: {error}"))?
+            .as_array().cloned().unwrap_or_default();
+        stamps.push(json!({"by":"harmonia", "at":crate::bands::propose_edits::iso8601_now()}));
+        receipt["final_receipt"] = json!({
+            "ok": execution.ok, "converged": null, "stamps": stamps,
+        });
     }
     write_json(&receipt_dir.join("run.json"), &receipt)?;
     println!("schema=harmonia.update_module.v1");

@@ -1,4 +1,4 @@
-//! Read-only CLI command envelopes and their answered receipts.
+//! CLI command envelopes and their answered receipts.
 use crate::atoms::envelope::AtomStamp;
 use serde_json::{json, Map, Value};
 use std::io::Read;
@@ -205,11 +205,99 @@ fn timer_payload(envelope: &Value, installing: bool) -> Result<Value, String> {
     result.map(|output| output.payload).map_err(|failure| failure.signal)
 }
 
+fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(), String>), String> {
+    for room in ["target", "flags"] {
+        if envelope.get(room).is_some_and(|value| !value.is_null() && !value.is_object()) {
+            return Err(format!("update-{room}-invalid"));
+        }
+    }
+    if let Some(flags) = envelope.get("flags").and_then(Value::as_object) {
+        for name in ["apply", "--apply"] {
+            if flags.get(name).is_some_and(|value| !value.is_null() && !value.is_boolean()) {
+                return Err(format!("update-flag-{name}-invalid"));
+            }
+        }
+        if command == "update" {
+            for name in ["require_categories", "--require-categories"] {
+                if flags.get(name).is_some_and(|value| !value.is_null() && !value.is_boolean()) {
+                    return Err(format!("update-flag-{name}-invalid"));
+                }
+            }
+        }
+    }
+    let profile = envelope.pointer("/target/profile_index_json").filter(|v| !v.is_null())
+        .map(|v| v.as_str().filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .ok_or("update-profile-index-invalid"))
+        .transpose()?;
+    if command == "update-module" && profile.is_none() {
+        return Err("update-module-profile-index-missing".into());
+    }
+    let mut args = vec![if command == "update" && profile.is_some() { "run-profile" } else { command }.to_owned()];
+    if let Some(profile) = profile { args.push(profile.to_owned()); }
+    if command == "update-module" {
+        let module = flag(envelope, "module", "--module").and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .ok_or("update-module-module-missing")?;
+        args.extend(["--module".into(), module.into()]);
+    }
+    let apply = flag(envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true);
+    if apply { args.push("--apply".into()); }
+    if command == "update" && profile.is_some()
+        && flag(envelope, "require_categories", "--require-categories").and_then(Value::as_bool) == Some(true) {
+        args.push("--require-categories".into());
+    }
+    let receipt_dir = if let Some(value) = flag(envelope, "receipt_dir", "--receipt-dir") {
+        let path = value.as_str().filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .ok_or("update-receipt-dir-invalid")?;
+        args.extend(["--receipt-dir".into(), path.into()]);
+        PathBuf::from(path)
+    } else if command == "update-module" {
+        PathBuf::from("/var/lib/harmonia/receipts/update-module-latest")
+    } else if profile.is_some() {
+        PathBuf::from("target/harmonia-run-profile")
+    } else {
+        PathBuf::from("/var/lib/harmonia/receipts/update-latest")
+    };
+    let invocation = crate::invocation_face::mint(&args);
+    let run_id = invocation.context().map(|context| context.run_id.clone())
+        .unwrap_or_else(crate::receipts::run_id_from_stamp);
+    let _run_id = crate::receipts::RunIdGuard::enter(&run_id);
+    let _intent = crate::receipts::IntentIdGuard::enter(envelope["intent_id"].as_str());
+    let _stdout = crate::receipts::JsonRunStdoutGuard::enter(true);
+    let result = crate::run_envelope_update(args, invocation);
+    Ok(crate::bands::report_home::finish_cli_run_receipt_value(&receipt_dir, apply, result))
+}
+
+fn dispatch_update(envelope: Value, command: &str) -> i32 {
+    let (payload, result) = match update_envelope(&envelope, command) {
+        Ok(outcome) => outcome,
+        Err(error) => return print_receipt(envelope, Err(error), false),
+    };
+    let result = match result {
+        Ok(()) if payload.get("ok").and_then(Value::as_bool) != Some(true)
+            || payload.pointer("/final_receipt/converged").and_then(Value::as_bool) == Some(false) =>
+            Err(payload.get("first_missing_signal").and_then(Value::as_str)
+                .filter(|s| *s != "none" && !s.is_empty())
+                .unwrap_or("run-receipt-not-ok").to_owned()),
+        other => other,
+    };
+    let (mut answer, code) = receipt(envelope, result.map(|_| payload.clone()), false);
+    for key in ["observed", "could_change_to", "attempt", "final_receipt", "run_id"] {
+        if let Some(value) = payload.get(key) { answer[key] = value.clone(); }
+    }
+    answer["payload"] = payload;
+    println!("{answer}");
+    code
+}
+
 fn dispatch(envelope: Value) -> i32 {
     if !crate::schema::accepts("harmonia.command.v1", &envelope) {
         return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
     }
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
+    if matches!(transition.as_str(), "update" | "update-module") {
+        return dispatch_update(envelope, &transition);
+    }
     let read_only = matches!(transition.as_str(), "toolbelt" | "explain" | "touch/check"
         | "interactable/list" | "interactable/inspect" | "update-check");
     let _read_forwarding = read_only.then(|| crate::hyalos::ReadGuard::enter(true));

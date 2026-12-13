@@ -539,11 +539,10 @@ fn read_current_cli_receipt(path: &Path) -> Option<serde_json::Value> {
         })
 }
 
-pub(crate) fn finish_cli_run_receipt(
+fn bind_cli_run_receipt(
     receipt_dir: &Path,
-    apply: bool,
     result: Result<(), String>,
-) -> Result<(), String> {
+) -> (Option<serde_json::Value>, Result<(), String>) {
     let path = receipt_dir.join("run.json");
     let mut receipt = read_current_cli_receipt(&path);
     // Some early transaction refusals bypass report-home and its intent stamp.
@@ -580,13 +579,16 @@ pub(crate) fn finish_cli_run_receipt(
             Err(format!("{prior}; {error}"))
         }
     };
-    if !crate::receipts::json_run_stdout() {
-        return result;
-    }
-    // Wait for rollback, stamp and lifecycle projections before reading stdout's
-    // receipt. Failures before a writer ran still answer once, without touching
-    // a shared receipt directory or returning another press's run.json.
-    let (receipt, result) = match receipt {
+    (receipt, result)
+}
+
+fn resolve_cli_run_receipt(
+    receipt: Option<serde_json::Value>,
+    apply: bool,
+    result: Result<(), String>,
+) -> (serde_json::Value, Result<(), String>) {
+    // Failures before a writer ran must not return another press's run.json.
+    match receipt {
         Some(receipt) => (receipt, result),
         None => {
             let reason = result.err().unwrap_or_else(|| "run-receipt-unavailable".into());
@@ -597,7 +599,28 @@ pub(crate) fn finish_cli_run_receipt(
             crate::receipts::bind_run_intent(&mut receipt);
             (receipt, Err(reason))
         }
-    };
+    }
+}
+
+pub(crate) fn finish_cli_run_receipt_value(
+    receipt_dir: &Path,
+    apply: bool,
+    result: Result<(), String>,
+) -> (serde_json::Value, Result<(), String>) {
+    let (receipt, result) = bind_cli_run_receipt(receipt_dir, result);
+    resolve_cli_run_receipt(receipt, apply, result)
+}
+
+pub(crate) fn finish_cli_run_receipt(
+    receipt_dir: &Path,
+    apply: bool,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    let (receipt, result) = bind_cli_run_receipt(receipt_dir, result);
+    if !crate::receipts::json_run_stdout() {
+        return result;
+    }
+    let (receipt, result) = resolve_cli_run_receipt(receipt, apply, result);
     std::println!("{receipt}");
     result
 }

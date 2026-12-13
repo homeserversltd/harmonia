@@ -90,8 +90,12 @@ fn interactables() -> Result<Option<Value>, String> {
 fn last_run() -> Option<Value> {
     let bytes = std::fs::read("/var/lib/harmonia/receipts/update-latest/run.json").ok()?;
     let run: Value = serde_json::from_slice(&bytes).ok()?;
+    let finished_at = run.pointer("/final_receipt/stamps")
+        .and_then(Value::as_array)
+        .and_then(|stamps| stamps.last())
+        .and_then(|stamp| stamp.get("at"));
     Some(json!({"run_id":run.get("run_id"),
-        "finished_at":run.pointer("/final_receipt/stamps/0/at"),
+        "finished_at":finished_at,
         "converged":run.pointer("/final_receipt/converged"),
         "promoted":run.pointer("/final_receipt/promoted")}))
 }
