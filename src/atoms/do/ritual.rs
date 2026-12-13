@@ -10,7 +10,6 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
-    marker::PhantomData,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}},
     path::{Path, PathBuf},
@@ -18,26 +17,89 @@ use std::{
 };
 
 thread_local! {
-    static SHADOW: RefCell<ShadowState> = const { RefCell::new(ShadowState::Idle) };
-    static ACTIVE_SHADOW_MODULE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static ACTIVE_SHADOW: RefCell<Option<Rc<RefCell<ShadowCarrier>>>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct ShadowCarrier {
+    state: ShadowState,
+    active_module: Option<String>,
+}
+
+fn active_shadow() -> Option<Rc<RefCell<ShadowCarrier>>> {
+    ACTIVE_SHADOW.with(|active| active.borrow().clone())
+}
+
+/// A press owns its shadow state; disk cleanup remains explicit and fallible.
+pub(crate) struct ShadowGuard {
+    previous: Option<Rc<RefCell<ShadowCarrier>>>,
+}
+
+impl ShadowGuard {
+    pub(crate) fn start() -> Self {
+        let carrier = Rc::new(RefCell::new(ShadowCarrier {
+            state: ShadowState::Idle,
+            active_module: None,
+        }));
+        let previous = ACTIVE_SHADOW.with(|active| active.replace(Some(carrier)));
+        Self { previous }
+    }
+}
+
+impl Drop for ShadowGuard {
+    fn drop(&mut self) {
+        ACTIVE_SHADOW.with(|active| { active.replace(self.previous.take()); });
+    }
 }
 
 #[must_use = "the guard keeps the module active until dropped"]
 pub(crate) struct ShadowModuleGuard {
+    carrier: Option<Rc<RefCell<ShadowCarrier>>>,
     previous: Option<String>,
-    _thread_bound: PhantomData<Rc<()>>,
 }
 
 pub(crate) fn scope_shadow_module(module_id: &str) -> ShadowModuleGuard {
-    ShadowModuleGuard {
-        previous: ACTIVE_SHADOW_MODULE.with(|active| active.replace(Some(module_id.to_owned()))),
-        _thread_bound: PhantomData,
-    }
+    let carrier = active_shadow();
+    let previous = carrier.as_ref().and_then(|carrier| {
+        carrier.borrow_mut().active_module.replace(module_id.to_owned())
+    });
+    ShadowModuleGuard { carrier, previous }
 }
 
 impl Drop for ShadowModuleGuard {
     fn drop(&mut self) {
-        ACTIVE_SHADOW_MODULE.with(|active| *active.borrow_mut() = self.previous.take());
+        if let Some(carrier) = &self.carrier {
+            carrier.borrow_mut().active_module = self.previous.take();
+        }
+    }
+}
+
+struct RestoringGuard {
+    carrier: Option<Rc<RefCell<ShadowCarrier>>>,
+    prior: Option<ShadowState>,
+}
+
+impl RestoringGuard {
+    fn start() -> Self {
+        let carrier = active_shadow();
+        let prior = carrier.as_ref().map(|carrier| {
+            std::mem::replace(&mut carrier.borrow_mut().state, ShadowState::Restoring)
+        });
+        Self { carrier, prior }
+    }
+
+    fn shadowed_roots(&self) -> Option<&BTreeSet<PathBuf>> {
+        match self.prior.as_ref() {
+            Some(ShadowState::Armed(armed) | ShadowState::Refused(_, Some(armed))) => Some(&armed.shadowed_roots),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for RestoringGuard {
+    fn drop(&mut self) {
+        if let (Some(carrier), Some(prior)) = (&self.carrier, self.prior.take()) {
+            carrier.borrow_mut().state = prior;
+        }
     }
 }
 
@@ -81,19 +143,23 @@ fn shadow_name(root: &Path, building: bool) -> Result<PathBuf, String> {
 
 pub(crate) fn arm_shadow(snapshot: &Snapshot, services: &SealedServices) {
     if !snapshot.roots.is_empty() || !services.states.is_empty() {
-        SHADOW.with(|state| *state.borrow_mut() = ShadowState::Armed(ArmedShadow {
-            snapshot: snapshot.clone(),
-            services: services.clone(),
-            shadowed_roots: BTreeSet::new(),
-            press_recorded: false,
-            owed: true,
-            cleanup_pending: false,
-        }));
+        if let Some(carrier) = active_shadow() {
+            carrier.borrow_mut().state = ShadowState::Armed(ArmedShadow {
+                snapshot: snapshot.clone(),
+                services: services.clone(),
+                shadowed_roots: BTreeSet::new(),
+                press_recorded: false,
+                owed: true,
+                cleanup_pending: false,
+            });
+        }
     }
 }
 
 pub(crate) fn refuse_shadow(signal: String) {
-    SHADOW.with(|state| state.borrow_mut().refuse(signal));
+    if let Some(carrier) = active_shadow() {
+        carrier.borrow_mut().state.refuse(signal);
+    }
 }
 
 fn hard_link_nofollow(root: &Path, source: &Path, destination: &Path) -> Result<(), String> {
@@ -280,16 +346,16 @@ impl ArmedShadow {
 }
 
 pub(crate) fn authorize_shadow() -> Result<(), String> {
-    SHADOW.with(|state| {
-        let mut state = state.borrow_mut();
-        let result = match &mut *state {
-            ShadowState::Armed(armed) => ACTIVE_SHADOW_MODULE.with(|module| armed.authorize(module.borrow().as_deref())),
-            ShadowState::Refused(signal, _) => return Err(signal.clone()),
-            ShadowState::Idle | ShadowState::Restoring => return Ok(()),
-        };
-        if let Err(error) = &result { state.refuse(error.clone()); }
-        result
-    })
+    let Some(carrier) = active_shadow() else { return Ok(()); };
+    let mut carrier = carrier.borrow_mut();
+    let ShadowCarrier { state, active_module } = &mut *carrier;
+    let result = match state {
+        ShadowState::Armed(armed) => armed.authorize(active_module.as_deref()),
+        ShadowState::Refused(signal, _) => return Err(signal.clone()),
+        ShadowState::Idle | ShadowState::Restoring => return Ok(()),
+    };
+    if let Err(error) = &result { state.refuse(error.clone()); }
+    result
 }
 
 pub(crate) fn record_shadow_pointer_move(
@@ -298,31 +364,29 @@ pub(crate) fn record_shadow_pointer_move(
     from: Option<&str>,
     to: &str,
 ) -> Result<(), String> {
-    SHADOW.with(|state| {
-        if !matches!(&*state.borrow(), ShadowState::Armed(armed) if armed.press_recorded) {
-            return Ok(());
-        }
-        let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
-        crate::ledger::rollback_record_pointer(&run_id, integration_root, surface, from, to)
-            .map_err(|error| format!("rollback-shadow-pointer-record-failed surface={surface}: {error}"))
-    })
+    let Some(carrier) = active_shadow() else { return Ok(()); };
+    if !matches!(&carrier.borrow().state, ShadowState::Armed(armed) if armed.press_recorded) {
+        return Ok(());
+    }
+    let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
+    crate::ledger::rollback_record_pointer(&run_id, integration_root, surface, from, to)
+        .map_err(|error| format!("rollback-shadow-pointer-record-failed surface={surface}: {error}"))
 }
 
 pub(crate) fn mark_shadow_closing() -> Result<(), String> {
-    SHADOW.with(|state| {
-        let mut state = state.borrow_mut();
-        let armed = match &mut *state {
-            ShadowState::Armed(armed) | ShadowState::Refused(_, Some(armed)) => armed,
-            _ => return Ok(()),
-        };
-        if armed.cleanup_pending { return Err("rollback-shadow-cleanup-pending".into()); }
-        if !armed.press_recorded || !armed.owed { return Ok(()); }
-        let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
-        crate::ledger::rollback_mark(&run_id, "closing")
-            .map_err(|error| format!("rollback-shadow-mark-failed: {error}"))?;
-        armed.owed = false;
-        Ok(())
-    })
+    let Some(carrier) = active_shadow() else { return Ok(()); };
+    let mut carrier = carrier.borrow_mut();
+    let armed = match &mut carrier.state {
+        ShadowState::Armed(armed) | ShadowState::Refused(_, Some(armed)) => armed,
+        _ => return Ok(()),
+    };
+    if armed.cleanup_pending { return Err("rollback-shadow-cleanup-pending".into()); }
+    if !armed.press_recorded || !armed.owed { return Ok(()); }
+    let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
+    crate::ledger::rollback_mark(&run_id, "closing")
+        .map_err(|error| format!("rollback-shadow-mark-failed: {error}"))?;
+    armed.owed = false;
+    Ok(())
 }
 
 pub(crate) fn remove_shadow_roots(roots: &[PathBuf]) -> Result<(), String> {
@@ -441,7 +505,7 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
                 let snapshot = snapshot_from_rows(&claimed, rows).map_err(&incomplete)?;
                 let mut restored = Vec::new();
                 let mut errors = Vec::new();
-                SHADOW.with(|state| *state.borrow_mut() = ShadowState::Restoring);
+                let restoring = RestoringGuard::start();
                 if let Err(error) = restore(&snapshot, key, &mut restored, None) { errors.push(error); }
                 if let Err(error) = restore_services(&services, key) { errors.push(format!("rollback-service-restore-failed: {error}")); }
                 for row in pointers {
@@ -460,7 +524,7 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
                             row.integration_root.display(), row.surface));
                     }
                 }
-                SHADOW.with(|state| *state.borrow_mut() = ShadowState::Idle);
+                drop(restoring);
                 if !errors.is_empty() { return Err(incomplete(errors.join("; "))); }
                 remove_shadow_roots(&claimed.roots)?;
                 crate::ledger::rollback_delete(&claimed.run_id).map_err(&incomplete)?;
@@ -487,7 +551,8 @@ pub(crate) fn guard_unarmed_act(key: Option<&InvocationKey>, profile_id: &str) -
 }
 
 pub(crate) fn close_shadow() -> Result<(), String> {
-    let old = SHADOW.with(|state| std::mem::replace(&mut *state.borrow_mut(), ShadowState::Idle));
+    let Some(carrier) = active_shadow() else { return Ok(()); };
+    let old = std::mem::replace(&mut carrier.borrow_mut().state, ShadowState::Idle);
     if let Some(armed) = old.into_armed().filter(|armed| armed.press_recorded && !armed.cleanup_pending && !armed.owed) {
         let run_id = crate::receipts::active_run_id().ok_or_else(|| "rollback-shadow-record-failed: run id absent".to_string())?;
         let roots = armed.shadowed_roots.into_iter().collect::<Vec<_>>();
@@ -1797,19 +1862,15 @@ pub(crate) fn rollback_projection(
     }
     t.restored_paths.clear();
     t.rollback_errors.clear();
-    let prior_shadow = SHADOW.with(|state| std::mem::replace(&mut *state.borrow_mut(), ShadowState::Restoring));
-    let shadowed_roots = match &prior_shadow {
-        ShadowState::Armed(armed) | ShadowState::Refused(_, Some(armed)) => Some(&armed.shadowed_roots),
-        _ => None,
-    };
-    if let Err(error) = restore(&t.sealed.snapshot, key, &mut t.restored_paths, shadowed_roots) {
+    let restoring = RestoringGuard::start();
+    if let Err(error) = restore(&t.sealed.snapshot, key, &mut t.restored_paths, restoring.shadowed_roots()) {
         t.rollback_errors.push(error);
     }
     if let Err(error) = restore_services(&t.sealed.services.states, key) {
         t.rollback_errors
             .push(format!("rollback-service-restore-failed: {error}"));
     }
-    SHADOW.with(|state| *state.borrow_mut() = prior_shadow);
+    drop(restoring);
     if t.rollback_errors.is_empty() {
         t.state = TransactionState::RolledBack;
         Ok(receipt_for(t))

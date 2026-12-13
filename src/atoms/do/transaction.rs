@@ -448,6 +448,7 @@ pub(crate) fn rolling_update_run(
 ) -> Result<(), String> {
     let _receipt_carrier = crate::receipts::ReceiptCarrierGuard::start();
     let _deed_carrier = crate::deeds::DeedCarrierGuard::press();
+    let _shadow_carrier = crate::atoms::r#do::ritual::ShadowGuard::start();
     let run_started = std::time::Instant::now();
     let _mint_seats = crate::atoms::ask::mint_seats::at_start();
     let apply = mode.is_software_apply();
