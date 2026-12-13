@@ -1082,6 +1082,119 @@ pub(crate) mod source_orchestration {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use crate::{tools::comparison::{self}, CmdResult};
+
+    trait EnvelopeObservation: Clone {
+        fn value(&self) -> serde_json::Value;
+        fn from_value(value: &serde_json::Value) -> Result<Self, String>;
+    }
+
+    fn boolean(value: &serde_json::Value, key: &str) -> Result<bool, String> {
+        value.get(key).and_then(serde_json::Value::as_bool).ok_or_else(|| format!("pull-repo-envelope-observation-invalid:{key}"))
+    }
+    fn string(value: &serde_json::Value, key: &str) -> Result<String, String> {
+        value.get(key).and_then(serde_json::Value::as_str).map(str::to_owned).ok_or_else(|| format!("pull-repo-envelope-observation-invalid:{key}"))
+    }
+    fn optional_string(value: &serde_json::Value, key: &str) -> Option<String> {
+        value.get(key).and_then(serde_json::Value::as_str).map(str::to_owned)
+    }
+    fn command(value: &serde_json::Value) -> Result<CmdResult, String> {
+        Ok(CmdResult {
+            ok: boolean(value, "ok")?,
+            code: value.get("code").and_then(serde_json::Value::as_i64).and_then(|n| i32::try_from(n).ok()).ok_or_else(|| "pull-repo-envelope-observation-invalid:code".to_string())?,
+            stdout: string(value, "stdout")?, stderr: string(value, "stderr")?,
+        })
+    }
+    fn paths(value: &serde_json::Value) -> Result<Vec<String>, String> {
+        serde_json::from_value(value.get("dirty_paths").cloned().unwrap_or(serde_json::Value::Null)).map_err(|error| format!("pull-repo-envelope-observation-invalid:dirty_paths:{error}"))
+    }
+    impl EnvelopeObservation for crate::atoms::ask::pull_repo::PullRepoObservation {
+        fn value(&self) -> serde_json::Value {
+            serde_json::json!({"destination_exists": self.destination_exists, "destination_kind": self.destination_kind,
+                "dirty": self.dirty, "local_head": self.local_head, "remote_head": self.remote_head,
+                "remote_url_matches": self.remote_url_matches, "destination_status": self.destination_status,
+                "dirty_paths": self.dirty_paths, "prior_branch": self.prior_branch, "remote_configured": self.remote_configured,
+                "local_credential_helpers_present": self.local_credential_helpers_present,
+                "credential_helpers_status_ok": self.credential_helpers_status_ok})
+        }
+        fn from_value(v: &serde_json::Value) -> Result<Self, String> {
+            let kind = match v.get("destination_kind").and_then(serde_json::Value::as_str) {
+                Some("git-checkout") => "git-checkout", Some("other") => "other", Some("absent") => "absent",
+                _ => return Err("pull-repo-envelope-observation-invalid:destination_kind".into()),
+            };
+            Ok(Self { destination_exists: boolean(v,"destination_exists")?, destination_kind: kind,
+                dirty: boolean(v,"dirty")?, local_head: optional_string(v,"local_head"), remote_head: optional_string(v,"remote_head"),
+                remote_url_matches: boolean(v,"remote_url_matches")?, destination_status: command(&v["destination_status"])?,
+                dirty_paths: paths(v)?, prior_branch: optional_string(v,"prior_branch"), remote_configured: boolean(v,"remote_configured")?,
+                local_credential_helpers_present: boolean(v,"local_credential_helpers_present")?, credential_helpers_status_ok: boolean(v,"credential_helpers_status_ok")? })
+        }
+    }
+    impl EnvelopeObservation for crate::atoms::ask::pull_repo::SourceObservation {
+        fn value(&self) -> serde_json::Value {
+            serde_json::json!({"dirty": self.dirty, "local_head": self.local_head, "remote_head": self.remote_head,
+                "remote_url_matches": self.remote_url_matches, "destination_status": self.destination_status,
+                "destination_is_git_checkout": self.destination_is_git_checkout, "dirty_paths": self.dirty_paths,
+                "expected_matches": self.expected_matches, "destination_is_ancestor": self.destination_is_ancestor})
+        }
+        fn from_value(v: &serde_json::Value) -> Result<Self, String> {
+            Ok(Self { dirty: boolean(v,"dirty")?, local_head: optional_string(v,"local_head"), remote_head: optional_string(v,"remote_head"),
+                remote_url_matches: boolean(v,"remote_url_matches")?, destination_status: command(&v["destination_status"])?,
+                destination_is_git_checkout: boolean(v,"destination_is_git_checkout")?, dirty_paths: paths(v)?,
+                expected_matches: boolean(v,"expected_matches")?, destination_is_ancestor: boolean(v,"destination_is_ancestor")? })
+        }
+    }
+    impl EnvelopeObservation for Vec<crate::atoms::ask::pull_repo::SourceObservation> {
+        fn value(&self) -> serde_json::Value { self.iter().map(EnvelopeObservation::value).collect() }
+        fn from_value(v: &serde_json::Value) -> Result<Self, String> {
+            v.as_array().ok_or_else(|| "pull-repo-envelope-observation-invalid:candidates".to_string())?.iter().map(crate::atoms::ask::pull_repo::SourceObservation::from_value).collect()
+        }
+    }
+    impl EnvelopeObservation for bool {
+        fn value(&self) -> serde_json::Value { serde_json::json!(self) }
+        fn from_value(v: &serde_json::Value) -> Result<Self, String> {
+            v.as_bool().ok_or_else(|| "pull-repo-envelope-observation-invalid:stage".to_string())
+        }
+    }
+
+    fn pull_envelope<Observed: EnvelopeObservation, Movement>(
+        operation: &str, target: &std::path::Path, invocation: &crate::atoms::r#do::InvocationKey, once: bool,
+        mut observe: impl FnMut() -> Result<Observed, String>,
+        mut compare: impl FnMut(&Observed) -> comparison::DiffDecision,
+        act: impl FnOnce(crate::atoms::comparison::ActionAuthorization, &Observed) -> Result<Movement, String>,
+        project: impl FnOnce(&Movement) -> serde_json::Value,
+    ) -> Result<comparison::ComparisonRun<Observed, Movement>, String> {
+        use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+        use crate::atoms::comparison::{ComparisonRun, DiffDecision};
+        let mut envelope = AtomEnvelope::for_active_press(operation, serde_json::json!({"path": target.to_str()}), true);
+        let last = RefCell::new(None);
+        let movement = RefCell::new(None);
+        let observe_json = || { let observed = observe()?; let value = observed.value(); *last.borrow_mut() = Some(observed); Ok(value) };
+        let compare_json = |value: &serde_json::Value| Ok(match compare(&Observed::from_value(value)?) {
+            DiffDecision::Empty => CompareOutcome::Current, DiffDecision::Different => CompareOutcome::Different,
+        });
+        let act_json = |authorization, _: &crate::atoms::r#do::InvocationKey, value: &serde_json::Value, _: &serde_json::Value, _: Option<&serde_json::Value>| {
+            let result = act(authorization, &Observed::from_value(value)?)?;
+            let output = project(&result); *movement.borrow_mut() = Some(result); Ok(output)
+        };
+        let acquire = |_: &serde_json::Value| Ok(serde_json::Value::Null);
+        let preimage = |_: &serde_json::Value, _: &serde_json::Value| Ok(None);
+        let rollback = |_: &crate::atoms::comparison::ActionAuthorization, _: &crate::atoms::r#do::InvocationKey, _: &serde_json::Value| Ok(());
+        let result = if once {
+            comparison::execute_envelope_once(&mut envelope, Some(invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
+        } else {
+            comparison::execute_envelope(&mut envelope, Some(invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
+        };
+        let module = crate::deeds::active_module_id(); let step = crate::deeds::active_step_id();
+        let disposition = match &result { Ok(CompareOutcome::Current) => "Current", Ok(CompareOutcome::Different) => "Different", _ => "Blocked" };
+        let stamp = crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""), step.as_deref().unwrap_or(""), "pull-repo", operation, disposition);
+        envelope.record_stamp(stamp.clone()); crate::receipts::record_atom_stamp(stamp);
+        match result {
+            Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current { observation: last.into_inner().expect("current pull observed"), decision: DiffDecision::Empty }),
+            Ok(CompareOutcome::Different) => Ok(ComparisonRun::Moved { observation: last.into_inner().expect("moved pull observed"), decision: DiffDecision::Different, movement: movement.into_inner().expect("moved pull acted") }),
+            Ok(other) => Err(format!("pull-repo-envelope-unexpected-outcome: {other:?}")),
+            Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|signal| signal.starts_with("envelope-act-did-not-converge:")) => Err(format!("{operation}-act-did-not-converge")),
+            Err(error) => Err(error),
+        }
+    }
 pub(crate) fn plan(request: &Request) -> Outcome {
     crate::atoms::ask::pull_repo::plan(request)
 }
@@ -1093,15 +1206,15 @@ pub(crate) fn apply(
         let signal = format!("pull-repo-destination-absent {}; birth places the destination", request.path.display());
         return Outcome { ok: false, changed: false, message: signal.clone(), command: CmdResult { ok: false, code: 2, stdout: String::new(), stderr: signal } };
     }
-    let run = crate::atoms::comparison::execute_mode(
-        "pull-repo",
+    let run = pull_envelope(
+        "pull-repo", &request.path, invocation, false,
         || Ok::<_, String>(crate::atoms::ask::pull_repo::observe_request(request)),
         crate::atoms::ask::pull_repo::compare_pull_repo,
         |authorization, observation| Ok(crate::atoms::r#do::pull_repo::git_pull(
             &authorization, invocation,
             |authorization, invocation| crate::atoms::r#do::pull_repo::apply(authorization, invocation, request, observation),
         )),
-        true,
+        |outcome| serde_json::json!({"ok": outcome.ok, "changed": outcome.changed, "message": outcome.message, "command": outcome.command}),
     );
     match run {
         Ok(crate::atoms::comparison::ComparisonRun::Current { .. }) => Outcome {
@@ -1137,8 +1250,8 @@ pub(crate) fn acquire_source(
     let staged = RefCell::new(None::<(usize, PathBuf)>);
     let before = RefCell::new(None::<Vec<crate::atoms::ask::pull_repo::SourceObservation>>);
     let preserved_attempts = RefCell::new(Vec::<git_artifact::SourceAttemptReceipt>::new());
-    let run = crate::atoms::comparison::execute_mode(
-        "pull-repo",
+    let run = pull_envelope(
+        "pull-repo", &plan.destination, invocation, false,
         || {
             if let Some((index, stage)) = staged.borrow().as_ref() {
                 let mut observations = before.borrow().clone().unwrap_or_default();
@@ -1173,7 +1286,7 @@ pub(crate) fn acquire_source(
             }
             Ok(outcome)
         },
-        true,
+        |outcome| serde_json::json!({"ok": outcome.ok, "changed": outcome.changed, "receipt": outcome.receipt}),
     );
     match run {
         Ok(comparison::ComparisonRun::Current { observation, .. }) => {
@@ -1246,16 +1359,21 @@ pub(crate) fn acquire_source(
                     "staged source post-state did not converge; stage discarded; destination unchanged".into();
                 return movement;
             }
-            let promotion = comparison::execute_once(
-                "pull-repo-promote-staged-source",
+            let promotion_acted = std::cell::Cell::new(false);
+            let promotion = pull_envelope(
+                "pull-repo-promote-staged-source", &plan.destination, invocation, true,
                 || {
-                    if !plan.destination.exists() {
+                    if !promotion_acted.get() && !plan.destination.exists() {
                         return Err(format!("pull-repo-destination-absent {}; birth places the destination", plan.destination.display()));
                     }
                     Ok(stage.exists())
                 },
                 |stage_exists| if *stage_exists { comparison::DiffDecision::Different } else { comparison::DiffDecision::Empty },
-                |authorization, _| crate::atoms::r#do::pull_repo::promote_staged_source(&authorization, &stage, &plan.destination),
+                |authorization, _| {
+                    promotion_acted.set(true);
+                    crate::atoms::r#do::pull_repo::promote_staged_source(&authorization, &stage, &plan.destination)
+                },
+                |_| serde_json::Value::Null,
             ).and_then(|run| match run {
                 comparison::ComparisonRun::Moved { .. } => Ok(()),
                 comparison::ComparisonRun::Current { .. } => Err("promotion-stage-absent".to_string()),

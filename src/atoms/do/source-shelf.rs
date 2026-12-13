@@ -11,6 +11,94 @@ use std::path::Path;
 #[cfg(test)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// Keep the existing typed transaction result while routing its boolean
+// observation, comparison, and authorized action through the press envelope.
+trait SweepMovement {
+    fn envelope_value(&self) -> serde_json::Value;
+}
+
+impl SweepMovement for () {
+    fn envelope_value(&self) -> serde_json::Value { serde_json::Value::Null }
+}
+
+impl SweepMovement for SourceShelfSweepOutcome {
+    fn envelope_value(&self) -> serde_json::Value {
+        serde_json::json!({"ok": self.ok, "changed": self.changed, "current": self.current,
+            "transaction_state": self.transaction_state, "rollback_state": self.rollback_state,
+            "first_blocker": self.first_blocker})
+    }
+}
+
+fn sweep_envelope<Movement: SweepMovement>(
+    operation: &str,
+    target: &Path,
+    invocation: Option<&InvocationKey>,
+    once: bool,
+    mut observe: impl FnMut() -> Result<bool, String>,
+    mut compare: impl FnMut(&bool) -> crate::atoms::comparison::DiffDecision,
+    act: impl FnOnce(ActionAuthorization, &bool) -> Result<Movement, String>,
+) -> Result<crate::atoms::comparison::ComparisonRun<bool, Movement>, String> {
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+
+    let mut envelope = AtomEnvelope::for_active_press(operation, serde_json::json!({"path": target.to_str()}), true);
+    let last_observation = RefCell::new(None);
+    let movement = RefCell::new(None);
+    let observe_json = || {
+        let value = observe()?;
+        *last_observation.borrow_mut() = Some(value);
+        Ok(serde_json::json!(value))
+    };
+    let compare_json = |value: &serde_json::Value| {
+        let value = value.as_bool().ok_or_else(|| "source-shelf-envelope-observation-invalid".to_string())?;
+        Ok(match compare(&value) {
+            DiffDecision::Empty => CompareOutcome::Current,
+            DiffDecision::Different => CompareOutcome::Different,
+        })
+    };
+    let act_json = |authorization, _key: &InvocationKey, value: &serde_json::Value, _: &serde_json::Value, _: Option<&serde_json::Value>| {
+        let value = value.as_bool().ok_or_else(|| "source-shelf-envelope-observation-invalid".to_string())?;
+        let result = act(authorization, &value)?;
+        let projected = result.envelope_value();
+        *movement.borrow_mut() = Some(result);
+        Ok(projected)
+    };
+    let acquire = |_: &serde_json::Value| Ok(serde_json::Value::Null);
+    let preimage = |_: &serde_json::Value, _: &serde_json::Value| Ok(None);
+    let rollback = |_: &ActionAuthorization, _: &InvocationKey, _: &serde_json::Value| Ok(());
+    let result = if once {
+        comparison::execute_envelope_once(&mut envelope, invocation, observe_json, compare_json, acquire, preimage, act_json, rollback)
+    } else {
+        comparison::execute_envelope(&mut envelope, invocation, observe_json, compare_json, acquire, preimage, act_json, rollback)
+    };
+    let module = crate::deeds::active_module_id();
+    let step = crate::deeds::active_step_id();
+    let disposition = match &result {
+        Ok(CompareOutcome::Current) => "Current",
+        Ok(CompareOutcome::Different) => "Different",
+        Ok(_) => "Blocked",
+        Err(_) => "Blocked",
+    };
+    let stamp = crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""), step.as_deref().unwrap_or(""), "files", "source-shelf", disposition);
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    match result {
+        Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current {
+            observation: last_observation.into_inner().expect("current sweep observed"),
+            decision: DiffDecision::Empty,
+        }),
+        Ok(CompareOutcome::Different) => Ok(ComparisonRun::Moved {
+            observation: last_observation.into_inner().expect("moved sweep observed"),
+            decision: DiffDecision::Different,
+            movement: movement.into_inner().expect("moved sweep acted"),
+        }),
+        Ok(other) => Err(format!("source-shelf-envelope-unexpected-outcome: {other:?}")),
+        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|signal| signal.starts_with("envelope-act-did-not-converge:")) => Err(format!("{operation}-act-did-not-converge")),
+        Err(error) => Err(error),
+    }
+}
+
 fn receipt(message: String) -> Receipt {
     Receipt {
         atom: "do".into(),
@@ -2243,8 +2331,11 @@ fn source_shelf_owned_recursive_sweep(
     let mut promoted_count = 0usize;
     let mut removed_count = 0usize;
     let mut cleanup_error = None;
-    let movement = crate::atoms::comparison::execute_once(
+    let movement = sweep_envelope(
         "source-shelf-owned-recursive",
+        &request.target_shelf,
+        invocation,
+        true,
         || Ok::<_, String>(drift || provenance_adoption_needed),
         |different| {
             if compared_different.get().is_none() {
@@ -2901,8 +2992,11 @@ fn source_shelf_sweep_with_fault(
         return Ok(outcome);
     }
 
-    let run = crate::atoms::comparison::execute(
+    let run = sweep_envelope(
         "files",
+        &request.target_shelf,
+        invocation,
+        false,
         || {
             let shelf_current_now = launcher_only
                 || shelf_is_current(
