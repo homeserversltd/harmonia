@@ -13,6 +13,7 @@ pub(crate) fn execute_validated_step(
     manifest: &LadderManifest,
     module_dir: &Path,
     apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<OperationOutcome, String> {
     let source = manifest.base_dir.join(string_arg(step, "theme_source_dir"));
     let name = optional_string_arg(step, "theme_name").unwrap_or("homeserver");
@@ -35,7 +36,7 @@ pub(crate) fn execute_validated_step(
         "first_missing_signal": "grub-theme-not-run"
     });
 
-    let result = apply_theme(&source, name, &root, apply, &mut receipt);
+    let result = apply_theme(&source, name, &root, apply, invocation, &mut receipt);
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(signal) => {
@@ -63,6 +64,7 @@ fn apply_theme(
     name: &str,
     root: &Path,
     apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
     receipt: &mut Value,
 ) -> Result<OperationOutcome, String> {
     if !valid_theme_name(name) {
@@ -154,8 +156,12 @@ fn apply_theme(
             command: None,
         });
     }
-    let comparison = crate::atoms::comparison::execute_once(
-        "grub-theme-material",
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "grub-theme-material", json!({"theme_directory": theme_dir, "grub_defaults": defaults}), true,
+    );
+    let comparison = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope,
+        invocation,
         || {
             let before = if defaults.is_file() {
                 fs::read_to_string(&defaults).map_err(|e| format!("grub-defaults-read-failed:{e}"))?
@@ -165,36 +171,54 @@ fn apply_theme(
             let after = rewrite_defaults(&before, &theme_path.to_string_lossy());
             let defaults_changed = before.as_bytes() != after.as_bytes();
             let theme_changed = !tree_matches(source, &theme_dir)?;
-            Ok::<_, String>((before, after, defaults_changed, theme_changed))
+            Ok(json!({"before": before, "after": after, "defaults_changed": defaults_changed, "theme_changed": theme_changed}))
         },
-        |(_, _, defaults_changed, theme_changed)| {
-            if *defaults_changed || *theme_changed {
-                crate::atoms::comparison::DiffDecision::Different
-            } else {
-                crate::atoms::comparison::DiffDecision::Empty
-            }
-        },
-        |authorization, (_, after, defaults_changed, theme_changed)| {
+        |observed| Ok(if observed["defaults_changed"] == true || observed["theme_changed"] == true {
+            crate::atoms::envelope::CompareOutcome::Different
+        } else {
+            crate::atoms::envelope::CompareOutcome::Current
+        }),
+        |_| Ok(Value::Null),
+        |_, _| Ok(None),
+        |authorization, _invocation, observed, _, _| {
             receipt["attempt"] = json!("apply-material-change");
             crate::atoms::files::ensure_resolved_containment(root, &theme_dir)?;
             crate::atoms::files::ensure_resolved_containment(root, &defaults)?;
-            if *theme_changed {
+            if observed["theme_changed"] == true {
                 atomic_copy_tree(&authorization, source, &theme_dir, name)?;
                 receipt["changed"] = json!(true);
             }
-            if *defaults_changed {
+            if observed["defaults_changed"] == true {
+                let after = observed["after"].as_str().ok_or("grub-envelope-observation-invalid")?;
                 atomic_write(&authorization, &defaults, after.as_bytes())?;
                 receipt["changed"] = json!(true);
             }
-            Ok::<_, String>(())
+            Ok(Value::Null)
         },
-    )?;
-    let (defaults_before, defaults_after, defaults_changed, theme_changed) = comparison.observation();
+        |_, _, _| Ok(()),
+    );
+    let disposition = match &comparison {
+        Ok(outcome) => format!("{outcome:?}"),
+        Err(_) => "Blocked".to_string(),
+    };
+    let stamp = crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "grub", "grub-theme-material", &disposition,
+    );
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+    let comparison = comparison?;
+    let observed = &envelope.observed;
+    let defaults_before = observed["before"].as_str().ok_or("grub-envelope-observation-invalid")?;
+    let defaults_after = observed["after"].as_str().ok_or("grub-envelope-observation-invalid")?;
+    let defaults_changed = observed["defaults_changed"].as_bool().ok_or("grub-envelope-observation-invalid")?;
+    let theme_changed = observed["theme_changed"].as_bool().ok_or("grub-envelope-observation-invalid")?;
     receipt["observed"]["defaults_before"] = json!(defaults_before);
     receipt["observed"]["theme_material_current"] = json!(!theme_changed);
     receipt["observed"]["defaults_current"] = json!(!defaults_changed);
-    receipt["changed"] = json!(*defaults_changed || *theme_changed);
-    if matches!(comparison, crate::atoms::comparison::ComparisonRun::Current { .. }) {
+    receipt["changed"] = json!(defaults_changed || theme_changed);
+    if comparison == crate::atoms::envelope::CompareOutcome::Current {
         receipt["ok"] = json!(true);
         receipt["attempt"] = json!("no-op");
         receipt["final_state"] = json!("current");

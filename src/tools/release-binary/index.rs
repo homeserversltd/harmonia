@@ -228,6 +228,7 @@ fn execute_external_archive(
     component: &str, asset: &str, member: &str, service: &str, path: &Path, mode: u32,
     receipt_dir: &Path, apply: bool, invocation: Option<&crate::atoms::r#do::InvocationKey>,
     observed: &InstalledObservation, pinned: Option<PinnedArchive<'_>>, service_user: Option<&str>,
+    receipt: &mut Option<Value>,
 ) -> Result<crate::OperationOutcome, String> {
     if let Some(user) = service_user { require_user_manager(user)?; }
     if !safe_asset(service) || !service.ends_with(".service") {
@@ -334,7 +335,7 @@ fn execute_external_archive(
         return Err(format!("{signal} rollback_process_verified={restored}"));
     }
     crate::atoms::attest::attest(&receipt_dir.join("harmonia"), &placed.receipt, &[], placed.movement.changed())?;
-    write_receipt(receipt_dir, &json!({
+    capture_receipt(receipt_dir, receipt, &json!({
         "component": component, "asset": asset, "path": path, "selected_tag": tag, "provider": provider,
         "installed_sha256": desired_sha, "observed": observed.receipt_value(),
         "attempt": "place-and-restart", "state": "installed-and-running",
@@ -605,9 +606,10 @@ fn ensure_receipt_outside_vault(receipt_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_receipt(receipt_dir: &Path, value: &Value) -> Result<(), String> {
+fn capture_receipt(receipt_dir: &Path, receipt: &mut Option<Value>, value: &Value) -> Result<(), String> {
     ensure_receipt_outside_vault(receipt_dir)?;
-    crate::write_json(&receipt_dir.join("release-binary.json"), value)
+    *receipt = Some(value.clone());
+    Ok(())
 }
 
 fn write_exhaustion_receipt(receipt_dir: &Path, value: &Value) -> Result<(), String> {
@@ -623,6 +625,49 @@ pub(crate) fn execute(
     module_id: &str,
     routine_id: Option<&str>,
     step_id: &str,
+) -> Result<crate::OperationOutcome, String> {
+    execute_with_outputs(args, receipt_dir, apply, invocation, module_id, routine_id, step_id)
+        .map(|(outcome, _)| outcome)
+}
+
+pub(crate) fn execute_with_outputs(
+    args: &BTreeMap<String, Value>,
+    receipt_dir: &Path,
+    apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    module_id: &str,
+    routine_id: Option<&str>,
+    step_id: &str,
+) -> Result<(crate::OperationOutcome, BTreeMap<String, Value>), String> {
+    let mut receipt = None;
+    let outcome = execute_inner(args, receipt_dir, apply, invocation, module_id, routine_id, step_id, &mut receipt)?;
+    if args.contains_key("archive_member") && outcome.skipped && outcome.ok {
+        return Ok((outcome, BTreeMap::from([
+            ("installed_path".into(), args.get("path").cloned().unwrap_or(Value::Null)),
+            ("changed".into(), Value::Bool(false)),
+        ])));
+    }
+    let receipt = receipt.ok_or("release-binary-receipt-missing")?;
+    let outputs = BTreeMap::from([
+        ("installed_path".into(), receipt["path"].clone()),
+        ("sha256".into(), receipt["installed_sha256"].clone()),
+        ("flag_sha256".into(), receipt["flag_sha256"].clone()),
+        ("selected_tag".into(), receipt["selected_tag"].clone()),
+        ("changed".into(), Value::Bool(outcome.changed)),
+    ]);
+    Ok((outcome, outputs))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_inner(
+    args: &BTreeMap<String, Value>,
+    receipt_dir: &Path,
+    apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    module_id: &str,
+    routine_id: Option<&str>,
+    step_id: &str,
+    receipt: &mut Option<Value>,
 ) -> Result<crate::OperationOutcome, String> {
     let component = required_string(args, "component")?;
     if !safe_component(component) {
@@ -654,8 +699,9 @@ pub(crate) fn execute(
     // before target-parent inspection and before opening the release-flag seat.
     if path.starts_with("/vault") && !vault_is_mounted()? {
         let signal = "release-binary-vault-not-mounted";
-        write_receipt(
+        capture_receipt(
             receipt_dir,
+            receipt,
             &json!({
                 "component": component,
                 "asset": asset,
@@ -699,12 +745,12 @@ pub(crate) fn execute(
         };
         let member = required_string(args, "archive_member")?;
         let service = required_string(args, "service")?;
-        return execute_external_archive(component, asset, member, service, path, mode, receipt_dir, apply, invocation, &observed, Some(pin), service_user);
+        return execute_external_archive(component, asset, member, service, path, mode, receipt_dir, apply, invocation, &observed, Some(pin), service_user, receipt);
     }
     if service_user.is_some() { return Err("release-binary-service-user-requires-pinned-release".into()); }
     if let Some(member) = args.get("archive_member").and_then(Value::as_str) {
         let service = required_string(args, "service")?;
-        return execute_external_archive(component, asset, member, service, path, mode, receipt_dir, apply, invocation, &observed, None, None);
+        return execute_external_archive(component, asset, member, service, path, mode, receipt_dir, apply, invocation, &observed, None, None, receipt);
     }
     let seat = crate::atoms::ask::mint_seats::at_start()
         .release_flag
@@ -743,8 +789,9 @@ pub(crate) fn execute(
                 "release_evidence": release_evidence.clone(),
             });
             write_exhaustion_receipt(receipt_dir, &debt)?;
-            write_receipt(
+            capture_receipt(
                 receipt_dir,
+                receipt,
                 &json!({
                     "component": component,
                     "asset": asset,
@@ -819,8 +866,9 @@ pub(crate) fn execute(
 
     let release_repo = format!("HOMESERVERSLTD/{component}");
     if observed.current(&expected_sha256) {
-        write_receipt(
+        capture_receipt(
             receipt_dir,
+            receipt,
             &json!({
                 "component": component,
                 "repository": format!("HOMESERVERSLTD/{component}"),
@@ -854,8 +902,9 @@ pub(crate) fn execute(
     }
 
     if !apply {
-        write_receipt(
+        capture_receipt(
             receipt_dir,
+            receipt,
             &json!({
                 "component": component,
                 "repository": format!("HOMESERVERSLTD/{component}"),
@@ -916,8 +965,9 @@ pub(crate) fn execute(
     }
     let changed = placed.movement.changed();
     let state = if changed { "installed" } else { "current" };
-    write_receipt(
+    capture_receipt(
         receipt_dir,
+        receipt,
         &json!({
             "component": component,
             "repository": release_repo,

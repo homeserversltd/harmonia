@@ -617,7 +617,7 @@ fn execute_routine_tool(
         ),
         "release-binary" => {
             let authorized_apply = apply && software_authorization.is_some();
-            let outcome = crate::tools::release_binary::execute(
+            crate::tools::release_binary::execute_with_outputs(
                 args,
                 receipt_dir,
                 authorized_apply,
@@ -625,26 +625,7 @@ fn execute_routine_tool(
                 &manifest.id,
                 routine_id,
                 step_id,
-            )?;
-            if args.contains_key("archive_member") && outcome.skipped && outcome.ok {
-                return Ok((outcome, BTreeMap::from([
-                    ("installed_path".into(), args.get("path").cloned().unwrap_or(Value::Null)),
-                    ("changed".into(), Value::Bool(false)),
-                ])));
-            }
-            let receipt: Value = serde_json::from_slice(
-                &std::fs::read(receipt_dir.join("release-binary.json"))
-                    .map_err(|error| format!("release-binary-receipt-read-failed: {error}"))?,
             )
-            .map_err(|error| format!("release-binary-receipt-parse-failed: {error}"))?;
-            let outputs = BTreeMap::from([
-                ("installed_path".into(), receipt["path"].clone()),
-                ("sha256".into(), receipt["installed_sha256"].clone()),
-                ("flag_sha256".into(), receipt["flag_sha256"].clone()),
-                ("selected_tag".into(), receipt["selected_tag"].clone()),
-                ("changed".into(), Value::Bool(outcome.changed)),
-            ]);
-            Ok((outcome, outputs))
         }
         "build-crate" => crate::bands::ratchet_binaries::execute_routine_child(
             "build-crate",
@@ -782,6 +763,7 @@ pub(crate) fn execute_validated_step_with_source(
             manifest,
             module_dir,
             software_authorization.is_some(),
+            invocation,
         ),
         ("household-time", _) => tools::household_time::execute_validated_step(
             step,
