@@ -64,10 +64,11 @@ pub(crate) mod write_file;
 #[path = "source-shelf.rs"]
 pub(crate) mod source_shelf;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct InvocationKey(());
 
 impl InvocationKey {
+    #[cfg(any(test, feature = "test-facade"))]
     pub(crate) fn for_apply() -> Self {
         Self(())
     }

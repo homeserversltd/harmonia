@@ -29,6 +29,8 @@ pub(crate) fn installed_version_from_result(result: &CmdResult) -> Option<String
 }
 
 pub(crate) fn install_built_package_with_ignores(
+    _auth: crate::atoms::comparison::ActionAuthorization,
+    _invocation: crate::atoms::r#do::InvocationKey,
     path: &Path,
     timeout_secs: u64,
     ignored: &[String],

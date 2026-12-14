@@ -119,8 +119,8 @@ pub(crate) fn run(p: &Plan, apply: bool, invocation: Option<&InvocationKey>) -> 
             else if observed["version"].as_str() == Some(p.expected_version.as_str()) { CompareOutcome::Current }
             else { CompareOutcome::Different }),
         |_| Ok(Value::Null), |_, _| Ok(None),
-        |_, _, _, _, _| {
-            let install = crate::atoms::r#do::install_aur::install_built_package_with_ignores(package_path, p.timeout_secs, &p.ignored);
+        |auth, invocation, _, _, _| {
+            let install = crate::atoms::r#do::install_aur::install_built_package_with_ignores(auth, *invocation, package_path, p.timeout_secs, &p.ignored);
             let verify = installed_version_command(&p.package);
             let version = installed_version_from_result(&verify);
             let ok = install.ok && version.as_deref() == Some(p.expected_version.as_str());
