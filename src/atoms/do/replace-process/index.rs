@@ -29,7 +29,7 @@ pub(crate) struct Receipt {
     pub synced: bool,
     pub proof: bool,
 }
-fn validate(p: &Plan) -> Result<(), String> {
+pub(crate) fn validate(p: &Plan) -> Result<(), String> {
     if p.successor.as_os_str().is_empty() {
         return Err("replace-process-successor-missing".into());
     };
@@ -48,7 +48,6 @@ fn validate(p: &Plan) -> Result<(), String> {
     Ok(())
 }
 fn write_receipt(p: &Plan, proof: bool) -> Result<Receipt, String> {
-    validate(p)?;
     let successor_preimage = crate::atoms::ask::replace_process::observe(&p.successor)?;
     let canonical = successor_preimage.canonical.clone();
     let parent = p
@@ -78,10 +77,15 @@ fn write_receipt(p: &Plan, proof: bool) -> Result<Receipt, String> {
 }
 
 pub(crate) fn proof(p: &Plan, _i: &InvocationKey) -> Result<Receipt, String> {
+    validate(p)?;
     write_receipt(p, true)
 }
-pub(crate) fn replace(p: &Plan, invocation: &InvocationKey) -> Result<(), String> {
-    replace_with_exec(p, invocation, || {
+pub(crate) fn replace(
+    p: &Plan,
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: InvocationKey,
+) -> Result<(), String> {
+    replace_with_exec(p, authorization, invocation, || {
         let mut command = Command::new(&p.successor);
         command.args(&p.argv);
         let error = std::os::unix::process::CommandExt::exec(&mut command);
@@ -91,9 +95,11 @@ pub(crate) fn replace(p: &Plan, invocation: &InvocationKey) -> Result<(), String
 
 pub(crate) fn replace_with_exec(
     p: &Plan,
-    _invocation: &InvocationKey,
+    _authorization: crate::atoms::comparison::ActionAuthorization,
+    _invocation: InvocationKey,
     exec: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    validate(p)?;
     if let Err(error) = write_receipt(p, false) {
         return match rollback_installed(p) {
             Ok(()) => Err(error),

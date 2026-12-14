@@ -413,7 +413,8 @@ pub(super) fn post_stage_preflight(
     staged_build_identity: Option<BuildEnvironmentIdentity>,
     mut exec: impl FnMut(
         &crate::atoms::r#do::replace_process::Plan,
-        &crate::atoms::r#do::InvocationKey,
+        crate::atoms::comparison::ActionAuthorization,
+        crate::atoms::r#do::InvocationKey,
     ) -> Result<(), String>,
 ) -> Result<ModuleExecution, String> {
     let mut first_missing_signal = first_missing_signal;
@@ -642,7 +643,57 @@ pub(super) fn post_stage_preflight(
                                             SELF_UPDATE_REEXEC_RECORD_ENV,
                                             &handoff_path,
                                         );
-                                        match exec(&plan, invocation) {
+                                        let replacement = crate::atoms::r#do::replace_process::validate(&plan).and_then(|()| {
+                                            let action_started = std::cell::Cell::new(false);
+                                            let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+                                                "replace-process",
+                                                json!({"successor": plan.successor}),
+                                                apply,
+                                            );
+                                            let replacement = crate::atoms::comparison::execute_envelope_once(
+                                                &mut envelope,
+                                                Some(invocation),
+                                                || {
+                                                    let observation = crate::atoms::ask::replace_process::observe(&plan.successor)?;
+                                                    serde_json::to_value(observation).map_err(|error| error.to_string())
+                                                },
+                                                |observed| {
+                                                    let successor_sha = observed["sha256"].as_str().ok_or("replace-process-successor-digest-missing")?;
+                                                    if successor_sha != to_sha {
+                                                        return Err("replace-process-successor-digest-mismatch".into());
+                                                    }
+                                                    if successor_sha == from_sha {
+                                                        return Err("replace-process-successor-already-running".into());
+                                                    }
+                                                    Ok(crate::atoms::envelope::CompareOutcome::Different)
+                                                },
+                                                |_| Ok(Value::Null),
+                                                |_, _| Ok(None),
+                                                |authorization, key, _, _, _| {
+                                                    action_started.set(true);
+                                                    exec(&plan, authorization, *key)?;
+                                                    Ok(Value::Null)
+                                                },
+                                                |_, _, _| Ok(()),
+                                            );
+                                            let replacement = replacement.and_then(|outcome| {
+                                                if outcome == crate::atoms::envelope::CompareOutcome::Different {
+                                                    Ok(())
+                                                } else {
+                                                    Err(format!("replace-process-unexpected-outcome: {outcome:?}"))
+                                                }
+                                            });
+                                            match replacement {
+                                                Err(error) if !action_started.get() => {
+                                                    match crate::atoms::r#do::replace_process::rollback_installed(&plan) {
+                                                        Ok(()) => Err(error),
+                                                        Err(rollback_error) => Err(format!("{error}; replace-process-rollback-failed: {rollback_error}")),
+                                                    }
+                                                }
+                                                other => other,
+                                            }
+                                        });
+                                        match replacement {
                                             Ok(()) => {
                                                 // A returning success means the successor owns the next
                                                 // run receipt; never finalize this pre-exec snapshot.

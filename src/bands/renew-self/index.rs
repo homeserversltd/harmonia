@@ -125,7 +125,7 @@ fn run_ground_fixture_preflight(
         "none".into(),
         Some(staged_sha),
         None,
-        |plan, invocation| crate::atoms::r#do::replace_process::replace(plan, invocation),
+        |plan, authorization, invocation| crate::atoms::r#do::replace_process::replace(plan, authorization, invocation),
     )
 }
 
