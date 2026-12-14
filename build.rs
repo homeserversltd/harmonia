@@ -95,9 +95,24 @@ fn valid_source_sha(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn watch_git_path(name: &str) {
+    if let Some(path) = command_stdout("git", &["rev-parse", "--git-path", name])
+        .and_then(|output| String::from_utf8(output).ok())
+    {
+        println!("cargo:rerun-if-changed={path}");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=HARMONIA_SOURCE_SHA");
     println!("cargo:rerun-if-env-changed=CI_COMMIT_SHA");
+    watch_git_path("HEAD");
+    watch_git_path("packed-refs");
+    if let Some(head_ref) = command_stdout("git", &["symbolic-ref", "-q", "HEAD"])
+        .and_then(|output| String::from_utf8(output).ok())
+    {
+        watch_git_path(&head_ref);
+    }
     let sha = env::var("HARMONIA_SOURCE_SHA")
         .ok()
         .filter(|value| valid_source_sha(value))
