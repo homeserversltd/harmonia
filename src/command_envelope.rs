@@ -174,9 +174,10 @@ fn touch_payload(envelope: &Value) -> Result<Value, String> {
         Some(profile) => profile.to_owned(),
         None => crate::device_profile::certificate_profile()?,
     };
-    let root = envelope.pointer("/flags/root").and_then(Value::as_str)
-        .map(PathBuf::from).unwrap_or_else(crate::bands::renew_self::engine_source_root);
-    let declaration = crate::atoms::touch::load(Path::new(&root), &profile);
+    let declaration = match envelope.pointer("/flags/root").and_then(Value::as_str) {
+        Some(root) => crate::atoms::touch::load(Path::new(root), &profile),
+        None => crate::atoms::touch::load_cooked(&profile),
+    };
     Ok(crate::atoms::touch::check(&declaration, path))
 }
 

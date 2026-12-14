@@ -52,6 +52,17 @@ pub fn generate() {
             }
         }
     }
+    for path in &files {
+        if path == Path::new("schema/index.json") { continue; }
+        let covered = if path.parent() == Some(Path::new("schema")) {
+            indexed.values().any(|entry| entry.get("file").and_then(Value::as_str)
+                .is_some_and(|file| Path::new(file) == path))
+        } else {
+            indexed.values().any(|entry| entry.get("folder").and_then(Value::as_str)
+                .is_some_and(|folder| path.starts_with(Path::new(folder))))
+        };
+        assert!(covered, "unindexed schema file: {}", path.display());
+    }
     let mut seats = Vec::new();
     let mut commands = Vec::new();
     let mut intents = Vec::new();

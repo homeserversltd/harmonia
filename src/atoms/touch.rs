@@ -61,8 +61,8 @@ struct Operation {
 
 /// A loaded, absent, or malformed touch declaration.
 ///
-/// Fields remain private so declarations are created through [`load`], which
-/// validates the resolved pool and its operations before use.
+/// Fields remain private so declarations are created through the loaders,
+/// which validate the resolved pool and its operations before use.
 #[derive(Debug, Clone)]
 pub struct Declaration {
     state: LoadState,
@@ -324,7 +324,36 @@ fn absent(source: Option<String>, revision: Option<String>, profile: &str) -> De
     )
 }
 
-/// Load only the generated pool for the requested profile.
+/// Load the compiled pool for the requested profile.
+pub fn load_cooked(profile: &str) -> Declaration {
+    let source = Some("embedded".to_owned());
+    if !valid_profile_id(profile) {
+        return malformed(source, None, profile, "touch-profile-id-invalid");
+    }
+    let raw = match crate::schema::touch_resolved_raw(profile) {
+        Some(raw) => raw,
+        None => return absent(source, None, profile),
+    };
+    let value = match serde_json::from_str(raw) {
+        Ok(value) => value,
+        Err(_) => return malformed(source, None, profile, "touch-document-json-invalid"),
+    };
+    let document = match parse_document(value, profile) {
+        Ok(document) => document,
+        Err(reason) => return malformed(source, None, profile, reason),
+    };
+    Declaration {
+        state: LoadState::Loaded,
+        source,
+        source_revision: None,
+        profile: profile.to_owned(),
+        allow: document.allow,
+        operations: document.operations,
+        failure: None,
+    }
+}
+
+/// Load a disk pool, falling back to the compiled pool when it is absent.
 pub fn load(root: &Path, profile: &str) -> Declaration {
     let source = source_root(root);
     let revision = checkout_revision(root);
@@ -333,7 +362,7 @@ pub fn load(root: &Path, profile: &str) -> Declaration {
     }
     let path = root.join("schema/touch/resolved").join(format!("{profile}.json"));
     let document = match read_document(&path) {
-        ReadDocument::Absent => return absent(source, revision, profile),
+        ReadDocument::Absent => return load_cooked(profile),
         ReadDocument::Malformed(reason) => return malformed(source, revision, profile, reason),
         ReadDocument::Present(value) => match parse_document(value, profile) {
             Ok(document) => document,

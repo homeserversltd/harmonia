@@ -747,8 +747,10 @@ fn touch_command(args: &[String]) -> Result<(), String> {
         Some(value) => value,
         None => device_profile::certificate_profile()?,
     };
-    let root = root.unwrap_or_else(crate::bands::renew_self::engine_source_root);
-    let declaration = crate::atoms::touch::load(&root, &profile);
+    let declaration = match root {
+        Some(root) => crate::atoms::touch::load(&root, &profile),
+        None => crate::atoms::touch::load_cooked(&profile),
+    };
     println!("{}", crate::atoms::touch::check(&declaration, &path));
     Ok(())
 }
