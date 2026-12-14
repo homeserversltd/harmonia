@@ -759,7 +759,8 @@ pub(crate) struct RollbackPointerRow {
     pub(crate) integration_root: PathBuf,
     pub(crate) surface: String,
     pub(crate) from_run_id: Option<String>,
-    pub(crate) to_run_id: String,
+    pub(crate) to_run_id: Option<String>,
+    pub(crate) pending_to_run_id: Option<String>,
 }
 
 fn rollback_table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
@@ -771,6 +772,11 @@ fn rollback_table_exists(connection: &Connection, table: &str) -> Result<bool, S
 
 fn rollback_has_building_column(connection: &Connection) -> Result<bool, String> {
     connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('rollback_root') WHERE name='building')",
+        [], |row| row.get(0)).map_err(database_error)
+}
+
+fn rollback_has_pending_pointer_column(connection: &Connection) -> Result<bool, String> {
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('rollback_pointer') WHERE name='pending_to_run_id')",
         [], |row| row.get(0)).map_err(database_error)
 }
 
@@ -800,6 +806,9 @@ pub(crate) fn rollback_begin(run_id: &str, rows: &RollbackRows, services: &[crat
             CREATE TABLE IF NOT EXISTS rollback_pointer (run_id TEXT NOT NULL, integration_root BLOB NOT NULL, surface TEXT NOT NULL, from_run_id TEXT, to_run_id TEXT NOT NULL, PRIMARY KEY(run_id,integration_root,surface));").map_err(database_error)?;
         if !rollback_has_building_column(connection)? {
             connection.execute_batch("ALTER TABLE rollback_root ADD COLUMN building INTEGER NOT NULL DEFAULT 0;").map_err(database_error)?;
+        }
+        if !rollback_has_pending_pointer_column(connection)? {
+            connection.execute_batch("ALTER TABLE rollback_pointer ADD COLUMN pending_to_run_id TEXT;").map_err(database_error)?;
         }
         // With no press, these can only be orphaned rows. Leave the table pages and schema in place.
         for table in ["rollback_root", "rollback_node", "rollback_service", "rollback_pointer"] {
@@ -861,7 +870,7 @@ pub(crate) fn rollback_mark(run_id: &str, state: &str) -> Result<(), String> {
     })
 }
 
-pub(crate) fn rollback_record_pointer(
+pub(crate) fn rollback_begin_pointer_move(
     run_id: &str,
     integration_root: &Path,
     surface: &str,
@@ -869,13 +878,29 @@ pub(crate) fn rollback_record_pointer(
     to_run_id: &str,
 ) -> Result<(), String> {
     with_proposal_transaction(|connection| {
+        // The legacy NOT NULL column uses the empty string only for an initially
+        // absent pointer; valid rung identities are never empty.
         let changed = connection.execute(
-            "INSERT INTO rollback_pointer(run_id,integration_root,surface,from_run_id,to_run_id)
-             SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM rollback_press WHERE run_id=?1 AND state='held')
-             ON CONFLICT(run_id,integration_root,surface) DO UPDATE SET to_run_id=excluded.to_run_id",
+            "INSERT INTO rollback_pointer(run_id,integration_root,surface,from_run_id,to_run_id,pending_to_run_id)
+             SELECT ?1,?2,?3,?4,COALESCE(?4,''),?5 WHERE EXISTS(SELECT 1 FROM rollback_press WHERE run_id=?1 AND state='held')
+             ON CONFLICT(run_id,integration_root,surface) DO UPDATE SET pending_to_run_id=excluded.pending_to_run_id
+             WHERE rollback_pointer.pending_to_run_id IS NULL AND rollback_pointer.to_run_id IS COALESCE(?4,'')",
             params![run_id,integration_root.as_os_str().as_bytes(),surface,from_run_id,to_run_id],
         ).map_err(database_error)?;
-        if changed != 1 { return Err("harmonia-state-database-failed: rollback press not held".into()); }
+        if changed != 1 { return Err("harmonia-state-database-failed: rollback press not held or pointer journal conflict".into()); }
+        Ok(())
+    })
+}
+
+pub(crate) fn rollback_commit_pointer_move(run_id: &str, integration_root: &Path, surface: &str, to_run_id: &str) -> Result<(), String> {
+    with_proposal_transaction(|connection| {
+        let changed = connection.execute(
+            "UPDATE rollback_pointer SET to_run_id=?4,pending_to_run_id=NULL
+             WHERE run_id=?1 AND integration_root=?2 AND surface=?3 AND pending_to_run_id=?4
+             AND EXISTS(SELECT 1 FROM rollback_press WHERE run_id=?1 AND state='held')",
+            params![run_id,integration_root.as_os_str().as_bytes(),surface,to_run_id],
+        ).map_err(database_error)?;
+        if changed != 1 { return Err("harmonia-state-database-failed: rollback pointer pending target absent".into()); }
         Ok(())
     })
 }
@@ -929,14 +954,19 @@ pub(crate) fn rollback_rows(run_id: &str) -> Result<(
     let mut query = connection.prepare("SELECT name,user,target_user,enabled,active FROM rollback_service WHERE run_id=?1").map_err(database_error)?;
     let services = query.query_map([run_id], |r| Ok(crate::atoms::ask::change_unit::ServiceStateSnapshot { name:r.get(0)?,user:r.get(1)?,target_user:r.get(2)?,enabled:r.get(3)?,active:r.get(4)? })).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
     let pointers = if rollback_table_exists(&connection, "rollback_pointer")? {
-        let mut query = connection.prepare(
-            "SELECT integration_root,surface,from_run_id,to_run_id FROM rollback_pointer WHERE run_id=?1",
-        ).map_err(database_error)?;
+        // A dead press from an older engine must be readable before migration.
+        let sql = if rollback_has_pending_pointer_column(&connection)? {
+            "SELECT integration_root,surface,from_run_id,to_run_id,pending_to_run_id FROM rollback_pointer WHERE run_id=?1"
+        } else {
+            "SELECT integration_root,surface,from_run_id,to_run_id,NULL FROM rollback_pointer WHERE run_id=?1"
+        };
+        let mut query = connection.prepare(sql).map_err(database_error)?;
         let rows = query.query_map([run_id], |row| Ok(RollbackPointerRow {
             integration_root: PathBuf::from(std::ffi::OsString::from_vec(row.get(0)?)),
             surface: row.get(1)?,
             from_run_id: row.get(2)?,
-            to_run_id: row.get(3)?,
+            to_run_id: row.get::<_, Option<String>>(3)?.filter(|value| !value.is_empty()),
+            pending_to_run_id: row.get(4)?,
         })).map_err(database_error)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(database_error)?
     } else {

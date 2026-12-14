@@ -158,11 +158,12 @@ fn restore_known_good_pointer_movements(
     let restores = movements
         .iter()
         .map(|(surface, movement)| {
-            crate::known_good_ledger::restore_run_pointer(
+            super::ritual::restore_journal_pointer(
                 &root,
                 surface,
-                &movement.to,
                 movement.from.as_deref(),
+                movement.to.as_deref(),
+                movement.pending.as_deref(),
             )
         })
         .collect();

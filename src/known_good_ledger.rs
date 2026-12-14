@@ -51,8 +51,10 @@ pub(crate) struct KnownGoodReceipt {
 pub(crate) struct KnownGoodPointerMovement {
     /// The pointer identity observed before this run's first move.
     pub from: Option<String>,
-    /// The last rung identity moved to by this run.
-    pub to: String,
+    /// The last completed movement, or the origin when no movement completed.
+    pub to: Option<String>,
+    /// A movement that may or may not have reached disk.
+    pub pending: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -454,10 +456,46 @@ fn validate_aggregate_proof(proof: &InstalledStateProof) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn append_and_move(
+pub(crate) enum PreparedPointer {
+    Current(KnownGoodReceipt),
+    Move { dir: PathBuf, rung: KnownGoodRung, proof: InstalledStateProof, from: Option<String> },
+}
+
+impl PreparedPointer {
+    pub(crate) fn movement(&self) -> Option<(Option<&str>, &str)> {
+        match self {
+            Self::Current(_) => None,
+            Self::Move { from, rung, .. } => Some((from.as_deref(), &rung.identity)),
+        }
+    }
+
+    pub(crate) fn advance(self, root: &Path) -> Result<KnownGoodReceipt, String> {
+        match self {
+            Self::Current(receipt) => Ok(receipt),
+            Self::Move { dir, rung, proof, from } => {
+                let installed = sha256_file(Path::new(&proof.installed_path))?;
+                if installed != proof.installed_sha {
+                    return Err(format!("known-good-installed-state-changed-before-pointer expected={} observed={installed}", proof.installed_sha));
+                }
+                let current = read_current_inner(root, &rung.surface)?.map(|rung| rung.identity);
+                if current != from { return Err("known-good-pointer-changed-before-move".into()); }
+                let witness = crate::atoms::projectio::engine_state_witness();
+                let result = crate::atoms::projectio::engine_put(&witness, &current_path(&dir), format!("{}\n", rung.identity).as_bytes(), 0o644);
+                report_pointer_put(&dir, &rung, proof.proof_battery, proof.aggregate_receipt_ref, result)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn append_and_move(root: &Path, proof: InstalledStateProof) -> Result<KnownGoodReceipt, String> {
+    prepare_pointer_move(root, proof)?.advance(root)
+}
+
+pub(crate) fn prepare_pointer_move(
     root: &Path,
     proof: InstalledStateProof,
-) -> Result<KnownGoodReceipt, String> {
+) -> Result<PreparedPointer, String> {
     validate_aggregate_proof(&proof)?;
     // The aggregate proof is not the final authority: the installed path may
     // have changed after it was hashed. Re-read it at the proof-to-pointer
@@ -499,7 +537,7 @@ pub(crate) fn append_and_move(
             rung.installed_sha == proof.installed_sha
                 && rung.installed_version == proof.installed_version
         }) {
-            return Ok(KnownGoodReceipt {
+            return Ok(PreparedPointer::Current(KnownGoodReceipt {
                 schema: RECEIPT_SCHEMA.into(),
                 rung_identity: current.as_ref().map(|rung| rung.identity.clone()),
                 prior_rung_identity: current
@@ -513,7 +551,7 @@ pub(crate) fn append_and_move(
                 installed_sha: Some(proof.installed_sha),
                 installed_version: proof.installed_version,
                 aggregate_receipt_ref: proof.aggregate_receipt_ref,
-            });
+            }));
         }
         let same_proof = tail.installed_sha == proof.installed_sha
             && tail.syzygy_sha == proof.syzygy_sha
@@ -522,14 +560,16 @@ pub(crate) fn append_and_move(
             && tail.proof_battery == proof.proof_battery
             && tail.aggregate_receipt_ref == proof.aggregate_receipt_ref;
         if same_proof {
-            let result = crate::atoms::projectio::engine_put(&witness, &current_path(&dir), format!("{}\n", tail.identity).as_bytes(), 0o644);
-            return report_pointer_put(&dir, tail, proof.proof_battery, proof.aggregate_receipt_ref, result);
+            return Ok(PreparedPointer::Move {
+                dir, rung: tail.clone(), proof,
+                from: current.map(|rung| rung.identity),
+            });
         }
     } else if let Some(current) = current.as_ref() {
         if current.installed_sha == proof.installed_sha
             && current.installed_version == proof.installed_version
         {
-            return Ok(KnownGoodReceipt {
+            return Ok(PreparedPointer::Current(KnownGoodReceipt {
                 schema: RECEIPT_SCHEMA.into(),
                 rung_identity: Some(current.identity.clone()),
                 prior_rung_identity: current.prior_rung_identity.clone(),
@@ -541,7 +581,7 @@ pub(crate) fn append_and_move(
                 installed_sha: Some(proof.installed_sha),
                 installed_version: proof.installed_version,
                 aggregate_receipt_ref: proof.aggregate_receipt_ref,
-            });
+            }));
         }
     }
     let prior = history.last().map(|rung| rung.identity.clone());
@@ -572,14 +612,7 @@ pub(crate) fn append_and_move(
         }
         return Err(e.to_string());
     }
-    let result = crate::atoms::projectio::engine_put(&witness, &current_path(&dir), format!("{identity}\n").as_bytes(), 0o644);
-    report_pointer_put(
-        &dir,
-        &rung,
-        proof.proof_battery,
-        proof.aggregate_receipt_ref,
-        result,
-    )
+    Ok(PreparedPointer::Move { dir, rung, proof, from: current.map(|rung| rung.identity) })
 }
 
 /// The caller supplies the last rung this run moved to and the run-start

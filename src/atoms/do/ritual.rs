@@ -283,7 +283,7 @@ fn remove_made_shadows(made: &[(PathBuf, PathBuf)], error: &mut String) -> bool 
 }
 
 impl ArmedShadow {
-    fn authorize(&mut self, active_module: Option<&str>) -> Result<(), String> {
+    fn authorize(&mut self, active_module: Option<&str>, force_press: bool) -> Result<(), String> {
         let selected: Vec<_> = self.snapshot.roots.iter().filter(|root| {
             !self.shadowed_roots.contains(&root.path)
                 && active_module.is_none_or(|module| root.module == module)
@@ -291,7 +291,7 @@ impl ArmedShadow {
         // An unrelated module's act must not open even a services-only press.
         let acts_for_held_service = !self.services.states.is_empty()
             && active_module.is_none_or(|module| self.services.modules.contains(module));
-        if selected.is_empty() && (self.press_recorded || !acts_for_held_service) {
+        if selected.is_empty() && (self.press_recorded || (!acts_for_held_service && !force_press)) {
             return Ok(());
         }
 
@@ -353,7 +353,7 @@ pub(crate) fn authorize_shadow() -> Result<(), String> {
     let mut carrier = carrier.borrow_mut();
     let ShadowCarrier { state, active_module } = &mut *carrier;
     let result = match state {
-        ShadowState::Armed(armed) => armed.authorize(active_module.as_deref()),
+        ShadowState::Armed(armed) => armed.authorize(active_module.as_deref(), false),
         ShadowState::Refused(signal, _) => return Err(signal.clone()),
         ShadowState::Idle | ShadowState::Restoring => return Ok(()),
     };
@@ -361,19 +361,39 @@ pub(crate) fn authorize_shadow() -> Result<(), String> {
     result
 }
 
-pub(crate) fn record_shadow_pointer_move(
+pub(crate) fn begin_shadow_pointer_move(
     integration_root: &Path,
     surface: &str,
     from: Option<&str>,
     to: &str,
-) -> Result<(), String> {
-    let Some(carrier) = active_shadow() else { return Ok(()); };
-    if !matches!(&carrier.borrow().state, ShadowState::Armed(armed) if armed.press_recorded) {
-        return Ok(());
+) -> Result<bool, String> {
+    authorize_shadow()?;
+    let Some(carrier) = active_shadow() else { return Ok(false); };
+    let mut carrier = carrier.borrow_mut();
+    let ShadowCarrier { state, active_module } = &mut *carrier;
+    match state {
+        ShadowState::Idle | ShadowState::Restoring => return Ok(false),
+        ShadowState::Refused(signal, _) => return Err(signal.clone()),
+        ShadowState::Armed(armed) => {
+            if !armed.press_recorded {
+                if let Err(error) = armed.authorize(active_module.as_deref(), true) {
+                    state.refuse(error.clone());
+                    return Err(error);
+                }
+            }
+            if !armed.press_recorded { return Err("rollback-shadow-record-failed: press not recorded".into()); }
+        }
     }
     let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
-    crate::ledger::rollback_record_pointer(&run_id, integration_root, surface, from, to)
-        .map_err(|error| format!("rollback-shadow-pointer-record-failed surface={surface}: {error}"))
+    crate::ledger::rollback_begin_pointer_move(&run_id, integration_root, surface, from, to)
+        .map_err(|error| format!("rollback-shadow-pointer-begin-failed surface={surface}: {error}"))?;
+    Ok(true)
+}
+
+pub(crate) fn commit_shadow_pointer_move(integration_root: &Path, surface: &str, to: &str) -> Result<(), String> {
+    let run_id = crate::receipts::active_run_id().ok_or("rollback-shadow-record-failed: run id absent")?;
+    crate::ledger::rollback_commit_pointer_move(&run_id, integration_root, surface, to)
+        .map_err(|error| format!("rollback-shadow-pointer-commit-failed surface={surface}: {error}"))
 }
 
 pub(crate) fn mark_shadow_closing() -> Result<(), String> {
@@ -484,6 +504,28 @@ pub(crate) fn dismiss_dead_shadow(expected_run_id: &str, profile_id: &str) -> Re
     Ok(count)
 }
 
+/// Restore only an origin, committed target, or pending target from this press.
+pub(crate) fn restore_journal_pointer(
+    root: &Path, surface: &str, from: Option<&str>, committed: Option<&str>, pending: Option<&str>,
+) -> crate::known_good_ledger::KnownGoodPointerRestore {
+    use crate::known_good_ledger::{read_current, restore_run_pointer, KnownGoodPointerRestore};
+    match read_current(root, surface) {
+        Ok(current) => {
+            let observed = current.as_ref().map(|rung| rung.identity.as_str());
+            if observed == from {
+                return KnownGoodPointerRestore {
+                    surface: surface.to_owned(), from: observed.map(str::to_owned), to: from.map(str::to_owned),
+                    from_observation: if observed.is_some() { "present" } else { "absent" }.into(),
+                    restored: true, blocker: None,
+                };
+            }
+            let expected = if observed.is_some() && observed == pending { pending } else { committed };
+            restore_run_pointer(root, surface, expected.unwrap_or(""), from)
+        }
+        Err(_) => restore_run_pointer(root, surface, committed.or(pending).unwrap_or(""), from),
+    }
+}
+
 pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str) -> Result<(), String> {
     for _ in 0..8 {
         let Some(press) = crate::ledger::rollback_read()? else { return Ok(()); };
@@ -512,15 +554,9 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
                 if let Err(error) = restore(&snapshot, key, &mut restored, None) { errors.push(error); }
                 if let Err(error) = restore_services(&services, key) { errors.push(format!("rollback-service-restore-failed: {error}")); }
                 for row in pointers {
-                    let from = row.from_run_id.as_deref();
-                    // A previous partial recovery may already have restored this surface.
-                    if crate::known_good_ledger::read_current(&row.integration_root, &row.surface)
-                        .is_ok_and(|current| current.as_ref().map(|rung| rung.identity.as_str()) == from)
-                    {
-                        continue;
-                    }
-                    let restore = crate::known_good_ledger::restore_run_pointer(
-                        &row.integration_root, &row.surface, &row.to_run_id, from,
+                    let restore = restore_journal_pointer(
+                        &row.integration_root, &row.surface, row.from_run_id.as_deref(),
+                        row.to_run_id.as_deref(), row.pending_to_run_id.as_deref(),
                     );
                     if let Some(blocker) = restore.blocker {
                         errors.push(format!("known-good-pointer-restore-failed {} surface={}: {blocker}",

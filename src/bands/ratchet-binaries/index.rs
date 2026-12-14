@@ -87,32 +87,39 @@ fn band_boundary_ledger_gate_inner(
             )
             .and_then(|p| {
                 let ledger_surface = surface.as_deref().unwrap();
-                let from = crate::known_good_ledger::read_current(&ledger_root, ledger_surface)?
-                    .map(|rung| rung.identity);
-                let receipt = crate::known_good_ledger::append_and_move(&ledger_root, p)?;
-                if receipt.pointer_moved {
-                    let to = receipt
-                        .rung_identity
-                        .as_deref()
-                        .ok_or("known-good-pointer-movement-target-missing")?
-                        .to_owned();
+                let prepared = crate::known_good_ledger::prepare_pointer_move(&ledger_root, p)?;
+                let movement = prepared.movement().map(|(from, to)| (from.map(str::to_owned), to.to_owned()));
+                let mut journaled = false;
+                if let Some((from, to)) = &movement {
+                    journaled = crate::atoms::r#do::ritual::begin_shadow_pointer_move(
+                        &ledger_root, ledger_surface, from.as_deref(), to,
+                    )?;
                     if let Some(carrier) = carrier {
                         let mut run = carrier.borrow_mut();
-                        run.rung_promoted.push(to.clone());
-                        let movement = run
-                            .known_good_pointer_moves
-                            .entry(ledger_surface.to_owned())
-                            .or_insert_with(|| {
-                                crate::known_good_ledger::KnownGoodPointerMovement {
-                                    from: from.clone(),
-                                    to: to.clone(),
-                                }
+                        let entry = run.known_good_pointer_moves.entry(ledger_surface.to_owned())
+                            .or_insert_with(|| crate::known_good_ledger::KnownGoodPointerMovement {
+                                from: from.clone(), to: from.clone(), pending: None,
                             });
-                        movement.to = to.clone();
+                        entry.pending = Some(to.clone());
+                    } else if journaled {
+                        return Err("known-good-pointer-rollback-carrier-absent".into());
                     }
-                    crate::atoms::r#do::ritual::record_shadow_pointer_move(
-                        &ledger_root, ledger_surface, from.as_deref(), &to,
-                    )?;
+                }
+                let receipt = prepared.advance(&ledger_root)?;
+                if let Some((from, to)) = movement {
+                    if receipt.converged {
+                        if journaled {
+                            crate::atoms::r#do::ritual::commit_shadow_pointer_move(&ledger_root, ledger_surface, &to)?;
+                        }
+                        if let Some(carrier) = carrier {
+                            let mut run = carrier.borrow_mut();
+                            run.rung_promoted.push(to.clone());
+                            if let Some(entry) = run.known_good_pointer_moves.get_mut(ledger_surface) {
+                                entry.to = Some(to.clone());
+                                entry.pending = None;
+                            }
+                        }
+                    }
                     pointer_from = Some(from);
                     movement_surface = Some(ledger_surface.to_owned());
                 }
