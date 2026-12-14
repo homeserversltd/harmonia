@@ -148,6 +148,32 @@ pub(super) fn caduceus_port() -> Option<u16> {
     port.parse::<u16>().ok()
 }
 
+/// Read the local staff's current release view without making announce depend on it.
+fn fetch_local_release_identity(port: u16) -> Option<Value> {
+    let path = "/api/v1/appliance/caduceus-carapace/read-installed-binary-release-identity-against-the-wukong-fire-seal";
+    let base = format!("http://127.0.0.1:{port}");
+    let (status, body) = crate::atoms::ask::caduceus_http::caduceus_http_at(
+        &base,
+        path,
+        Some("{}"),
+        &["-q", "--noproxy", "*"],
+    )
+    .ok()?;
+    if status != 200 {
+        return None;
+    }
+    let reply: Value = serde_json::from_str(&body).ok()?;
+    if !reply.get("ok")?.as_bool()? {
+        return None;
+    }
+    Some(json!({
+        "fire_seal_verified": reply.get("fire_seal_verified")?.as_bool()?,
+        "all_aligned": reply.get("all_aligned")?.as_bool()?,
+        "profile": reply.get("profile")?.as_str()?,
+        "binaries": reply.get("binaries")?.as_array()?,
+    }))
+}
+
 fn at_start() -> &'static Seats {
     static SEATS: OnceLock<Seats> = OnceLock::new();
     SEATS.get_or_init(|| {
@@ -325,6 +351,7 @@ fn seed_perspective_for_with_harmonia_sha(
         harmonia_sha: harmonia_sha.unwrap_or_default().to_owned(),
         syzygy_sha,
         stamp_sha,
+        release_identity: None,
         last_seen: now()?,
         last_update: LastUpdate {
             run_id: crate::run_id_from_stamp(),
@@ -1634,7 +1661,16 @@ pub(crate) fn announce() -> Result<Value, String> {
         result["staff_start_wait_ms"] = json!(wait_ms);
         return services.save_receipt(&dir, result);
     };
-    let row = refresh_self_row_from_local_beam(row, &profile, HARMONIA_BUILD_SHA);
+    let mut row = refresh_self_row_from_local_beam(row, &profile, HARMONIA_BUILD_SHA);
+    let release_identity = caduceus_port().and_then(fetch_local_release_identity);
+    match release_identity {
+        Some(identity) => row["release_identity"] = identity,
+        None => {
+            row.as_object_mut()
+                .expect("Ruyi self row is an object")
+                .remove("release_identity");
+        }
+    }
     prior["self"] = row.clone();
     let mut result = exchange(&profile, row, prior, seats, port, "staff-start", &dir, &services)?;
     result["event"] = json!("staff-start");

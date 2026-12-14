@@ -59,6 +59,8 @@ pub(crate) struct RuyiRow {
     pub syzygy_sha: Option<String>,
     #[serde(default)]
     pub stamp_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_identity: Option<serde_json::Value>,
     pub last_seen: u64,
     pub last_update: LastUpdate,
 }
@@ -475,6 +477,7 @@ pub(crate) fn write_committed_state(
             None
         },
         stamp_sha: None,
+        release_identity: None,
         last_seen,
         last_update: LastUpdate {
             run_id: run_id.into(),
@@ -560,6 +563,7 @@ mod tests {
             rustc_version: Some("1.82.0".into()),
             harmonia_sha: "c".repeat(40),
             syzygy_sha: Some("d".repeat(64)),
+            release_identity: None,
             last_seen: 1_725_000_000,
             last_update: LastUpdate {
                 run_id: "run-42".into(),
