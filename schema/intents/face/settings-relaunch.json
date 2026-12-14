@@ -1,0 +1,23 @@
+{
+  "schema": "caduceus.staff.v1",
+  "intent": "face/settings-relaunch",
+  "payload": {
+    "fields": {
+      "check": {"type": "boolean", "meaning": "When true, perform a non-mutating drift check against running owner settings windows and installed GUI file mtimes without stopping or relaunching any process; reports outcome current or stale."}
+    },
+    "required": []
+  },
+  "exousia": false,
+  "mutation_allowed": null,
+  "returns": {
+    "outcome": {"type": "string", "enum": ["current", "stale"], "meaning": "Present when check is true; current when no running owner settings process is older than the installed GUI seat, otherwise stale."},
+    "stale": {"type": "integer", "minimum": 0, "meaning": "Present when check is true; count of running owner settings processes older than the installed GUI seat."},
+    "kept": {"type": "integer", "minimum": 0, "meaning": "Count of running owner settings processes already at or newer than the installed GUI seat."},
+    "relaunched": {"type": "integer", "minimum": 0, "meaning": "Count of stale owner settings processes relaunched during apply (always 0 when check is true)."},
+    "firstMissingSignal": {
+      "type": "string",
+      "meaning": "The stop's outcome token; none means no signal is missing.",
+      "enum": ["none", "owner-account-missing", "face-settings-relaunch-seat-unavailable", "face-settings-relaunch-session-unavailable", "face-settings-relaunch-process-observation-failed", "face-settings-relaunch-process-changed", "face-settings-relaunch-process-stop-failed", "face-settings-relaunch-tree-invalid", "face-settings-relaunch-window-unobserved", "face-settings-relaunch-parent-changed", "face-settings-relaunch-open-failed", "face-settings-relaunch-process-exited", "face-settings-relaunch-operation-failed", "face-settings-relaunch-observation-failed", "face-settings-relaunch-unexpected-failure", "agathodaimon-envelope-invocation-failed", "agathodaimon-stop-raised"]
+    }
+  }
+}
