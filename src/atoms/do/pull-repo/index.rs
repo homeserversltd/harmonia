@@ -508,7 +508,9 @@ pub(crate) fn acquire_source(
                     continue;
                 }
                 let commit = head.stdout.trim().to_string();
-                if plan.source_policy == "developer"
+                let pinned = plan.expected_commit.as_deref() == Some(plan.reference.as_str())
+                    && crate::atoms::git_artifact::is_lower_hex_sha(&plan.reference);
+                if plan.source_policy == "developer" && !pinned
                     && observation.remote_head.as_deref() != Some(commit.as_str())
                 {
                     attempts.push(source_attempt(

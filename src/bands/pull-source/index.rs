@@ -1023,6 +1023,12 @@ fn resolve_appliance_config_source(
             );
         }
     };
+    let observation = crate::atoms::ask::collective_stamp::current_with_fire_seal();
+    if let Some(signal @ ("safe-modules-not-a-list" | "appliance-config-malformed")) = observation.list_unreadable() {
+        return blocker_receipt(
+            authority, schema, source_policy, component, owning_module, step_id, signal.to_owned(),
+        );
+    }
     let config = match parse_appliance_config(config_path) {
         Ok(config) => config,
         Err(blocker) => {
@@ -1093,11 +1099,10 @@ fn resolve_appliance_config_source(
         );
     }
 
-    // A stamp selects artifact provenance, never the developer build source.
-    let observation = crate::atoms::ask::collective_stamp::current_with_fire_seal();
+    // Safe membership governs the target independently of source policy.
     let stamped_ref = observation.target(component).map(str::to_owned);
     let mode = observation.member_mode(component);
-    if source_policy != "developer" && mode == "safe" && stamped_ref.is_none() {
+    if mode == "safe" && stamped_ref.is_none() {
         let mut result = blocker_receipt(
             authority,
             schema,
@@ -1110,7 +1115,7 @@ fn resolve_appliance_config_source(
         result.mode = Some(mode);
         return result;
     }
-    let requested_ref = if source_policy == "developer" {
+    let requested_ref = if source_policy == "developer" && mode != "safe" {
         "main".to_owned()
     } else {
         stamped_ref.clone().unwrap_or_else(|| configured_ref.to_owned())
@@ -1165,7 +1170,7 @@ fn resolve_appliance_config_source(
         None,
         Some(resolution),
     );
-    if result.source_policy == "developer" {
+    if result.source_policy == "developer" && mode != "safe" {
         result.followed = Some("newest");
         result.blessed_ref = valid_commit(stamped_ref.as_deref())
             .or_else(|| valid_commit(Some(configured_ref)));
@@ -1946,11 +1951,11 @@ pub(crate) fn execute_manifest_band(
 }
 
 fn expected_commit_for_resolution(resolution: &SourceResolution) -> Option<String> {
-    if resolution.source_policy == "developer" {
-        return None;
-    }
     if let Some(source_sha) = crate::atoms::ask::collective_stamp::target_sha(&resolution.component) {
         return Some(source_sha);
+    }
+    if resolution.source_policy == "developer" {
+        return None;
     }
     if resolution.source_policy == "artifact" {
         crate::tools::git_artifact::source_sha_from_release_tag(&resolution.requested_ref)

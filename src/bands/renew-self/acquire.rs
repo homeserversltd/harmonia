@@ -547,24 +547,28 @@ pub(crate) fn run_engine_preflight(
         }
         "developer" => {
             lane = Some("source".into());
+            let safe = crate::atoms::ask::collective_stamp::current_with_fire_seal()
+                .member_mode(&component) == "safe";
             let mut developer_resolution = resolution.clone();
-            developer_resolution.requested_ref = "main".to_owned();
+            if !safe {
+                developer_resolution.requested_ref = "main".to_owned();
+            }
+            let expected_commit = safe.then(|| developer_resolution.requested_ref.clone());
             let source_plan = crate::bands::pull_source::bridge_acquisition_plan(
                 &developer_resolution,
                 engine_source_root(),
-                None,
+                expected_commit.clone(),
             );
-            let remote_probe = crate::atoms::ask::pull_repo::probe_declared_remote_head(&source_plan);
+            let remote_probe = (!safe).then(|| crate::atoms::ask::pull_repo::probe_declared_remote_head(&source_plan));
             let target = format!(
                 "{}@{}",
-                remote_probe.locator.as_deref()
+                remote_probe.as_ref().and_then(|probe| probe.locator.as_deref())
                     .or_else(|| source_plan.candidates.first().map(|candidate| candidate.locator.as_str()))
                     .unwrap_or("configured-source"),
-                "main"
+                developer_resolution.requested_ref
             );
-            let source_sha = remote_probe.remote_sha.as_deref()
-                    .filter(|sha| crate::atoms::git_artifact::is_lower_hex_sha(sha))
-                    .map(str::to_owned);
+            let source_sha = expected_commit.or_else(|| remote_probe.and_then(|probe| probe.remote_sha))
+                .filter(|sha| crate::atoms::git_artifact::is_lower_hex_sha(sha));
             if let Some(source_sha) = source_sha {
                 source_head = Some(source_sha.clone());
                 resolved_sha = Some(source_sha.clone());

@@ -111,7 +111,9 @@ pub(crate) fn observe_source_candidate(plan: &SourcePlan, candidate: &git_artifa
     let (local_head, remote_head, remote_url_matches) = if candidate.kind == SourceCandidateKind::LocalCheckout {
         let source_request = scoped_request(plan, candidate, PathBuf::from(&candidate.locator));
         let head = observe_head(&source_request, Some(&candidate.locator));
-        let main = if plan.source_policy == "developer" {
+        let pinned = plan.expected_commit.as_deref() == Some(plan.reference.as_str())
+            && git_artifact::is_lower_hex_sha(&plan.reference);
+        let main = if plan.source_policy == "developer" && !pinned {
             let result = git_observe(&source_request, &["rev-parse", "refs/heads/main^{commit}"], Some(&candidate.locator));
             result.ok.then(|| result.stdout.trim().to_owned())
                 .filter(|value| git_artifact::is_lower_hex_sha(value))

@@ -599,7 +599,7 @@ pub(crate) fn inspect_profile_value(path: &str) -> Result<serde_json::Value, Str
         pinned_module_membership.join(",")
     ));
     let safe_modules = crate::bands::stage_profile::groups::read_device_module_policy()
-        .map(|policy| policy.safe_modules).unwrap_or_default();
+        .map(|policy| policy.safe_modules)?;
     let census = profile.modules.iter()
         .filter(|id| !projection.outside_set(id, true) && projection.modules.contains_key(*id))
         .map(|id| {

@@ -310,7 +310,16 @@ pub(super) fn update_engine_preflight_contract(
     receipt["engine_lane"] = lane.map_or(Value::Null, |value| json!(value));
     receipt["resolved_tag"] = resolved_tag.map_or(Value::Null, |value| json!(value));
     if lane == Some("source") {
-        receipt["source_selection_policy"] = json!("developer-main");
+        let component = receipt["compiled_component"].as_str().unwrap_or(crate::COMPILED_COMPONENT);
+        let observation = crate::atoms::ask::collective_stamp::current_with_fire_seal();
+        let selection = if observation.seal_target(component).is_some() {
+            "safe-seal"
+        } else if observation.stamp_target(component).is_some() {
+            "safe-stamp"
+        } else {
+            "developer-main"
+        };
+        receipt["source_selection_policy"] = json!(selection);
     }
     receipt["blocked_target"] = blocked_target.map_or(Value::Null, |value| json!(value));
     write_json(&path, &receipt)

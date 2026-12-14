@@ -287,10 +287,10 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
     };
     let members = declared_members(&config);
     let safe_value = config.get("harmonia").and_then(|harmonia| harmonia.get("safe_modules"));
-    let list_unreadable = if members.is_empty() {
-        Some("syzygy-members-undeclared")
-    } else if safe_value.is_some_and(|value| !value.is_array()) {
+    let list_unreadable = if safe_value.is_some_and(|value| !value.is_array()) {
         Some("safe-modules-not-a-list")
+    } else if members.is_empty() {
+        Some("syzygy-members-undeclared")
     } else {
         None
     };

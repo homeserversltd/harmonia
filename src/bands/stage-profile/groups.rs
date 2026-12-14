@@ -206,11 +206,12 @@ fn read_device_module_policy_at(path: &Path) -> Result<DeviceModulePolicy, Strin
                 .collect()
         })
         .unwrap_or_default();
-    let safe_modules = config.get("harmonia")
-        .and_then(|harmonia| harmonia.get("safe_modules"))
-        .and_then(serde_json::Value::as_array)
-        .map(|modules| modules.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default();
+    let safe_modules = match config.get("harmonia").and_then(|harmonia| harmonia.get("safe_modules")) {
+        None => Default::default(),
+        Some(value) => value.as_array()
+            .ok_or_else(|| format!("safe-modules-not-a-list {}", path.display()))?
+            .iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect(),
+    };
     let syzygy_declaration = parse_syzygy_declaration(&config, path)?;
     Ok(DeviceModulePolicy {
         disabled_modules,
