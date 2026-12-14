@@ -791,8 +791,7 @@ pub(crate) fn selector_is_safe(selector: &str) -> bool {
 }
 
 /// Bridge configured candidates into the owner-only Git acquisition lane.
-/// Selectors remain metadata until that lane can protect credential-bearing
-/// command output and report the selected credential scope correctly.
+/// Forward the validated, normalized selector to the credential-bound lane.
 pub(crate) fn bridge_acquisition_plan(
     resolution: &SourceResolution,
     destination: PathBuf,
@@ -811,7 +810,10 @@ pub(crate) fn bridge_acquisition_plan(
                     _ => unreachable!("source resolution admits only supported candidate kinds"),
                 },
                 locator: candidate.locator.clone(),
-                credential_selector: None,
+                credential_selector: candidate.credential_selector.as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
             })
             .collect(),
         reference: resolution.requested_ref.clone(),

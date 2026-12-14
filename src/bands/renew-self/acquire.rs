@@ -45,7 +45,7 @@ pub(super) fn write_source_possession_receipt(
             "candidate_locator": candidate.locator,
             "destination": source_dir,
             "read_only_custody": !apply,
-            "credential_selector": "validated-and-ignored",
+            "credential_selector": "validated-and-forwarded",
             "git_bearer": "owner",
         }),
     )

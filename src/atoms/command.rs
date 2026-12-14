@@ -966,8 +966,20 @@ pub(crate) fn capture_redacted(program: &str, args: &[&str], redactions: &[Strin
 pub(crate) fn capture_with_options(
     program: &str,
     args: &[&str],
-    options: CaptureOptions<'_>,
+    mut options: CaptureOptions<'_>,
 ) -> CmdResult {
+    // Children inherit the ambient environment as well as explicit overrides.
+    // Redact both, even if an override hides an ambient value from this child.
+    for (key, value) in std::env::vars().chain(options.env.clone()) {
+        let key = key.to_ascii_uppercase();
+        if !value.is_empty()
+            && ["TOKEN", "SECRET", "PASSWORD", "PRIVATE"]
+                .iter()
+                .any(|marker| key.contains(marker))
+        {
+            options.redact.insert(value);
+        }
+    }
     let mut cmd = Command::new(program);
     // A probe never reads the caller's stdin: an inherited open stdin (a hand
     // press over SSH) blocks a child that waits for EOF until the timeout.
@@ -1020,7 +1032,7 @@ pub(crate) fn capture_with_options(
                 ok: false,
                 code: -1,
                 stdout: String::new(),
-                stderr: format!("command-spawn-failed: {command_label}: {err}"),
+                stderr: redact(&format!("command-spawn-failed: {command_label}: {err}"), &options.redact),
             }
         }
     };
@@ -1133,7 +1145,7 @@ pub(crate) fn capture_with_options(
                     ok: false,
                     code: -1,
                     stdout: String::new(),
-                    stderr: format!("command-wait-failed: {command_label}: {err}: {termination}"),
+                    stderr: redact(&format!("command-wait-failed: {command_label}: {err}: {termination}"), &options.redact),
                 };
             }
         }
@@ -1167,8 +1179,12 @@ fn terminate_child(child: &mut std::process::Child) -> &'static str {
 }
 
 fn redact(text: &str, redactions: &BTreeSet<String>) -> String {
-    redactions.iter().fold(text.to_string(), |acc, secret| {
-        acc.replace(secret, "[REDACTED]")
+    // Replace overlapping secrets longest-first so a short value cannot expose
+    // the suffix of a longer one.
+    let mut secrets: Vec<_> = redactions.iter().filter(|secret| !secret.is_empty()).collect();
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    secrets.into_iter().fold(text.to_string(), |acc, secret| {
+        acc.replace(secret.as_str(), "[REDACTED]")
     })
 }
 

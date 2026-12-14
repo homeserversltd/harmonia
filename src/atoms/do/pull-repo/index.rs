@@ -30,6 +30,8 @@ fn capture_git(request: &Request, args: &[&str], cwd: Option<&str>) -> CommandRe
     let mut owned_args = context.config_args;
     owned_args.extend(args.iter().map(|arg| (*arg).to_string()));
     let refs = owned_args.iter().map(String::as_str).collect::<Vec<_>>();
+    // Capture redacts both context.env credentials and inherited secret env
+    // values before any Git output can enter an attempt receipt.
     crate::atoms::command::capture_with_cwd_as_bearer_and_env(
         "/usr/bin/git", &refs, cwd, &request.bearer, context.env,
     )
