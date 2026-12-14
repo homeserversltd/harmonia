@@ -927,6 +927,7 @@ fn prepare_config_act_continuation(
             && step.args.get("observation").and_then(Value::as_object)
                 .and_then(|observation| observation.get("kind"))
                 .and_then(Value::as_str) == Some("module_changed_before_step"))
+        || (step.tool == "staff" && step.permutation == "ask")
     }).collect();
     if continuation_steps.iter().any(|step| step.args.values().any(config_act_has_routine_reference)) {
         return Err("config-act-routine-context-unavailable".into());
@@ -1118,6 +1119,27 @@ fn run_config_act_continuation(
                     }
                     (outcome, receipt)
                 })
+        } else if step.tool == "staff" && step.permutation == "ask" {
+            crate::tools::staff::execute_validated_step(
+                step, true, continuation.active_lane.as_deref(), invocation,
+            ).map(|outcome| {
+                let mut receipt = serde_json::json!({
+                    "step_id": step.step_id, "tool": step.tool,
+                    "permutation": step.permutation, "ok": outcome.ok,
+                    "changed": outcome.changed, "skipped": outcome.skipped,
+                    "executed": !outcome.skipped && outcome.command.is_some(), "message": outcome.message,
+                });
+                if !outcome.ok {
+                    if let Some(command) = &outcome.command {
+                        receipt["exit_code"] = serde_json::json!(command.code);
+                        let signal: String = command.stderr.lines().next().unwrap_or("").chars().take(512).collect();
+                        receipt["first_missing_signal"] = serde_json::json!(
+                            if signal.is_empty() { "staff-ask-failed" } else { &signal }
+                        );
+                    }
+                }
+                (outcome, receipt)
+            })
         } else {
             crate::atoms::command::execute_validated_step_after_config_acceptance(
                 step, &continuation.manifest.base_dir,

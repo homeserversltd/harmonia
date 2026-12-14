@@ -65,12 +65,16 @@
     },
     {
       "step_id": "settings-window-relaunch",
-      "tool": "command",
-      "permutation": "act",
+      "tool": "staff",
+      "permutation": "ask",
       "args": {
-        "program": "/usr/bin/python3",
-        "args": ["/usr/local/sbin/agathodaimon/cli.py", "face", "settings-relaunch"],
-        "observation": {"kind": "module_changed_before_step"},
+        "intent": "face/settings-relaunch",
+        "observe": {"check": true},
+        "act": {},
+        "converged": {
+          "receipt": {"ok": true, "outcome": "current", "firstMissingSignal": "none"},
+          "different_receipt": {"outcome": "stale"}
+        },
         "timeout_secs": 60
       }
     }

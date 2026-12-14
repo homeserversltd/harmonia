@@ -16,7 +16,7 @@
   "ladder": [
     {"step_id": "synapse-managed-files", "tool": "files", "permutation": "managed-files", "args": {"file_modes": {"/etc/matrix-synapse/homeserver.yaml": 416, "/etc/matrix-synapse/log.yaml": 416}}},
     {"step_id": "synapse-hestia-config", "tool": "files", "permutation": "converge", "args": {"source_root": "hestia_root", "target_root": "/", "files": ["etc/nginx/conf.d/agathodaimon-matrix-home-arpa.conf"], "backup_existing": true, "owner": "root", "group": "root", "receipt_name": "synapse-hestia-config"}, "on_failure": "stop"},
-    {"step_id": "synapse-substrate-converge", "tool": "command", "permutation": "act", "args": {"program": "/usr/bin/python3", "args": ["/usr/local/sbin/agathodaimon/cli.py", "matrix", "matrix-converge"], "observation": {"kind": "module_changed_before_step"}, "timeout_secs": 1800}},
+    {"step_id": "synapse-substrate-converge", "tool": "staff", "permutation": "ask", "args": {"intent": "matrix/matrix-converge", "observe": {"args": ["--check"]}, "act": {}, "converged": {"receipt": {"ok": true, "outcome": "current", "firstMissingSignal": "none"}, "different_receipt": {"outcome": "stale"}}, "timeout_secs": 1800}},
     {"step_id": "synapse-systemd-reload", "tool": "systemd", "permutation": "daemon-reload", "args": {}}
   ]
 }
