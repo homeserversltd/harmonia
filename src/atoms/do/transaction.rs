@@ -1359,10 +1359,26 @@ pub(crate) fn rolling_update_from_certificate_with_context(
     mode: UpdateMode<'_>,
     context: Option<&crate::RunContext>,
 ) -> Result<(), String> {
-    let materialize = match profile.id.as_str() {
-        "homeserver" => materialize_homeserver_receipt_dir,
-        "homeconsole" => materialize_homeconsole_receipt_dir,
-        _ => materialize_hometv_receipt_dir,
+    let (lock_path, materialize, acquire_lock): (
+        PathBuf,
+        fn(&Path, &str) -> Result<PathBuf, String>,
+        fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockBusy>,
+    ) = match profile.id.as_str() {
+        "homeserver" => (
+            homeserver_update_lock_path(),
+            materialize_homeserver_receipt_dir,
+            try_acquire_homeserver_update_lock,
+        ),
+        "homeconsole" => (
+            homeconsole_update_lock_path(),
+            materialize_homeconsole_receipt_dir,
+            try_acquire_homeconsole_update_lock,
+        ),
+        _ => (
+            hometv_update_lock_path(),
+            materialize_hometv_receipt_dir,
+            try_acquire_hometv_update_lock,
+        ),
     };
     rolling_update_run(
         profile,
@@ -1371,9 +1387,9 @@ pub(crate) fn rolling_update_from_certificate_with_context(
         mode,
         context,
         enforce_update_suite(profile, module_root)?,
-        engine_run_lock_path(),
+        lock_path,
         materialize,
-        try_acquire_homeconsole_update_lock,
+        acquire_lock,
     )
 }
 
