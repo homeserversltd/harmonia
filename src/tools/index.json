@@ -585,7 +585,7 @@
     {
       "name": "files",
       "description": "Managed-files dispatcher and composition seat for staged file, directory, and symlink work.",
-      "routine_summonable": true,
+      "routine_summonable": false,
       "permutations": [
         {
           "name": "json-key-proposal",
@@ -602,6 +602,7 @@
         {
           "name": "managed-files",
           "description": "converge managed file declarations from typed JSON",
+          "routine_summonable": true,
           "args": [
             {
               "name": "files",
@@ -697,6 +698,7 @@
         {
           "name": "compile-fragments",
           "description": "compile sorted all and selected-appliance static fragments byte-for-byte",
+          "routine_summonable": true,
           "args": [
             {"name": "source_root", "kind": "string", "required": true},
             {"name": "target_path", "kind": "string", "required": true},
@@ -1133,7 +1135,7 @@
     {
       "name": "grub",
       "description": "Validated GRUB theme installation and configuration convergence.",
-      "routine_summonable": true,
+      "routine_summonable": false,
       "permutations": [
         {
           "name": "apply-theme",
@@ -1472,6 +1474,7 @@
         {
           "name": "enable-first-present-now",
           "description": "select the first present system unit from an ordered typed candidate list, enable it, and start it only when module material changed",
+          "routine_summonable": false,
           "args": [
             {
               "name": "candidate_units",
@@ -1840,12 +1843,14 @@
         {
           "name": "skip",
           "description": "Record an own-service guest without touching it.",
+          "routine_summonable": false,
           "args": [{"name": "id", "kind": "string", "required": true}],
           "placement": "RestartServices"
         },
         {
           "name": "refusal",
           "description": "Emit one failed Hyalos outcome for one plan-refused Xenia entry during apply only.",
+          "routine_summonable": false,
           "args": [
             {
               "name": "id",

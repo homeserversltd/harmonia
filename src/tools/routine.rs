@@ -284,9 +284,6 @@ fn validate_files_metadata_args(
         let Some(spec) = item.as_object() else {
             return Err(invalid("files-metadata-entry-not-object"));
         };
-        if spec.keys().any(|key| !["path", "owner", "group", "mode"].contains(&key.as_str())) {
-            return Err(invalid("files-metadata-entry-unknown-field"));
-        }
         let path = spec.get("path").and_then(Value::as_str).unwrap_or("");
         if !Path::new(path).is_absolute() || !seen.insert(path) {
             return Err(invalid("files-metadata-path-invalid-or-duplicate"));
@@ -647,10 +644,16 @@ fn execute_routine_tool(
             invocation.filter(|_| apply),
         ),
         "check-health" | "systemd" => {
+            let mut dispatch_args = args.clone();
+            if tool == "systemd" && requested_permutation.is_some_and(|name| name.starts_with("user-")) {
+                if let Some(user) = args.get("user").and_then(Value::as_str) {
+                    dispatch_args.insert("target_user".into(), Value::String(user.into()));
+                }
+            }
             crate::bands::restart_services::execute_routine_child(
                 tool,
                 requested_permutation,
-                args,
+                &dispatch_args,
                 manifest,
                 receipt_dir,
                 apply,

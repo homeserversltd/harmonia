@@ -34,7 +34,6 @@
     },
     "ladderArgs_staff_ask": {
       "type": "object",
-      "additionalProperties": false,
       "properties": {
         "intent": {
           "type": "string",
@@ -62,7 +61,6 @@
         "converged": {
           "type": "object",
           "description": "The expected return when the state is converged.",
-          "additionalProperties": false,
           "properties": {
             "stdout": {
               "type": "string",

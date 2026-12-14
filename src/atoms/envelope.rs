@@ -77,9 +77,18 @@ impl AtomEnvelope {
 
     #[allow(dead_code)]
     pub(crate) fn for_active_press(transition: &str, target: Value, apply: bool) -> Self {
-        let kernel = crate::receipts::active_kernel().unwrap_or_else(|| serde_json::json!({
-            "intent_id": crate::receipts::active_intent_id(), "transition": transition,
-        }));
+        let kernel = crate::receipts::active_kernel().unwrap_or_else(|| {
+            let mut kernel = crate::command_envelope::build_cli_envelope(
+                transition, Value::Null, Value::Null,
+            );
+            let object = kernel.as_object_mut().expect("CLI envelope is an object");
+            object.remove("target");
+            object.remove("flags");
+            if let Some(intent_id) = crate::receipts::active_intent_id().filter(|id| !id.is_empty()) {
+                object.insert("intent_id".into(), Value::String(intent_id));
+            }
+            kernel
+        });
         let mut envelope = Self::new(kernel);
         envelope.routine = serde_json::json!({
             "module": crate::deeds::active_module_id(), "step": crate::deeds::active_step_id(),

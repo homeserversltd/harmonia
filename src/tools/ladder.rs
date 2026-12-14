@@ -204,10 +204,11 @@ pub(crate) fn load_ladder_manifest_with_context(
             .ok_or_else(|| format!("ladder-manifest-login-shell-invalid {}", path.display()))?;
         constants.insert("login_shell".into(), Value::String(login_shell.to_owned()));
     }
+    resolve_managed_file_lists(&mut raw, &constants)?;
+    validate_raw_managed_file_categories(&raw, categories_required)?;
     raw.as_object_mut()
         .and_then(|object| object.remove("category"));
     normalize_managed_file_categories(&mut raw, module_category.as_deref(), &constants)?;
-    validate_raw_managed_file_categories(&raw, categories_required)?;
     serde_json::from_value::<LadderManifest>(raw)
         .map_err(|e| format!("ladder-manifest-parse-failed {}: {e}", path.display()))
         .and_then(|mut manifest| {
@@ -262,6 +263,55 @@ pub(crate) fn managed_file_category(
         .iter()
         .copied()
         .find(|candidate| *candidate == canonical))
+}
+
+fn resolve_managed_file_lists(
+    raw: &mut Value,
+    constants: &BTreeMap<String, Value>,
+) -> Result<(), String> {
+    fn visit_step(step: &mut Value, constants: &BTreeMap<String, Value>) -> Result<(), String> {
+        let Some(step) = step.as_object_mut() else { return Ok(()); };
+        let target = (step.get("tool").and_then(Value::as_str) == Some("files")
+            && step.get("permutation").and_then(Value::as_str) == Some("managed-files"))
+            || step.get("tool").and_then(Value::as_str) == Some("service-runtime");
+        if target {
+            if let Some(args) = step.get_mut("args").and_then(Value::as_object_mut) {
+                let key = if args.contains_key("files") { "files" } else { "managed_files" };
+                if let Some(value) = args.get_mut(key) {
+                    if value.is_string() {
+                        let lookup = BTreeMap::from([(key.to_string(), value.clone())]);
+                        let resolved = resolve_args(&lookup, constants)?;
+                        if let Some(files @ Value::Array(_)) = resolved.get(key) {
+                            *value = files.clone();
+                        }
+                    }
+                    if let Some(files) = value.as_array_mut() {
+                        for file in files {
+                            if file.is_string() {
+                                let lookup = BTreeMap::from([("file".to_string(), file.clone())]);
+                                let resolved = resolve_args(&lookup, constants)?;
+                                if let Some(spec @ Value::Object(_)) = resolved.get("file") {
+                                    *file = spec.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(children) = step.get_mut("steps").and_then(Value::as_array_mut) {
+            for child in children {
+                visit_step(child, constants)?;
+            }
+        }
+        Ok(())
+    }
+    if let Some(steps) = raw.get_mut("ladder").and_then(Value::as_array_mut) {
+        for step in steps {
+            visit_step(step, constants)?;
+        }
+    }
+    Ok(())
 }
 
 fn normalize_managed_file_categories(
@@ -328,9 +378,40 @@ fn normalize_managed_file_categories(
     Ok(())
 }
 
-fn validate_raw_managed_file_categories(_raw: &Value, _required: bool) -> Result<(), String> {
-    // Unknown/retired fields are intentionally ignored; legacy aliases are
-    // projected by normalize_managed_file_categories before deserialization.
+fn validate_raw_managed_file_categories(raw: &Value, required: bool) -> Result<(), String> {
+    fn visit_step(value: &Value, module_category: bool) -> Result<(), String> {
+        let Some(step) = value.as_object() else { return Ok(()); };
+        let target = (step.get("tool").and_then(Value::as_str) == Some("files")
+            && step.get("permutation").and_then(Value::as_str) == Some("managed-files"))
+            || step.get("tool").and_then(Value::as_str) == Some("service-runtime");
+        if target {
+            if let Some(args) = step.get("args").and_then(Value::as_object) {
+                if let Some(files) = args.get("files").or_else(|| args.get("managed_files")) {
+                    let files = files.as_array().ok_or("managed-file-list-unresolved-or-invalid")?;
+                    for file in files {
+                        let file = file.as_object().ok_or("managed-file-entry-unresolved-or-invalid")?;
+                        if !module_category && file.get("category").and_then(Value::as_str).is_none() {
+                            return Err("managed-file-category-missing".into());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(children) = step.get("steps").and_then(Value::as_array) {
+            for child in children {
+                visit_step(child, module_category)?;
+            }
+        }
+        Ok(())
+    }
+    if required {
+        let module_category = raw.get("category").and_then(Value::as_str).is_some();
+        if let Some(steps) = raw.get("ladder").and_then(Value::as_array) {
+            for step in steps {
+                visit_step(step, module_category)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -830,12 +911,6 @@ fn validate_routine(
                 defect: format!("duplicate-routine-step-{}", child.name),
             });
         }
-        if !tools::routine_summonable(&child.tool) {
-            return Err(LadderValidationError {
-                step_id: step.step_id.clone(),
-                defect: format!("routine-tool-not-summonable-{}", child.tool),
-            });
-        }
         let contract = tools::get(&child.tool).ok_or_else(|| LadderValidationError {
             step_id: step.step_id.clone(),
             defect: format!("routine-tool-not-found-{}", child.tool),
@@ -851,6 +926,12 @@ fn validate_routine(
                     "routine-undeclared-permutation-{}-{}",
                     child.tool, permutation_name
                 ),
+            });
+        }
+        if !tools::routine_permutation_summonable(&child.tool, permutation_name) {
+            return Err(LadderValidationError {
+                step_id: step.step_id.clone(),
+                defect: format!("routine-tool-not-summonable-{}-{}", child.tool, permutation_name),
             });
         }
         if child.extra.contains_key("program") {

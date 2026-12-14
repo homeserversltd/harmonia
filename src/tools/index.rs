@@ -297,6 +297,7 @@ struct RawPermutation {
     description: String,
     args: Vec<RawArg>,
     placement: Option<String>,
+    routine_summonable: Option<bool>,
 }
 #[derive(serde::Deserialize)]
 struct RawArg {
@@ -338,7 +339,7 @@ fn placement(value: Option<String>) -> Option<Placement> {
 
 struct Registry {
     contracts: Vec<ToolContract>,
-    routine_summonable: std::collections::BTreeSet<&'static str>,
+    routine_summonable: std::collections::BTreeSet<(&'static str, &'static str)>,
 }
 
 fn load() -> &'static Registry {
@@ -354,10 +355,15 @@ fn load() -> &'static Registry {
             .into_iter()
             .map(|entry| {
                 let is_routine_summonable = entry.routine_summonable;
+                let name = leak(entry.name);
                 let permutations: Vec<ToolPermutation> = entry
                     .permutations
                     .into_iter()
                     .map(|permutation| {
+                        let permutation_name = leak(permutation.name);
+                        if permutation.routine_summonable.unwrap_or(is_routine_summonable) {
+                            routine_summonable.insert((name, permutation_name));
+                        }
                         let args: Vec<ToolArg> = permutation
                             .args
                             .into_iter()
@@ -368,17 +374,13 @@ fn load() -> &'static Registry {
                             })
                             .collect();
                         ToolPermutation {
-                            name: leak(permutation.name),
+                            name: permutation_name,
                             description: leak(permutation.description),
                             args: Box::leak(args.into_boxed_slice()),
                             placement: placement(permutation.placement),
                         }
                     })
                     .collect();
-                let name = leak(entry.name);
-                if is_routine_summonable {
-                    routine_summonable.insert(name);
-                }
                 ToolContract {
                     name,
                     description: leak(entry.description),
@@ -400,5 +402,9 @@ pub fn get(name: &str) -> Option<&'static ToolContract> {
     all().iter().find(|tool| tool.name == name)
 }
 pub(crate) fn routine_summonable(name: &str) -> bool {
-    load().routine_summonable.contains(name)
+    load().routine_summonable.iter().any(|(tool, _)| *tool == name)
+}
+
+pub(crate) fn routine_permutation_summonable(name: &str, permutation: &str) -> bool {
+    routine_summonable(name) && load().routine_summonable.contains(&(name, permutation))
 }
