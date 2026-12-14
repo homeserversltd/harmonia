@@ -341,7 +341,7 @@ pub(crate) fn symlink_converge(
         |authorization, key, _, _, _| {
             action_entered = true;
             let value = symlink_converge_action(
-                &authorization, Some(key), request, receipt_dir, apply,
+                Some(&authorization), Some(key), request, receipt_dir, apply,
                 &central_attested, &movement_attempted,
             )?;
             let json = json!({"ok": value.ok, "changed": value.changed, "skipped": value.skipped, "message": value.message});
@@ -357,7 +357,16 @@ pub(crate) fn symlink_converge(
     let observation_result = match result {
         Ok(CompareOutcome::Current) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).map(|observation| ComparisonRun::Current { observation, decision: DiffDecision::Empty }),
         Ok(CompareOutcome::Different) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).and_then(|observation| Ok(ComparisonRun::Moved { observation, decision: DiffDecision::Different, movement: movement.into_inner().ok_or("symlink-converge-movement-missing")? })),
-        Ok(CompareOutcome::Planned) => Err("files-act-did-not-converge".into()),
+        Ok(CompareOutcome::Planned) if !apply => {
+            action_entered = true;
+            observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).and_then(|observation| {
+                let movement = symlink_converge_action(
+                    None, None, request, receipt_dir, false,
+                    &central_attested, &movement_attempted,
+                )?;
+                Ok(ComparisonRun::Moved { observation, decision: DiffDecision::Different, movement })
+            })
+        },
         Ok(other) => Err(format!("symlink-converge-unexpected-outcome-{other:?}")),
         Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("envelope-act-did-not-converge:")) => Err("files-act-did-not-converge".into()),
         Err(error) => Err(error),
@@ -479,6 +488,7 @@ pub(crate) fn symlink_converge(
         json!({"kind":"symlink","link_target":request.source,"uid":desired_uid,"gid":desired_gid}),
     );
     object.insert("diff_decision".into(), json!(decision));
+    object.insert("movement_kind".into(), json!(movement_kind));
     object.insert(
         "movement".into(),
         movement
@@ -491,7 +501,7 @@ pub(crate) fn symlink_converge(
 }
 
 fn symlink_converge_action(
-    authorization: &crate::atoms::comparison::ActionAuthorization,
+    authorization: Option<&crate::atoms::comparison::ActionAuthorization>,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     request: &SymlinkConvergeRequest,
     receipt_dir: &Path,
@@ -746,6 +756,7 @@ fn symlink_converge_action(
         );
     }
 
+    let authorization = authorization.ok_or("symlink-converge-authorization-missing")?;
     let invocation = invocation.ok_or("symlink-converge-invocation-missing")?;
 
     let parent = request.target.parent().ok_or_else(|| {
