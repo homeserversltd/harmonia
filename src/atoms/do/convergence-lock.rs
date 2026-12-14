@@ -17,40 +17,8 @@ pub(crate) enum EngineRunLockFailure {
 }
 
 pub(crate) struct EngineRunLockGuard {
-    path: PathBuf,
-    contents: Vec<u8>,
-}
-
-impl Drop for EngineRunLockGuard {
-    fn drop(&mut self) {
-        let witness = crate::atoms::projectio::engine_state_witness();
-        let _ = crate::atoms::projectio::engine_remove_if(&witness, &self.path, &self.contents, false);
-    }
-}
-
-fn engine_run_lock_pid(path: &Path) -> Result<Option<u32>, String> {
-    match fs::read_to_string(path) {
-        Ok(contents) => {
-            let pid = contents
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .strip_prefix("pid=")
-                .ok_or_else(|| format!("engine-run-lock-invalid {}", path.display()))?
-                .parse::<u32>()
-                .map_err(|_| format!("engine-run-lock-invalid {}", path.display()))?;
-            if pid == 0 {
-                return Err(format!("engine-run-lock-invalid {}", path.display()));
-            }
-            Ok(Some(pid))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!(
-            "engine-run-lock-read-failed {}: {error}",
-            path.display()
-        )),
-    }
+    // Closing this descriptor releases the lock; the pathname must persist.
+    _file: fs::File,
 }
 
 #[cfg(unix)]
@@ -74,60 +42,70 @@ pub(crate) fn engine_run_lock_pid_is_live(_pid: u32) -> Result<bool, String> {
     Err("engine-run-lock-pid-probe-unsupported".to_string())
 }
 
+#[cfg(unix)]
 pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, EngineRunLockFailure> {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::io::AsRawFd;
+
     let witness = crate::atoms::projectio::engine_state_witness();
     let path = engine_run_lock_path();
-    if let Some(parent) = path.parent() {
-        crate::atoms::projectio::engine_make_dir(&witness, parent).map_err(|error| {
-            EngineRunLockFailure::Unavailable(format!(
-                "engine-run-lock-parent-create-failed {}: {error}",
-                parent.display()
-            ))
-        })?;
+    let parent = path.parent().ok_or_else(|| EngineRunLockFailure::Unavailable(
+        format!("engine-run-lock-parent-missing {}", path.display())
+    ))?;
+    crate::atoms::projectio::engine_make_dir(&witness, parent).map_err(|error| {
+        EngineRunLockFailure::Unavailable(format!(
+            "engine-run-lock-parent-create-failed {}: {error}", parent.display()
+        ))
+    })?;
+    let failure = |operation: &str, error: io::Error| EngineRunLockFailure::Unavailable(
+        format!("engine-run-lock-{operation}-failed {}: {error}", path.display())
+    );
+
+    // Projectio creates/checks the persistent inode. Its lock opener is write-only;
+    // reopen through the pen for readback by act_fd_write and verify the same inode.
+    let created = crate::atoms::projectio::engine_open_lock(&witness, &path)
+        .map_err(|error| failure("open", error))?;
+    let directory = fs::File::open(parent).map_err(|error| failure("parent-open", error))?;
+    let name = path.file_name().ok_or_else(|| EngineRunLockFailure::Unavailable(
+        format!("engine-run-lock-name-missing {}", path.display())
+    ))?;
+    let file = crate::atoms::projectio::act_at_open_write(&witness, &directory, name)
+        .map_err(|error| failure("open", error))?;
+    let first = created.metadata().map_err(|error| failure("stat", error))?;
+    let second = file.metadata().map_err(|error| failure("stat", error))?;
+    if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
+        return Err(EngineRunLockFailure::Unavailable(format!(
+            "engine-run-lock-inode-changed {}", path.display()
+        )));
     }
-    loop {
-        let contents = format!("pid={}\n", std::process::id()).into_bytes();
-        match crate::atoms::projectio::engine_create_new(&witness, &path, &contents, 0o644) {
-            Ok(()) => {
-                return Ok(EngineRunLockGuard { path, contents });
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                match engine_run_lock_pid(&path) {
-                    Ok(Some(pid)) if pid == std::process::id() => {
-                        crate::atoms::projectio::engine_remove(&witness, &path, false).map_err(|error| {
-                            EngineRunLockFailure::Unavailable(format!(
-                                "engine-run-lock-inherited-remove-failed {}: {error}",
-                                path.display()
-                            ))
-                        })?;
-                    }
-                    Ok(Some(pid))
-                        if engine_run_lock_pid_is_live(pid)
-                            .map_err(EngineRunLockFailure::Unavailable)? =>
-                    {
-                        return Err(EngineRunLockFailure::Busy);
-                    }
-                    Ok(Some(_)) => {
-                        crate::atoms::projectio::engine_remove(&witness, &path, false).map_err(|error| {
-                            EngineRunLockFailure::Unavailable(format!(
-                                "engine-run-lock-stale-remove-failed {}: {error}",
-                                path.display()
-                            ))
-                        })?;
-                    }
-                    Err(error) => return Err(EngineRunLockFailure::Unavailable(error)),
-                    Ok(None) => continue,
-                }
-            }
-            Err(error) => {
-                let _ = crate::atoms::projectio::engine_remove_if(&witness, &path, &contents, false);
-                return Err(EngineRunLockFailure::Unavailable(format!(
-                    "engine-run-lock-create-failed {}: {error}",
-                    path.display()
-                )));
-            }
+    let fd = file.as_raw_fd();
+    // act_at_open_write uses O_CLOEXEC: explicitly refuse a descriptor that would
+    // survive renew-self's exec and keep its own successor from acquiring the lock.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(failure("fd-flags", io::Error::last_os_error()));
+    }
+    if flags & libc::FD_CLOEXEC == 0 {
+        return Err(EngineRunLockFailure::Unavailable(format!(
+            "engine-run-lock-close-on-exec-missing {}", path.display()
+        )));
+    }
+    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Err(EngineRunLockFailure::Busy);
         }
+        return Err(failure("flock", error));
     }
+    let contents = format!("pid={}\n", std::process::id());
+    crate::atoms::projectio::act_fd_write(&witness, &file, contents.as_bytes(), Some(&path))
+        .map_err(|error| failure("write", error))?;
+    Ok(EngineRunLockGuard { _file: file })
+}
+
+#[cfg(not(unix))]
+pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, EngineRunLockFailure> {
+    Err(EngineRunLockFailure::Unavailable("engine-run-lock-unsupported".into()))
 }
 
 #[derive(Debug)]
