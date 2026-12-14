@@ -2,10 +2,10 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "element",
   "title": "Messaging website",
-  "summary": "Updates Element web messaging configuration and website routing.",
+  "summary": "Updates Cinny, the Agora Matrix web client at https://agora.home.arpa, and its website routing; legacy Element Web config is retained for field compatibility.",
   "category": "interactable",
   "version": "1.0.3",
-  "description": "HOMESERVER Element Web client and portal surface. Element follows Synapse because its configuration targets and validates the Synapse endpoint.",
+  "description": "HOMESERVER Cinny Matrix web client and Agora portal at https://agora.home.arpa. Cinny follows Synapse because its configuration targets the Synapse endpoint; legacy Element Web config is retained for field compatibility.",
   "constants": {
     "element_domain": "agora.home.arpa",
     "portal_name": "Agora",
