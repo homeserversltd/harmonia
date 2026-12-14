@@ -1,7 +1,7 @@
 {
   "schema": "harmonia.profile.v1",
   "id": "homesi",
-  "version": "1.2.13",
+  "version": "1.2.14",
   "package_authority": {
     "os_family": "debian",
     "package_manager": "apt"
@@ -45,6 +45,7 @@
     "hermes-gateway-service",
     "hermes-dashboard-service",
     "hermes-agent",
+    "hermes-household-skills",
     "qdrant",
     "mem0",
     "model-shelf",

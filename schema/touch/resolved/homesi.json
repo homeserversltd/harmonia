@@ -200,6 +200,42 @@
       "tool": "hermes-maintenance.converge"
     },
     {
+      "module": "hermes-household-skills",
+      "path": "/opt/hermes/household-skills/appliance-doors/SKILL.md",
+      "step": "household-skills",
+      "tool": "files.converge"
+    },
+    {
+      "module": "hermes-household-skills",
+      "path": "/opt/hermes/household-skills/desktop-assistance/SKILL.md",
+      "step": "household-skills",
+      "tool": "files.converge"
+    },
+    {
+      "module": "hermes-household-skills",
+      "path": "/opt/hermes/household-skills/household-tabs-and-cicd/SKILL.md",
+      "step": "household-skills",
+      "tool": "files.converge"
+    },
+    {
+      "module": "hermes-household-skills",
+      "path": "/opt/hermes/household-skills/models-and-memory/SKILL.md",
+      "step": "household-skills",
+      "tool": "files.converge"
+    },
+    {
+      "module": "hermes-household-skills",
+      "path": "/opt/hermes/household-skills/walk-the-manual/SKILL.md",
+      "step": "household-skills",
+      "tool": "files.converge"
+    },
+    {
+      "module": "hermes-household-skills",
+      "path": "/opt/hermes/household-skills/web-search/SKILL.md",
+      "step": "household-skills",
+      "tool": "files.converge"
+    },
+    {
       "module": "keyman",
       "path": "/opt/keyman/source",
       "step": "keyman-source",

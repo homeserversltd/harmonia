@@ -1,0 +1,35 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "hermes-household-skills",
+  "title": "Household assistant skills",
+  "summary": "Keeps the born household manual pointers current.",
+  "category": "known-good",
+  "version": "1.0.0",
+  "description": "Maintains the household assistant manual pointer skills placed at birth.",
+  "optional": false,
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "household-skills",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "opt/hermes/household-skills/walk-the-manual/SKILL.md",
+          "opt/hermes/household-skills/appliance-doors/SKILL.md",
+          "opt/hermes/household-skills/household-tabs-and-cicd/SKILL.md",
+          "opt/hermes/household-skills/desktop-assistance/SKILL.md",
+          "opt/hermes/household-skills/models-and-memory/SKILL.md",
+          "opt/hermes/household-skills/web-search/SKILL.md"
+        ],
+        "mode": 420,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "hermes-household-skills"
+      },
+      "on_failure": "stop"
+    }
+  ]
+}
