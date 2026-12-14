@@ -88,7 +88,29 @@ fn compute_rustc_version() -> String {
     }
 }
 
+fn valid_source_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=HARMONIA_SOURCE_SHA");
+    println!("cargo:rerun-if-env-changed=CI_COMMIT_SHA");
+    let sha = env::var("HARMONIA_SOURCE_SHA")
+        .ok()
+        .filter(|value| valid_source_sha(value))
+        .or_else(|| env::var("CI_COMMIT_SHA").ok().filter(|value| valid_source_sha(value)))
+        .or_else(|| {
+            command_stdout("git", &["rev-parse", "HEAD"])
+                .and_then(|output| String::from_utf8(output).ok())
+                .filter(|value| valid_source_sha(value))
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    println!("cargo:rustc-env=HARMONIA_SOURCE_SHA={sha}");
+    println!("cargo:rustc-env=HARMONIA_LIVENESS_MARKER=harmonia.liveness.v1{sha}");
+
     println!("cargo:rerun-if-env-changed=HARMONIA_COMPONENT");
     let component = env::var("HARMONIA_COMPONENT").unwrap_or_else(|_| {
         panic!(

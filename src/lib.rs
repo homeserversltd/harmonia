@@ -830,6 +830,12 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&run_id);
     let _receipt_scope = receipt_dir_arg(&args).map(|path| crate::receipts::ReceiptScopeGuard::enter(&path));
     match args.first().map(String::as_str) {
+        Some("version") => {
+            let marker = std::hint::black_box(env!("HARMONIA_LIVENESS_MARKER"));
+            let sha = marker.strip_prefix("harmonia.liveness.v1").unwrap_or("unknown");
+            println!("{{\"binary\":\"harmonia\",\"component\":\"{}\",\"source_sha\":\"{}\"}}", COMPILED_COMPONENT, sha);
+            Ok(())
+        }
         Some("touch") => touch_command(&args[1..]),
         Some("ledger") => ledger::command(&args[1..]),
         Some("rollback-dismiss") => rollback_dismiss_command(&args[1..]),
