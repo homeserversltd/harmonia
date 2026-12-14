@@ -1423,6 +1423,10 @@ pub(crate) fn act_scratch_rename_new<'a>(w: impl Into<ScratchWitness<'a>>, from:
     if !fs::symlink_metadata(to).is_ok_and(|m| file_identity(&m) == file_identity(&before)) || !matches!(fs::symlink_metadata(from), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Err(act_mismatch("scratch-rename", to)); }
     Ok(())
 }
+pub(crate) fn act_scratch_sync_dir<'a>(w: impl Into<ScratchWitness<'a>>, path: &Path) -> std::io::Result<()> {
+    w.into().hold(); check_act_path(path)?;
+    OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(path)?.sync_all()
+}
 pub(crate) fn act_scratch_symlink<'a>(w: impl Into<ScratchWitness<'a>>, text: &Path, path: &Path) -> std::io::Result<()> {
     w.into().hold(); check_act_path(path)?; std::os::unix::fs::symlink(text, path)?;
     if !fs::read_link(path).is_ok_and(|actual| actual == text) { return Err(act_mismatch("scratch-symlink", path)); }

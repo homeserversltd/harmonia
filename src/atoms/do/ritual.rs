@@ -253,6 +253,7 @@ fn build_shadows(
                 crate::atoms::projectio::act_fd_owner(&witness, &directory, node.uid, node.gid, None).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
             }
             crate::atoms::projectio::act_fd_mode(&witness, &directory, node.mode & 0o7777, None).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
+            directory.sync_all().map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
         }
         if made.last().is_some_and(|(_, path)| path == &building) {
             if let Err(error) = crate::atoms::projectio::act_scratch_rename_new(&witness, &building, &final_path) {
@@ -261,7 +262,9 @@ fn build_shadows(
                 }
                 return Err(format!("rollback-shadow-build-failed {}: {error}", final_path.display()));
             }
-            made.last_mut().unwrap().1 = final_path;
+            made.last_mut().unwrap().1 = final_path.clone();
+            let parent = final_path.parent().ok_or_else(|| format!("rollback-shadow-build-failed {}: parent missing", final_path.display()))?;
+            crate::atoms::projectio::act_scratch_sync_dir(&witness, parent).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", parent.display()))?;
         }
     }
     Ok(())
