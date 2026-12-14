@@ -1387,12 +1387,6 @@
               "kind": "json",
               "required": false
             },
-
-            {
-              "name": "caduceus_commands",
-              "kind": "json",
-              "required": false
-            },
             {
               "name": "build_environment",
               "kind": "json",

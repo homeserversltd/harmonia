@@ -204,8 +204,6 @@ struct ModuleManifest {
     managed_files: Vec<ManagedFileManifest>,
 
     #[serde(default)]
-    caduceus_commands: Vec<String>,
-    #[serde(default)]
     template_files: Vec<TemplateFileManifest>,
     #[serde(default)]
     variables: HashMap<String, String>,

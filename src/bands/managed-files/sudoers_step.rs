@@ -268,7 +268,6 @@ mod validated_sudoers_convergence_tests {
             constants: BTreeMap::new(),
             package_pins: BTreeMap::new(),
             package_ceilings: BTreeMap::new(),
-            caduceus_commands: Vec::new(),
             files_root: None,
             config_deploy: None,
             suppress_interactable: false,

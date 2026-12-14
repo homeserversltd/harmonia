@@ -37,8 +37,6 @@ pub(crate) struct LadderManifest {
     #[serde(default)]
     pub package_ceilings: BTreeMap<String, String>,
     #[serde(default)]
-    pub caduceus_commands: Vec<String>,
-    #[serde(default)]
     pub files_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_input: Option<Value>,
