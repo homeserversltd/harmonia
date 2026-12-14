@@ -2198,10 +2198,9 @@ fn persist_household_trust_renew_receipt(
 }
 
 fn run_household_trust_renew(path: &Path, item: &Interactable) -> Result<ActionOutcome, String> {
-    let base = crate::atoms::ask::caduceus_door::base_url()
-        .map_err(|signal| format!("household-trust-renew-caduceus-base-unavailable: {signal}"))?;
+    let base = crate::atoms::ask::caduceus_door::base_url().ok();
     let receipt_seat =
-        crate::atoms::ask::mint_seats::Seat::load(HOUSEHOLD_TRUST_RENEW_RECEIPT, base).map_err(
+        crate::atoms::ask::mint_seats::Seat::load_optional(HOUSEHOLD_TRUST_RENEW_RECEIPT, base).map_err(
             |signal| format!("household-trust-renew-receipt-seat-unavailable: {signal}"),
         )?;
     let before_fingerprint = item

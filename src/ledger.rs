@@ -308,8 +308,8 @@ fn seats() -> Result<&'static LedgerSeats, String> {
     SEATS.get_or_init(|| {
         let base = crate::atoms::ask::caduceus_door::base_url().ok();
         Ok(LedgerSeats {
-            entry: match base { Some(base) => crate::atoms::ask::mint_seats::Seat::load_if_present(ENTRY, base)?, None => None },
-            page: match base { Some(base) => crate::atoms::ask::mint_seats::Seat::load_if_present(PAGE, base)?, None => None },
+            entry: crate::atoms::ask::mint_seats::Seat::load_if_present(ENTRY, base)?,
+            page: crate::atoms::ask::mint_seats::Seat::load_if_present(PAGE, base)?,
         })
     }).as_ref().map_err(Clone::clone)
 }

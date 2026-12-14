@@ -50,10 +50,11 @@ fn named_declaration(id: &str, base: &str) -> Option<Value> {
 
 impl Seat {
     /// Shared transport/JSON primitive; each reader owns its admission policy.
-    fn load_declaration(id: &'static str, base: &str) -> Result<Value, String> {
+    fn load_declaration(id: &'static str, base: Option<&str>) -> Result<Value, String> {
         if let Some(raw) = crate::schema::seat(id) {
             return Ok(raw.clone());
         }
+        let base = base.ok_or_else(|| format!("schema-seat-unreachable {id}"))?;
         if let Some(raw) = named_declaration(id, base) {
             return Ok(raw);
         }
@@ -74,15 +75,20 @@ impl Seat {
     }
 
     pub(crate) fn load(id: &'static str, base: &str) -> Result<Self, String> {
+        Self::load_optional(id, Some(base))
+    }
+
+    pub(crate) fn load_optional(id: &'static str, base: Option<&str>) -> Result<Self, String> {
         Self::from_declaration(id, Self::load_declaration(id, base)?)
     }
 
     /// Reporting must work without a running control plane. Only a served
     /// declaration that actually names a foreign ID is a refusal.
-    pub(crate) fn load_if_present(id: &'static str, base: &str) -> Result<Option<Self>, String> {
+    pub(crate) fn load_if_present(id: &'static str, base: Option<&str>) -> Result<Option<Self>, String> {
         if let Some(raw) = crate::schema::seat(id) {
             return Ok(Some(Self { id, raw: raw.clone() }));
         }
+        let Some(base) = base else { return Ok(None); };
         if let Some(raw) = named_declaration(id, base) {
             return match raw.get("schema").and_then(Value::as_str) {
                 Some(declared) if declared != id => Err(format!("schema-seat-desync {id}: foreign schema {declared}; reload through Make Modern")),
@@ -136,7 +142,7 @@ impl Seat {
 
     /// Ruyi keeps usable declarations even when they declare no kernel.
     /// Only an explicitly foreign seat ID is a refusal, not unavailability.
-    pub(crate) fn load_ruyi(id: &'static str, base: &str) -> Result<Self, String> {
+    pub(crate) fn load_ruyi(id: &'static str, base: Option<&str>) -> Result<Self, String> {
         let raw = Self::load_declaration(id, base)
             .map_err(|_| "ruyi-schema-seat-unreachable".to_string())?;
         match raw.get("schema").and_then(Value::as_str) {
@@ -288,9 +294,9 @@ pub(crate) const INTERACTABLE_FEED: &str = "harmonia.config_proposals.feed.v1";
 pub(crate) fn feed_if_present() -> Result<&'static Option<Seat>, String> {
     static FEED: OnceLock<Result<Option<Seat>, String>> = OnceLock::new();
     FEED.get_or_init(|| if crate::schema::seat(INTERACTABLE_FEED).is_some() {
-        Seat::load_if_present(INTERACTABLE_FEED, "")
+        Seat::load_if_present(INTERACTABLE_FEED, None)
     } else { match super::caduceus_door::base_url() {
-        Ok(base) => Seat::load_if_present(INTERACTABLE_FEED, base),
+        Ok(base) => Seat::load_if_present(INTERACTABLE_FEED, Some(base)),
         Err(_) => Ok(None),
     }}).as_ref().map_err(Clone::clone)
 }

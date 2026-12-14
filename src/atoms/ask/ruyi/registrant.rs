@@ -148,19 +148,13 @@ pub(super) fn caduceus_port() -> Option<u16> {
     port.parse::<u16>().ok()
 }
 
-fn unreachable_seats() -> Seats {
-    Seats {
-        perspective: Err("ruyi-schema-seat-unreachable".into()),
-        register: Err("ruyi-schema-seat-unreachable".into()),
-    }
-}
-
 fn at_start() -> &'static Seats {
     static SEATS: OnceLock<Seats> = OnceLock::new();
-    SEATS.get_or_init(|| match crate::atoms::ask::caduceus_door::base_url() {
-        Ok(base) => Seats {
+    SEATS.get_or_init(|| {
+        let base = crate::atoms::ask::caduceus_door::base_url().ok();
+        Seats {
             perspective: crate::atoms::ask::mint_seats::Seat::load_ruyi(PERSPECTIVE, base),
-            register: crate::atoms::ask::mint_seats::Seat::load(REGISTER, base).map_err(|error| {
+            register: crate::atoms::ask::mint_seats::Seat::load_optional(REGISTER, base).map_err(|error| {
                 eprintln!("schema-seat-unreachable schema={REGISTER}: {error}");
                 if error.starts_with("schema-seat-unreachable") {
                     "ruyi-schema-seat-unreachable".to_string()
@@ -168,8 +162,7 @@ fn at_start() -> &'static Seats {
                     error
                 }
             }),
-        },
-        Err(_) => unreachable_seats(),
+        }
     })
 }
 
@@ -1627,9 +1620,8 @@ pub(crate) fn announce() -> Result<Value, String> {
             return services.save_receipt(&dir, result);
         }
     }
-    // Exhaustion is an unavailable seat observation, not another load timeout.
-    let unavailable = unreachable_seats();
-    let seats = if ready { at_start() } else { &unavailable };
+    // Cooked declarations remain available even when the staff is not ready.
+    let seats = at_start();
     let mut prior = read_perspective_with_seats(seats)?;
     let Some(row) = prior.get("self").filter(|row| row.is_object()).cloned() else {
         let mut result = receipt(
