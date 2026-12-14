@@ -464,26 +464,17 @@ pub fn generate(component: &str) {
                     fs::create_dir_all(output.parent().unwrap()).map_err(|e| e.to_string())?;
                     fs::write(&output, bytes).map_err(|e| e.to_string())?;
                 } else if fs::read(&output).ok().as_deref() != Some(bytes.as_slice()) {
-                    return Err(format!("touch-resolved-stale {profile}; regenerate with HARMONIA_WRITE_RESOLVED=1 HARMONIA_COMPONENT=harmonia cargo build --release --locked"));
+                    return Err(format!("touch-resolved-stale {profile}; regenerate with HARMONIA_WRITE_RESOLVED=1 HARMONIA_COMPONENT={component} cargo build --release --locked"));
                 }
                 Ok(())
             });
             if let Err(e) = result {
-                let message = format!("profile={profile} {e}");
-                if component == "harmonia-monad" {
-                    println!("cargo:warning={message}");
-                } else {
-                    return Err(message);
-                }
+                return Err(format!("profile={profile} {e}"));
             }
         }
         Ok(())
     };
     if let Err(e) = run() {
-        if component == "harmonia-monad" {
-            println!("cargo:warning={e}");
-        } else {
-            panic!("{e}");
-        }
+        panic!("{e}");
     }
 }
