@@ -508,6 +508,12 @@
       "tool": "files.managed-files"
     },
     {
+      "module": "element",
+      "path": "/etc/cinny/config.json",
+      "step": "element-managed-files",
+      "tool": "files.managed-files"
+    },
+    {
       "module": "grub-branding",
       "path": "/etc/default/grub",
       "step": "grub-branding-theme",
