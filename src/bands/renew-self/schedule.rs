@@ -69,17 +69,23 @@ pub(crate) fn reconcile_update_timer(
     if apply && drift {
         let invocation =
             invocation.ok_or_else(|| "harmonia-timer-cadence-invocation-missing".to_string())?;
-        let result = comparison::execute_once(
-            "harmonia-timer-cadence",
-            || Ok::<_, String>(fs::read(&timer_path).ok()),
-            |current| {
-                if current.as_deref() == Some(desired.as_slice()) {
-                    DiffDecision::Empty
-                } else {
-                    DiffDecision::Different
-                }
-            },
-            |authorization, _| {
+        let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+            "harmonia-timer-cadence", serde_json::json!({"path": timer_path}), true,
+        );
+        envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+            "RenewSelf", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""), "", "write-file", "",
+        ));
+        let result = comparison::execute_envelope_once(
+            &mut envelope, Some(invocation),
+            || Ok(serde_json::json!(fs::read(&timer_path).ok().as_deref() == Some(desired.as_slice()))),
+            |current| Ok(if current.as_bool() == Some(true) {
+                crate::atoms::envelope::CompareOutcome::Current
+            } else {
+                crate::atoms::envelope::CompareOutcome::Different
+            }),
+            |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+            |authorization, _, _, _, _| {
                 crate::atoms::r#do::write_file::file_write(
                     &authorization,
                     *invocation,
@@ -106,10 +112,11 @@ pub(crate) fn reconcile_update_timer(
                         reload.code
                     ));
                 }
-                Ok::<_, String>(())
+                Ok(serde_json::Value::Null)
             },
+            |_, _, _| Ok(()),
         )?;
-        if matches!(result, comparison::ComparisonRun::Moved { .. }) {
+        if result == crate::atoms::envelope::CompareOutcome::Different {
             if fs::read(&timer_path).ok().as_deref() != Some(desired.as_slice()) {
                 let receipt = cadence_receipt(
                     &cadence.calendar,

@@ -331,19 +331,40 @@ fn run_set_value_inner(
         backend: "caduceus", operation: "set-timezone", timezone: Some(&before.zone), state_url: None,
         state_path: None, timeout_secs: 15,
     };
-    let comparison = crate::atoms::comparison::execute_once(
-        "household-zone-set", || Ok::<_, String>(before.clone()),
-        |fact| if fact.zone == fact.face_zone { crate::atoms::comparison::DiffDecision::Empty } else { crate::atoms::comparison::DiffDecision::Different },
-        |authorization, fact| crate::atoms::r#do::set_clock::command(authorization, *key, &request, "set-timezone", Some(&fact.zone)),
-    )?;
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press("household-zone-set", json!({"timezone":before.zone}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", MODULE_ID, "", "interactables", "set-clock", ""));
+    let reads = std::cell::Cell::new(0);
+    let readback = std::cell::RefCell::new(None);
+    let movement = std::cell::RefCell::new(None);
+    let comparison = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(key),
+        || {
+            let fact = if reads.replace(reads.get() + 1) == 0 { before.clone() } else {
+                let result = observe_face();
+                *readback.borrow_mut() = Some(result.clone());
+                result?
+            };
+            Ok(json!({"zone":fact.zone,"face_zone":fact.face_zone,"observed_at":fact.observed_at,"valid_until":fact.valid_until}))
+        },
+        |fact| Ok(if fact["zone"] == fact["face_zone"] { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| {
+            let result = crate::atoms::r#do::set_clock::command(authorization, *key, &request, "set-timezone", Some(&before.zone))?;
+            let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+            *movement.borrow_mut() = Some(result);
+            Ok(value)
+        }, |_, _, _| Ok(()),
+    );
     let result = match comparison {
-        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => movement,
-        crate::atoms::comparison::ComparisonRun::Current { .. } => return Err("household-zone-observation-changed".into()),
+        Ok(crate::atoms::envelope::CompareOutcome::Different) => movement.into_inner().ok_or("household-zone-movement-missing")?,
+        Err(_) if readback.borrow().is_some() => movement.into_inner().ok_or("household-zone-movement-missing")?,
+        Err(error) => return Err(error),
+        _ => return Err("household-zone-observation-changed".into()),
     };
     let receipt = serde_json::from_str::<Value>(&result.stdout).ok();
     let changed = receipt.as_ref().and_then(|v| v.get("changed")).and_then(Value::as_bool);
     let success = result.ok && result.code == 0 && receipt.as_ref().and_then(|v| v.get("ok")).and_then(Value::as_bool) == Some(true) && changed.is_some();
-    let after = match observe_face() {
+    let after = match readback.into_inner().ok_or("household-zone-readback-missing")? {
         Ok(fact) => fact,
         Err(reason) => {
             reconcile_set(None)?;
@@ -411,19 +432,38 @@ fn run_value_inner(
         backend: "caduceus", operation: "resolve", timezone: None, state_url: None,
         state_path: None, timeout_secs: 15,
     };
-    let comparison = crate::atoms::comparison::execute_once(
-        "household-zone-resolve", || Ok::<_, String>(before.clone()),
-        |fact| if matches!(fact, Fact::Fresh) { crate::atoms::comparison::DiffDecision::Empty } else { crate::atoms::comparison::DiffDecision::Different },
-        |authorization, _| crate::atoms::r#do::set_clock::command(authorization, *key, &request, "resolve", None),
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press("household-zone-resolve", json!({}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", MODULE_ID, "", "interactables", "set-clock", ""));
+    let reads = std::cell::Cell::new(0);
+    let readback = std::cell::RefCell::new(None);
+    let movement = std::cell::RefCell::new(None);
+    let comparison = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(key),
+        || {
+            let fact = if reads.replace(reads.get() + 1) == 0 { before.clone() } else {
+                let result = observe();
+                *readback.borrow_mut() = Some(result.clone());
+                result?
+            };
+            Ok(match fact { Fact::Fresh => json!({"fresh":true}), Fact::Stale { zone, observed_at, valid_until } => json!({"fresh":false,"zone":zone,"observed_at":observed_at,"valid_until":valid_until}) })
+        },
+        |fact| Ok(if fact["fresh"].as_bool() == Some(true) { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| {
+            let result = crate::atoms::r#do::set_clock::command(authorization, *key, &request, "resolve", None)?;
+            let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+            *movement.borrow_mut() = Some(result);
+            Ok(value)
+        }, |_, _, _| Ok(()),
     );
-    let after = match observe() {
+    let after = match readback.into_inner().unwrap_or_else(observe) {
         Ok(fact) => fact,
         Err(reason) => { reconcile(None)?; return Err(reason); }
     };
     reconcile(Some(&after))?;
     let result = match comparison? {
-        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => movement,
-        crate::atoms::comparison::ComparisonRun::Current { .. } => return Err("household-zone-observation-changed".into()),
+        crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or("household-zone-movement-missing")?,
+        _ => return Err("household-zone-observation-changed".into()),
     };
     let resolve_receipt = serde_json::from_str::<Value>(&result.stdout).ok();
     let changed = resolve_receipt.as_ref().and_then(|value| value.get("changed")).and_then(Value::as_bool);

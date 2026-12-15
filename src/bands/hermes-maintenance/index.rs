@@ -4,7 +4,7 @@ mod gateway_hold;
 mod source_catalog;
 mod observe_native;
 mod transact_update;
-use crate::atoms::comparison::{ActionAuthorization, DiffDecision};
+use crate::atoms::comparison::ActionAuthorization;
 use crate::atoms::projectio::{self, EngineStateWitness};
 use crate::atoms::r#do::InvocationKey;
 use crate::{OperationOutcome, SoftwareApplyAuthorization};
@@ -322,10 +322,22 @@ pub(crate) fn execute_step_with_outputs(
     let initial_slot = std::cell::RefCell::new(None::<Observation>);
     let movement_slot = std::cell::RefCell::new(None::<Movement>);
     let source_skipped = std::cell::RefCell::new(Vec::<String>::new());
-    let run = crate::atoms::declaration::execute_once(
-        "hermes-maintenance",
-        "converge",
+    let post_slot = std::cell::RefCell::new(None::<Observation>);
+    let held_slot = std::cell::RefCell::new(None::<gateway_hold::Hold>);
+    let declaration = crate::atoms::declaration::get("hermes-maintenance")?.ok_or("unknown-declaration-hermes-maintenance")?;
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "hermes-maintenance", serde_json::json!({"source_root": request.source_root}), apply,
+    );
+    let stamp = crate::module_dispatch::execution_stamp(
+        "hermes-maintenance", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "hermes-maintenance", "", "",
+    );
+    let run = declaration.execute_envelope_once(
+        &mut envelope, stamp, invocation,
         || {
+            if let Some(post) = post_slot.borrow_mut().take() {
+                return Ok(serde_json::json!({"changed": post.changed}));
+            }
             let observation = {
                 let mut binding = binding_slot.borrow_mut();
                 observe_native::observe(&owner, &request, &mut binding, &mut source_skipped.borrow_mut())?
@@ -334,26 +346,30 @@ pub(crate) fn execute_step_with_outputs(
             // before it can authorize movement. A hold is neither Current nor Moved.
             if apply && observation.changed {
                 if let Some(hold) = gateway_hold::active_work_hold(&owner.hermes_home, owner.uid) {
-                    return Err(StepStop::Held(hold));
+                    *held_slot.borrow_mut() = Some(hold);
+                    return Err("hermes-maintenance-held".into());
                 }
             }
             if initial_slot.borrow().is_none() {
                 *initial_slot.borrow_mut() = Some(observation.clone());
             }
-            Ok(observation)
+            Ok(serde_json::json!({"changed": observation.changed}))
         },
         |observation| {
-            if apply && observation.changed {
-                DiffDecision::Different
+            Ok(if observation["changed"].as_bool() == Some(true) {
+                crate::atoms::envelope::CompareOutcome::Different
             } else {
-                DiffDecision::Empty
-            }
+                crate::atoms::envelope::CompareOutcome::Current
+            })
         },
-        |authorization, observation| {
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| {
             let software = software
                 .ok_or_else(|| "hermes-maintenance-software-authorization-missing".to_string())?;
             let key = invocation
                 .ok_or_else(|| "hermes-maintenance-invocation-key-missing".to_string())?;
+            let initial = initial_slot.borrow();
+            let observation = initial.as_ref().ok_or("hermes-maintenance-initial-observation-missing")?;
             let movement = transact_update::apply(&owner,
                 &authorization,
                 key,
@@ -369,6 +385,7 @@ pub(crate) fn execute_step_with_outputs(
                 if apply && after.changed {
                     Err("converge-act-did-not-converge".to_string())
                 } else {
+                    *post_slot.borrow_mut() = Some(after);
                     Ok(())
                 }
             });
@@ -399,11 +416,19 @@ pub(crate) fn execute_step_with_outputs(
                 return Err(error.into());
             }
             *movement_slot.borrow_mut() = Some(movement.clone());
-            Ok(movement)
+            Ok(Value::Null)
         },
+        |_, _, _| Ok(()),
     );
+    let run = match run {
+        Ok(outcome) => Ok(outcome),
+        Err(_) if held_slot.borrow().is_some() => Err(StepStop::Held(held_slot.borrow_mut().take().expect("hold"))),
+        Err(error) if error == "envelope-apply-requires-invocation-key" => Err(StepStop::Failed("hermes-maintenance-invocation-key-missing".into())),
+        Err(error) => Err(StepStop::Failed(error)),
+    };
     match run {
-        Ok(crate::atoms::comparison::ComparisonRun::Current { observation, .. }) => {
+        Ok(crate::atoms::envelope::CompareOutcome::Current | crate::atoms::envelope::CompareOutcome::Planned) => {
+            let observation = initial_slot.borrow().clone().ok_or("hermes-maintenance-initial-observation-missing")?;
             if observation.changed && !apply {
                 receipt(&owner,
                     &request,
@@ -436,7 +461,8 @@ pub(crate) fn execute_step_with_outputs(
                 BTreeMap::from([("byte_equal_paths_set_aside".into(), Value::from(observation.byte_equal_paths_set_aside as u64))]),
             ))
         }
-        Ok(crate::atoms::comparison::ComparisonRun::Moved { movement, .. }) => {
+        Ok(crate::atoms::envelope::CompareOutcome::Different) => {
+            let movement = movement_slot.borrow().clone().ok_or("hermes-maintenance-movement-missing")?;
             let initial = initial_slot
                 .borrow()
                 .clone()
@@ -505,6 +531,7 @@ pub(crate) fn execute_step_with_outputs(
                 outputs,
             ))
         }
+        Ok(other) => Err(format!("hermes-maintenance-unexpected-outcome-{other:?}")),
         Err(StepStop::Held(hold)) => {
             let message = match hold {
                 gateway_hold::Hold::Working(units) => {

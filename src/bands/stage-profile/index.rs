@@ -290,19 +290,25 @@ pub(crate) fn reconcile_legacy_module_seats(
     });
     crate::atoms::attest::prepare_receipt_parent(receipt_dir)?;
     crate::atoms::attest::write_json_atomic(&receipt_dir.join("module-seat-shed.json"), &receipt)?;
-    let result = crate::atoms::comparison::execute_once(
-        "retire-legacy-module-seats",
-        || Ok(legacy_root.exists()),
-        |exists| {
-            if *exists {
-                crate::atoms::comparison::DiffDecision::Different
-            } else {
-                crate::atoms::comparison::DiffDecision::Empty
-            }
-        },
-        |authorization, _| {
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "retire-legacy-module-seats", serde_json::json!({"root": legacy_root}), true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "StageProfile", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "", "rename", "",
+    ));
+    let result = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(key),
+        || Ok(serde_json::json!(legacy_root.exists())),
+        |exists| Ok(if exists.as_bool() == Some(true) {
+            crate::atoms::envelope::CompareOutcome::Different
+        } else {
+            crate::atoms::envelope::CompareOutcome::Current
+        }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| {
             if whole_root {
-                crate::atoms::r#do::rename::rename(&authorization, *key, &legacy_root, &retired_root)
+                crate::atoms::r#do::rename::rename(&authorization, *key, &legacy_root, &retired_root)?;
             } else {
                 for id in &retireable {
                     let source = legacy_root.join(id);
@@ -316,9 +322,10 @@ pub(crate) fn reconcile_legacy_module_seats(
                     }
                     crate::atoms::r#do::rename::rename(&authorization, *key, &source, &target)?;
                 }
-                Ok(())
             }
+            Ok(serde_json::Value::Null)
         },
+        |_, _, _| Ok(()),
     );
     if let Err(error) = result {
         receipt["first_missing_signal"] = serde_json::json!("legacy-module-seat-retire-failed");

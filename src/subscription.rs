@@ -220,17 +220,10 @@ pub(crate) fn update_subscription_record_with_invocation(
             parent_meta.uid(),
             parent_meta.gid(),
         ));
-    crate::tools::comparison::execute(
-        "subscription-promote",
+    subscription_execute(
+        "subscription-promote", "write-file", path, key,
         || Ok(fs::read(path).ok().as_deref() == Some(bytes.as_slice())),
-        |same| {
-            if *same {
-                crate::tools::comparison::DiffDecision::Empty
-            } else {
-                crate::tools::comparison::DiffDecision::Different
-            }
-        },
-        |authorization, _| {
+        |authorization| {
             crate::atoms::r#do::write_file::file_write(
                 &authorization,
                 *key,
@@ -386,29 +379,15 @@ pub(crate) fn write_json_value_atomic_with_invocation(
     let parent = path
         .parent()
         .ok_or_else(|| "subscription-parent-missing".to_string())?;
-    crate::tools::comparison::execute(
-        "subscription-json-parent",
+    subscription_execute(
+        "subscription-json-parent", "make-dir", parent, key,
         || Ok(fs::symlink_metadata(parent).is_ok()),
-        |present| {
-            if *present {
-                crate::tools::comparison::DiffDecision::Empty
-            } else {
-                crate::tools::comparison::DiffDecision::Different
-            }
-        },
-        |authorization, _| crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, parent),
+        |authorization| crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, parent),
     )?;
-    crate::tools::comparison::execute(
-        "subscription-json-write",
+    subscription_execute(
+        "subscription-json-write", "write-file", path, key,
         || Ok(fs::read(path).ok().as_deref() == Some(text.as_bytes())),
-        |same| {
-            if *same {
-                crate::tools::comparison::DiffDecision::Empty
-            } else {
-                crate::tools::comparison::DiffDecision::Different
-            }
-        },
-        |authorization, _| {
+        |authorization| {
             crate::atoms::r#do::write_file::file_write(
                 &authorization,
                 *key,
@@ -441,21 +420,14 @@ fn ensure_subscription_parent(
             parent.display()
         ));
     }
-    crate::tools::comparison::execute(
-        "subscription-parent-create",
+    subscription_execute(
+        "subscription-parent-create", "make-dir", parent, key,
         || {
             Ok(fs::symlink_metadata(parent)
                 .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
                 .unwrap_or(false))
         },
-        |present| {
-            if *present {
-                crate::tools::comparison::DiffDecision::Empty
-            } else {
-                crate::tools::comparison::DiffDecision::Different
-            }
-        },
-        |authorization, _| crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, parent),
+        |authorization| crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, parent),
     )?;
     Ok(())
 }
@@ -467,4 +439,34 @@ pub(crate) fn preserve_existing_lane_or_default(path: &Path) -> String {
         .map(|record| record.lane)
         .filter(|lane| !lane.trim().is_empty())
         .unwrap_or_else(|| "upstream".to_string())
+}
+
+fn subscription_execute(
+    operation: &str,
+    atom: &str,
+    path: &Path,
+    key: &crate::atoms::r#do::InvocationKey,
+    mut observe: impl FnMut() -> Result<bool, String>,
+    act: impl FnOnce(crate::atoms::comparison::ActionAuthorization) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path":path}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "subscription", atom, "",
+    ));
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope, Some(key), || observe().map(Value::Bool),
+        |observed| Ok(if observed == &Value::Bool(true) { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| { act(authorization)?; Ok(Value::Null) },
+        |_, _, _| Ok(()),
+    );
+    match result {
+        Err(error) if envelope.movement.get("verification") == Some(&json!(CompareOutcome::Different))
+            && error == "envelope-act-did-not-converge: Different" => Err(format!("{operation}-act-did-not-converge")),
+        Err(error) => Err(error),
+        Ok(_) => Ok(()),
+    }
 }

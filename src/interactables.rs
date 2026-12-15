@@ -3290,12 +3290,21 @@ fn run_dns_record(
         }
     };
     receipt["projectio"] = serde_json::to_value(&projection).map_err(|e| e.to_string())?;
-    let reload_run = crate::atoms::comparison::execute_once(
-        "dns-record-systemd-reload",
-        || Ok::<_, String>(()),
-        |_| crate::atoms::comparison::DiffDecision::Different,
-        |authorization, _| {
-            crate::atoms::r#do::change_unit::unit_change_scoped(
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "dns-record-systemd-reload", serde_json::json!({"service":"unbound"}), true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "interactables", "change-unit", "",
+    ));
+    let reload_result = std::cell::RefCell::new(None);
+    let reload_run = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(invocation),
+        || serde_json::to_value(crate::atoms::ask::change_unit::observe_systemd_state("reload", "unbound", false, None, 30)).map_err(|e| e.to_string()),
+        |_| Ok(crate::atoms::envelope::CompareOutcome::Different),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| {
+            let result = crate::atoms::r#do::change_unit::unit_change_scoped(
                 authorization,
                 *invocation,
                 "unbound",
@@ -3303,12 +3312,16 @@ fn run_dns_record(
                 false,
                 None,
                 30,
-            )
+            )?;
+            let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+            *reload_result.borrow_mut() = Some(result);
+            Ok(value)
         },
+        |_, _, _| Ok(()),
     )?;
     let reload = match reload_run {
-        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => movement,
-        crate::atoms::comparison::ComparisonRun::Current { .. } => {
+        crate::atoms::envelope::CompareOutcome::Different => reload_result.into_inner().ok_or("dns-record-reload-result-missing")?,
+        _ => {
             return Err("dns-record-reload-not-authorized".into())
         }
     };

@@ -749,18 +749,36 @@ fn run_value_inner(
     }
 
     let args = vec!["set-timezone".to_string(), DESIRED_TIMEZONE.to_string()];
-    let comparison = crate::atoms::comparison::execute_once(
-        "homeserver-clock-utc",
-        || Ok::<_, String>(current.clone()),
-        |timezone| {
-            if is_utc_timezone(timezone) {
-                crate::atoms::comparison::DiffDecision::Empty
-            } else {
-                crate::atoms::comparison::DiffDecision::Different
-            }
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "homeserver-clock-utc", json!({"timezone": DESIRED_TIMEZONE}), true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "interactables", "set-clock", "",
+    ));
+    let reads = std::cell::Cell::new(0);
+    let readback = std::cell::RefCell::new(None);
+    let movement = std::cell::RefCell::new(None);
+    let comparison = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(invocation_key),
+        || {
+            if reads.replace(reads.get() + 1) == 0 { return Ok(json!({"timezone":current})); }
+            let result = observe_timezone_with_program(&program, "readback");
+            let value = result.as_ref().map(|timezone| json!({"timezone":timezone}))
+                .map_err(|_| "homeserver-clock-utc-readback-failed".to_string());
+            *readback.borrow_mut() = Some(result);
+            value
         },
-        |authorization, _| {
-            Ok(crate::atoms::command::authorized_capture(
+        |timezone| {
+            Ok(if timezone.get("timezone").and_then(Value::as_str).is_some_and(is_utc_timezone) {
+                crate::atoms::envelope::CompareOutcome::Current
+            } else {
+                crate::atoms::envelope::CompareOutcome::Different
+            })
+        },
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, _, _, _, _| {
+            let result = crate::atoms::command::authorized_capture(
                 &authorization,
                 invocation_key,
                 &program,
@@ -769,12 +787,26 @@ fn run_value_inner(
                 Duration::from_secs(COMMAND_TIMEOUT_SECS),
                 None,
                 None,
-            ))
+            );
+            *movement.borrow_mut() = Some(result);
+            Ok(Value::Null)
         },
-    )
-    .map_err(|error| format!("homeserver-clock-utc-comparison-failed: {error}"))?;
+        |_, _, _| Ok(()),
+    );
+    if comparison.is_err() && readback.borrow().as_ref().is_some_and(Result::is_err) {
+        let attempted = movement.into_inner().ok_or("homeserver-clock-utc-movement-missing")?;
+        let attempt = match &attempted {
+            Ok(command) => vec![command_value(command)],
+            Err(error) => vec![command_failure_value("set", &program, &args, error)],
+        };
+        let failure = readback.into_inner().expect("readback").err().expect("failure");
+        let receipt = read_failure_receipt("readback", &failure, Some(&current), attempt, None, false, true);
+        return emit_run_receipt(&receipt);
+    }
+    let comparison = comparison.map_err(|error| format!("homeserver-clock-utc-comparison-failed: {error}"))?;
     let attempted = match comparison {
-        crate::atoms::comparison::ComparisonRun::Current { observation, .. } => {
+        crate::atoms::envelope::CompareOutcome::Current => {
+            let observation = current.clone();
             // This branch is defensive; current was freshly observed non-UTC.
             if let Err(reason) = reconcile_observation(&profile, &observation) {
                 let receipt = run_receipt(
@@ -803,7 +835,8 @@ fn run_value_inner(
             );
             return emit_run_receipt(&receipt);
         }
-        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => movement,
+        crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or("homeserver-clock-utc-movement-missing")?,
+        other => return Err(format!("homeserver-clock-utc-unexpected-outcome-{other:?}")),
     };
     let attempt = match &attempted {
         Ok(command) => vec![command_value(command)],
@@ -812,7 +845,7 @@ fn run_value_inner(
     let set_ok = attempted
         .as_ref()
         .is_ok_and(|command| command.ok && command.code == Some(0));
-    let after = match observe_timezone_with_program(&program, "readback") {
+    let after = match readback.into_inner().ok_or("homeserver-clock-utc-readback-missing")? {
         Ok(timezone) => Some(timezone),
         Err(failure) => {
             let receipt = read_failure_receipt(
