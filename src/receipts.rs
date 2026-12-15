@@ -198,7 +198,7 @@ pub(crate) fn persist_engine_run_receipt(path: &Path, receipt: &serde_json::Valu
         use std::os::unix::ffi::OsStrExt;
         if let Some(parent) = path.parent() {
             if let Ok(parent) = std::ffi::CString::new(parent.as_os_str().as_bytes()) {
-                if unsafe { libc::access(parent.as_ptr(), libc::W_OK) } != 0 {
+                if unsafe { libc::faccessat(libc::AT_FDCWD, parent.as_ptr(), libc::W_OK, libc::AT_EACCESS) } != 0 {
                     let error = std::io::Error::last_os_error();
                     if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM | libc::EROFS)) {
                         return Ok(());

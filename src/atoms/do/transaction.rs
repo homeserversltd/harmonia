@@ -1151,9 +1151,6 @@ pub(crate) fn rolling_update_run(
             run_result = Err(format!("{run_error}; {}", receipt_errors.join("; ")));
         }
     }
-    if let Err(error) = finish_receipt_run_marker(receipt_dir, &effective_receipt_dir, &run_id, &profile.id) {
-        receipt_warnings.push(format!("receipt-run-marker-finish-failed: {error}"));
-    }
     let mut receipt_persisted = false;
     if let Some(mut receipt) = receipt.filter(|r| run_receipt_matches_invocation(r, profile, apply)) {
         let run_path = effective_receipt_dir.join("run.json");
@@ -1192,11 +1189,16 @@ pub(crate) fn rolling_update_run(
         receipt_warnings.push(error.to_string());
         if run_result.is_ok() { run_result = Err(error.to_string()); }
     }
+    if receipt_persisted {
+        if let Err(error) = finish_receipt_run_marker(receipt_dir, &effective_receipt_dir, &run_id, &profile.id) {
+            receipt_warnings.push(format!("receipt-run-marker-finish-failed: {error}"));
+        }
+    }
     if !receipt_warnings.is_empty() {
         eprintln!("receipt-lifecycle-warning: {}", receipt_warnings.join("; "));
     }
     if let Some(deed) = deferred_deed {
-        if receipt_persisted {
+        if receipt_persisted && run_result.is_ok() {
             crate::bands::report_home::emit_run_profile_deed(deed);
         } else {
             crate::bands::report_home::emit_transaction_failure(
