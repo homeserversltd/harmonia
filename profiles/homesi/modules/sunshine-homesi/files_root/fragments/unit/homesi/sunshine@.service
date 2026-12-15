@@ -3,6 +3,8 @@ Description=Sunshine owner desktop stream (%i seat)
 After=hometv-sway-environment.service hometv-sway-session.target
 Requisite=hometv-sway-session.target
 PartOf=hometv-sway-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
