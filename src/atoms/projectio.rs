@@ -107,6 +107,41 @@ pub(crate) fn act_make_dir(
     Ok(())
 }
 
+#[allow(dead_code)]
+pub(crate) fn act_make_dir_reporting_created(
+    _authorization: &crate::atoms::comparison::ActionAuthorization,
+    target: &Path,
+) -> Result<Vec<PathBuf>, (Vec<PathBuf>, String)> {
+    let mut created = Vec::new();
+    if let Err(error) = check_act_path(target) {
+        return Err((created, error.to_string()));
+    }
+    if target.as_os_str().is_empty() {
+        return Err((created, "projectio-make-dir-empty-path".to_string()));
+    }
+    let mut components: Vec<_> = target.ancestors()
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    components.reverse();
+    for component in components {
+        match fs::create_dir(component) {
+            Ok(()) => {
+                created.push(component.to_path_buf());
+                crate::atoms::touch::record_made_directory(component, "known-good");
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                match fs::symlink_metadata(component) {
+                    Ok(metadata) if metadata.is_dir() => {}
+                    Ok(_) => return Err((created, format!("projectio-make-dir-not-directory {}", component.display()))),
+                    Err(error) => return Err((created, format!("projectio-make-dir-metadata {}: {error}", component.display()))),
+                }
+            }
+            Err(error) => return Err((created, format!("projectio-make-dir {}: {error}", component.display()))),
+        }
+    }
+    Ok(created)
+}
+
 pub(crate) fn act_make_dir_new(
     _auth: &crate::atoms::comparison::ActionAuthorization, path: &Path,
 ) -> std::io::Result<()> {
