@@ -3300,7 +3300,8 @@ fn run_dns_record(
     let reload_result = std::cell::RefCell::new(None);
     let reload_run = crate::atoms::comparison::execute_envelope_once(
         &mut envelope, Some(invocation),
-        || serde_json::to_value(crate::atoms::ask::change_unit::observe_systemd_state("reload", "unbound", false, None, 30)).map_err(|e| e.to_string()),
+        || serde_json::to_value(crate::atoms::ask::change_unit::systemctl("is-active-probe", "unbound", false, None, 30)).map_err(|e| e.to_string()),
+        // The accepted file projection requires one reload regardless of active state.
         |_| Ok(crate::atoms::envelope::CompareOutcome::Different),
         |_| Ok(Value::Null), |_, _| Ok(None),
         |authorization, _, _, _, _| {

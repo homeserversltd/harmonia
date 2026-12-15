@@ -347,7 +347,7 @@ pub(crate) fn execute_step_with_outputs(
             if apply && observation.changed {
                 if let Some(hold) = gateway_hold::active_work_hold(&owner.hermes_home, owner.uid) {
                     *held_slot.borrow_mut() = Some(hold);
-                    return Err("hermes-maintenance-held".into());
+                    return Ok(serde_json::json!({"changed": observation.changed, "held": true}));
                 }
             }
             if initial_slot.borrow().is_none() {
@@ -356,7 +356,9 @@ pub(crate) fn execute_step_with_outputs(
             Ok(serde_json::json!({"changed": observation.changed}))
         },
         |observation| {
-            Ok(if observation["changed"].as_bool() == Some(true) {
+            Ok(if observation["held"].as_bool() == Some(true) {
+                crate::atoms::envelope::CompareOutcome::Held
+            } else if observation["changed"].as_bool() == Some(true) {
                 crate::atoms::envelope::CompareOutcome::Different
             } else {
                 crate::atoms::envelope::CompareOutcome::Current
@@ -421,8 +423,10 @@ pub(crate) fn execute_step_with_outputs(
         |_, _, _| Ok(()),
     );
     let run = match run {
+        Ok(crate::atoms::envelope::CompareOutcome::Held) => Err(StepStop::Held(
+            held_slot.into_inner().ok_or("hermes-maintenance-hold-missing")?,
+        )),
         Ok(outcome) => Ok(outcome),
-        Err(_) if held_slot.borrow().is_some() => Err(StepStop::Held(held_slot.borrow_mut().take().expect("hold"))),
         Err(error) if error == "envelope-apply-requires-invocation-key" => Err(StepStop::Failed("hermes-maintenance-invocation-key-missing".into())),
         Err(error) => Err(StepStop::Failed(error)),
     };
