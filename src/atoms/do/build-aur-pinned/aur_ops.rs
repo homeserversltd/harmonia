@@ -388,6 +388,8 @@ mod mutation {
             });
             let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
                 "aur-bless", json!({"artifact": name, "install_path": install_path}), apply);
+            envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "aur-bless", ""));
             let run = comparison::execute_envelope_once(
                 &mut envelope, invocation,
                 || {
@@ -420,11 +422,6 @@ mod mutation {
                 },
                 |_, _, _| Ok(()),
             );
-        let disposition = run.as_ref().map(|outcome| format!("{outcome:?}")).unwrap_or_else(|_| "Blocked".into());
-        let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-            crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "aur-bless", &disposition);
-        envelope.record_stamp(stamp.clone());
-        crate::receipts::record_atom_stamp(stamp);
         let run = run?;
         let changed = run == crate::atoms::envelope::CompareOutcome::Different;
         let witness = projectio::engine_state_witness();

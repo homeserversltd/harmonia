@@ -208,6 +208,8 @@ pub(crate) fn plan(module_dir: &Path) -> Result<Plan, String> {
 fn change(unit: &str, action: &str, invocation: &InvocationKey) -> Result<bool, String> {
     let mut envelope = AtomEnvelope::for_active_press("model-slot-unit", serde_json::json!({"unit": unit, "action": action}), true);
     let after_state: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slot-unit", ""));
     let moved = comparison::execute_envelope_once(
         &mut envelope, Some(invocation),
         || {
@@ -266,11 +268,6 @@ fn change(unit: &str, action: &str, invocation: &InvocationKey) -> Result<bool, 
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &moved { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slot-unit", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     Ok(moved? == CompareOutcome::Different)
 }
 
@@ -308,6 +305,8 @@ pub(crate) fn execute(
             template_moved = file.movement.changed();
             if template_moved {
                 let mut envelope = AtomEnvelope::for_active_press("model-slots-daemon-reload", serde_json::json!({"unit": ""}), true);
+                envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+                    crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slots-daemon-reload", ""));
                 let result = comparison::execute_envelope_once(
                     &mut envelope, Some(invocation),
                     || Ok(serde_json::json!(template_moved)),
@@ -336,11 +335,6 @@ pub(crate) fn execute(
                         }
                     }, |_, _, _| Ok(()),
                 );
-                let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
-                let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-                    crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slots-daemon-reload", &disposition);
-                envelope.record_stamp(stamp.clone());
-                crate::receipts::record_atom_stamp(stamp);
                 result?;
             }
         }

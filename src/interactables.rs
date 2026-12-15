@@ -2606,6 +2606,7 @@ fn run_toolchain_ratchet(
     let action_failure = std::cell::RefCell::new(None::<String>);
     let rollback_failure = std::cell::RefCell::new(None::<String>);
     let observe_count = std::cell::Cell::new(0usize);
+    let executor_invoked = std::cell::Cell::new(false);
 
     // Keep the existing root/apply refusal ahead of the rustup preimage read.
     let envelope_result: Result<(), String> = (|| {
@@ -2624,6 +2625,12 @@ fn run_toolchain_ratchet(
             };
         let invocation_key = invocation_key
             .ok_or("toolchain-ratchet-apply-authorization-missing")?;
+        envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""),
+            "interactables", "toolchain-ratchet", "",
+        ));
+        executor_invoked.set(true);
         let outcome = crate::atoms::comparison::execute_envelope(
             &mut envelope,
             Some(invocation_key),
@@ -2802,17 +2809,18 @@ fn run_toolchain_ratchet(
     let commands = commands.into_inner();
     let mut receipt = receipt_state.into_inner();
     let remove_item = result.is_ok();
-    let disposition = if result.is_ok() { "Different" } else { "Blocked" };
-    let stamp = crate::module_dispatch::execution_stamp(
-        "",
-        crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""),
-        "interactables",
-        "toolchain-ratchet",
-        disposition,
-    );
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
+    if !executor_invoked.get() {
+        let stamp = crate::module_dispatch::execution_stamp(
+            "",
+            crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""),
+            "interactables",
+            "toolchain-ratchet",
+            "Blocked",
+        );
+        envelope.record_stamp(stamp.clone());
+        crate::receipts::record_atom_stamp(stamp);
+    }
     receipt["commands"] = Value::Array(commands.clone());
     let after = receipt.get("after").cloned().unwrap_or(Value::Null);
     receipt["actuator"] = serde_json::json!({

@@ -1182,15 +1182,14 @@ pub(crate) mod source_orchestration {
         let acquire = |_: &serde_json::Value| Ok(serde_json::Value::Null);
         let preimage = |_: &serde_json::Value, _: &serde_json::Value| Ok(None);
         let rollback = |_: &crate::atoms::comparison::ActionAuthorization, _: &crate::atoms::r#do::InvocationKey, _: &serde_json::Value| Ok(());
+        let module = crate::deeds::active_module_id(); let step = crate::deeds::active_step_id();
+        envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""), step.as_deref().unwrap_or(""), "pull-repo", operation, ""));
         let result = if once {
             comparison::execute_envelope_once(&mut envelope, Some(invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
         } else {
             comparison::execute_envelope(&mut envelope, Some(invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
         };
-        let module = crate::deeds::active_module_id(); let step = crate::deeds::active_step_id();
-        let disposition = match &result { Ok(CompareOutcome::Current) => "Current", Ok(CompareOutcome::Different) => "Different", _ => "Blocked" };
-        let stamp = crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""), step.as_deref().unwrap_or(""), "pull-repo", operation, disposition);
-        envelope.record_stamp(stamp.clone()); crate::receipts::record_atom_stamp(stamp);
+
         match result {
             Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current { observation: last.into_inner().expect("current pull observed"), decision: DiffDecision::Empty }),
             Ok(CompareOutcome::Different) => Ok(ComparisonRun::Moved { observation: last.into_inner().expect("moved pull observed"), decision: DiffDecision::Different, movement: movement.into_inner().expect("moved pull acted") }),

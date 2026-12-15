@@ -859,6 +859,11 @@ fn execute_with_module_provenance(
     );
     // Force Drift only for the pre-act observation; allow convergence afterward.
     let force_stage_pre_act = std::cell::Cell::new(true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "fetch-artifact", "fetch-artifact", "",
+    ));
     let result = crate::atoms::comparison::execute_envelope(
         &mut envelope,
         Some(invocation),
@@ -893,17 +898,6 @@ fn execute_with_module_provenance(
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result {
-        Ok(outcome) => format!("{outcome:?}"),
-        Err(_) => "Blocked".into(),
-    };
-    let stamp = crate::module_dispatch::execution_stamp(
-        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""),
-        "fetch-artifact", "fetch-artifact", &disposition,
-    );
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let run = match result {
         Ok(run) => run,
         Err(error) => {

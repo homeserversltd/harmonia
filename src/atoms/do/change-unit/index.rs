@@ -97,6 +97,8 @@ pub(crate) fn restore_service_state(
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "systemd-state-restore", serde_json::json!({"unit": state_before.name}), true,
     );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-state-restore", ""));
     let result = crate::atoms::comparison::execute_envelope_once(
         &mut envelope, Some(invocation),
         || {
@@ -189,11 +191,6 @@ pub(crate) fn restore_service_state(
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-state-restore", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     result?;
     let final_state = crate::atoms::ask::change_unit::snapshot_service_state(
         &state_before.name,

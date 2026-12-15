@@ -74,13 +74,9 @@ fn backfill_envelope<O: Clone + BackfillEnvelopeObservation, M: BackfillEnvelope
         seat.execute_envelope(&mut envelope, stamp, invocation, observe_json, compare_json,
             |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_json, |_, _, _| Ok(()))
     } else {
-        let result = comparison::execute_envelope(&mut envelope, invocation, observe_json, compare_json,
-            |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_json, |_, _, _| Ok(()));
-        let mut stamp = stamp;
-        stamp.disposition = match &result { Ok(outcome) => json!(outcome), Err(_) => json!("Blocked") };
-        envelope.record_stamp(stamp.clone());
-        crate::receipts::record_atom_stamp(stamp);
-        result
+        envelope.set_stamp_template(stamp);
+        comparison::execute_envelope(&mut envelope, invocation, observe_json, compare_json,
+            |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_json, |_, _, _| Ok(()))
     };
     match result {
         Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("backfill-observation-missing")?, decision: DiffDecision::Empty }),

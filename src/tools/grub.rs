@@ -159,6 +159,11 @@ fn apply_theme(
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "grub-theme-material", json!({"theme_directory": theme_dir, "grub_defaults": defaults}), true,
     );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "grub", "grub-theme-material", "",
+    ));
     let comparison = crate::atoms::comparison::execute_envelope_once(
         &mut envelope,
         invocation,
@@ -197,17 +202,6 @@ fn apply_theme(
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &comparison {
-        Ok(outcome) => format!("{outcome:?}"),
-        Err(_) => "Blocked".to_string(),
-    };
-    let stamp = crate::module_dispatch::execution_stamp(
-        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""),
-        "grub", "grub-theme-material", &disposition,
-    );
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let comparison = comparison?;
     let observed = &envelope.observed;
     let defaults_before = observed["before"].as_str().ok_or("grub-envelope-observation-invalid")?;

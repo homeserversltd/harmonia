@@ -57,6 +57,8 @@ pub(crate) struct AtomEnvelope {
     pub outputs: Value,
     #[serde(default)]
     pub stamps: Vec<AtomStamp>,
+    #[serde(skip)]
+    pub(crate) stamp_template: Option<AtomStamp>,
     #[serde(default)]
     pub touch: Value,
     #[serde(flatten)]
@@ -71,7 +73,7 @@ impl AtomEnvelope {
             routine: Value::Null, target: Value::Null, flags: Value::Null,
             observed: Value::Null, diff: Value::Null, acquire: Value::Null,
             preimage: Value::Null, movement: Value::Null, outputs: Value::Null,
-            stamps: Vec::new(), touch: Value::Null, extra: BTreeMap::new(),
+            stamps: Vec::new(), stamp_template: None, touch: Value::Null, extra: BTreeMap::new(),
         }
     }
 
@@ -96,6 +98,10 @@ impl AtomEnvelope {
         envelope.target = target;
         envelope.flags = serde_json::json!({"apply": apply});
         envelope
+    }
+
+    pub(crate) fn set_stamp_template(&mut self, stamp: AtomStamp) {
+        self.stamp_template = Some(stamp);
     }
 
     pub(crate) fn record_stamp(&mut self, stamp: AtomStamp) {

@@ -253,11 +253,40 @@ where
     }
 }
 
+fn finalize_stage7_stamp(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    result: &Result<crate::atoms::envelope::CompareOutcome, String>,
+) {
+    use serde_json::{json, Value};
+    let mut stamp = envelope.stamp_template.take().unwrap_or_default();
+    if stamp.module.is_null() { stamp.module = envelope.routine.get("module").cloned().unwrap_or(Value::Null); }
+    if stamp.step.is_null() { stamp.step = envelope.routine.get("step").cloned().unwrap_or(Value::Null); }
+    if stamp.at.is_null() { stamp.at = crate::module_dispatch::execution_stamp("", "", "", "", "", "").at; }
+    stamp.disposition = match result { Ok(outcome) => json!(outcome), Err(_) => Value::String("Blocked".into()) };
+    envelope.record_stamp(stamp.clone());
+    crate::receipts::record_atom_stamp(stamp);
+}
+
 /// The preparatory envelope path. Only a different, explicitly applied input
 /// reaches acquisition and the two action capabilities. Verification observes
 /// again, but never calls acquisition a second time.
 #[allow(dead_code)]
 pub(crate) fn execute_envelope(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    observe: impl FnMut() -> Result<serde_json::Value, String>,
+    compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
+    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
+    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
+) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+    let result = execute_envelope_inner(envelope, invocation, observe, compare, acquire, preimage, act, rollback);
+    finalize_stage7_stamp(envelope, &result);
+    result
+}
+
+fn execute_envelope_inner(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     mut observe: impl FnMut() -> Result<serde_json::Value, String>,
@@ -352,7 +381,7 @@ pub(crate) fn execute_envelope_with_ceiling(
     use std::cell::RefCell;
 
     let reason = RefCell::new(None);
-    let result = execute_envelope(
+    let result = execute_envelope_inner(
         envelope, invocation, observe,
         |observed| {
             let (decision, blocker) = compare_ceiling(observed);
@@ -375,6 +404,7 @@ pub(crate) fn execute_envelope_with_ceiling(
     if let Some(reason) = reason.into_inner() {
         envelope.diff = serde_json::json!({"outcome": CompareOutcome::Blocked, "reason": reason});
     }
+    finalize_stage7_stamp(envelope, &result);
     result
 }
 
@@ -393,6 +423,7 @@ pub(crate) fn execute_envelope_once(
     use crate::atoms::envelope::CompareOutcome;
     use serde_json::{json, Value};
 
+    let result = (|| {
     envelope.observed = Value::Null;
     envelope.diff = Value::Null;
     envelope.acquire = Value::Null;
@@ -453,6 +484,9 @@ pub(crate) fn execute_envelope_once(
         });
     }
     Ok(outcome)
+    })();
+    finalize_stage7_stamp(envelope, &result);
+    result
 }
 
 #[cfg(test)]

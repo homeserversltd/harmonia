@@ -81,6 +81,7 @@ pub(crate) fn reconcile(
     let compared = Cell::new(None);
     let attempted = Cell::new(false);
     let mut envelope = AtomEnvelope::for_active_press("change-owner", json!({"path":plan.path}), apply);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "change-owner", ""));
     let result = crate::atoms::comparison::execute_envelope(
         &mut envelope, invocation,
         || {
@@ -141,10 +142,6 @@ pub(crate) fn reconcile(
             Ok(())
         },
     );
-    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "change-owner", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let observed_before = first.into_inner();
     let compared_different = compared.get();
     let movement_attempted = attempted.get();

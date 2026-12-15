@@ -108,6 +108,8 @@ pub(crate) fn run(p: &Plan, apply: bool, invocation: Option<&InvocationKey>) -> 
     use crate::atoms::ask::build_aur_pinned::probe::{observe_installed_package, InstalledPackageObservation};
     let mut envelope = AtomEnvelope::for_active_press("install-aur-pinned", serde_json::json!({"package": p.package}), apply);
     let movement = std::cell::RefCell::new(None);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "install-aur-pinned", ""));
     let result = crate::atoms::comparison::execute_envelope_once(
         &mut envelope, invocation,
         || match observe_installed_package(&p.package) {
@@ -131,11 +133,6 @@ pub(crate) fn run(p: &Plan, apply: bool, invocation: Option<&InvocationKey>) -> 
         },
         |_, _, _| Ok(()),
     );
-    let disposition = result.as_ref().map(|x| format!("{x:?}")).unwrap_or_else(|_| "Blocked".into());
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "install-aur-pinned", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {

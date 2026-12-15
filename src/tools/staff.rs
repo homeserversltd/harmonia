@@ -247,6 +247,8 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
     let attempted = Cell::new(false);
     let mut atom = AtomEnvelope::for_active_press("staff-ask", serde_json::json!({"intent": act_intent}), true);
     let movement = std::cell::RefCell::new(None);
+    atom.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "staff", "staff-ask", ""));
     let action = comparison::execute_envelope_once(&mut atom, invocation,
         || Ok(serde_json::json!(decision == DiffDecision::Different)),
         |different| Ok(if different.as_bool() == Some(true) { CompareOutcome::Different } else { CompareOutcome::Current }),
@@ -258,11 +260,6 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
             *movement.borrow_mut() = Some(value);
             Ok(Value::Null)
         }, |_, _, _| Ok(()));
-    let disposition = match &action { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "staff", "staff-ask", &disposition);
-    atom.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let movement = match (action, movement.into_inner()) {
         (Ok(CompareOutcome::Different), Some(movement)) => movement,
         _ => return Ok(result(act_intent, diff, attempted.get(), &id, Some("staff-ask-act-failed"), false, false,

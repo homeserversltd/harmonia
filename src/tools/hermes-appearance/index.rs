@@ -823,16 +823,13 @@ fn owner_atom<T>(operation: &str, target: &Path, invocation: Option<&crate::atom
     // The native action already performed its own readback. Reuse that
     // witness so a second observation cannot lose an already-made change.
     let observed_after = std::cell::RefCell::new(None::<Value>);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "hermes-appearance", operation, ""));
     let result = crate::atoms::comparison::execute_envelope_once(&mut envelope, invocation,
         || match observed_after.borrow().as_ref() { Some(value) => Ok(value.clone()), None => observe() }, compare,
         |_| Ok(Value::Null), |_, _| Ok(None),
         |_, _, _, _, _| { let (value, after) = act()?; *observed_after.borrow_mut() = Some(after); *result_value.borrow_mut() = Some(value); Ok(Value::Null) },
         |_, _, _| Ok(()));
-    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "hermes-appearance", operation, &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     match result? {
         CompareOutcome::Current => Ok(None),
         CompareOutcome::Different => result_value.into_inner().map(Some).ok_or_else(|| format!("{operation}-not-executed")),

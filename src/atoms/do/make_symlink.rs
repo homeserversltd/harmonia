@@ -351,6 +351,7 @@ pub(crate) fn execute(
     );
     let observed = RefCell::new(None::<SymlinkObservation>);
     let movement = RefCell::new(None::<OperationOutcome>);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "make-symlink", "make-symlink", ""));
     let result = comparison::execute_envelope(
         &mut envelope, invocation,
         || {
@@ -381,10 +382,6 @@ pub(crate) fn execute(
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "make-symlink", "make-symlink", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let run = match result {
         Ok(CompareOutcome::Current | CompareOutcome::Planned) => return write_receipt(&request, TerminalReceipt::no_change(true)),
         Ok(CompareOutcome::Different) => ComparisonRun::Moved {

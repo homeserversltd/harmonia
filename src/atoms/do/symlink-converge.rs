@@ -311,6 +311,7 @@ pub(crate) fn symlink_converge(
     );
     let observed = RefCell::new(None::<SymlinkComparisonObservation>);
     let movement = RefCell::new(None::<crate::OperationOutcome>);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "symlink-converge", ""));
     let result = comparison::execute_envelope(
         &mut envelope, invocation,
         || {
@@ -350,10 +351,6 @@ pub(crate) fn symlink_converge(
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "symlink-converge", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let observation_result = match result {
         Ok(CompareOutcome::Current) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).map(|observation| ComparisonRun::Current { observation, decision: DiffDecision::Empty }),
         Ok(CompareOutcome::Different) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).and_then(|observation| Ok(ComparisonRun::Moved { observation, decision: DiffDecision::Different, movement: movement.into_inner().ok_or("symlink-converge-movement-missing")? })),

@@ -530,6 +530,8 @@ fn run_mask(
         "systemd-mask", json!({"service": service, "user": user, "target_user": target_user}), true,
     );
     let movement = std::cell::RefCell::new(None);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-mask", ""));
     let result = comparison::execute_envelope(
         &mut envelope, invocation,
         || {
@@ -567,11 +569,6 @@ fn run_mask(
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-mask", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let run = match result.map_err(|error| {
         if error == "envelope-act-did-not-converge: Different" {
             "systemd-mask-act-did-not-converge".to_string()
@@ -850,6 +847,8 @@ fn run_action_with_material_gate(
     );
     let latest = std::cell::RefCell::new(None::<change_unit::Observation>);
     let movement = std::cell::RefCell::new(None::<SystemdMovement>);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd", ""));
     let result = comparison::execute_envelope(
         &mut envelope, invocation,
         || {
@@ -998,11 +997,6 @@ fn run_action_with_material_gate(
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     let result = result.map_err(|error| {
         if error == "envelope-act-did-not-converge: Different" {
             "systemd-act-did-not-converge".to_string()

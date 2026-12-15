@@ -1254,6 +1254,8 @@ fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witnes
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "ritual-restore-write", serde_json::json!({"path": node.path}), true,
     );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "ritual", "ritual-restore-write", ""));
     let result = crate::atoms::comparison::execute_envelope_once(
         &mut envelope, Some(key),
         || {
@@ -1313,11 +1315,6 @@ fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witnes
         },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-        crate::deeds::active_step_id().as_deref().unwrap_or(""), "ritual", "ritual-restore-write", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     result.map(|_| ())
 }
 

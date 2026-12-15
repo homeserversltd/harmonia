@@ -16,18 +16,15 @@ use crate::CmdResult;
 
 const NAME: &str = "package";
 
-fn record_package_envelope_stamp(
+fn set_package_envelope_stamp_template(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
     operation: &str,
-    result: &Result<crate::atoms::envelope::CompareOutcome, String>,
 ) {
-    let disposition = match result { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".into() };
     let module = crate::deeds::active_module_id();
     let step = crate::deeds::active_step_id();
     let stamp = crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""),
-        step.as_deref().unwrap_or(""), "package", operation, &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
+        step.as_deref().unwrap_or(""), "package", operation, "");
+    envelope.set_stamp_template(stamp);
 }
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -444,6 +441,7 @@ fn package_tool_with_policy_for_backend_and_ceilings_inner(
     let initial = std::cell::RefCell::new(Some((entries, first_blocker.clone(), action_comparison)));
     let last = std::cell::RefCell::new((action_comparison, first_blocker.clone()));
     let movement = std::cell::RefCell::new(None);
+    set_package_envelope_stamp_template(&mut envelope, "package-ceiling");
     let result = crate::atoms::comparison::execute_envelope_with_ceiling(
         &mut envelope, invocation,
         || {
@@ -477,7 +475,7 @@ fn package_tool_with_policy_for_backend_and_ceilings_inner(
         },
         |_, _, _| Ok(()),
     );
-    record_package_envelope_stamp(&mut envelope, "package-ceiling", &result);
+
     let outcome = result?;
     if outcome == CompareOutcome::Planned {
         return Ok(OperationOutcome { ok: false, changed: false, skipped: true,
@@ -1550,6 +1548,7 @@ fn package_update_tool_inner(
         let observed_once = std::cell::Cell::new(false);
         let post_observation = std::cell::RefCell::new(None);
         let movement = std::cell::RefCell::new(None);
+        set_package_envelope_stamp_template(&mut envelope, "package-update");
         let authorized = comparison::execute_envelope_once(
             &mut envelope, invocation,
             || {
@@ -1608,7 +1607,7 @@ fn package_update_tool_inner(
             },
             |_, _, _| Ok(()),
         );
-        record_package_envelope_stamp(&mut envelope, "package-update", &authorized);
+
         authorized.map_err(|error| if error == "envelope-apply-requires-invocation-key" {
             "package-mutation-invocation-missing".to_string()
         } else { error })?;
@@ -1771,6 +1770,7 @@ fn keyring_repair_tool_inner(
     let before = std::cell::RefCell::new(None::<PackageObservation>);
     let after = std::cell::RefCell::new(None::<PackageObservation>);
     let movement = std::cell::RefCell::new(None::<OperationOutcome>);
+    set_package_envelope_stamp_template(&mut envelope, "package-keyring-repair");
     let result = comparison::execute_envelope(
         &mut envelope, invocation,
         || {
@@ -1808,7 +1808,7 @@ fn keyring_repair_tool_inner(
         },
         |_, _, _| Ok(()),
     );
-    record_package_envelope_stamp(&mut envelope, "package-keyring-repair", &result);
+
     let mut result = result.map_err(|error| if error == "envelope-apply-requires-invocation-key" {
         "keyring-repair-invocation-missing".to_string()
     } else { error });

@@ -452,16 +452,10 @@ impl Declaration {
         if permutation.attest == AttestProjection::AskAndAttest {
             return Err("ask-and-attest-declaration-has-no-act-path".into());
         }
-        let result = comparison::execute_envelope(envelope, invocation, observe, compare, acquire, preimage, act, rollback);
         stamp.tool = Value::String(self.tool.into());
         stamp.atom = self.deed.map(|deed| Value::String(deed.name().into())).unwrap_or(Value::Null);
-        stamp.disposition = match &result {
-            Ok(outcome) => serde_json::json!(outcome),
-            Err(_) => Value::String("Blocked".into()),
-        };
-        envelope.record_stamp(stamp.clone());
-        crate::receipts::record_atom_stamp(stamp);
-        result
+        envelope.set_stamp_template(stamp);
+        comparison::execute_envelope(envelope, invocation, observe, compare, acquire, preimage, act, rollback)
     }
 
     /// One-shot variant with the same declaration provenance ownership.
@@ -488,16 +482,10 @@ impl Declaration {
         if permutation.attest == AttestProjection::AskAndAttest {
             return Err("ask-and-attest-declaration-has-no-act-path".into());
         }
-        let result = comparison::execute_envelope_once(envelope, invocation, observe, compare, acquire, preimage, act, rollback);
         stamp.tool = Value::String(self.tool.into());
         stamp.atom = self.deed.map(|deed| Value::String(deed.name().into())).unwrap_or(Value::Null);
-        stamp.disposition = match &result {
-            Ok(outcome) => serde_json::json!(outcome),
-            Err(_) => Value::String("Blocked".into()),
-        };
-        envelope.record_stamp(stamp.clone());
-        crate::receipts::record_atom_stamp(stamp);
-        result
+        envelope.set_stamp_template(stamp);
+        comparison::execute_envelope_once(envelope, invocation, observe, compare, acquire, preimage, act, rollback)
     }
 }
 

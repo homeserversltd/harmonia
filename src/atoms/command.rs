@@ -1502,6 +1502,8 @@ fn execute_validated_step_inner(
             let first_observation = std::cell::Cell::new(true);
             let readback = std::cell::RefCell::new(None);
             let failed_action = std::cell::RefCell::new(None);
+            envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+                crate::deeds::active_step_id().as_deref().unwrap_or(""), "command", "run-command", ""));
             let outcome = crate::atoms::comparison::execute_envelope_once(
                 &mut envelope, invocation,
                 || {
@@ -1536,11 +1538,6 @@ fn execute_validated_step_inner(
                 },
                 |_, _, _| Ok(()),
             );
-            let disposition = match &outcome { Ok(value) => format!("{value:?}"), Err(_) => "Blocked".to_string() };
-            let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-                crate::deeds::active_step_id().as_deref().unwrap_or(""), "command", "run-command", &disposition);
-            envelope.record_stamp(stamp.clone());
-            crate::receipts::record_atom_stamp(stamp);
             if let Some(movement) = failed_action.into_inner() {
                 (Some(crate::CmdResult {
                     ok: movement.ok, code: movement.code.unwrap_or(-1),

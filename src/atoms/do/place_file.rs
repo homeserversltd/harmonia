@@ -117,6 +117,7 @@ fn file_envelope<O: Clone + FileEnvelopeObservation, M: FileEnvelopeMovement>(
     let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path": path}), invocation.is_some());
     let observed = RefCell::new(None::<O>);
     let movement = RefCell::new(None::<M>);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", operation, ""));
     let result = comparison::execute_envelope(
         &mut envelope, invocation,
         || { let value = observe()?; let json = value.envelope_value(); *observed.borrow_mut() = Some(value); Ok(json) },
@@ -125,10 +126,6 @@ fn file_envelope<O: Clone + FileEnvelopeObservation, M: FileEnvelopeMovement>(
         |authorization, _, _, _, _| { let value = act(authorization, observed.borrow().as_ref().ok_or("place-file-observation-missing")?)?; let json = value.envelope_value(); *movement.borrow_mut() = Some(value); Ok(json) },
         |_, _, _| Ok(()),
     );
-    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", operation, &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     match result {
         Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Empty }),
         Ok(CompareOutcome::Planned) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Different }),
@@ -482,6 +479,7 @@ pub(crate) fn execute_strict(
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "place-file-strict", json!({"path": request.path}), true,
     );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", "place-file-strict", ""));
     let result = crate::atoms::comparison::execute_envelope(
         &mut envelope, Some(request.invocation),
         || {
@@ -551,10 +549,6 @@ pub(crate) fn execute_strict(
             strict_restore(authorization, request.path, &old)
         },
     );
-    let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
-    let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", "place-file-strict", &disposition);
-    envelope.record_stamp(stamp.clone());
-    crate::receipts::record_atom_stamp(stamp);
     match result? {
         crate::atoms::envelope::CompareOutcome::Different => written.into_inner().ok_or_else(|| "place-file-strict-movement-missing".into()),
         _ => Err("place-file-strict-unexpected-current".into()),

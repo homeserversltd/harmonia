@@ -72,6 +72,7 @@ pub(crate) fn execute(
         use std::cell::RefCell;
         let first = RefCell::new(None);
         let mut envelope = AtomEnvelope::for_active_press("remove-file", json!({"path":target}), apply);
+        envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "remove-file", ""));
         let result = crate::atoms::comparison::execute_envelope(
             &mut envelope, invocation,
             || {
@@ -133,10 +134,6 @@ pub(crate) fn execute(
                 Ok(())
             },
         );
-        let disposition = match &result { Ok(outcome) => format!("{outcome:?}"), Err(_) => "Blocked".into() };
-        let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "remove-file", &disposition);
-        envelope.record_stamp(stamp.clone());
-        crate::receipts::record_atom_stamp(stamp);
         let run = match result {
             Ok(outcome) => {
                 let state = if envelope.observed["state"] == "absent" { RemovalObservation::Absent } else { RemovalObservation::RegularFile };
