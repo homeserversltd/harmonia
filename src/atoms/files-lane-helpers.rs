@@ -809,7 +809,6 @@ pub fn executable_present(
     executable_present_in_paths(request, request.search_scope.paths(), receipt_dir)
 }
 
-pub(crate) use crate::atoms::r#do::remove_file_organ::remove_declared_files;
 
 pub(crate) fn validate_relative_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() || path.is_absolute() {

@@ -934,7 +934,7 @@ pub(crate) fn execute_routine_child(
                 .and_then(|v| v.to_str())
                 .ok_or("remove-file-name-missing")?
                 .to_string();
-            let out = crate::atoms::r#do::remove_file_organ::execute(
+            let out = crate::remove_file::execute(
                 root,
                 &[name],
                 receipt_dir,

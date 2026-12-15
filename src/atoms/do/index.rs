@@ -9,8 +9,6 @@ pub(crate) mod backfill_file;
 pub(crate) mod make_symlink;
 #[path = "place_file.rs"]
 pub(crate) mod place_file;
-#[path = "remove_file_organ.rs"]
-pub(crate) mod remove_file_organ;
 #[path = "build-aur-pinned/index.rs"]
 pub(crate) mod build_aur_pinned;
 #[path = "build-crate/index.rs"]

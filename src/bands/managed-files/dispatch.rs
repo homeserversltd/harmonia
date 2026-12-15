@@ -284,7 +284,7 @@ pub(crate) fn files_remove_step(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<OperationOutcome, String> {
-    let outcome = crate::atoms::files::remove_declared_files(
+    let outcome = crate::remove_file::remove_declared_files(
         &PathBuf::from(string_arg(&step.args, "target_root")),
         &string_array_arg(&step.args, "paths"),
         module_dir,
