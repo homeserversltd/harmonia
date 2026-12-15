@@ -61,10 +61,7 @@ fn backend_query(request: &crate::set_clock::Request<'_>) -> CmdResult {
         "staff" => {
             let intent = "settings/datetime/household-time/state";
             let id = staff::send_id("set-clock", "observe");
-            let mut options = CaptureOptions::new().timeout_secs(request.timeout_secs);
-            if let Some(path) = request.state_path {
-                options.env.insert("CADUCEUS_HOUSEHOLD_TIME_STATE_PATH".into(), path.into());
-            }
+            let options = CaptureOptions::new().timeout_secs(request.timeout_secs);
             return staff::capture_intent(intent, &id, &serde_json::json!({}), options)
                 .unwrap_or_else(|| CmdResult {
                     ok: false,

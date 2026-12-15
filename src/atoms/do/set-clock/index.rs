@@ -145,6 +145,10 @@ pub(crate) fn run(
         crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or("set-clock-movement-missing")?,
         other => return Err(format!("set-clock-unexpected-outcome-{other:?}")),
     };
+    // A refused staff receipt must stay failed at the tool boundary too.
+    if request.backend == "staff" && !result.ok {
+        return Ok(result);
+    }
     if request.operation == "resolve" && (!result.ok || serde_json::from_str::<serde_json::Value>(&result.stdout)
         .ok().and_then(|value| value.get("ok").and_then(serde_json::Value::as_bool)) == Some(false)) {
         return Ok(crate::tools::household_time::preserved("household-time-resolve-failed", result));
@@ -300,21 +304,30 @@ fn command_inner(
             )
         }
         "staff" => {
-            let mut args =
-                vec!["PYTHONPATH=/usr/local/sbin".into()];
-            if let Some(path) = request.state_path {
-                args.push(format!("CADUCEUS_HOUSEHOLD_TIME_STATE_PATH={path}"));
-            }
-            args.extend([
-                "/usr/bin/python3".into(),
-                "-m".into(),
-                "agathodaimon.household_time".into(),
-                operation.into(),
-            ]);
-            if let Some(zone) = timezone {
-                args.push(zone.into());
-            }
-            ("/usr/bin/env".into(), args)
+            let (intent, payload) = match operation {
+                "resolve" => ("settings/datetime/household-time/resolve", serde_json::json!({})),
+                "set-timezone" => ("settings/datetime/household-time/set-timezone",
+                    serde_json::json!({"timezone": timezone.ok_or("set-clock-timezone-missing")?})),
+                "ensure-ntp" => ("settings/datetime/household-time/ensure-ntp", serde_json::json!({})),
+                _ => return Ok(CmdResult { ok: false, code: -1, stdout: String::new(),
+                    stderr: "household-time-operation-invalid".into() }),
+            };
+            let id = crate::tools::staff::send_id("set-clock", operation);
+            let Some((program, args, json)) = crate::tools::staff::prepare_socket_request(
+                intent, &id, &payload, request.timeout_secs,
+            ) else {
+                return Ok(CmdResult { ok: false, code: -1, stdout: String::new(),
+                    stderr: "household-time-staff-envelope-unavailable".into() });
+            };
+            let result = atoms::r#do::run_command::command_with_timeout(
+                authorization, invocation, &program, &args, Duration::from_secs(request.timeout_secs),
+            )?;
+            return Ok(CmdResult {
+                ok: result.ok && crate::tools::staff::receipt_ok(intent, &result.stdout),
+                code: result.code.unwrap_or(-1),
+                stdout: result.stdout,
+                stderr: result.stderr.replace(&json, "[redacted]"),
+            });
         }
         _ => {
             return Ok(CmdResult {

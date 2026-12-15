@@ -196,6 +196,20 @@ fn staff_receipt<'a>(value: &'a Value, intent: &str) -> Option<&'a Value> {
         .then_some(inner)
 }
 
+pub(crate) fn receipt_ok(intent: &str, stdout: &str) -> bool {
+    serde_json::from_str(stdout).ok().is_some_and(|value| {
+        staff_receipt(&value, intent)
+            .is_some_and(|receipt| unblocked(&receipt["firstMissingSignal"]))
+    })
+}
+
+pub(crate) fn prepare_socket_request(intent: &str, id: &str, payload: &Value, timeout: u64)
+    -> Option<(String, Vec<String>, String)> {
+    let json = envelope(intent, id, payload)?;
+    let args = curl_args(intent, &json, timeout);
+    Some((CURL.into(), args, json))
+}
+
 fn result(intent: &str, diff: &str, executed: bool, id: &str, signal: Option<&str>,
           skipped: bool, changed: bool, command: Option<CmdResult>) -> OperationOutcome {
     let mut message = format!("staff ask stop={intent} diff={diff} executed={executed} intent_id={id}");
