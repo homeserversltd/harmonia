@@ -545,7 +545,7 @@ pub(crate) fn execute_routine_child_with_staging(
     receipt_dir: &std::path::Path,
     apply: bool,
     invocation: Option<&crate::tools::files::InvocationKey>,
-    staging: Option<&crate::atoms::r#do::fetch_artifact::ReleaseStagingRoot>,
+    staging: Option<&crate::tools::fetch_artifact::ReleaseStagingRoot>,
 ) -> Result<
     (
         crate::OperationOutcome,

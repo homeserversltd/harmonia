@@ -453,7 +453,7 @@
         "permutations": [
           {
             "name": "fetch",
-            "deed": "fetch-artifact",
+            "deed": "write-file",
             "inputs": [
               {
                 "name": "component",

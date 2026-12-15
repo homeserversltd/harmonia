@@ -1,6 +1,37 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+
+/// The private Release scratch seat derived from an existing source checkout.
+#[derive(Debug, Clone)]
+pub(crate) struct ReleaseStagingRoot {
+    source: PathBuf,
+    root: PathBuf,
+}
+
+impl ReleaseStagingRoot {
+    pub(crate) fn from_source(source: &Path) -> Option<Self> {
+        if !source.is_absolute() || source.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+            return None;
+        }
+        Some(Self { source: source.to_path_buf(), root: source.join("target/harmonia-release") })
+    }
+}
+
+fn verify_download(download: &crate::atoms::ask::fetch_artifact::Download) -> Result<(), String> {
+    if !crate::atoms::ask::fetch_artifact::validate_source_sha(&download.manifest.source_sha) {
+        return Err("fetch-artifact-source-identity-invalid".into());
+    }
+    if crate::atoms::file_sha256(&download.bytes) != download.manifest.sha256 {
+        return Err("fetch-artifact-sha256-mismatch".into());
+    }
+    if !crate::atoms::ask::fetch_artifact::identity_matches_bytes(
+        &download.bytes, &download.manifest.source_sha, &download.identity, &download.manifest.component
+    ) {
+        return Err("fetch-artifact-source-identity-missing".into());
+    }
+    Ok(())
+}
 
 pub(crate) struct FetchArtifactExecution {
     pub outcome: crate::OperationOutcome,
@@ -86,7 +117,7 @@ pub(crate) fn execute_for_release_staging(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     module_id: &str,
-    staging: Option<&crate::atoms::r#do::fetch_artifact::ReleaseStagingRoot>,
+    staging: Option<&ReleaseStagingRoot>,
 ) -> Result<FetchArtifactExecution, String> {
     execute_with_module_provenance(args, receipt_dir, apply, invocation, Some(module_id), staging)
 }
@@ -97,7 +128,7 @@ fn execute_with_module_provenance(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     module_id: Option<&str>,
-    release_staging: Option<&crate::atoms::r#do::fetch_artifact::ReleaseStagingRoot>,
+    release_staging: Option<&ReleaseStagingRoot>,
 ) -> Result<FetchArtifactExecution, String> {
     let required = |name: &str| {
         args.get(name)
@@ -862,7 +893,7 @@ fn execute_with_module_provenance(
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
         "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""),
-        "fetch-artifact", "fetch-artifact", "",
+        "fetch-artifact", "write-file", "",
     ));
     let result = crate::atoms::comparison::execute_envelope(
         &mut envelope,
@@ -886,12 +917,13 @@ fn execute_with_module_provenance(
         |_| Ok(Value::Null),
         |_, _| Ok(None),
         |authorization, key, _, _, _| {
-            crate::atoms::r#do::fetch_artifact::install_release_staging(
-                &authorization,
-                key,
+            verify_download(&download)?;
+            crate::atoms::r#do::write_file::place_verified_artifact(
+                authorization,
+                *key,
                 destination,
-                &download,
-                release_staging,
+                &download.bytes,
+                release_staging.map(|staging| (staging.source.as_path(), staging.root.as_path())),
                 xenia_artifact,
             )?;
             Ok(Value::Null)

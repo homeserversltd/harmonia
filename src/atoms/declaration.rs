@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 pub enum Deed {
     BuildAurPinned,
     BuildCrate,
-    FetchArtifact,
     BuildVenv,
     ChangeMode,
     ChangeOwner,
@@ -34,7 +33,6 @@ impl Deed {
         match self {
             Self::BuildAurPinned => "build-aur-pinned",
             Self::BuildCrate => "build-crate",
-            Self::FetchArtifact => "fetch-artifact",
             Self::BuildVenv => "build-venv",
             Self::ChangeMode => "change-mode",
             Self::ChangeOwner => "change-owner",
@@ -59,10 +57,9 @@ impl Deed {
         &DEEDS
     }
 }
-const DEEDS: [Deed; 21] = [
+const DEEDS: [Deed; 20] = [
     Deed::BuildAurPinned,
     Deed::BuildCrate,
-    Deed::FetchArtifact,
     Deed::BuildVenv,
     Deed::ChangeMode,
     Deed::ChangeOwner,
@@ -219,7 +216,6 @@ fn deed(v: &Value) -> Result<Option<Deed>, String> {
     let d = match n {
         "build-aur-pinned" => Deed::BuildAurPinned,
         "build-crate" => Deed::BuildCrate,
-        "fetch-artifact" => Deed::FetchArtifact,
         "build-venv" => Deed::BuildVenv,
         "change-mode" => Deed::ChangeMode,
         "change-owner" => Deed::ChangeOwner,

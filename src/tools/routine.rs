@@ -515,7 +515,7 @@ fn execute_routine_tool(
     software_authorization: Option<&crate::SoftwareApplyAuthorization>,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     routine_id: Option<&str>,
-    release_staging: Option<&crate::atoms::r#do::fetch_artifact::ReleaseStagingRoot>,
+    release_staging: Option<&crate::tools::fetch_artifact::ReleaseStagingRoot>,
 ) -> Result<
     (
         OperationOutcome,
