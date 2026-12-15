@@ -18,6 +18,8 @@ pub(crate) struct ReceiptCarrier {
     receipt_directory: Option<PathBuf>,
     proposal_observation: Option<Option<usize>>,
     content_prior_head: Option<Option<String>>,
+    config_source_step: Option<String>,
+    config_active_lane: Option<String>,
     config_witnesses: BTreeMap<(String, String, String, String), serde_json::Value>,
     config_recognitions: BTreeMap<String, serde_json::Value>,
 }
@@ -47,6 +49,8 @@ impl ReceiptCarrierGuard {
             carrier.json_run_stdout = outer.json_run_stdout;
             carrier.receipt_directory = outer.receipt_directory.clone();
             carrier.proposal_observation = outer.proposal_observation;
+            carrier.config_source_step = outer.config_source_step.clone();
+            carrier.config_active_lane = outer.config_active_lane.clone();
         }
         ACTIVE_RECEIPT.with(|active| active.replace(Some(Rc::new(RefCell::new(carrier)))));
         Self { previous }
@@ -79,6 +83,36 @@ impl Drop for ReceiptLease {
     fn drop(&mut self) {
         if self.installed { ACTIVE_RECEIPT.with(|active| { active.replace(None); }); }
     }
+}
+
+pub(crate) struct ConfigSourceStepGuard { lease: ReceiptLease, previous: Option<String> }
+impl ConfigSourceStepGuard {
+    pub(crate) fn enter(step_id: &str) -> Self {
+        let lease = ReceiptLease::acquire();
+        let previous = lease.carrier.borrow_mut().config_source_step.replace(step_id.to_owned());
+        Self { lease, previous }
+    }
+}
+impl Drop for ConfigSourceStepGuard {
+    fn drop(&mut self) { self.lease.carrier.borrow_mut().config_source_step = self.previous.take(); }
+}
+pub(crate) fn config_source_step() -> Option<String> {
+    active_receipt().and_then(|carrier| carrier.borrow().config_source_step.clone())
+}
+
+pub(crate) struct ConfigActiveLaneGuard { lease: ReceiptLease, previous: Option<String> }
+impl ConfigActiveLaneGuard {
+    pub(crate) fn enter(lane: Option<&str>) -> Self {
+        let lease = ReceiptLease::acquire();
+        let previous = std::mem::replace(&mut lease.carrier.borrow_mut().config_active_lane, lane.map(str::to_owned));
+        Self { lease, previous }
+    }
+}
+impl Drop for ConfigActiveLaneGuard {
+    fn drop(&mut self) { self.lease.carrier.borrow_mut().config_active_lane = self.previous.take(); }
+}
+pub(crate) fn config_active_lane() -> Option<String> {
+    active_receipt().and_then(|carrier| carrier.borrow().config_active_lane.clone())
 }
 
 /// Reuse the enclosing press, or retain a temporary carrier for standalone preflight.

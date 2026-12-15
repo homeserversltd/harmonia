@@ -10,7 +10,6 @@ use crate::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::cell::RefCell;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -18,38 +17,21 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-thread_local! {
-    static CONFIG_SOURCE_STEP: RefCell<Option<String>> = const { RefCell::new(None) };
-    static CONFIG_ACTIVE_LANE: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub(crate) struct ConfigActiveLaneGuard(Option<String>);
+pub(crate) struct ConfigActiveLaneGuard { _guard: crate::receipts::ConfigActiveLaneGuard }
 
 impl ConfigActiveLaneGuard {
     pub(crate) fn enter(lane: Option<&str>) -> Self {
-        Self(CONFIG_ACTIVE_LANE.with(|current| current.replace(lane.map(str::to_owned))))
-    }
-}
-
-impl Drop for ConfigActiveLaneGuard {
-    fn drop(&mut self) {
-        CONFIG_ACTIVE_LANE.with(|current| current.replace(self.0.take()));
+        Self { _guard: crate::receipts::ConfigActiveLaneGuard::enter(lane) }
     }
 }
 
 /// A lowered file child belongs to its source ladder step, not to its generated name.
 /// Keep that identity only for this routine call and restore it on every return.
-pub(crate) struct ConfigSourceStepGuard(Option<String>);
+pub(crate) struct ConfigSourceStepGuard { _guard: crate::receipts::ConfigSourceStepGuard }
 
 impl ConfigSourceStepGuard {
     pub(crate) fn enter(step_id: &str) -> Self {
-        Self(CONFIG_SOURCE_STEP.with(|current| current.replace(Some(step_id.to_owned()))))
-    }
-}
-
-impl Drop for ConfigSourceStepGuard {
-    fn drop(&mut self) {
-        CONFIG_SOURCE_STEP.with(|current| current.replace(self.0.take()));
+        Self { _guard: crate::receipts::ConfigSourceStepGuard::enter(step_id) }
     }
 }
 
@@ -1422,7 +1404,7 @@ pub(crate) fn config_act_binding(
         return Err("config-act-manifest-not-regular-or-too-large".into());
     }
     let bytes = read_regular_file_no_follow(&manifest_path, "config-act-manifest")?;
-    let source_step_id = CONFIG_SOURCE_STEP.with(|current| current.borrow().clone())
+    let source_step_id = crate::receipts::config_source_step()
         .unwrap_or_else(|| step_id.to_owned());
     if !manifest.ladder.iter().any(|step| step.step_id == source_step_id) {
         return Err("config-act-source-step-binding-invalid".into());
@@ -1440,7 +1422,7 @@ pub(crate) fn config_act_binding(
         "manifest_path": manifest_path,
         "manifest_sha256": format!("{:x}", Sha256::digest(&bytes)),
         "target_step_id": source_step_id,
-        "active_lane": CONFIG_ACTIVE_LANE.with(|current| current.borrow().clone()),
+        "active_lane": crate::receipts::config_active_lane(),
         "selected_profile_index": selected_profile_index,
     }))
 }
