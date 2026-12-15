@@ -401,13 +401,33 @@ fn schedule_command(
     cadence: bool,
 ) -> Result<(), String> {
     let ran = Cell::new(false);
-    schedule_atom(transition, "run-command", serde_json::json!({"argv": args}), invocation,
+    let mut envelope = AtomEnvelope::for_active_press(transition, serde_json::json!({"argv": args}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "RenewSelf", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "", "run-command", "",
+    ));
+    comparison::execute_envelope_once(
+        &mut envelope, Some(invocation),
         || Ok(serde_json::json!({
-            "current": ran.get(),
             "command_succeeded": ran.get(),
             "enabled_state": if args.contains(&TIMER_NAME) { manager_state("is-enabled", TIMER_NAME) } else { None },
         })),
-        |authorization, key| {
+        |observed| {
+            // A scheduled command must run even if its unit already appears enabled:
+            // the file may have changed. Afterward, compare the actual unit state.
+            let completed = observed["command_succeeded"] == true;
+            let enabled = observed["enabled_state"].as_str();
+            let current = completed && if args.contains(&"enable") {
+                enabled == Some("enabled")
+            } else if args.contains(&"disable") {
+                enabled.is_some_and(|state| !state.starts_with("enabled"))
+            } else {
+                true // daemon-reload is observed by its successful command exit.
+            };
+            Ok(if current { CompareOutcome::Current } else { CompareOutcome::Different })
+        },
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
             if cadence {
                 let result = run_command::command_with_timeout(
                     &authorization, *key, "/usr/bin/systemctl", &["daemon-reload".into()],
@@ -420,8 +440,9 @@ fn schedule_command(
                 systemctl(&authorization, key, args)?;
             }
             ran.set(true);
-            Ok(())
+            Ok(serde_json::Value::Null)
         },
+        |_, _, _| Ok(()),
     )?;
     Ok(())
 }
