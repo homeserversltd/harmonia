@@ -4,7 +4,9 @@ use crate::atoms::r#do::{
     write_file::{file_write, FileWriteOptions},
     InvocationKey,
 };
-use crate::tools::comparison::{self, DiffDecision};
+use crate::tools::comparison;
+use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+use std::cell::Cell;
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -69,26 +71,13 @@ pub(crate) fn reconcile_update_timer(
     if apply && drift {
         let invocation =
             invocation.ok_or_else(|| "harmonia-timer-cadence-invocation-missing".to_string())?;
-        let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
-            "harmonia-timer-cadence", serde_json::json!({"path": timer_path}), true,
-        );
-        envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
-            "RenewSelf", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-            crate::deeds::active_step_id().as_deref().unwrap_or(""), "", "write-file", "",
-        ));
-        let result = comparison::execute_envelope_once(
-            &mut envelope, Some(invocation),
-            || Ok(serde_json::json!(fs::read(&timer_path).ok().as_deref() == Some(desired.as_slice()))),
-            |current| Ok(if current.as_bool() == Some(true) {
-                crate::atoms::envelope::CompareOutcome::Current
-            } else {
-                crate::atoms::envelope::CompareOutcome::Different
-            }),
-            |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
-            |authorization, _, _, _, _| {
+        let result = schedule_atom(
+            "harmonia-timer-cadence", "write-file", serde_json::json!({"path": timer_path}), invocation,
+            || Ok(serde_json::json!({"current": fs::read(&timer_path).ok().as_deref() == Some(desired.as_slice())})),
+            |authorization, key| {
                 crate::atoms::r#do::write_file::file_write(
                     &authorization,
-                    *invocation,
+                    *key,
                     &timer_path,
                     &desired,
                     crate::atoms::r#do::write_file::FileWriteOptions {
@@ -99,24 +88,11 @@ pub(crate) fn reconcile_update_timer(
                         backup_to: None,
                     },
                 )?;
-                let reload = run_command::command_with_timeout(
-                    &authorization,
-                    *invocation,
-                    "/usr/bin/systemctl",
-                    &["daemon-reload".into()],
-                    std::time::Duration::from_secs(30),
-                )?;
-                if !reload.ok {
-                    return Err(format!(
-                        "harmonia-timer-daemon-reload-failed code={:?}",
-                        reload.code
-                    ));
-                }
-                Ok(serde_json::Value::Null)
+                Ok(())
             },
-            |_, _, _| Ok(()),
         )?;
         if result == crate::atoms::envelope::CompareOutcome::Different {
+            schedule_command("harmonia-timer-cadence-reload", invocation, &["daemon-reload"], true)?;
             if fs::read(&timer_path).ok().as_deref() != Some(desired.as_slice()) {
                 let receipt = cadence_receipt(
                     &cadence.calendar,
@@ -358,16 +334,6 @@ struct ScheduleDiff {
     reload: bool,
 }
 
-impl ScheduleDiff {
-    fn decision(&self) -> DiffDecision {
-        if self.files.contains(&true) || self.timer_action || self.reload {
-            DiffDecision::Different
-        } else {
-            DiffDecision::Empty
-        }
-    }
-}
-
 fn manager_state(kind: &str, unit: &str) -> Option<String> {
     crate::atoms::ask::change_unit::state(kind, unit, false, None, 30)
 }
@@ -401,6 +367,62 @@ fn systemctl(
             result.stderr.trim()
         ));
     }
+    Ok(())
+}
+
+// One envelope owns exactly one DoFamily primitive; the observer is called
+// both before and after the action by execute_envelope_once.
+fn schedule_atom(
+    transition: &str,
+    atom: &str,
+    target: serde_json::Value,
+    invocation: &InvocationKey,
+    observe: impl FnMut() -> Result<serde_json::Value, String>,
+    act: impl FnOnce(ActionAuthorization, &InvocationKey) -> Result<(), String>,
+) -> Result<CompareOutcome, String> {
+    let mut envelope = AtomEnvelope::for_active_press(transition, target, true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "RenewSelf", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "", atom, "",
+    ));
+    comparison::execute_envelope_once(
+        &mut envelope, Some(invocation), observe,
+        |observed| Ok(if observed["current"] == true { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| { act(authorization, key)?; Ok(serde_json::Value::Null) },
+        |_, _, _| Ok(()),
+    )
+}
+
+fn schedule_command(
+    transition: &str,
+    invocation: &InvocationKey,
+    args: &[&str],
+    cadence: bool,
+) -> Result<(), String> {
+    let ran = Cell::new(false);
+    schedule_atom(transition, "run-command", serde_json::json!({"argv": args}), invocation,
+        || Ok(serde_json::json!({
+            "current": ran.get(),
+            "command_succeeded": ran.get(),
+            "enabled_state": if args.contains(&TIMER_NAME) { manager_state("is-enabled", TIMER_NAME) } else { None },
+        })),
+        |authorization, key| {
+            if cadence {
+                let result = run_command::command_with_timeout(
+                    &authorization, *key, "/usr/bin/systemctl", &["daemon-reload".into()],
+                    std::time::Duration::from_secs(30),
+                )?;
+                if !result.ok {
+                    return Err(format!("harmonia-timer-daemon-reload-failed code={:?}", result.code));
+                }
+            } else {
+                systemctl(&authorization, key, args)?;
+            }
+            ran.set(true);
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
@@ -517,60 +539,45 @@ fn install_timer_inner(
         })?);
     let service_bytes = SERVICE_UNIT.as_bytes();
     let timer_bytes = rendered_timer.as_bytes();
-    comparison::execute_mode(
-        "harmonia-timer-install",
-        || {
-            let files = [
-                unit_needs_write(&service, service_bytes)?,
-                unit_needs_write(&timer, timer_bytes)?,
-            ];
-            // Matching bytes do not say whether the timer has been enabled.
-            let timer_action = enable
-                && (files[1]
-                    || manager_state("is-enabled", TIMER_NAME).as_deref() != Some("enabled"));
-            Ok::<_, String>(ScheduleDiff {
-                files,
-                timer_action,
-                reload: reload && needs_reload(&files, timer_action),
-            })
-        },
-        ScheduleDiff::decision,
-        |authorization, changes| {
-            if changes.files.contains(&true) {
-                crate::atoms::projectio::act_make_dir(&authorization, &options.root)
-                    .map_err(|err| format!("harmonia-timer-root-create-failed {}: {err}", options.root.display()))?;
+    let apply_changes = || -> Result<(), String> {
+        let files = [unit_needs_write(&service, service_bytes)?, unit_needs_write(&timer, timer_bytes)?];
+        let timer_action = enable
+            && (files[1] || manager_state("is-enabled", TIMER_NAME).as_deref() != Some("enabled"));
+        let changes = ScheduleDiff { files, timer_action, reload: reload && needs_reload(&files, timer_action) };
+        if changes.files.contains(&true) && !options.root.exists() {
+            schedule_atom("harmonia-timer-root", "make-dir", serde_json::json!({"path": options.root}), invocation,
+                || Ok(serde_json::json!({"current": options.root.exists()})),
+                |authorization, key| {
+                    if !options.root.exists() {
+                        crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, &options.root)
+                            .map_err(|err| format!("harmonia-timer-root-create-failed {}: {err}", options.root.display()))?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        for ((path, bytes), changed) in [(&service, service_bytes), (&timer, timer_bytes)].into_iter().zip(changes.files) {
+            if changed {
+                schedule_atom("harmonia-timer-unit-write", "write-file", serde_json::json!({"path": path}), invocation,
+                    || Ok(serde_json::json!({"current": !unit_needs_write(path, bytes)?})),
+                    |authorization, key| {
+                        file_write(&authorization, *key, path, bytes, FileWriteOptions {
+                            write_bytes: true, mode: Some(0o644), uid: None, gid: None, backup_to: None,
+                        })?;
+                        Ok(())
+                    },
+                )?;
             }
-            for ((path, bytes), changed) in [(&service, service_bytes), (&timer, timer_bytes)]
-                .into_iter()
-                .zip(changes.files)
-            {
-                if changed {
-                    file_write(
-                        &authorization,
-                        *invocation,
-                        path,
-                        bytes,
-                        FileWriteOptions {
-                            write_bytes: true,
-                            mode: Some(0o644),
-                            uid: None,
-                            gid: None,
-                            backup_to: None,
-                        },
-                    )?;
-                }
-            }
-            if changes.timer_action {
-                systemctl(&authorization, invocation, &["--no-reload", "enable", TIMER_NAME])?;
-            }
-            if changes.reload {
-                systemctl(&authorization, invocation, &["daemon-reload"])?;
-            }
-            Ok(())
-        },
-        false, // The file atom verifies its write; systemctl owns its command result.
-    )
-    .map_err(|signal| TimerCommandFailure { signal })?;
+        }
+        if changes.timer_action {
+            schedule_command("harmonia-timer-enable", invocation, &["--no-reload", "enable", TIMER_NAME], false)?;
+        }
+        if changes.reload {
+            schedule_command("harmonia-timer-install-reload", invocation, &["daemon-reload"], false)?;
+        }
+        Ok(())
+    };
+    apply_changes().map_err(|signal| TimerCommandFailure { signal })?;
     Ok(timer_command_output(
         "install-timer",
         "harmonia.installer.timer_plan.v1",
@@ -625,56 +632,48 @@ fn uninstall_timer_inner(
             stdout,
         ));
     }
-    comparison::execute_mode(
-        "harmonia-timer-uninstall",
-        || {
-            let files = [
-                unit_metadata(&timer)?.is_some(),
-                unit_metadata(&service)?.is_some(),
-            ];
-            let timer_action = if !options.host {
-                false
-            } else if files[0] {
-                true
-            } else {
-                // A removed file can still have a loaded timer in the manager.
-                let state = manager_state("load-state", TIMER_NAME)
-                    .ok_or("harmonia-timer-load-state-unavailable")?;
-                state != "not-found"
-            };
-            Ok::<_, String>(ScheduleDiff {
-                files,
-                timer_action,
-                reload: options.host && options.reload && needs_reload(&files, timer_action),
-            })
-        },
-        ScheduleDiff::decision,
-        |authorization, changes| {
-            if changes.timer_action {
-                systemctl(
-                    &authorization,
-                    invocation,
-                    &["--no-reload", "disable", "--now", TIMER_NAME],
+    let apply_changes = || -> Result<(), String> {
+        let files = [unit_metadata(&timer)?.is_some(), unit_metadata(&service)?.is_some()];
+        let timer_action = if !options.host {
+            false
+        } else if files[0] {
+            true
+        } else {
+            // A removed file can still have a loaded timer in the manager.
+            let state = manager_state("load-state", TIMER_NAME)
+                .ok_or("harmonia-timer-load-state-unavailable")?;
+            state != "not-found"
+        };
+        let changes = ScheduleDiff {
+            files, timer_action,
+            reload: options.host && options.reload && needs_reload(&files, timer_action),
+        };
+        if changes.timer_action {
+            schedule_command("harmonia-timer-disable", invocation,
+                &["--no-reload", "disable", "--now", TIMER_NAME], false)?;
+        }
+        for (path, remove) in [&timer, &service].into_iter().zip(changes.files) {
+            if remove {
+                schedule_atom("harmonia-timer-unit-remove", "remove-file", serde_json::json!({"path": path}), invocation,
+                    || Ok(serde_json::json!({"current": unit_metadata(path)?.is_none()})),
+                    |authorization, key| {
+                        crate::atoms::r#do::remove_file::remove_file(&authorization, *key, path)
+                            .map_err(|err| format!("harmonia-timer-unit-remove-failed {}: {err}", path.display()))?;
+                        Ok(())
+                    },
                 )?;
             }
-            for (path, remove) in [&timer, &service].into_iter().zip(changes.files) {
-                if !remove {
-                    continue;
-                }
-                crate::atoms::r#do::remove_file::remove_file(&authorization, *invocation, path)
-                    .map_err(|err| format!("harmonia-timer-unit-remove-failed {}: {err}", path.display()))?;
-            }
-            if unit_metadata(&timer)?.is_some() || unit_metadata(&service)?.is_some() {
-                return Err("harmonia-timer-uninstall-act-did-not-converge".into());
-            }
-            if changes.reload {
-                systemctl(&authorization, invocation, &["daemon-reload"])?;
-            }
-            Ok(())
-        },
-        false, // File absence is checked before the final manager command.
-    )
-    .map_err(|signal| TimerCommandFailure { signal })?;
+        }
+        if (changes.files.contains(&true) || changes.timer_action || changes.reload)
+            && (unit_metadata(&timer)?.is_some() || unit_metadata(&service)?.is_some()) {
+            return Err("harmonia-timer-uninstall-act-did-not-converge".into());
+        }
+        if changes.reload {
+            schedule_command("harmonia-timer-uninstall-reload", invocation, &["daemon-reload"], false)?;
+        }
+        Ok(())
+    };
+    apply_changes().map_err(|signal| TimerCommandFailure { signal })?;
     Ok(timer_command_output(
         "uninstall-timer",
         "harmonia.installer.timer_plan.v1",
