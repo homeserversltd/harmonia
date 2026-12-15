@@ -1388,7 +1388,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8], key: &InvocationKey) -> Result<
         |authorization, _| {
             crate::tools::files::file_write(
                 &authorization,
-                key,
+                *key,
                 path,
                 bytes,
                 crate::tools::files::FileWriteOptions {

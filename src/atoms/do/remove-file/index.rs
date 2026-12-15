@@ -13,7 +13,7 @@ pub(crate) struct RemovePolicy {
 
 pub(crate) fn remove_file_with_policy(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     path: &Path,
     policy: RemovePolicy,
 ) -> Result<(), String> {
@@ -30,7 +30,7 @@ pub(crate) fn remove_file_with_policy(
 }
 
 pub(crate) fn remove_scratch_file(
-    authorization: &ActionAuthorization, invocation: &InvocationKey, path: &Path,
+    authorization: &ActionAuthorization, invocation: InvocationKey, path: &Path,
 ) -> Result<(), String> {
     let observation = crate::atoms::ask::remove_file::probe(path)?;
     if observation.preimage.kind != Some(crate::atoms::ask::FsKind::File) {
@@ -43,7 +43,7 @@ pub(crate) fn remove_scratch_file(
 
 pub(crate) fn remove_file(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     path: &Path,
 ) -> Result<(), String> {
     remove_file_with_policy(

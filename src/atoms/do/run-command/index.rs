@@ -10,7 +10,7 @@ const OUTPUT_LIMIT: usize = 16 * 1024;
 
 pub(crate) fn command_with_timeout_in_dir(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     program: &str,
     args: &[String],
     cwd: Option<&Path>,
@@ -21,7 +21,7 @@ pub(crate) fn command_with_timeout_in_dir(
 
 pub(crate) fn command_with_timeout_in_dir_env(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     program: &str,
     args: &[String],
     cwd: Option<&Path>,
@@ -44,7 +44,7 @@ pub(crate) fn command_with_timeout_in_dir_env(
 
 pub(crate) fn command_with_timeout(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     program: &str,
     args: &[String],
     timeout: Duration,
@@ -55,7 +55,7 @@ pub(crate) fn command_with_timeout(
 /// The public command ceremony's action entry seals its action to the run log.
 pub(crate) fn command_with_timeout_attested(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     program: &str,
     args: &[String],
     cwd: Option<&str>,

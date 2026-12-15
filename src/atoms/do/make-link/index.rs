@@ -164,7 +164,7 @@ pub(crate) fn converge(
 #[cfg(unix)]
 pub(crate) fn symlink(
     authorization: &ActionAuthorization,
-    _invocation: &InvocationKey,
+    _invocation: InvocationKey,
     target: &Path,
     link: &Path,
 ) -> Result<(), String> {
@@ -173,7 +173,7 @@ pub(crate) fn symlink(
 #[cfg(unix)]
 pub(crate) fn symlink_scratch(
     authorization: &ActionAuthorization,
-    _invocation: &InvocationKey,
+    _invocation: InvocationKey,
     target: &Path,
     link: &Path,
 ) -> Result<(), String> {
@@ -182,7 +182,7 @@ pub(crate) fn symlink_scratch(
 #[cfg(not(unix))]
 pub(crate) fn symlink(
     _: &ActionAuthorization,
-    _: &InvocationKey,
+    _: InvocationKey,
     _: &Path,
     _: &Path,
 ) -> Result<(), String> {

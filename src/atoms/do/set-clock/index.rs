@@ -16,7 +16,7 @@ pub(crate) struct Request<'a> {
 pub(crate) fn run(
     request: &Request<'_>,
     apply: bool,
-    invocation: Option<&atoms::r#do::InvocationKey>,
+    invocation: Option<atoms::r#do::InvocationKey>,
 ) -> Result<CmdResult, String> {
     if !apply {
         return Ok(crate::tools::household_time::planned(request.operation));
@@ -96,7 +96,7 @@ pub(crate) fn run(
                 });
                 crate::atoms::r#do::set_clock::apply(
                     authorization,
-                    *invocation,
+                    invocation,
                     request,
                     desired.as_deref(),
                 )
@@ -129,10 +129,10 @@ pub(crate) fn run(
     let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "set-clock", "set-clock", "");
     let run = if matches!(request.operation, "resolve" | "watch-and-set") {
-        declaration.execute_envelope_once(&mut envelope, stamp, invocation, observe_envelope, compare_envelope,
+        declaration.execute_envelope_once(&mut envelope, stamp, invocation.as_ref(), observe_envelope, compare_envelope,
             |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
     } else {
-        declaration.execute_envelope(&mut envelope, stamp, invocation, observe_envelope, compare_envelope,
+        declaration.execute_envelope(&mut envelope, stamp, invocation.as_ref(), observe_envelope, compare_envelope,
             |_| Ok(serde_json::Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
     }.map_err(|error| {
         if error == "envelope-apply-requires-invocation-key" { "set-clock-invocation-key-missing".to_string() } else { error }
@@ -170,7 +170,7 @@ pub(crate) fn execute(
     permutation: &str,
     args: &std::collections::BTreeMap<String, serde_json::Value>,
     apply: bool,
-    invocation: Option<&atoms::r#do::InvocationKey>,
+    invocation: Option<atoms::r#do::InvocationKey>,
 ) -> Result<crate::OperationOutcome, String> {
     let timeout = args
         .get("timeout_secs")
@@ -226,7 +226,7 @@ pub(crate) fn execute_validated_step(
     step: &crate::tools::ladder::ValidatedStep,
     module_dir: &Path,
     apply: bool,
-    invocation: Option<&atoms::r#do::InvocationKey>,
+    invocation: Option<atoms::r#do::InvocationKey>,
 ) -> Result<crate::OperationOutcome, String> {
     crate::tools::household_time::validate_ladder_args(&step.permutation, &step.args)?;
     execute(
@@ -249,12 +249,12 @@ pub(crate) fn apply(
     timezone: Option<&str>,
 ) -> Result<CmdResult, String> {
     if request.operation == "resolve" {
-        return command_inner(&authorization, &invocation, request, "resolve", None);
+        return command_inner(&authorization, invocation, request, "resolve", None);
     }
     let timezone = timezone.ok_or_else(|| "set-clock-timezone-missing".to_string())?;
     let set = command_inner(
         &authorization,
-        &invocation,
+        invocation,
         request,
         "set-timezone",
         Some(timezone),
@@ -262,7 +262,7 @@ pub(crate) fn apply(
     if !set.ok {
         return Ok(set);
     }
-    let sync = command_inner(&authorization, &invocation, request, "ensure-ntp", None)?;
+    let sync = command_inner(&authorization, invocation, request, "ensure-ntp", None)?;
     if sync.ok {
         Ok(set)
     } else {
@@ -277,12 +277,12 @@ pub(crate) fn command(
     operation: &str,
     timezone: Option<&str>,
 ) -> Result<CmdResult, String> {
-    command_inner(&authorization, &invocation, request, operation, timezone)
+    command_inner(&authorization, invocation, request, operation, timezone)
 }
 
 fn command_inner(
     authorization: &ActionAuthorization,
-    invocation: &atoms::r#do::InvocationKey,
+    invocation: atoms::r#do::InvocationKey,
     request: &Request<'_>,
     operation: &str,
     timezone: Option<&str>,

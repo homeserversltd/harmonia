@@ -140,7 +140,7 @@ pub fn converge(root: &RootPrefix, op: &FilesystemOperation) -> Result<Filesyste
                 |a| {
                     atoms::r#do::write_file::file_write(
                         a,
-                        &atoms::r#do::InvocationKey::for_apply(),
+                        atoms::r#do::InvocationKey::for_apply(),
                         &p,
                         bytes,
                         atoms::r#do::write_file::FileWriteOptions {
@@ -181,7 +181,7 @@ pub fn converge(root: &RootPrefix, op: &FilesystemOperation) -> Result<Filesyste
                 |a| {
                     atoms::r#do::make_link::symlink(
                         a,
-                        &atoms::r#do::InvocationKey::for_apply(),
+                        atoms::r#do::InvocationKey::for_apply(),
                         &t,
                         &l,
                     )
@@ -199,7 +199,7 @@ pub fn converge(root: &RootPrefix, op: &FilesystemOperation) -> Result<Filesyste
                 |a| {
                     atoms::r#do::copy_file::copy(
                         a,
-                        &atoms::r#do::InvocationKey::for_apply(),
+                        atoms::r#do::InvocationKey::for_apply(),
                         &atoms::r#do::copy_file::Plan {
                             source: s.clone(),
                             target: t.clone(),
@@ -234,7 +234,7 @@ pub fn converge(root: &RootPrefix, op: &FilesystemOperation) -> Result<Filesyste
                 |a| {
                     atoms::r#do::change_mode::change(
                         a,
-                        &atoms::r#do::InvocationKey::for_apply(),
+                        atoms::r#do::InvocationKey::for_apply(),
                         &atoms::r#do::change_mode::Plan {
                             path: p.clone(),
                             mode: Some(*mode),
@@ -253,7 +253,7 @@ pub fn converge(root: &RootPrefix, op: &FilesystemOperation) -> Result<Filesyste
                 |a| {
                     atoms::r#do::remove_file::remove_file(
                         a,
-                        &atoms::r#do::InvocationKey::for_apply(),
+                        atoms::r#do::InvocationKey::for_apply(),
                         &p,
                     )
                 },
@@ -371,7 +371,7 @@ pub fn apply_transaction(members: Vec<(PathBuf, String, Vec<u8>)>) -> serde_json
             |authorization, _| {
                 atoms::r#do::write_file::file_write(
                     &authorization,
-                    &atoms::r#do::InvocationKey::for_apply(),
+                    atoms::r#do::InvocationKey::for_apply(),
                     path,
                     bytes,
                     atoms::r#do::write_file::FileWriteOptions {

@@ -12,7 +12,7 @@ pub(crate) struct Plan {
     pub mode: Option<u32>,
     pub no_follow: bool,
 }
-pub(crate) fn change(a: &ActionAuthorization, i: &InvocationKey, p: &Plan) -> Result<(), String> {
+pub(crate) fn change(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Result<(), String> {
     let mode = p.mode.ok_or("change-mode-mode-missing")?;
     if !p.no_follow {
         return Err("change-mode-no-follow-required".into());
@@ -84,7 +84,7 @@ fn metadata_owner_state(observation: &crate::atoms::ask::change_mode::Observatio
 pub(crate) fn reconcile(
     plan: &Plan,
     apply: bool,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
     receipt_log: &Path,
 ) -> Result<Value, String> {
     let desired_mode = plan.mode;
@@ -96,7 +96,7 @@ pub(crate) fn reconcile(
     let mut envelope = AtomEnvelope::for_active_press("change-mode", json!({"path":plan.path}), apply);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "change-mode", ""));
     let result = crate::atoms::comparison::execute_envelope(
-        &mut envelope, invocation,
+        &mut envelope, invocation.as_ref(),
         || {
             let observation = crate::atoms::ask::change_mode::probe(&plan.path, desired_mode.unwrap_or_default())?;
             if first.borrow().is_none() { *first.borrow_mut() = Some(observation.clone()); }
@@ -115,7 +115,7 @@ pub(crate) fn reconcile(
         |observed, _| Ok(Some(observed.clone())),
         |authorization, key, _, _, _| {
             attempted.set(true);
-            change(&authorization, key, plan)?;
+            change(&authorization, *key, plan)?;
             Ok(json!(true))
         },
         |authorization, _key, before| {
@@ -287,7 +287,7 @@ pub(crate) fn converge_metadata(
     receipt_dir: &Path,
     receipt_name: &str,
     apply: bool,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
 ) -> Result<crate::OperationOutcome, String> {
     if specs.is_empty() {
         return Err("files-metadata-files-empty".into());

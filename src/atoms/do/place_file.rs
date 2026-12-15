@@ -702,7 +702,7 @@ mod mutation {
         let write_bytes = bytes;
         let result = atoms::r#do::write_file::file_write(
             authorization,
-            invocation,
+            *invocation,
             path,
             declared_bytes,
             atoms::r#do::write_file::FileWriteOptions {

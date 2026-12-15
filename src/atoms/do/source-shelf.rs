@@ -119,7 +119,7 @@ pub(crate) fn remove_file(
     }
     crate::atoms::r#do::remove_file::remove_file_with_policy(
         a,
-        i,
+        *i,
         path,
         crate::atoms::r#do::remove_file::RemovePolicy {
             no_follow: true,
@@ -402,7 +402,7 @@ fn carry_excluded_shelf_entries(
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         crate::atoms::r#do::rename::rename_from_scratch(
                             authorization,
-                            invocation,
+                            *invocation,
                             &backup_path,
                             &promoted_path,
                         )
@@ -2380,7 +2380,7 @@ fn source_shelf_owned_recursive_sweep(
                             })?;
                             crate::atoms::r#do::change_mode::change(
                                 authorization,
-                                invocation,
+                                *invocation,
                                 &crate::atoms::r#do::change_mode::Plan {
                                     path: target.clone(),
                                     mode: Some(request.shelf_directory_mode),
@@ -2389,7 +2389,7 @@ fn source_shelf_owned_recursive_sweep(
                             )?;
                             crate::atoms::r#do::change_owner::change(
                                 authorization,
-                                invocation,
+                                *invocation,
                                 &crate::atoms::r#do::change_owner::Plan {
                                     path: target.clone(),
                                     uid: Some(uid),
@@ -2409,7 +2409,7 @@ fn source_shelf_owned_recursive_sweep(
                             if observed_mode != Some(request.shelf_directory_mode) {
                                 crate::atoms::r#do::change_mode::change(
                                     authorization,
-                                    invocation,
+                                    *invocation,
                                     &crate::atoms::r#do::change_mode::Plan {
                                         path: target.clone(),
                                         mode: Some(request.shelf_directory_mode),
@@ -2420,7 +2420,7 @@ fn source_shelf_owned_recursive_sweep(
                             if observed_uid != Some(uid) || observed_gid != Some(gid) {
                                 crate::atoms::r#do::change_owner::change(
                                     authorization,
-                                    invocation,
+                                    *invocation,
                                     &crate::atoms::r#do::change_owner::Plan {
                                         path: target.clone(),
                                         uid: Some(uid),
@@ -2456,7 +2456,7 @@ fn source_shelf_owned_recursive_sweep(
                             if let Some(parent) = backup.parent() {
                                 crate::atoms::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
                             }
-                            crate::atoms::r#do::rename::rename_to_scratch(authorization, invocation, &target, &backup)
+                            crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target, &backup)
                             .map_err(|error| {
                                 format!(
                                     "source-shelf-sweep-owned-quarantine-failed {}: {error}",
@@ -2549,7 +2549,7 @@ fn source_shelf_owned_recursive_sweep(
                             if let Some(parent) = cache_backup.parent() {
                                 crate::atoms::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
                             }
-                            crate::atoms::r#do::rename::rename_to_scratch(authorization, invocation, &target.join("__pycache__"), &cache_backup)
+                            crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target.join("__pycache__"), &cache_backup)
                             .map_err(|error| {
                                 format!(
                                     "source-shelf-sweep-owned-quarantine-failed {}: {error}",
@@ -2635,7 +2635,7 @@ fn source_shelf_owned_recursive_sweep(
                     if let Some(parent) = backup.parent() {
                         crate::atoms::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
                     }
-                    crate::atoms::r#do::rename::rename_to_scratch(authorization, invocation, &target, &backup)
+                    crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target, &backup)
                     .map_err(|error| {
                         format!(
                             "source-shelf-sweep-owned-quarantine-failed {}: {error}",
@@ -3164,7 +3164,7 @@ fn source_shelf_sweep_with_fault(
                     if shelf_had_prior {
                         crate::atoms::r#do::rename::rename_to_scratch(
                             authorization,
-                            invocation,
+                            *invocation,
                             &request.target_shelf,
                             &shelf_backup,
                         )
@@ -3174,7 +3174,7 @@ fn source_shelf_sweep_with_fault(
                     }
                     crate::atoms::r#do::rename::rename_from_scratch(
                         authorization,
-                        invocation,
+                        *invocation,
                         &stage,
                         &request.target_shelf,
                     )
@@ -3251,7 +3251,7 @@ fn source_shelf_sweep_with_fault(
                             &mut newly_created_launcher_dirs,
                             true,
                         )?;
-                        crate::atoms::r#do::rename::rename_to_scratch(authorization, invocation, &target, &backup)
+                        crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target, &backup)
                         .map_err(|error| {
                             format!(
                                 "source-shelf-sweep-launcher-quarantine-failed {}: {error}",
@@ -3293,7 +3293,7 @@ fn source_shelf_sweep_with_fault(
                             &mut newly_created_launcher_dirs,
                             true,
                         )?;
-                        crate::atoms::r#do::rename::rename_to_scratch(authorization, invocation, &target, &backup)
+                        crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target, &backup)
                         .map_err(|error| {
                             format!(
                                 "source-shelf-sweep-stale-launcher-quarantine-failed {}: {error}",
@@ -3421,7 +3421,7 @@ fn source_shelf_sweep_with_fault(
                             ));
                         }
                     }
-                    if let Err(error) = crate::atoms::r#do::rename::rename_from_scratch(authorization, invocation, backup, target) {
+                    if let Err(error) = crate::atoms::r#do::rename::rename_from_scratch(authorization, *invocation, backup, target) {
                         rollback_errors.push(format!(
                             "restore {} -> {}: {error}",
                             backup.display(),
@@ -3450,7 +3450,7 @@ fn source_shelf_sweep_with_fault(
                     for (backup, promoted) in carried_excluded.iter().rev() {
                         if let Err(error) = crate::atoms::r#do::rename::rename_to_scratch(
                             authorization,
-                            invocation,
+                            *invocation,
                             promoted,
                             backup,
                         ) {
@@ -3470,7 +3470,7 @@ fn source_shelf_sweep_with_fault(
                     if shelf_had_prior {
                         if let Err(error) = crate::atoms::r#do::rename::rename_from_scratch(
                             authorization,
-                            invocation,
+                            *invocation,
                             &shelf_backup,
                             &request.target_shelf,
                         ) {

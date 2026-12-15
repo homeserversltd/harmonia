@@ -368,7 +368,7 @@ fn molt_from_source_kind_inner(
             |authorization, _| {
                 crate::tools::files::file_write(
                     &authorization,
-                    key,
+                    *key,
                     &index_path,
                     &bytes,
                     crate::tools::files::FileWriteOptions {
@@ -875,7 +875,7 @@ fn restore_export_preimage(
                 crate::tools::files::remove_dir_authorized(authorization, *key, output)?;
             }
             Ok(metadata) if metadata.is_file() => {
-                crate::tools::files::remove_file(authorization, key, output)?;
+                crate::tools::files::remove_file(authorization, *key, output)?;
             }
             Ok(metadata) if metadata.is_dir() => {
                 crate::tools::files::remove_dir_authorized(authorization, *key, output)?;
@@ -985,7 +985,7 @@ fn converge_file_tail(
 ) -> Result<(), String> {
     crate::tools::files::change_mode(
         authorization,
-        key,
+        *key,
         &crate::tools::files::ChangeModePlan {
             path: path.to_path_buf(),
             mode: Some(desired.mode),
@@ -994,7 +994,7 @@ fn converge_file_tail(
     )?;
     crate::tools::files::change_owner(
         authorization,
-        key,
+        *key,
         &crate::tools::files::ChangeOwnerPlan {
             path: path.to_path_buf(),
             uid: Some(desired.uid),
@@ -1039,7 +1039,7 @@ fn converge_link_tail(
     }
     crate::tools::files::change_owner(
         authorization,
-        key,
+        *key,
         &crate::tools::files::ChangeOwnerPlan {
             path: path.to_path_buf(),
             uid: Some(desired.uid),
@@ -1350,7 +1350,7 @@ fn export_one(
                 MoltMode::Copy => {
                     let result = crate::tools::files::copy_file(
                         &authorization,
-                        key,
+                        *key,
                         &crate::tools::files::CopyFilePlan {
                             source: source_path.clone(),
                             target: output_path.clone(),
@@ -1387,7 +1387,7 @@ fn export_one(
                         if fs::symlink_metadata(&output_path).is_ok() {
                             crate::tools::files::remove_file(
                                 &authorization,
-                                key,
+                                *key,
                                 &output_path,
                             )?;
                         }
@@ -1554,7 +1554,7 @@ fn apply_dir_tail(
 ) -> Result<(), String> {
     crate::tools::files::change_mode(
         authorization,
-        key,
+        *key,
         &crate::tools::files::ChangeModePlan {
             path: path.to_path_buf(),
             mode: Some(desired.mode),
@@ -1563,7 +1563,7 @@ fn apply_dir_tail(
     )?;
     crate::tools::files::change_owner(
         authorization,
-        key,
+        *key,
         &crate::tools::files::ChangeOwnerPlan {
             path: path.to_path_buf(),
             uid: Some(desired.uid),
@@ -1984,7 +1984,7 @@ fn prune_deleted_tree_paths(
                     let _restoration_testimony_root = restoration_testimony.root.relative.len();
                     Ok(())
                 } else {
-                    crate::tools::files::remove_file(&authorization, key, &path)
+                    crate::tools::files::remove_file(&authorization, *key, &path)
                 }
             },
         )?;

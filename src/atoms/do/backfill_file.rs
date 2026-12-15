@@ -237,7 +237,7 @@ mod mutation {
         }
         let result = atoms::r#do::write_file::file_write(
             authorization,
-            invocation,
+            *invocation,
             path,
             declared_bytes,
             atoms::r#do::write_file::FileWriteOptions {
@@ -398,7 +398,7 @@ pub(crate) fn converge_managed_files(
                 if !observation.content_equal || !observation.mode_equal {
                     crate::atoms::r#do::write_file::atomic_write_bytes_with_ownership(
                         authorization,
-                        key,
+                        *key,
                         &observation.path,
                         desired,
                         Some(observation.mode),
@@ -408,7 +408,7 @@ pub(crate) fn converge_managed_files(
                 } else if !observation.owner_equal || !observation.group_equal {
                     crate::atoms::r#do::change_owner::change(
                         authorization,
-                        key,
+                        *key,
                         &crate::atoms::r#do::change_owner::Plan {
                             path: observation.path.clone(),
                             uid: desired_uid,

@@ -278,7 +278,7 @@ mod mutation {
     ) -> Result<bool, String> {
         atoms::r#do::remove_file::remove_file_with_policy(
             authorization,
-            invocation,
+            *invocation,
             target,
             policy,
         )

@@ -233,7 +233,7 @@ pub(crate) fn update_subscription_record_with_invocation(
         |authorization, _| {
             crate::atoms::r#do::write_file::file_write(
                 &authorization,
-                key,
+                *key,
                 path,
                 &bytes,
                 crate::atoms::r#do::write_file::FileWriteOptions {
@@ -411,7 +411,7 @@ pub(crate) fn write_json_value_atomic_with_invocation(
         |authorization, _| {
             crate::atoms::r#do::write_file::file_write(
                 &authorization,
-                key,
+                *key,
                 path,
                 text.as_bytes(),
                 crate::atoms::r#do::write_file::FileWriteOptions {

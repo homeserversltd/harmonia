@@ -1,4 +1,11 @@
-pub(crate) use crate::atoms::r#do::set_clock::execute_validated_step;
+pub(crate) fn execute_validated_step(
+    step: &crate::tools::ladder::ValidatedStep,
+    module_dir: &std::path::Path,
+    apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+) -> Result<crate::OperationOutcome, String> {
+    crate::atoms::r#do::set_clock::execute_validated_step(step, module_dir, apply, invocation.copied())
+}
 use crate::CmdResult;
 use serde_json::Value;
 use std::collections::BTreeMap;

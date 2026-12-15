@@ -76,7 +76,7 @@ fn write_receipt(p: &Plan, proof: bool) -> Result<Receipt, String> {
         .map_err(|e| format!("replace-process-receipt-parse: {e}"))
 }
 
-pub(crate) fn proof(p: &Plan, _i: &InvocationKey) -> Result<Receipt, String> {
+pub(crate) fn proof(p: &Plan, _i: InvocationKey) -> Result<Receipt, String> {
     validate(p)?;
     write_receipt(p, true)
 }

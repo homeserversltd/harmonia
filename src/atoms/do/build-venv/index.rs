@@ -56,7 +56,7 @@ pub(crate) fn converge(
                     };
                 let result = crate::atoms::r#do::run_command::command_with_timeout_in_dir(
                     authorization,
-                    &invocation,
+                    invocation,
                     python.to_str().ok_or("venv-python-path-utf8")?,
                     &args,
                     cwd,
@@ -66,7 +66,7 @@ pub(crate) fn converge(
             }
             crate::atoms::r#do::write_file::file_write(
                 authorization,
-                &invocation,
+                invocation,
                 &request.venv.join(".harmonia-sbin-dependency-sha256"),
                 format!("{hash}\n").as_bytes(),
                 crate::atoms::r#do::write_file::FileWriteOptions {

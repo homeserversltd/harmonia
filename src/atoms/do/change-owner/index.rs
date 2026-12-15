@@ -13,7 +13,7 @@ pub(crate) struct Plan {
     pub gid: Option<u32>,
     pub no_follow: bool,
 }
-pub(crate) fn change(a: &ActionAuthorization, i: &InvocationKey, p: &Plan) -> Result<(), String> {
+pub(crate) fn change(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Result<(), String> {
     if p.uid.is_none() && p.gid.is_none() {
         return Err("change-owner-owner-missing".into());
     };
@@ -70,7 +70,7 @@ fn metadata_state(observation: &crate::atoms::ask::change_owner::Observation) ->
 pub(crate) fn reconcile(
     plan: &Plan,
     apply: bool,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
     receipt_log: &Path,
 ) -> Result<Value, String> {
     let desired_uid = plan.uid;
@@ -83,7 +83,7 @@ pub(crate) fn reconcile(
     let mut envelope = AtomEnvelope::for_active_press("change-owner", json!({"path":plan.path}), apply);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "change-owner", ""));
     let result = crate::atoms::comparison::execute_envelope(
-        &mut envelope, invocation,
+        &mut envelope, invocation.as_ref(),
         || {
             let observation = crate::atoms::ask::change_owner::probe(&plan.path, desired_uid, desired_gid)?;
             if first.borrow().is_none() { *first.borrow_mut() = Some(observation.clone()); }
@@ -111,7 +111,7 @@ pub(crate) fn reconcile(
         },
         |authorization, key, _, _, _| {
             attempted.set(true);
-            change(&authorization, key, plan)?;
+            change(&authorization, *key, plan)?;
             Ok(json!(true))
         },
         |authorization, _key, before| {

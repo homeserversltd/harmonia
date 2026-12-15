@@ -302,7 +302,7 @@ pub(crate) fn reconcile_legacy_module_seats(
         },
         |authorization, _| {
             if whole_root {
-                crate::atoms::r#do::rename::rename(&authorization, key, &legacy_root, &retired_root)
+                crate::atoms::r#do::rename::rename(&authorization, *key, &legacy_root, &retired_root)
             } else {
                 for id in &retireable {
                     let source = legacy_root.join(id);
@@ -314,7 +314,7 @@ pub(crate) fn reconcile_legacy_module_seats(
                             .with_file_name(format!("modules.{id}.retired-{date}-{ordinal}"));
                         ordinal += 1;
                     }
-                    crate::atoms::r#do::rename::rename(&authorization, key, &source, &target)?;
+                    crate::atoms::r#do::rename::rename(&authorization, *key, &source, &target)?;
                 }
                 Ok(())
             }

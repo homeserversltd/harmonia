@@ -284,7 +284,7 @@ pub(crate) fn authorized_capture(
 ) -> Result<crate::atoms::CommandObservation, String> {
     crate::atoms::r#do::run_command::command_with_timeout_attested(
         authorization,
-        invocation,
+        *invocation,
         program,
         args,
         cwd,

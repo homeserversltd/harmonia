@@ -97,7 +97,7 @@ pub(crate) struct FileWriteResult {
 
 pub(crate) fn file_write(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     path: &Path,
     bytes: &[u8],
     options: FileWriteOptions<'_>,
@@ -157,7 +157,7 @@ fn put(
 /// Stage bytes for a caller-owned scratch name without recording that name.
 pub(crate) fn file_write_scratch(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     path: &Path,
     bytes: &[u8],
     mode: Option<u32>,
@@ -185,7 +185,7 @@ pub(crate) fn file_write_scratch(
 /// both capabilities; dry-run paths never enter this function.
 pub(crate) fn atomic_write_bytes_with_ownership(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     target: &Path,
     bytes: &[u8],
     mode: Option<u32>,

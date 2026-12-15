@@ -144,7 +144,7 @@ fn restore_file(
     match &saved.bytes {
         Some(bytes) => atoms::r#do::write_file::file_write(
             authorization,
-            invocation,
+            *invocation,
             path,
             bytes,
             atoms::r#do::write_file::FileWriteOptions {
@@ -158,7 +158,7 @@ fn restore_file(
         .map(|_| ()),
         None => {
             if atoms::ask::path_kind(path)?.is_some() {
-                atoms::r#do::remove_file::remove_file(authorization, invocation, path).map_err(|e| {
+                atoms::r#do::remove_file::remove_file(authorization, *invocation, path).map_err(|e| {
                     format!(
                         "validated-file-symlink-restore-source-remove-failed {}: {e}",
                         path.display()
@@ -194,7 +194,7 @@ fn restore_link(
     saved: &SavedLink,
 ) -> Result<(), String> {
     if atoms::ask::path_kind(path)?.is_some() {
-        atoms::r#do::remove_file::remove_file(authorization, invocation, path).map_err(|e| {
+        atoms::r#do::remove_file::remove_file(authorization, *invocation, path).map_err(|e| {
             format!(
                 "validated-file-symlink-restore-link-remove-failed {}: {e}",
                 path.display()
@@ -206,7 +206,7 @@ fn restore_link(
             .target
             .as_ref()
             .ok_or_else(|| "validated-file-symlink-restore-link-unobserved".to_string())?;
-        atoms::r#do::make_link::symlink(authorization, invocation, link, path).map_err(|e| {
+        atoms::r#do::make_link::symlink(authorization, *invocation, link, path).map_err(|e| {
             format!(
                 "validated-file-symlink-restore-link-create-failed {}: {e}",
                 path.display()
@@ -486,7 +486,7 @@ fn execute_action(
             link_candidate_exists.set(false);
         }
         if source_candidate_exists.get()
-            && atoms::r#do::remove_file::remove_scratch_file(authorization, invocation, &source_candidate).is_ok()
+            && atoms::r#do::remove_file::remove_scratch_file(authorization, *invocation, &source_candidate).is_ok()
         {
             source_candidate_exists.set(false);
         }
@@ -495,7 +495,7 @@ fn execute_action(
     if let Err(error) = file_symlink_fault(FileSymlinkFault::StageSource).and_then(|_| {
         atoms::r#do::write_file::file_write_scratch(
             authorization,
-            invocation,
+            *invocation,
             &source_candidate,
             desired,
             Some(desired_mode),
@@ -516,7 +516,7 @@ fn execute_action(
     if let Err(error) = file_symlink_fault(FileSymlinkFault::StageLink).and_then(|_| {
         atoms::r#do::make_link::symlink_scratch(
             authorization,
-            invocation,
+            *invocation,
             &source_candidate,
             &link_candidate,
         )
@@ -551,7 +551,7 @@ fn execute_action(
     if !source_current {
         if let Err(error) =
             file_symlink_fault(FileSymlinkFault::BeforeSourcePromotion).and_then(|_| {
-                atoms::r#do::rename::rename_from_scratch(authorization, invocation, &source_candidate, request.source)
+                atoms::r#do::rename::rename_from_scratch(authorization, *invocation, &source_candidate, request.source)
             })
         {
             promotion_error = Some(format!(
@@ -575,7 +575,7 @@ fn execute_action(
         }
         #[cfg(unix)]
         if let Err(error) = file_symlink_fault(FileSymlinkFault::BeforeLinkRestage).and_then(|_| {
-            atoms::r#do::make_link::symlink_scratch(authorization, invocation, request.source, &link_candidate).map(
+            atoms::r#do::make_link::symlink_scratch(authorization, *invocation, request.source, &link_candidate).map(
                 |_| {
                     link_candidate_exists.set(true);
                 },
@@ -588,7 +588,7 @@ fn execute_action(
         if promotion_error.is_none() {
             if let Err(error) =
                 file_symlink_fault(FileSymlinkFault::BeforeLinkPromotion).and_then(|_| {
-                    atoms::r#do::rename::rename_from_scratch(authorization, invocation, &link_candidate, request.target)
+                    atoms::r#do::rename::rename_from_scratch(authorization, *invocation, &link_candidate, request.target)
                 })
             {
                 promotion_error = Some(format!(
@@ -662,7 +662,7 @@ fn execute_action(
     if let Some(program) = request.reload_program.filter(|value| !value.is_empty()) {
         let observed = atoms::r#do::run_command::command_with_timeout(
             authorization,
-            invocation,
+            *invocation,
             program,
             request.reload_args,
             std::time::Duration::from_secs(request.timeout_secs),

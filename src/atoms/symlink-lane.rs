@@ -9,7 +9,7 @@ pub(crate) fn make_link(
     target: &Path,
     link: &Path,
 ) -> Result<(), String> {
-    crate::atoms::r#do::make_link::symlink(authorization, invocation, target, link)
+    crate::atoms::r#do::make_link::symlink(authorization, *invocation, target, link)
 }
 
 use std::fs;

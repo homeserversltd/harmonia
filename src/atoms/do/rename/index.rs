@@ -5,7 +5,7 @@ use std::path::Path;
 
 pub(crate) fn rename(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     from: &Path,
     to: &Path,
 ) -> Result<(), String> {
@@ -15,7 +15,7 @@ pub(crate) fn rename(
 }
 
 pub(crate) fn rename_from_scratch(
-    authorization: &ActionAuthorization, invocation: &InvocationKey, from: &Path, to: &Path,
+    authorization: &ActionAuthorization, invocation: InvocationKey, from: &Path, to: &Path,
 ) -> Result<(), String> {
     crate::atoms::projectio::act_rename(authorization, from, to, true, false).map_err(|error| error.to_string())?;
     let _ = (authorization, invocation);
@@ -23,7 +23,7 @@ pub(crate) fn rename_from_scratch(
 }
 
 pub(crate) fn rename_to_scratch(
-    authorization: &ActionAuthorization, invocation: &InvocationKey, from: &Path, to: &Path,
+    authorization: &ActionAuthorization, invocation: InvocationKey, from: &Path, to: &Path,
 ) -> Result<(), String> {
     crate::atoms::projectio::act_rename(authorization, from, to, false, true).map_err(|error| error.to_string())?;
     let _ = (authorization, invocation);

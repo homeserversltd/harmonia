@@ -775,7 +775,7 @@ fn files_metadata_step(
         module_dir,
         &step.step_id,
         software_authorization.is_some(),
-        invocation,
+        invocation.copied(),
     )
 }
 

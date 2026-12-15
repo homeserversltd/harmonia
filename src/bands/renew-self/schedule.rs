@@ -82,7 +82,7 @@ pub(crate) fn reconcile_update_timer(
             |authorization, _| {
                 crate::atoms::r#do::write_file::file_write(
                     &authorization,
-                    invocation,
+                    *invocation,
                     &timer_path,
                     &desired,
                     crate::atoms::r#do::write_file::FileWriteOptions {
@@ -95,7 +95,7 @@ pub(crate) fn reconcile_update_timer(
                 )?;
                 let reload = run_command::command_with_timeout(
                     &authorization,
-                    invocation,
+                    *invocation,
                     "/usr/bin/systemctl",
                     &["daemon-reload".into()],
                     std::time::Duration::from_secs(30),
@@ -381,7 +381,7 @@ fn systemctl(
 ) -> Result<(), String> {
     let result = run_command::command_with_timeout(
         authorization,
-        invocation,
+        *invocation,
         "/usr/bin/systemctl",
         &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(),
         std::time::Duration::from_secs(30),
@@ -540,7 +540,7 @@ fn install_timer_inner(
                 if changed {
                     file_write(
                         &authorization,
-                        invocation,
+                        *invocation,
                         path,
                         bytes,
                         FileWriteOptions {
@@ -654,7 +654,7 @@ fn uninstall_timer_inner(
                 if !remove {
                     continue;
                 }
-                crate::atoms::r#do::remove_file::remove_file(&authorization, invocation, path)
+                crate::atoms::r#do::remove_file::remove_file(&authorization, *invocation, path)
                     .map_err(|err| format!("harmonia-timer-unit-remove-failed {}: {err}", path.display()))?;
             }
             if unit_metadata(&timer)?.is_some() || unit_metadata(&service)?.is_some() {
