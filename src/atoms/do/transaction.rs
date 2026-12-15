@@ -1173,7 +1173,10 @@ pub(crate) fn rolling_update_run(
                 "directory_mode": "overwrite-in-place", "warnings": receipt_warnings,
             });
             crate::receipts::bind_run_intent(&mut receipt);
-            crate::receipts::persist_engine_run_receipt(&run_path, &receipt)
+            match crate::receipts::persist_engine_run_receipt(&run_path, &receipt)? {
+                true => Ok(()),
+                false => Err("receipt-lifecycle-run-receipt-write-prohibited".to_string()),
+            }
         })();
         if let Err(error) = projection {
             receipt_warnings.push(error.clone());
@@ -1197,15 +1200,11 @@ pub(crate) fn rolling_update_run(
     if !receipt_warnings.is_empty() {
         eprintln!("receipt-lifecycle-warning: {}", receipt_warnings.join("; "));
     }
-    if let Some(deed) = deferred_deed {
-        if receipt_persisted && run_result.is_ok() {
-            crate::bands::report_home::emit_run_profile_deed(deed);
-        } else {
-            crate::bands::report_home::emit_transaction_failure(
-                profile, run_started, &carrier.borrow().terminal_failures,
-                run_result.as_ref().err().map(String::as_str),
-            );
+    if let Some(mut deed) = deferred_deed {
+        if let Err(error) = &run_result {
+            crate::bands::report_home::mark_run_profile_deed_failed(&mut deed, error);
         }
+        crate::bands::report_home::emit_run_profile_deed(deed);
     }
     drop(touch_scope);
     run_result

@@ -187,7 +187,7 @@ pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), S
     crate::atoms::attest::write_json_atomic(path, value)
 }
 
-pub(crate) fn persist_engine_run_receipt(path: &Path, receipt: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn persist_engine_run_receipt(path: &Path, receipt: &serde_json::Value) -> Result<bool, String> {
     // A read-only no-op must not attempt a replacement. Normal writable plan
     // receipts remain available to the CLI and other readers.
     if receipt["mutation"].as_bool() == Some(false)
@@ -201,13 +201,13 @@ pub(crate) fn persist_engine_run_receipt(path: &Path, receipt: &serde_json::Valu
                 if unsafe { libc::faccessat(libc::AT_FDCWD, parent.as_ptr(), libc::W_OK, libc::AT_EACCESS) } != 0 {
                     let error = std::io::Error::last_os_error();
                     if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM | libc::EROFS)) {
-                        return Ok(());
+                        return Ok(false);
                     }
                 }
             }
         }
     }
-    write_json(path, receipt)
+    write_json(path, receipt).map(|()| true)
 }
 
 /// Observe the current run without minting a new one.
@@ -730,7 +730,7 @@ pub(crate) fn write_engine_run_receipt_with_stamps_and_ledger(
         first_missing_signal, module_root, suite_ok, run_duration_ms, module_steps,
         engine_debt, module_artifact_debt, stamps, ledger_report,
     )?;
-    persist_engine_run_receipt(&receipt_dir.join("run.json"), &receipt)
+    persist_engine_run_receipt(&receipt_dir.join("run.json"), &receipt).map(|_| ())
 }
 
 pub(crate) fn build_engine_run_receipt_with_stamps_and_ledger(

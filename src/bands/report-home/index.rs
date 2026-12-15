@@ -346,6 +346,11 @@ pub(crate) struct RunProfileDeed {
     run_signal: Option<String>,
 }
 
+pub(crate) fn mark_run_profile_deed_failed(deed: &mut RunProfileDeed, signal: &str) {
+    deed.ok = false;
+    deed.run_signal = Some(signal.to_string());
+}
+
 fn module_failure(module: &str, signal: Option<&str>) -> crate::hyalos::RunProfileFailure {
     crate::hyalos::RunProfileFailure {
         module: module.to_string(),
