@@ -171,9 +171,8 @@ pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::Sour
     // Its absent/null prior_head is still authoritative, since rereading now could
     // mistake the acquired destination head for the pre-acquisition head.
     let previous = crate::receipts::receipt_run_id(&content_seat_path).and_then(|run_id| {
-        fs::read_to_string(&content_seat_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::ContentSeat, &content_seat_path)
+            .or_else(|| fs::read_to_string(&content_seat_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()))
             .filter(|seat| seat.get("run_id").and_then(Value::as_str) == Some(run_id.as_str()))
     });
     let prior = if let Some(seat) = previous {
@@ -220,7 +219,7 @@ pub(super) fn write_content_seat_observation(
     } else {
         None
     };
-    write_json(
+    crate::receipts::write_sibling_receipt(
         &preflight_dir.join("content-seat.json"),
         &json!({
             "schema": "harmonia.engine.content_seat.v1",
@@ -240,6 +239,7 @@ pub(super) fn write_content_seat_observation(
             "source_mutation": apply && outcome.changed,
             "promotion": outcome.receipt.promotion,
         }),
+        crate::receipts::SiblingReceipt::ContentSeat,
     )?;
     Ok(ContentSeatObservation {
         observed_head,
@@ -452,10 +452,12 @@ pub(crate) fn run_engine_preflight(
                                             &preflight_dir, Some("artifact"), Some(&observed_head), None,
                                         )?;
                                         let path = preflight_dir.join("run.json");
-                                        let mut receipt: Value = serde_json::from_str(
-                                            &fs::read_to_string(&path)
-                                                .map_err(|e| format!("engine-preflight-receipt-read-failed: {e}"))?,
-                                        ).map_err(|e| format!("engine-preflight-receipt-parse-failed: {e}"))?;
+                                        let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
+                                            Some(receipt) => receipt,
+                                            None => serde_json::from_str(&fs::read_to_string(&path)
+                                                .map_err(|e| format!("engine-preflight-receipt-read-failed: {e}"))?)
+                                                .map_err(|e| format!("engine-preflight-receipt-parse-failed: {e}"))?,
+                                        };
                                         receipt["observed_sha256"] = json!(installed);
                                         receipt["desired_sha256"] = json!(desired);
                                         receipt["running_sha256"] = json!(running);
@@ -466,7 +468,7 @@ pub(crate) fn run_engine_preflight(
                                             receipt["successor_promoted_only_after"] = json!("no-engine-change");
                                             receipt["presses_per_engine_change"] = json!(0);
                                         }
-                                        write_json(&path, &receipt)?;
+                                        crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight)?;
                                         let whole_press_handoff = handoff.as_ref().filter(|record| {
                                             apply && installed == record.to_sha.as_str()
                                         });

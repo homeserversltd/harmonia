@@ -115,12 +115,12 @@ pub(super) fn emit_preflight_receipt(
     proof_battery_observed: bool,
     reexec: Option<&SelfUpdateReexec>,
 ) -> Result<(), String> {
-    let content_seat = fs::read_to_string(preflight_dir.join("content-seat.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let previous_preservation = fs::read_to_string(preflight_dir.join("run.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    let content_path = preflight_dir.join("content-seat.json");
+    let content_seat = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::ContentSeat, &content_path)
+        .or_else(|| fs::read_to_string(&content_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()));
+    let run_path = preflight_dir.join("run.json");
+    let previous_preservation = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &run_path)
+        .or_else(|| fs::read_to_string(&run_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()))
         .and_then(|receipt| receipt.get("old_engine_preserved").and_then(Value::as_bool))
         .unwrap_or(true);
     let rollback_failed = first_missing_signal.contains("engine-rollback-failed")
@@ -215,7 +215,7 @@ pub(super) fn emit_preflight_receipt(
     } else {
         "not-observed"
     };
-    write_json(
+    crate::receipts::write_sibling_receipt(
         &preflight_dir.join("run.json"),
         &json!({
             "schema": PREFLIGHT_SCHEMA,
@@ -292,6 +292,7 @@ pub(super) fn emit_preflight_receipt(
             "profile_runtime_module": profile_runtime_module,
             "old_engine_preserved": old_engine_preserved,
         }),
+        crate::receipts::SiblingReceipt::Preflight,
     )
 }
 
@@ -302,11 +303,12 @@ pub(super) fn update_engine_preflight_contract(
     blocked_target: Option<&str>,
 ) -> Result<(), String> {
     let path = preflight_dir.join("run.json");
-    let mut receipt: Value = serde_json::from_str(
-        &fs::read_to_string(&path)
-            .map_err(|error| format!("engine-preflight-receipt-read-failed: {error}"))?,
-    )
-    .map_err(|error| format!("engine-preflight-receipt-parse-failed: {error}"))?;
+    let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
+        Some(receipt) => receipt,
+        None => serde_json::from_str(&fs::read_to_string(&path)
+            .map_err(|error| format!("engine-preflight-receipt-read-failed: {error}"))?)
+            .map_err(|error| format!("engine-preflight-receipt-parse-failed: {error}"))?,
+    };
     receipt["engine_lane"] = lane.map_or(Value::Null, |value| json!(value));
     receipt["resolved_tag"] = resolved_tag.map_or(Value::Null, |value| json!(value));
     if lane == Some("source") {
@@ -322,7 +324,7 @@ pub(super) fn update_engine_preflight_contract(
         receipt["source_selection_policy"] = json!(selection);
     }
     receipt["blocked_target"] = blocked_target.map_or(Value::Null, |value| json!(value));
-    write_json(&path, &receipt)
+    crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight)
 }
 
 pub(super) fn update_engine_release_candidate_receipts(
@@ -330,13 +332,14 @@ pub(super) fn update_engine_release_candidate_receipts(
     candidates: &[Value],
 ) -> Result<(), String> {
     let path = preflight_dir.join("run.json");
-    let mut receipt: Value = serde_json::from_str(
-        &fs::read_to_string(&path)
-            .map_err(|error| format!("engine-preflight-receipt-read-failed: {error}"))?,
-    )
-    .map_err(|error| format!("engine-preflight-receipt-parse-failed: {error}"))?;
+    let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
+        Some(receipt) => receipt,
+        None => serde_json::from_str(&fs::read_to_string(&path)
+            .map_err(|error| format!("engine-preflight-receipt-read-failed: {error}"))?)
+            .map_err(|error| format!("engine-preflight-receipt-parse-failed: {error}"))?,
+    };
     receipt["engine_release_candidates"] = json!(candidates);
-    write_json(&path, &receipt)
+    crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight)
 }
 
 pub(super) fn failed_execution(signal: &str) -> ModuleExecution {

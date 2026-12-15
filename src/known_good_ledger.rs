@@ -119,11 +119,13 @@ fn committed_transaction_evidence(
     Option<String>,
     String,
 ) {
+    let carried = crate::receipts::update_set_for_boundary(receipt_boundary);
     let mut directory = Some(receipt_boundary);
     while let Some(dir) = directory {
         let path = dir.join("update-set.json");
-        if let Ok(bytes) = fs::read(&path) {
-            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        let value = carried.clone().or_else(|| fs::read(&path).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()));
+        if let Some(value) = value {
                 let sha = value.get("syzygy_sha").and_then(|v| v.as_str()).map(str::to_owned);
                 let signal = value
                     .get("syzygy_signal")
@@ -145,7 +147,6 @@ fn committed_transaction_evidence(
                     .map(str::to_owned)
                     .unwrap_or_else(default_stamp_signal);
                 return (sha, signal, stamp_verdict, stamp_sha, stamp_signal);
-            }
         }
         directory = dir.parent();
     }

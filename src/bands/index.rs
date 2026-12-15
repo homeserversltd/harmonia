@@ -54,10 +54,8 @@ pub(crate) fn engine_artifact_exhaustion_debt(
         return None;
     }
     let preflight_path = receipt_dir.join("engine-preflight/run.json");
-    let receipt = serde_json::from_slice::<serde_json::Value>(
-        &std::fs::read(&preflight_path).ok()?,
-    )
-    .ok()?;
+    let receipt = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &preflight_path)
+        .or_else(|| serde_json::from_slice::<serde_json::Value>(&std::fs::read(&preflight_path).ok()?).ok())?;
     let signal = receipt
         .get("first_missing_signal")
         .and_then(serde_json::Value::as_str)?;

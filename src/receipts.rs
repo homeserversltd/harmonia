@@ -18,6 +18,11 @@ pub(crate) struct ReceiptCarrier {
     receipt_directory: Option<PathBuf>,
     proposal_observation: Option<Option<usize>>,
     content_prior_head: Option<Option<String>>,
+    beam_receipt: Option<serde_json::Value>,
+    update_set_receipt: Option<serde_json::Value>,
+    content_seat_receipt: Option<serde_json::Value>,
+    preflight_receipt: Option<serde_json::Value>,
+    sibling_paths: BTreeMap<SiblingReceipt, PathBuf>,
     config_source_step: Option<String>,
     config_active_lane: Option<String>,
     config_witnesses: BTreeMap<(String, String, String, String), serde_json::Value>,
@@ -31,6 +36,55 @@ thread_local! {
 
 fn active_receipt() -> Option<ReceiptRef> {
     ACTIVE_RECEIPT.with(|active| active.borrow().clone())
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum SiblingReceipt { Beam, UpdateSet, ContentSeat, Preflight }
+
+impl ReceiptCarrier {
+    fn sibling(&self, kind: SiblingReceipt) -> &Option<serde_json::Value> {
+        match kind {
+            SiblingReceipt::Beam => &self.beam_receipt,
+            SiblingReceipt::UpdateSet => &self.update_set_receipt,
+            SiblingReceipt::ContentSeat => &self.content_seat_receipt,
+            SiblingReceipt::Preflight => &self.preflight_receipt,
+        }
+    }
+
+    fn sibling_mut(&mut self, kind: SiblingReceipt) -> &mut Option<serde_json::Value> {
+        match kind {
+            SiblingReceipt::Beam => &mut self.beam_receipt,
+            SiblingReceipt::UpdateSet => &mut self.update_set_receipt,
+            SiblingReceipt::ContentSeat => &mut self.content_seat_receipt,
+            SiblingReceipt::Preflight => &mut self.preflight_receipt,
+        }
+    }
+}
+
+pub(crate) fn sibling_receipt(kind: SiblingReceipt, path: &Path) -> Option<serde_json::Value> {
+    active_receipt().and_then(|carrier| {
+        let carrier = carrier.borrow();
+        (carrier.sibling_paths.get(&kind).map(PathBuf::as_path) == Some(path))
+            .then(|| carrier.sibling(kind).clone()).flatten()
+    })
+}
+
+pub(crate) fn update_set_for_boundary(boundary: &Path) -> Option<serde_json::Value> {
+    active_receipt().and_then(|carrier| {
+        let carrier = carrier.borrow();
+        let parent = carrier.sibling_paths.get(&SiblingReceipt::UpdateSet)?.parent()?;
+        boundary.starts_with(parent).then(|| carrier.update_set_receipt.clone()).flatten()
+    })
+}
+
+pub(crate) fn write_sibling_receipt(path: &Path, value: &serde_json::Value, kind: SiblingReceipt) -> Result<(), String> {
+    let stamped = crate::atoms::attest::write_json_atomic_stamped(path, value)?;
+    if let Some(carrier) = active_receipt() {
+        let mut carrier = carrier.borrow_mut();
+        *carrier.sibling_mut(kind) = Some(stamped);
+        carrier.sibling_paths.insert(kind, path.to_path_buf());
+    }
+    Ok(())
 }
 
 /// Install a fresh press while inheriting the enclosing invocation's identity.
@@ -665,15 +719,21 @@ fn project_run_alkahest_with_stamps(
             receipt["first_missing_signal"] = json!("proposal-observation-failed");
         }
     }
-    let (beam, beam_error) = match fs::read(receipt_dir.join("beam.json")) {
-        Err(_) => (None, Some("beam-receipt-unavailable")),
-        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Err(_) => (None, Some("beam-receipt-malformed")),
-            Ok(value) if value.get("schema").and_then(serde_json::Value::as_str) != Some("harmonia.beam-compare.v1") =>
-                (None, Some("beam-receipt-schema-mismatch")),
-            Ok(value) if !is_current_run_receipt(&value) => (None, Some("beam-receipt-stale")),
-            Ok(value) => (Some(value), None),
+    let beam_path = receipt_dir.join("beam.json");
+    let beam_value = match sibling_receipt(SiblingReceipt::Beam, &beam_path) {
+        Some(value) => Ok(value),
+        None => match fs::read(&beam_path) {
+            Err(_) => Err("beam-receipt-unavailable"),
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .map_err(|_| "beam-receipt-malformed"),
         },
+    };
+    let (beam, beam_error) = match beam_value {
+        Err(error) => (None, Some(error)),
+        Ok(value) if value.get("schema").and_then(serde_json::Value::as_str) != Some("harmonia.beam-compare.v1") =>
+            (None, Some("beam-receipt-schema-mismatch")),
+        Ok(value) if !is_current_run_receipt(&value) => (None, Some("beam-receipt-stale")),
+        Ok(value) => (Some(value), None),
     };
     // The comparison's door projection exists only after BeamDoor validation;
     // it does not carry the original door's `ok` field.
@@ -688,11 +748,9 @@ fn project_run_alkahest_with_stamps(
     let candidate_signal = if candidate_caduceus.is_some() { None } else {
         Some(missing_beam_signal.unwrap_or("beam-lock-unobserved"))
     };
-    let update_set = crate::atoms::attest::convergence_receipts::read_regular_json(
-        &receipt_dir.join("update-set.json"),
-    )
-    .ok()
-    .flatten()
+    let update_set_path = receipt_dir.join("update-set.json");
+    let update_set = sibling_receipt(SiblingReceipt::UpdateSet, &update_set_path)
+    .or_else(|| crate::atoms::attest::convergence_receipts::read_regular_json(&update_set_path).ok().flatten())
     .filter(|value| {
         value["schema"].as_str() == Some("harmonia.update-set.v1") && is_current_run_receipt(value)
     });

@@ -220,7 +220,7 @@ pub(crate) fn evaluate_global_beam_gate(
         .map_err(|error| format!("beam-receipt-serialize-failed: {error}"))?;
     beam_value["wukong_staff_stamp"] =
         crate::atoms::ask::collective_stamp::current().as_json();
-    crate::write_json(&receipt_dir.join("beam.json"), &beam_value)?;
+    crate::receipts::write_sibling_receipt(&receipt_dir.join("beam.json"), &beam_value, crate::receipts::SiblingReceipt::Beam)?;
     if matches!(beam.first_missing_signal, "beam-lock-malformed" | "beam-door-malformed") {
         *ok = false;
         *outside_module_failure = true;

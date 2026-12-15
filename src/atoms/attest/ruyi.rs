@@ -130,15 +130,19 @@ fn persist_seed_if_absent(
 
 fn amend_update_set_held_back_by(dir: &Path, held_back_by: &Value) -> Result<(), String> {
     let path = dir.join("update-set.json");
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("update-set-read-failed: {error}")),
+    let mut value: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::UpdateSet, &path) {
+        Some(value) => value,
+        None => {
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(format!("update-set-read-failed: {error}")),
+            };
+            serde_json::from_slice(&bytes).map_err(|error| format!("update-set-parse-failed: {error}"))?
+        }
     };
-    let mut value: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("update-set-parse-failed: {error}"))?;
     value["held_back_by"] = held_back_by.clone();
-    crate::atoms::attest::write_json_atomic(&path, &value)
+    crate::receipts::write_sibling_receipt(&path, &value, crate::receipts::SiblingReceipt::UpdateSet)
 }
 
 fn save_receipt_with_seat(

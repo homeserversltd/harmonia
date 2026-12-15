@@ -135,15 +135,20 @@ impl std::ops::Deref for SyzygyEvidence {
 }
 
 fn committed_beam(dir: &Path) -> Result<serde_json::Value, String> {
-    let bytes = fs::read(dir.join("beam.json")).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            "syzygy-beam-receipt-absent".to_string()
-        } else {
-            "syzygy-beam-receipt-malformed".to_string()
+    let path = dir.join("beam.json");
+    let value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Beam, &path) {
+        Some(value) => value,
+        None => {
+            let bytes = fs::read(path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    "syzygy-beam-receipt-absent".to_string()
+                } else {
+                    "syzygy-beam-receipt-malformed".to_string()
+                }
+            })?;
+            serde_json::from_slice(&bytes).map_err(|_| "syzygy-beam-receipt-malformed".to_string())?
         }
-    })?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|_| "syzygy-beam-receipt-malformed".to_string())?;
+    };
     if value.get("schema").and_then(serde_json::Value::as_str) != Some("harmonia.beam-compare.v1") {
         return Err("syzygy-beam-receipt-malformed".into());
     }
@@ -898,7 +903,7 @@ pub(crate) fn write_transaction_receipt(
     failed_step: Option<&str>,
 ) -> Result<(), String> {
     let value = transaction_value(receipt, evidence, failed_step);
-    write_json_atomic(&dir.join("update-set.json"), &value)
+    crate::receipts::write_sibling_receipt(&dir.join("update-set.json"), &value, crate::receipts::SiblingReceipt::UpdateSet)
 }
 
 pub(crate) fn write_transaction_rollback_receipt(
@@ -916,7 +921,7 @@ pub(crate) fn write_transaction_rollback_receipt(
     value["restored_paths"] = serde_json::json!(restored_paths);
     value["known_good_pointer_restores"] = serde_json::json!(pointer_restores);
     value["rollback_errors"] = serde_json::json!(rollback_errors);
-    write_json_atomic(&dir.join("update-set.json"), &value)
+    crate::receipts::write_sibling_receipt(&dir.join("update-set.json"), &value, crate::receipts::SiblingReceipt::UpdateSet)
 }
 
 #[cfg(test)]
@@ -1148,18 +1153,21 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String
 }
 
 pub(crate) fn write_json_atomic(path: &Path, value: &serde_json::Value) -> Result<(), String> {
-    let mut stamped;
-    let value = if let Some(run_id) = crate::receipts::receipt_run_id(path) {
-        stamped = value.clone();
+    write_json_atomic_stamped(path, value).map(|_| ())
+}
+
+pub(crate) fn write_json_atomic_stamped(path: &Path, value: &serde_json::Value) -> Result<serde_json::Value, String> {
+    let mut stamped = value.clone();
+    if let Some(run_id) = crate::receipts::receipt_run_id(path) {
         if let Some(object) = stamped.as_object_mut() {
             object.insert("run_id".into(), serde_json::json!(run_id));
         }
-        &stamped
-    } else { value };
-    let mut bytes = serde_json::to_vec_pretty(value)
+    }
+    let mut bytes = serde_json::to_vec_pretty(&stamped)
         .map_err(|error| format!("receipt-serialize-failed {}: {error}", path.display()))?;
     bytes.push(b'\n');
-    write_receipt_bytes_atomic(path, &bytes).map(|_| ())
+    write_receipt_bytes_atomic(path, &bytes)?;
+    Ok(stamped)
 }
 
 fn verify_receipt_owner(path: &Path) -> Result<(), String> {

@@ -82,11 +82,12 @@ pub(super) fn write_self_update_reexec_handoff(
     promote: &CmdResult,
 ) -> Result<PathBuf, String> {
     let run_path = preflight_dir.join("run.json");
-    let run: Value = serde_json::from_slice(
-        &fs::read(&run_path)
-            .map_err(|error| format!("engine-reexec-handoff-run-read-failed: {error}"))?,
-    )
-    .map_err(|error| format!("engine-reexec-handoff-run-parse-failed: {error}"))?;
+    let run: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &run_path) {
+        Some(receipt) => receipt,
+        None => serde_json::from_slice(&fs::read(&run_path)
+            .map_err(|error| format!("engine-reexec-handoff-run-read-failed: {error}"))?)
+            .map_err(|error| format!("engine-reexec-handoff-run-parse-failed: {error}"))?,
+    };
     let old_engine_preserved = run
         .get("old_engine_preserved")
         .and_then(Value::as_bool)
@@ -321,11 +322,12 @@ pub(super) fn self_update_reexec_receipt(
 
 pub(super) fn mark_reexec_failure(preflight_dir: &Path, signal: &str) -> Result<(), String> {
     let path = preflight_dir.join("run.json");
-    let mut receipt: Value = serde_json::from_str(
-        &fs::read_to_string(&path)
-            .map_err(|error| format!("engine-reexec-receipt-read-failed: {error}"))?,
-    )
-    .map_err(|error| format!("engine-reexec-receipt-parse-failed: {error}"))?;
+    let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
+        Some(receipt) => receipt,
+        None => serde_json::from_str(&fs::read_to_string(&path)
+            .map_err(|error| format!("engine-reexec-receipt-read-failed: {error}"))?)
+            .map_err(|error| format!("engine-reexec-receipt-parse-failed: {error}"))?,
+    };
     receipt["ok"] = json!(false);
     receipt["changed"] = json!(false);
     receipt["installed_sha256"] = json!(install_bin_fingerprint(&engine_install_bin()));
@@ -334,7 +336,7 @@ pub(super) fn mark_reexec_failure(preflight_dir: &Path, signal: &str) -> Result<
     if signal.contains("replace-process-rollback-failed") {
         receipt["old_engine_preserved"] = json!(false);
     }
-    write_json(&path, &receipt)
+    crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight)
 }
 
 pub(super) fn compose_self_update_reexec_receipt(
@@ -342,11 +344,12 @@ pub(super) fn compose_self_update_reexec_receipt(
     handoff: &SelfUpdateReexecHandoff,
 ) -> Result<(), String> {
     let path = preflight_dir.join("run.json");
-    let mut receipt: Value = serde_json::from_slice(
-        &fs::read(&path)
-            .map_err(|error| format!("engine-reexec-composed-receipt-read-failed: {error}"))?,
-    )
-    .map_err(|error| format!("engine-reexec-composed-receipt-parse-failed: {error}"))?;
+    let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
+        Some(receipt) => receipt,
+        None => serde_json::from_slice(&fs::read(&path)
+            .map_err(|error| format!("engine-reexec-composed-receipt-read-failed: {error}"))?)
+            .map_err(|error| format!("engine-reexec-composed-receipt-parse-failed: {error}"))?,
+    };
     receipt["changed"] = json!(true);
     receipt["reexec"] = json!({
         "from_sha": handoff.from_sha,
@@ -363,7 +366,7 @@ pub(super) fn compose_self_update_reexec_receipt(
     });
     receipt["bootstrap_order"] = json!(handoff.bootstrap_order);
     receipt["pre_sync_source_build"] = json!(handoff.pre_sync_source_build);
-    write_json(&path, &receipt)
+    crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight)
 }
 
 pub(super) fn rollback_process_plan(
@@ -398,11 +401,10 @@ pub(super) fn rollback_after_install(
     }
     if !preserved {
         let path = preflight_dir.join("run.json");
-        if let Ok(mut receipt) = fs::read_to_string(&path)
-            .and_then(|text| serde_json::from_str::<Value>(&text).map_err(std::io::Error::other))
-        {
+        if let Some(mut receipt) = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path)
+            .or_else(|| fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())) {
             receipt["old_engine_preserved"] = json!(false);
-            if let Err(error) = write_json(&path, &receipt) {
+            if let Err(error) = crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight) {
                 reported = format!("{reported}; engine-rollback-red-receipt-failed: {error}");
             }
         }
