@@ -1,4 +1,17 @@
 //! One-call receipt custody: redact, serialize locally, then forward the same redacted value.
+#[path = "ruyi.rs"]
+pub(crate) mod ruyi;
+
+/// Persist exact engine-state bytes with existing metadata and rollback semantics.
+pub(crate) fn write_state_bytes_atomic(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<crate::atoms::projectio::Receipt, String> {
+    crate::atoms::projectio::write_engine_state(
+        path, bytes, crate::atoms::projectio::engine_state_witness(),
+    )
+}
+
 #[path = "change_unit.rs"]
 pub(crate) mod change_unit;
 #[path = "build_crate.rs"]

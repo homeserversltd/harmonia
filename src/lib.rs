@@ -1329,7 +1329,7 @@ pub(crate) fn ruyi_show_value() -> Result<serde_json::Value, String> {
 }
 
 pub(crate) fn ruyi_announce_value() -> Result<serde_json::Value, String> {
-    let row = crate::atoms::ask::ruyi::announce()?;
+    let row = crate::atoms::attest::ruyi::announce()?;
     let mut deed = serde_json::Map::new();
     // Encoded string budgets leave room for keys, a u64 wait, and the newline.
     for (key, budget) in [("event", 64), ("state", 64), ("first_missing_signal", 256), ("detail", 512)] {

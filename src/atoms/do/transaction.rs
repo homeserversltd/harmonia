@@ -1010,17 +1010,17 @@ pub(crate) fn rolling_update_run(
         if !carrier.borrow().rung_promoted.is_empty() {
             match crate::atoms::ask::ruyi::local_identity() {
                 Ok(identity) => {
-                    if let Err(error) = crate::atoms::ask::ruyi::register_promoted(
+                    if let Err(error) = crate::atoms::attest::ruyi::register_promoted(
                         profile, &run_id, &receipt, &mint, &identity, &effective_receipt_dir,
                     ) {
-                        crate::atoms::ask::ruyi::registrant::save_registration_failure(
+                        crate::atoms::attest::ruyi::save_registration_failure(
                             &effective_receipt_dir,
                             &error,
                         )?;
                     }
                 }
                 Err(error) => {
-                    crate::atoms::ask::ruyi::registrant::save_identity_absent(
+                    crate::atoms::attest::ruyi::save_identity_absent(
                         &effective_receipt_dir,
                         "new-artifact",
                         &error,

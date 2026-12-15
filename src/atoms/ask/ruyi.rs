@@ -11,16 +11,16 @@ mod dns;
 #[path = "ruyi/registrant.rs"]
 pub(crate) mod registrant;
 use dns::{resolve_ipv4, DnsLookup};
-pub(crate) use registrant::{announce, read_perspective, register_promoted};
+pub(crate) use registrant::read_perspective;
 
 // Identity of this running engine, not a checkout, receipt, or release lookup.
-const HARMONIA_BUILD_SHA: Option<&str> = option_env!("HARMONIA_BUILD_SHA");
+pub(crate) const HARMONIA_BUILD_SHA: Option<&str> = option_env!("HARMONIA_BUILD_SHA");
 const HARMONIA_BUILD_RUSTC_VERSION: Option<&str> = option_env!("HARMONIA_BUILD_RUSTC_VERSION");
 pub(crate) const ROW_SCHEMA: &str = "caduceus.ruyi.v1";
 const DEFAULT_RUYI_PATH: &str = "/etc/appliance/ruyi.json";
 const RUYI_PATH_ENV: &str = "HARMONIA_RUYI_PATH";
 
-fn canonical_name(hostname: &str) -> String {
+pub(crate) fn canonical_name(hostname: &str) -> String {
     if hostname == "home" {
         "home.arpa".into()
     } else {
@@ -77,13 +77,13 @@ fn nullable_string<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
     Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-fn compiled_rustc_version() -> Option<String> {
+pub(crate) fn compiled_rustc_version() -> Option<String> {
     HARMONIA_BUILD_RUSTC_VERSION
         .filter(|version| *version != "unset")
         .map(str::to_owned)
 }
 
-fn installed_rustc_version() -> Option<String> {
+pub(crate) fn installed_rustc_version() -> Option<String> {
     let rustc = crate::atoms::command::capture("rustc", &["-Vv"]);
     if !rustc.ok {
         return None;
@@ -110,7 +110,7 @@ fn valid_name(value: &str) -> bool {
         })
 }
 
-fn valid_mac(value: &str) -> bool {
+pub(crate) fn valid_mac(value: &str) -> bool {
     let octets: Vec<_> = value.split(':').collect();
     octets.len() == 6
         && octets.iter().all(|octet| {
@@ -128,7 +128,7 @@ fn valid_hex(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn valid_run_id(value: &str) -> bool {
+pub(crate) fn valid_run_id(value: &str) -> bool {
     value.strip_prefix("run-").is_some_and(|suffix| {
         !suffix.is_empty()
             && suffix
@@ -198,19 +198,9 @@ pub(crate) fn validate_row(row: &RuyiRow) -> Result<(), String> {
     Ok(())
 }
 
-fn serialize_row(row: &RuyiRow) -> Result<Vec<u8>, String> {
+pub(crate) fn serialize_row(row: &RuyiRow) -> Result<Vec<u8>, String> {
     validate_row(row)?;
     serde_json::to_vec(row).map_err(|error| format!("ruyi-row-serialize-failed: {error}"))
-}
-
-/// Persist one validated local row through Projectio's private engine-state membrane.
-pub(crate) fn write_row(row: &RuyiRow) -> Result<crate::atoms::projectio::Receipt, String> {
-    let bytes = serialize_row(row)?;
-    crate::atoms::projectio::write_engine_state(
-        &ruyi_path(),
-        &bytes,
-        crate::atoms::projectio::engine_state_witness(),
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,7 +304,7 @@ fn route_identity(hostname: &str, route: &str, addresses: &str) -> Result<LocalI
     )
 }
 
-fn mint_error(mint: &crate::atoms::attest::SyzygyMint) -> Option<String> {
+pub(crate) fn mint_error(mint: &crate::atoms::attest::SyzygyMint) -> Option<String> {
     if !mint.caduceus_sha.is_empty() && !valid_hex(&mint.caduceus_sha, 40) {
         return Some("ruyi-syzygy-mint-caduceus-invalid".into());
     }
@@ -435,92 +425,7 @@ pub(crate) fn local_identity() -> Result<LocalIdentity, String> {
     )
 }
 
-/// Build and persist the row created by a committed apply transaction.
-pub(crate) fn write_committed_state(
-    profile: &crate::Profile,
-    run_id: &str,
-    receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
-    mint: &crate::atoms::attest::SyzygyMint,
-    identity: &LocalIdentity,
-) -> Result<crate::atoms::projectio::Receipt, String> {
-    if receipt.state != crate::atoms::r#do::transaction::TransactionState::Committed {
-        return Err("ruyi-transaction-not-committed".into());
-    }
-    if let Some(error) = mint_error(mint) {
-        return Err(error);
-    }
-    if !valid_run_id(run_id) {
-        return Err("ruyi-run-id-invalid".into());
-    }
-    let last_seen = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "ruyi-clock-invalid".to_string())?
-        .as_secs();
-    let row = RuyiRow {
-        schema: ROW_SCHEMA.into(),
-        mac: identity.mac.clone(),
-        hostname: identity.hostname.clone(),
-        canonical_name: canonical_name(&identity.hostname),
-        ipv4: identity.ipv4.clone(),
-        profile: profile.id.clone(),
-        gui_face: receipt.gui.clone(),
-        caduceus_port: registrant::caduceus_port(),
-        caduceus_sha: mint.caduceus_sha.clone(),
-        env_sha: mint.env_sha.clone(),
-        rustc_version: None,
-        harmonia_rustc_version: None,
-        rustc_installed: None,
-        harmonia_sha: HARMONIA_BUILD_SHA.unwrap_or_default().to_owned(),
-        syzygy_sha: if mint.signal == "none" {
-            mint.syzygy_sha.clone()
-        } else {
-            None
-        },
-        stamp_sha: None,
-        release_identity: None,
-        last_seen,
-        last_update: LastUpdate {
-            run_id: run_id.into(),
-            converged: true,
-        },
-    };
-    validate_row(&row)?;
-    let mut value = serde_json::to_value(&row).map_err(|error| error.to_string())?;
-    value["syzygy_signal"] = serde_json::json!(mint.signal);
-    if row.caduceus_sha.is_empty() {
-        value["caduceus_sha"] = serde_json::Value::Null;
-    }
-    if row.env_sha.is_empty() {
-        value["env_sha"] = serde_json::Value::Null;
-    }
-    // Preserve additive fields in the existing raw envelope, including nested
-    // last_update evidence. Old digest bytes are overwritten even on absence.
-    let mut raw = match fs::read(ruyi_path()) {
-        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-            .map_err(|_| "ruyi-state-json-invalid".to_string())?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            serde_json::json!({"schema": ROW_SCHEMA})
-        }
-        Err(error) => return Err(format!("ruyi-state-read-failed: {error}")),
-    };
-    if raw.get("schema").and_then(serde_json::Value::as_str) != Some(ROW_SCHEMA) {
-        return Err("ruyi-schema-invalid".into());
-    }
-    merge_fields(&mut raw, value);
-    if row.caduceus_port.is_none() {
-        raw.as_object_mut()
-            .expect("Ruyi state is assembled as an object")
-            .remove("caduceus_port");
-    }
-    let bytes = serde_json::to_vec(&raw).map_err(|error| error.to_string())?;
-    crate::atoms::projectio::write_engine_state(
-        &ruyi_path(),
-        &bytes,
-        crate::atoms::projectio::engine_state_witness(),
-    )
-}
-
-fn merge_fields(raw: &mut serde_json::Value, current: serde_json::Value) {
+pub(crate) fn merge_fields(raw: &mut serde_json::Value, current: serde_json::Value) {
     match (raw, current) {
         (serde_json::Value::Object(raw), serde_json::Value::Object(current)) => {
             for (name, value) in current {
