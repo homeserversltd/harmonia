@@ -17,6 +17,7 @@ pub(crate) fn run(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<ModuleExecution, String> {
+    let _content_prior_head_guard = crate::receipts::ContentPriorHeadGuard::enter();
     clear_content_prior_head();
     #[cfg(feature = "test-facade")]
     let outcome = if env::var(RENEW_SELF_FIXTURE_ENV).as_deref() == Ok("ground-two-pass-v1") {

@@ -144,23 +144,17 @@ pub(super) struct ContentSeatObservation {
     pub(super) changed: bool,
 }
 
-thread_local! {
-    // Outer Some marks a capture, including an absent destination head.
-    static CONTENT_PRIOR_HEAD: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
-}
-
 pub(crate) fn content_prior_head() -> Option<String> {
-    CONTENT_PRIOR_HEAD.with(|slot| slot.borrow().as_ref().cloned().unwrap_or(None))
+    crate::receipts::captured_content_prior_head().flatten()
 }
 
 pub(super) fn clear_content_prior_head() {
-    CONTENT_PRIOR_HEAD.with(|slot| {
-        slot.replace(None);
-    });
+    crate::receipts::set_content_prior_head(None);
 }
 
 pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::SourcePlan, preflight_dir: &Path) -> Result<(), String> {
-    let already_captured = CONTENT_PRIOR_HEAD.with(|slot| slot.borrow().is_some());
+    // Outer Some marks a capture, including an absent destination head.
+    let already_captured = crate::receipts::captured_content_prior_head().is_some();
     if already_captured {
         return Ok(());
     }
@@ -168,7 +162,7 @@ pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::Sour
     if self_update_reexec_guard_active() {
         let prior = read_self_update_reexec_handoff(preflight_dir)?
             .and_then(|handoff| handoff.prior_head);
-        CONTENT_PRIOR_HEAD.with(|slot| slot.replace(Some(prior)));
+        crate::receipts::set_content_prior_head(Some(prior));
         return Ok(());
     }
 
@@ -202,7 +196,7 @@ pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::Sour
         }
         head
     };
-    CONTENT_PRIOR_HEAD.with(|slot| slot.replace(Some(prior)));
+    crate::receipts::set_content_prior_head(Some(prior));
     Ok(())
 }
 

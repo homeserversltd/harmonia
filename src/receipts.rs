@@ -17,6 +17,7 @@ pub(crate) struct ReceiptCarrier {
     json_run_stdout: bool,
     receipt_directory: Option<PathBuf>,
     proposal_observation: Option<Option<usize>>,
+    content_prior_head: Option<Option<String>>,
     config_witnesses: BTreeMap<(String, String, String, String), serde_json::Value>,
     config_recognitions: BTreeMap<String, serde_json::Value>,
 }
@@ -78,6 +79,21 @@ impl Drop for ReceiptLease {
     fn drop(&mut self) {
         if self.installed { ACTIVE_RECEIPT.with(|active| { active.replace(None); }); }
     }
+}
+
+/// Reuse the enclosing press, or retain a temporary carrier for standalone preflight.
+pub(crate) struct ContentPriorHeadGuard { _lease: ReceiptLease }
+impl ContentPriorHeadGuard {
+    pub(crate) fn enter() -> Self { Self { _lease: ReceiptLease::acquire() } }
+}
+
+pub(crate) fn captured_content_prior_head() -> Option<Option<String>> {
+    active_receipt().and_then(|carrier| carrier.borrow().content_prior_head.clone())
+}
+
+pub(crate) fn set_content_prior_head(prior: Option<Option<String>>) {
+    let carrier = active_receipt().expect("content prior head requires an active receipt carrier");
+    carrier.borrow_mut().content_prior_head = prior;
 }
 
 pub(crate) struct KernelGuard { lease: ReceiptLease, previous: Option<serde_json::Value> }
