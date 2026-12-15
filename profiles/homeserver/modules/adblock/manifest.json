@@ -11,8 +11,8 @@
       "tool": "staff",
       "permutation": "ask",
       "args": {
-        "observe_intent": "network/dns/blocklist/verify",
-        "act_intent": "network/dns/blocklist/converge",
+        "observe_intent": "network/unbound-dns-blocklist/verify-the-unbound-blocklist-currentness",
+        "act_intent": "network/unbound-dns-blocklist/converge-the-unbound-blocklist-from-its-declared-sources-now",
         "observe": {},
         "act": {},
         "converged": {
