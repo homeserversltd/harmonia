@@ -20,7 +20,7 @@ pub(crate) struct Plan {
     pub target_pinned: bool,
 }
 
-pub(crate) fn run(p: &Plan, apply: bool, invocation: Option<&InvocationKey>) -> Result<OperationOutcome, String> {
+pub(crate) fn run(p: &Plan, apply: bool, invocation: Option<InvocationKey>) -> Result<OperationOutcome, String> {
     let mut receipt = serde_json::json!({
         "schema": "harmonia.aur.install_pinned.v1", "package": p.package,
         "expected_version": p.expected_version, "ok": false, "changed": false,
@@ -111,7 +111,7 @@ pub(crate) fn run(p: &Plan, apply: bool, invocation: Option<&InvocationKey>) -> 
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "install-aur-pinned", ""));
     let result = crate::atoms::comparison::execute_envelope_once(
-        &mut envelope, invocation,
+        &mut envelope, invocation.as_ref(),
         || match observe_installed_package(&p.package) {
             InstalledPackageObservation::Installed(version) => Ok(serde_json::json!({"version": version})),
             InstalledPackageObservation::Absent => Ok(serde_json::json!({"version": Value::Null})),
@@ -172,7 +172,7 @@ pub(crate) fn run(p: &Plan, apply: bool, invocation: Option<&InvocationKey>) -> 
 
 pub(crate) fn aur_install_pinned(
     _authorization: &ActionAuthorization,
-    _invocation: &InvocationKey,
+    _invocation: InvocationKey,
     callback: impl FnOnce() -> Result<crate::OperationOutcome, String>,
 ) -> Result<crate::OperationOutcome, String> {
     callback()

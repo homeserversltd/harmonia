@@ -24,7 +24,7 @@ pub(crate) fn build_pinned(
     timeout_secs: u64,
     install: bool,
     apply: bool,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    invocation: Option<crate::atoms::r#do::InvocationKey>,
     pins: &BTreeMap<String, String>,
 ) -> Result<BuildRun, String> {
     let declaration = crate::atoms::declaration::get("ratchet-aur-package")?
@@ -35,7 +35,7 @@ pub(crate) fn build_pinned(
     let stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "build-aur-pinned", "");
     let outcome = declaration.execute_envelope_once(
-        &mut envelope, stamp, invocation,
+        &mut envelope, stamp, invocation.as_ref(),
         || {
             let value = crate::atoms::ask::build_aur_pinned::probe::ratchet(package, lock_path, None, install)?;
             let projected = serde_json::json!({"verdict": value.verdict.as_str(), "installed_version": value.installed_version,
@@ -51,7 +51,7 @@ pub(crate) fn build_pinned(
         |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
         |authorization, key, _, _, _| {
             let observed = observation.borrow();
-            let result = mutation::build_pinned(&authorization, key, receipt_dir, receipt_name, package,
+            let result = mutation::build_pinned(&authorization, *key, receipt_dir, receipt_name, package,
                 lock_path, build_root, source_dir, builder_user, timeout_secs, install, apply,
                 observed.as_ref().ok_or("aur-observation-missing")?, pins)?;
             let value = serde_json::json!({"ok": result.ok, "changed": result.changed, "skipped": result.skipped, "message": result.message});
@@ -128,7 +128,7 @@ pub(crate) fn pinned_artifacts_command(
     lock_path: &Path,
     receipt_dir: &Path,
     args: &[String],
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    invocation: Option<crate::atoms::r#do::InvocationKey>,
 ) -> Result<(), String> {
     if action != "bless" {
         let witness = crate::atoms::projectio::engine_state_witness();
@@ -192,7 +192,7 @@ mod mutation {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_pinned(
         authorization: &ActionAuthorization,
-        invocation: &atoms::r#do::InvocationKey,
+        invocation: atoms::r#do::InvocationKey,
         receipt_dir: &Path,
         receipt_name: &str,
         package: &str,
@@ -347,7 +347,7 @@ mod mutation {
         lock_path: &Path,
         receipt_dir: &Path,
         args: &[String],
-        invocation: Option<&atoms::r#do::InvocationKey>,
+        invocation: Option<atoms::r#do::InvocationKey>,
     ) -> Result<(), String> {
         let mut lock = load_pinned_lock(lock_path)?;
         if lock.profile != profile.id {
@@ -391,7 +391,7 @@ mod mutation {
             envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
             crate::deeds::active_step_id().as_deref().unwrap_or(""), "ratchet-aur-package", "aur-bless", ""));
             let run = comparison::execute_envelope_once(
-                &mut envelope, invocation,
+                &mut envelope, invocation.as_ref(),
                 || {
                     let metadata = fs::symlink_metadata(&install_path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "aur-bless-install-absent-refused".to_string() } else { format!("aur-bless-install-read-failed: {e}") })?;
                     if !metadata.is_file() { return Err("aur-bless-install-not-regular".to_string()); }

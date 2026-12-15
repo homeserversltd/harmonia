@@ -87,10 +87,10 @@ fn package_step(
     let timeout = integer_arg(&s.args, "timeout_secs", 1800);
     match p {
         "check" => crate::tools::package::package_tool_for_backend(
-            d, &s.step_id, "check", &packages, apply, backend, key,
+            d, &s.step_id, "check", &packages, apply, backend, key.copied(),
         ),
         "upgrade" if !m.package_ceilings.is_empty() => crate::tools::package::package_tool_with_policy_for_backend_and_ceilings(
-            d, &s.step_id, "upgrade", &[], apply, None, &[], timeout, backend, key,
+            d, &s.step_id, "upgrade", &[], apply, None, &[], timeout, backend, key.copied(),
             &m.package_pins, &m.package_ceilings,
         ),
         "upgrade" => crate::tools::package::package_tool_with_policy_for_backend_and_pins(
@@ -103,7 +103,7 @@ fn package_step(
             &[],
             timeout,
             backend,
-            key,
+            key.copied(),
             &m.package_pins,
         ),
         "keyring-repair" if backend == PackageBackend::Pacman => {
@@ -114,7 +114,7 @@ fn package_step(
                 apply,
                 timeout,
                 &m.package_pins,
-                key,
+                key.copied(),
             )
         }
         "keyring-repair" => Err("package-keyring-repair-backend-unsupported".into()),
@@ -157,7 +157,7 @@ fn aur_step(
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 apply,
-                key,
+                key.copied(),
                 &m.package_pins,
             );
             close_aur_attest_error(&result, d, &s.step_id, "build-pinned", package)?;

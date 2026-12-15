@@ -290,7 +290,7 @@ pub fn converge(root: &RootPrefix, op: &FilesystemOperation) -> Result<Filesyste
                 |authorization, _| {
                     Ok(atoms::r#do::pull_repo::apply(
                         &authorization,
-                        &atoms::r#do::InvocationKey::for_apply(),
+                        atoms::r#do::InvocationKey::for_apply(),
                         &q,
                         &o,
                     ))

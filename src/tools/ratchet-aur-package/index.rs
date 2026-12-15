@@ -12,7 +12,7 @@ pub(crate) fn pinned_artifacts_command(
         lock_path,
         receipt_dir,
         args,
-        invocation,
+        invocation.copied(),
     )
 }
 

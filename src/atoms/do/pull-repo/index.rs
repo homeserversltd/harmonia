@@ -51,7 +51,7 @@ pub(crate) fn preserved_non_git_path(path: &Path) -> PathBuf {
 
 pub(crate) fn apply(
     authorization: &crate::atoms::comparison::ActionAuthorization,
-    _invocation: &crate::atoms::r#do::InvocationKey,
+    _invocation: crate::atoms::r#do::InvocationKey,
     request: &Request,
     observation: &crate::atoms::ask::pull_repo::PullRepoObservation,
 ) -> Outcome {
@@ -452,7 +452,7 @@ fn chown_new_bearer_path(authorization: &crate::atoms::comparison::ActionAuthori
 
 pub(crate) fn acquire_source(
     authorization: &crate::atoms::comparison::ActionAuthorization,
-    _invocation: &crate::atoms::r#do::InvocationKey,
+    _invocation: crate::atoms::r#do::InvocationKey,
     plan: &SourcePlan,
     observations: &[crate::atoms::ask::pull_repo::SourceObservation],
 ) -> SourceOutcome {
@@ -1040,10 +1040,10 @@ fn source_hard_red(attempts: Vec<SourceAttemptReceipt>, changed: bool) -> Source
 
 pub(crate) fn git_pull(
     authorization: &crate::atoms::comparison::ActionAuthorization,
-    invocation: &crate::atoms::r#do::InvocationKey,
+    invocation: crate::atoms::r#do::InvocationKey,
     callback: impl FnOnce(
         &crate::atoms::comparison::ActionAuthorization,
-        &crate::atoms::r#do::InvocationKey,
+        crate::atoms::r#do::InvocationKey,
     ) -> Outcome,
 ) -> Outcome {
     callback(authorization, invocation)
@@ -1051,10 +1051,10 @@ pub(crate) fn git_pull(
 
 pub(crate) fn git_acquire(
     authorization: &crate::atoms::comparison::ActionAuthorization,
-    invocation: &crate::atoms::r#do::InvocationKey,
+    invocation: crate::atoms::r#do::InvocationKey,
     callback: impl FnOnce(
         &crate::atoms::comparison::ActionAuthorization,
-        &crate::atoms::r#do::InvocationKey,
+        crate::atoms::r#do::InvocationKey,
     ) -> SourceOutcome,
 ) -> SourceOutcome {
     callback(authorization, invocation)
@@ -1160,7 +1160,7 @@ pub(crate) mod source_orchestration {
     }
 
     fn pull_envelope<Observed: EnvelopeObservation, Movement>(
-        operation: &str, target: &std::path::Path, invocation: &crate::atoms::r#do::InvocationKey, once: bool,
+        operation: &str, target: &std::path::Path, invocation: crate::atoms::r#do::InvocationKey, once: bool,
         mut observe: impl FnMut() -> Result<Observed, String>,
         mut compare: impl FnMut(&Observed) -> comparison::DiffDecision,
         act: impl FnOnce(crate::atoms::comparison::ActionAuthorization, &Observed) -> Result<Movement, String>,
@@ -1185,9 +1185,9 @@ pub(crate) mod source_orchestration {
         let module = crate::deeds::active_module_id(); let step = crate::deeds::active_step_id();
         envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""), step.as_deref().unwrap_or(""), "pull-repo", operation, ""));
         let result = if once {
-            comparison::execute_envelope_once(&mut envelope, Some(invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
+            comparison::execute_envelope_once(&mut envelope, Some(&invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
         } else {
-            comparison::execute_envelope(&mut envelope, Some(invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
+            comparison::execute_envelope(&mut envelope, Some(&invocation), observe_json, compare_json, acquire, preimage, act_json, rollback)
         };
 
         match result {
@@ -1203,7 +1203,7 @@ pub(crate) fn plan(request: &Request) -> Outcome {
 }
 pub(crate) fn apply(
     request: &Request,
-    invocation: &crate::atoms::r#do::InvocationKey,
+    invocation: crate::atoms::r#do::InvocationKey,
 ) -> Outcome {
     if !request.path.exists() {
         let signal = format!("pull-repo-destination-absent {}; birth places the destination", request.path.display());
@@ -1230,7 +1230,7 @@ pub(crate) fn apply(
 }
 pub(crate) fn acquire_source(
     plan: &SourcePlan,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    invocation: Option<crate::atoms::r#do::InvocationKey>,
 ) -> SourceOutcome {
     let Some(invocation) = invocation else {
         return SourceOutcome {

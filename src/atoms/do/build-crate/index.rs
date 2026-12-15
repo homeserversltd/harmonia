@@ -12,7 +12,7 @@ pub(crate) fn cargo_build_args() -> [&'static str; 3] {
 
 pub(crate) fn cargo_build(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     cwd: &Path,
     environment: &[(String, String)],
     bearer: &str,
@@ -44,7 +44,7 @@ pub(crate) fn cargo_build(
 
 pub(crate) fn cargo_build_and_stamp(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     cwd: &Path,
     environment: &[(String, String)],
     bearer: &str,

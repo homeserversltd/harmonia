@@ -15,7 +15,7 @@ pub(crate) fn build(
 ) -> Result<crate::atoms::CommandObservation, String> {
     crate::atoms::r#do::build_crate::cargo_build(
         auth,
-        key,
+        *key,
         cwd,
         environment,
         bearer,
@@ -31,7 +31,7 @@ pub(crate) fn cargo_build(
     bearer: &str,
     timeout: std::time::Duration,
 ) -> Result<crate::atoms::CommandObservation, String> {
-    crate::atoms::r#do::build_crate::cargo_build(auth, key, cwd, environment, bearer, timeout)
+    crate::atoms::r#do::build_crate::cargo_build(auth, *key, cwd, environment, bearer, timeout)
 }
 
 pub(crate) fn run_build(
@@ -166,7 +166,7 @@ fn run_build_with_mode_and_component(
             if identity_mode == IdentityMode::RegularExecutable {
                 crate::atoms::r#do::build_crate::cargo_build_and_stamp(
                     &auth,
-                    key,
+                    *key,
                     cwd,
                     environment,
                     bearer,
@@ -178,7 +178,7 @@ fn run_build_with_mode_and_component(
             } else {
                 crate::atoms::r#do::build_crate::cargo_build(
                     &auth,
-                    key,
+                    *key,
                     cwd,
                     environment,
                     bearer,

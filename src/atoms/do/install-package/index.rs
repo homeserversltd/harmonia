@@ -92,7 +92,7 @@ fn live_pacman_process_exists(program: &Path) -> bool {
 
 pub(crate) fn reclaim_pacman_database_lock(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     receipt_dir: &Path,
     program: &str,
     apply: bool,
@@ -173,7 +173,7 @@ pub(crate) fn capture_overwrite_preimage(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pacman_mutate_packages_with_options(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     receipt_dir: &Path,
     sync: bool,
     packages: &[String],
@@ -196,7 +196,7 @@ pub(crate) fn pacman_mutate_packages_with_options(
 
 pub(crate) fn pacman_mutate_packages_with_ignores(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     receipt_dir: &Path,
     sync: bool,
     packages: &[String],
@@ -323,7 +323,7 @@ pub(crate) fn package_tool_for_backend(
     packages: &[String],
     apply: bool,
     backend: PackageBackend,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    invocation: Option<crate::atoms::r#do::InvocationKey>,
 ) -> Result<OperationOutcome, String> {
     package_tool_with_policy_for_backend(
         receipt_dir,
@@ -350,7 +350,7 @@ pub(crate) fn package_tool_with_policy_for_backend(
     conflict_paths: &[String],
     timeout_secs: u64,
     backend: PackageBackend,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    invocation: Option<crate::atoms::r#do::InvocationKey>,
 ) -> Result<OperationOutcome, String> {
     package_tool_with_policy_for_backend_and_pins(
         receipt_dir,
@@ -371,7 +371,7 @@ pub(crate) fn package_tool_with_policy_for_backend(
 pub(crate) fn package_tool_with_policy_for_backend_and_ceilings(
     receipt_dir: &Path, name: &str, action: &str, packages: &[String], apply: bool,
     conflict_policy: Option<&str>, conflict_paths: &[String], timeout_secs: u64,
-    backend: PackageBackend, invocation: Option<&InvocationKey>,
+    backend: PackageBackend, invocation: Option<InvocationKey>,
     pins: &std::collections::BTreeMap<String, String>,
     ceilings: &std::collections::BTreeMap<String, String>,
 ) -> Result<OperationOutcome, String> {
@@ -387,7 +387,7 @@ pub(crate) fn package_tool_with_policy_for_backend_and_ceilings(
 fn package_tool_with_policy_for_backend_and_ceilings_inner(
     receipt_dir: &Path, name: &str, action: &str, packages: &[String], apply: bool,
     conflict_policy: Option<&str>, conflict_paths: &[String], timeout_secs: u64,
-    backend: PackageBackend, invocation: Option<&InvocationKey>,
+    backend: PackageBackend, invocation: Option<InvocationKey>,
     pins: &std::collections::BTreeMap<String, String>,
     ceilings: &std::collections::BTreeMap<String, String>,
 ) -> Result<OperationOutcome, String> {
@@ -443,7 +443,7 @@ fn package_tool_with_policy_for_backend_and_ceilings_inner(
     let movement = std::cell::RefCell::new(None);
     set_package_envelope_stamp_template(&mut envelope, "package-ceiling");
     let result = crate::atoms::comparison::execute_envelope_with_ceiling(
-        &mut envelope, invocation,
+        &mut envelope, invocation.as_ref(),
         || {
             let (entries, blocker, decision) = if let Some(initial) = initial.borrow_mut().take() {
                 initial
@@ -467,7 +467,7 @@ fn package_tool_with_policy_for_backend_and_ceilings_inner(
         |_, _| Ok(None),
         |_, ceiling_authorization, key, _, _, _| {
             let outcome = package_update_tool(receipt_dir, name, action, packages, apply, timeout_secs,
-                PackageBackend::Apt, pins, Some(key), Some(&ceiling_authorization), kernel_only)?;
+                PackageBackend::Apt, pins, Some(*key), Some(&ceiling_authorization), kernel_only)?;
             let value = serde_json::json!({"ok": outcome.ok, "changed": outcome.changed,
                 "skipped": outcome.skipped, "message": outcome.message, "command": outcome.command});
             *movement.borrow_mut() = Some(outcome);
@@ -570,7 +570,7 @@ pub(crate) fn package_tool_with_policy_for_backend_and_pins(
     conflict_paths: &[String],
     timeout_secs: u64,
     backend: PackageBackend,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    invocation: Option<crate::atoms::r#do::InvocationKey>,
     pins: &std::collections::BTreeMap<String, String>,
 ) -> Result<OperationOutcome, String> {
     let result = package_tool_with_policy_for_backend_and_pins_inner(
@@ -592,7 +592,7 @@ fn package_tool_with_policy_for_backend_and_pins_inner(
     conflict_paths: &[String],
     timeout_secs: u64,
     backend: PackageBackend,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    invocation: Option<crate::atoms::r#do::InvocationKey>,
     pins: &std::collections::BTreeMap<String, String>,
 ) -> Result<OperationOutcome, String> {
     if !pins.is_empty() {
@@ -714,7 +714,7 @@ fn apt_program() -> String {
 fn run_apt_command_authorized_with_ceiling(
     action: &ActionAuthorization,
     ceiling: &CeilingAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     receipt_dir: &Path,
     name: &str,
     program: &str,
@@ -728,7 +728,7 @@ fn run_apt_command_authorized_with_ceiling(
 
 fn run_apt_command_authorized(
     _authorization: &ActionAuthorization,
-    _invocation: &InvocationKey,
+    _invocation: InvocationKey,
     receipt_dir: &Path,
     name: &str,
     program: &str,
@@ -1246,7 +1246,7 @@ fn capture_owned_with_timeout(program: &str, args: Vec<String>, timeout: u64) ->
 
 fn capture_owned_authorized(
     _authorization: &ActionAuthorization,
-    _invocation: &InvocationKey,
+    _invocation: InvocationKey,
     program: &str,
     args: Vec<String>,
     timeout: u64,
@@ -1379,7 +1379,7 @@ fn apt_preferences_bytes(
 fn purge_removable_kernels(
     authorization: &ActionAuthorization,
     ceiling: Option<&CeilingAuthorization>,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     receipt_dir: &Path,
     name: &str,
     timeout: u64,
@@ -1424,7 +1424,7 @@ fn package_update_tool(
     t: u64,
     b: PackageBackend,
     pins: &std::collections::BTreeMap<String, String>,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
     ceiling_authorization: Option<&CeilingAuthorization>,
     kernel_only: bool,
 ) -> Result<OperationOutcome, String> {
@@ -1440,7 +1440,7 @@ fn package_update_tool_inner(
     t: u64,
     b: PackageBackend,
     pins: &std::collections::BTreeMap<String, String>,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
     ceiling_authorization: Option<&CeilingAuthorization>,
     kernel_only: bool,
 ) -> Result<OperationOutcome, String> {
@@ -1550,7 +1550,7 @@ fn package_update_tool_inner(
         let movement = std::cell::RefCell::new(None);
         set_package_envelope_stamp_template(&mut envelope, "package-update");
         let authorized = comparison::execute_envelope_once(
-            &mut envelope, invocation,
+            &mut envelope, invocation.as_ref(),
             || {
                 let observed = if observed_once.replace(true) { observe_update(r, a, t, b, pins) } else { pre.clone() };
                 let value = serde_json::to_value(&observed).map_err(|e| e.to_string())?;
@@ -1561,6 +1561,7 @@ fn package_update_tool_inner(
             |_| Ok(serde_json::Value::Null),
             |_, _| Ok(None),
             |authorization, invocation, _, _, _| {
+                let invocation = *invocation;
                 let authorization = &authorization;
                 let pair = match b {
                     PackageBackend::Pacman => (
@@ -1727,7 +1728,7 @@ pub(crate) fn keyring_repair_tool(
     apply: bool,
     timeout_secs: u64,
     pins: &std::collections::BTreeMap<String, String>,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
 ) -> Result<OperationOutcome, String> {
     let result = keyring_repair_tool_inner(receipt_dir, name, package_name, apply, timeout_secs, pins, invocation);
     let attested = match &result {
@@ -1745,7 +1746,7 @@ fn keyring_repair_tool_inner(
     apply: bool,
     timeout_secs: u64,
     pins: &std::collections::BTreeMap<String, String>,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
 ) -> Result<OperationOutcome, String> {
     let pacman = pacman_program();
     let pacman_key = pacman_key_program();
@@ -1772,7 +1773,7 @@ fn keyring_repair_tool_inner(
     let movement = std::cell::RefCell::new(None::<OperationOutcome>);
     set_package_envelope_stamp_template(&mut envelope, "package-keyring-repair");
     let result = comparison::execute_envelope(
-        &mut envelope, invocation,
+        &mut envelope, invocation.as_ref(),
         || {
             let current = if pacman_present && pacman_key_present {
                 Some(command::capture(&pacman, &["-Q", package_name]))
@@ -1800,7 +1801,7 @@ fn keyring_repair_tool_inner(
         |_| Ok(serde_json::Value::Null),
         |_, _| Ok(None),
         |authorization, key, _, _, _| {
-            let outcome = keyring_repair_action(Some(&authorization), Some(key), receipt_dir, name, package_name, apply, timeout_secs, pins)?;
+            let outcome = keyring_repair_action(Some(&authorization), Some(*key), receipt_dir, name, package_name, apply, timeout_secs, pins)?;
             let value = serde_json::json!({"ok": outcome.ok, "changed": outcome.changed, "skipped": outcome.skipped,
                 "message": outcome.message, "command": outcome.command});
             *movement.borrow_mut() = Some(outcome);
@@ -1873,7 +1874,7 @@ fn keyring_repair_tool_inner(
 
 fn keyring_repair_action(
     authorization: Option<&ActionAuthorization>,
-    invocation: Option<&InvocationKey>,
+    invocation: Option<InvocationKey>,
     receipt_dir: &Path,
     name: &str,
     package_name: &str,
