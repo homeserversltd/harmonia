@@ -1594,7 +1594,7 @@ pub(crate) fn restore_services(states: &[ServiceStateSnapshot], key: &Invocation
                 sealed.target_user.as_deref(),
             )?;
             if observed.enabled != sealed.enabled || observed.active != sealed.active {
-                crate::atoms::r#do::change_unit::restore_service_state(key, sealed)?;
+                crate::atoms::r#do::change_unit::restore_service_state(*key, sealed)?;
             }
             Ok::<(), String>(())
         })();

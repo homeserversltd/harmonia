@@ -3296,8 +3296,8 @@ fn run_dns_record(
         |_| crate::atoms::comparison::DiffDecision::Different,
         |authorization, _| {
             crate::atoms::r#do::change_unit::unit_change_scoped(
-                &authorization,
-                invocation,
+                authorization,
+                *invocation,
                 "unbound",
                 crate::atoms::r#do::change_unit::UnitVerb::Reload,
                 false,

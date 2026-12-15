@@ -62,8 +62,8 @@ pub(crate) fn unit_change(
         .chain(verb.targets_unit().then(|| unit.to_owned()))
         .collect::<Vec<_>>();
     let result = unit_change_scoped(
-        &authorization,
-        &invocation,
+        authorization,
+        invocation,
         unit,
         verb,
         false,
@@ -81,7 +81,7 @@ pub(crate) fn unit_change(
     })
 }
 pub(crate) fn restore_service_state(
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     state_before: &crate::atoms::ask::change_unit::ServiceStateSnapshot,
 ) -> Result<(), String> {
     let before = crate::atoms::ask::change_unit::snapshot_service_state(
@@ -100,7 +100,7 @@ pub(crate) fn restore_service_state(
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-state-restore", ""));
     let result = crate::atoms::comparison::execute_envelope_once(
-        &mut envelope, Some(invocation),
+        &mut envelope, Some(&invocation),
         || {
             let observed = crate::atoms::ask::change_unit::snapshot_service_state(
                 &state_before.name,
@@ -127,7 +127,7 @@ pub(crate) fn restore_service_state(
                 } else {
                     UnitVerb::Disable
                 };
-                let enabled = unit_change_scoped(
+                let enabled = unit_change_scoped_inner(
                     authorization,
                     invocation,
                     &state_before.name,
@@ -160,7 +160,7 @@ pub(crate) fn restore_service_state(
                 } else {
                     UnitVerb::Stop
                 };
-                let active = unit_change_scoped(
+                let active = unit_change_scoped_inner(
                     authorization,
                     invocation,
                     &state_before.name,
@@ -207,8 +207,8 @@ pub(crate) fn restore_service_state(
 }
 
 pub(crate) fn unit_restart_account(
-    authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
     unit: &str,
     user: &str,
     timeout_secs: u64,
@@ -216,10 +216,22 @@ pub(crate) fn unit_restart_account(
     // try-restart never starts an inactive or missing unit if it disappears
     // between the process-identity check and the action.
     let args = crate::atoms::ask::account_systemctl_args(user, &["try-restart".into(), unit.into()])?;
-    super::run_command::command_with_timeout(authorization, invocation, "/usr/bin/setpriv", &args, Duration::from_secs(timeout_secs))
+    super::run_command::command_with_timeout(&authorization, &invocation, "/usr/bin/setpriv", &args, Duration::from_secs(timeout_secs))
 }
 
 pub(crate) fn unit_change_scoped(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    unit: &str,
+    verb: UnitVerb,
+    user: bool,
+    target_user: Option<&str>,
+    timeout_secs: u64,
+) -> Result<CommandObservation, String> {
+    unit_change_scoped_inner(&authorization, &invocation, unit, verb, user, target_user, timeout_secs)
+}
+
+fn unit_change_scoped_inner(
     authorization: &ActionAuthorization,
     invocation: &InvocationKey,
     unit: &str,

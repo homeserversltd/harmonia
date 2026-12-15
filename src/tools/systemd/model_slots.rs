@@ -241,8 +241,8 @@ fn change(unit: &str, action: &str, invocation: &InvocationKey) -> Result<bool, 
                 _ => return Err("model-slots-action-invalid".to_string()),
             };
             let result = crate::atoms::r#do::change_unit::unit_change_scoped(
-                &authorization,
-                key,
+                authorization,
+                *key,
                 unit,
                 verb,
                 false,
@@ -320,8 +320,8 @@ pub(crate) fn execute(
                     |_| Ok(Value::Null), |_, _| Ok(None),
                     |authorization, key, _, _, _| {
                         let result = crate::atoms::r#do::change_unit::unit_change_scoped(
-                            &authorization,
-                            key,
+                            authorization,
+                            *key,
                             "",
                             UnitVerb::DaemonReload,
                             false,

@@ -334,7 +334,7 @@ fn run_set_value_inner(
     let comparison = crate::atoms::comparison::execute_once(
         "household-zone-set", || Ok::<_, String>(before.clone()),
         |fact| if fact.zone == fact.face_zone { crate::atoms::comparison::DiffDecision::Empty } else { crate::atoms::comparison::DiffDecision::Different },
-        |authorization, fact| crate::atoms::r#do::set_clock::command(&authorization, key, &request, "set-timezone", Some(&fact.zone)),
+        |authorization, fact| crate::atoms::r#do::set_clock::command(authorization, *key, &request, "set-timezone", Some(&fact.zone)),
     )?;
     let result = match comparison {
         crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => movement,
@@ -414,7 +414,7 @@ fn run_value_inner(
     let comparison = crate::atoms::comparison::execute_once(
         "household-zone-resolve", || Ok::<_, String>(before.clone()),
         |fact| if matches!(fact, Fact::Fresh) { crate::atoms::comparison::DiffDecision::Empty } else { crate::atoms::comparison::DiffDecision::Different },
-        |authorization, _| crate::atoms::r#do::set_clock::command(&authorization, key, &request, "resolve", None),
+        |authorization, _| crate::atoms::r#do::set_clock::command(authorization, *key, &request, "resolve", None),
     );
     let after = match observe() {
         Ok(fact) => fact,

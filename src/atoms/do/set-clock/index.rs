@@ -76,7 +76,6 @@ pub(crate) fn run(
                 }
             };
     let act = |authorization: crate::atoms::comparison::ActionAuthorization, current: &crate::atoms::ask::set_clock::ClockObservation| {
-                let authorization = &authorization;
                 if request.operation == "watch-and-set" {
                     if let Err(reason) = crate::interactables::household_zone::require_follow_mode() {
                         return Ok(crate::tools::household_time::preserved(&reason, CmdResult {
@@ -97,7 +96,7 @@ pub(crate) fn run(
                 });
                 crate::atoms::r#do::set_clock::apply(
                     authorization,
-                    invocation,
+                    *invocation,
                     request,
                     desired.as_deref(),
                 )
@@ -244,18 +243,18 @@ use crate::atoms::comparison::ActionAuthorization;
 use std::time::Duration;
 
 pub(crate) fn apply(
-    authorization: &ActionAuthorization,
-    invocation: &atoms::r#do::InvocationKey,
+    authorization: ActionAuthorization,
+    invocation: atoms::r#do::InvocationKey,
     request: &Request<'_>,
     timezone: Option<&str>,
 ) -> Result<CmdResult, String> {
     if request.operation == "resolve" {
-        return command(authorization, invocation, request, "resolve", None);
+        return command_inner(&authorization, &invocation, request, "resolve", None);
     }
     let timezone = timezone.ok_or_else(|| "set-clock-timezone-missing".to_string())?;
-    let set = command(
-        authorization,
-        invocation,
+    let set = command_inner(
+        &authorization,
+        &invocation,
         request,
         "set-timezone",
         Some(timezone),
@@ -263,7 +262,7 @@ pub(crate) fn apply(
     if !set.ok {
         return Ok(set);
     }
-    let sync = command(authorization, invocation, request, "ensure-ntp", None)?;
+    let sync = command_inner(&authorization, &invocation, request, "ensure-ntp", None)?;
     if sync.ok {
         Ok(set)
     } else {
@@ -272,6 +271,16 @@ pub(crate) fn apply(
 }
 
 pub(crate) fn command(
+    authorization: ActionAuthorization,
+    invocation: atoms::r#do::InvocationKey,
+    request: &Request<'_>,
+    operation: &str,
+    timezone: Option<&str>,
+) -> Result<CmdResult, String> {
+    command_inner(&authorization, &invocation, request, operation, timezone)
+}
+
+fn command_inner(
     authorization: &ActionAuthorization,
     invocation: &atoms::r#do::InvocationKey,
     request: &Request<'_>,

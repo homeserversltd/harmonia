@@ -549,8 +549,8 @@ fn run_mask(
         |_, _| Ok(None),
         |authorization, invocation, _, _, _| {
             let result = crate::atoms::r#do::change_unit::unit_change_scoped(
-                &authorization,
-                invocation,
+                authorization,
+                *invocation,
                 service,
                 crate::atoms::r#do::change_unit::UnitVerb::Mask,
                 user,
@@ -871,12 +871,11 @@ fn run_action_with_material_gate(
         |_, _| Ok(None),
         |authorization, invocation, _, _, _| {
             let before = latest.borrow().as_ref().ok_or("systemd-observation-missing")?.clone();
-            let authorization = &authorization;
             let result: Result<CmdResult, String> = if apply {
                 let command = if direct_account {
                     if action != "restart" { return Err("systemd-account-action-unsupported".into()); }
                     crate::atoms::r#do::change_unit::unit_restart_account(
-                        authorization, invocation, service,
+                        authorization, *invocation, service,
                         target_user.expect("account scope"), timeout_secs,
                     ).map(|result| CmdResult {
                         ok: result.ok, code: result.code.unwrap_or(if result.ok { 0 } else { -1 }),
@@ -885,7 +884,7 @@ fn run_action_with_material_gate(
                 } else if action == "enable-now" {
                     crate::atoms::r#do::change_unit::unit_change_scoped(
                         authorization,
-                        invocation,
+                        *invocation,
                         service,
                         if service_material_changed {
                             crate::atoms::r#do::change_unit::UnitVerb::EnableNow
@@ -905,7 +904,7 @@ fn run_action_with_material_gate(
                 } else if matches!(action, "disable-stop" | "disable-stop-remove") {
                     crate::atoms::r#do::change_unit::unit_change_scoped(
                         authorization,
-                        invocation,
+                        *invocation,
                         service,
                         crate::atoms::r#do::change_unit::UnitVerb::DisableNow,
                         user,
@@ -928,7 +927,7 @@ fn run_action_with_material_gate(
                     };
                     crate::atoms::r#do::change_unit::unit_change_scoped(
                         authorization,
-                        invocation,
+                        *invocation,
                         service,
                         verb,
                         user,
