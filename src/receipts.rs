@@ -187,6 +187,29 @@ pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), S
     crate::atoms::attest::write_json_atomic(path, value)
 }
 
+pub(crate) fn persist_engine_run_receipt(path: &Path, receipt: &serde_json::Value) -> Result<(), String> {
+    // A read-only no-op must not attempt a replacement. Normal writable plan
+    // receipts remain available to the CLI and other readers.
+    if receipt["mutation"].as_bool() == Some(false)
+        && receipt["changed"].as_bool() == Some(false)
+        && receipt["ok"].as_bool() == Some(true)
+        && receipt["overall_ok"].as_bool() == Some(true)
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if let Some(parent) = path.parent() {
+            if let Ok(parent) = std::ffi::CString::new(parent.as_os_str().as_bytes()) {
+                if unsafe { libc::access(parent.as_ptr(), libc::W_OK) } != 0 {
+                    let error = std::io::Error::last_os_error();
+                    if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM | libc::EROFS)) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    write_json(path, receipt)
+}
+
 /// Observe the current run without minting a new one.
 pub(crate) fn active_run_id() -> Option<String> {
     active_receipt().and_then(|carrier| carrier.borrow().run_id.clone())
@@ -702,6 +725,32 @@ pub(crate) fn write_engine_run_receipt_with_stamps_and_ledger(
     stamps: &[crate::atoms::envelope::AtomStamp],
     ledger_report: Option<&ProfileLedgerWriteReport>,
 ) -> Result<(), String> {
+    let receipt = build_engine_run_receipt_with_stamps_and_ledger(
+        receipt_dir, profile, apply, ok, changed, module_count, operation_count,
+        first_missing_signal, module_root, suite_ok, run_duration_ms, module_steps,
+        engine_debt, module_artifact_debt, stamps, ledger_report,
+    )?;
+    persist_engine_run_receipt(&receipt_dir.join("run.json"), &receipt)
+}
+
+pub(crate) fn build_engine_run_receipt_with_stamps_and_ledger(
+    receipt_dir: &Path,
+    profile: &Profile,
+    apply: bool,
+    ok: bool,
+    changed: bool,
+    module_count: usize,
+    operation_count: usize,
+    first_missing_signal: &str,
+    module_root: &Path,
+    suite_ok: bool,
+    run_duration_ms: u128,
+    module_steps: Option<&[serde_json::Value]>,
+    engine_debt: Option<&serde_json::Value>,
+    module_artifact_debt: Option<&[serde_json::Value]>,
+    stamps: &[crate::atoms::envelope::AtomStamp],
+    ledger_report: Option<&ProfileLedgerWriteReport>,
+) -> Result<serde_json::Value, String> {
     let mut receipt = json!({
             "schema": "harmonia.run_profile.v1",
             "run_id": run_id_from_stamp(),
@@ -747,7 +796,7 @@ pub(crate) fn write_engine_run_receipt_with_stamps_and_ledger(
     if let Some(report) = ledger_report {
         apply_profile_ledger_projection(&mut receipt, report);
     }
-    write_json(&receipt_dir.join("run.json"), &receipt)
+    Ok(receipt)
 }
 
 fn command_first_missing_signal(result: &CmdResult) -> &'static str {

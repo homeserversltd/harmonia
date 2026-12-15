@@ -130,6 +130,7 @@ pub(crate) struct RunCarrier {
     pub sealed_services: Option<Vec<crate::atoms::ask::change_unit::ServiceStateSnapshot>>,
     pub sealed_projection: Option<ProjectionTransaction>,
     pub deferred_terminal_summary: Option<crate::bands::report_home::DeferredRunSummary>,
+    pub pending_run_receipt: Option<serde_json::Value>,
     pub terminal_deed_emitted: bool,
     pub terminal_failures: Vec<crate::hyalos::RunProfileFailure>,
 }
@@ -198,7 +199,7 @@ fn finish_shadow_rollback(rollback_error: &mut Option<String>, pointer_errors: &
 }
 
 fn attach_pointer_rollback_to_run_receipt(
-    receipt_dir: &Path,
+    carrier: &RunCarrierRef,
     transaction_error: &str,
     restores: &[crate::known_good_ledger::KnownGoodPointerRestore],
     rollback_errors: &[String],
@@ -206,31 +207,26 @@ fn attach_pointer_rollback_to_run_receipt(
     if restores.is_empty() {
         return Ok(());
     }
-    let run_path = receipt_dir.join("run.json");
-    let mut run = serde_json::from_reader::<_, serde_json::Value>(
-        fs::File::open(&run_path)
-            .map_err(|error| format!("known-good-pointer-run-receipt-read-failed: {error}"))?,
-    )
-    .map_err(|error| format!("known-good-pointer-run-receipt-invalid: {error}"))?;
+    let mut carried = carrier.borrow_mut();
+    let run = carried.pending_run_receipt.as_mut()
+        .ok_or_else(|| "known-good-pointer-run-receipt-unavailable".to_string())?;
     if run.get("schema").and_then(serde_json::Value::as_str) != Some("harmonia.run_profile.v1") {
         return Err("known-good-pointer-run-receipt-schema-mismatch".into());
     }
     run["error"] = serde_json::json!(transaction_error);
     run["known_good_pointer_restores"] = serde_json::json!(restores);
     run["rollback_errors"] = serde_json::json!(rollback_errors);
-    crate::atoms::attest::write_json_atomic(&run_path, &run)
+    Ok(())
 }
 
-// Preserve the original failure/deed timing. Once rollback is finished, rewrite
-// only the touch projection from the collector into that same run receipt.
-fn refresh_run_touch_after_rollback(receipt_dir: &Path) -> Result<(), String> {
-    let path = receipt_dir.join("run.json");
-    let mut run: serde_json::Value = serde_json::from_reader(
-        fs::File::open(&path).map_err(|error| error.to_string())?,
-    ).map_err(|error| error.to_string())?;
+// Preserve failure/deed timing while collecting rollback touches in memory.
+fn refresh_run_touch_after_rollback(carrier: &RunCarrierRef) -> Result<(), String> {
+    let mut carried = carrier.borrow_mut();
+    let run = carried.pending_run_receipt.as_mut()
+        .ok_or_else(|| "touch-refresh-run-receipt-unavailable".to_string())?;
     let object = run.as_object_mut().ok_or_else(|| "touch-refresh-run-receipt-not-object".to_string())?;
     object.insert("touch".to_string(), crate::atoms::touch::receipt());
-    write_json(&path, &run)
+    Ok(())
 }
 
 fn write_transaction_rollback_receipt(
@@ -293,7 +289,7 @@ fn write_run_refusal_receipt(
     apply: bool,
     reason: &str,
 ) -> Result<(), String> {
-    let receipt = serde_json::json!({
+    let mut receipt = serde_json::json!({
         "schema": "harmonia.run_profile.v1",
         "ok": false,
         "changed": false,
@@ -304,6 +300,7 @@ fn write_run_refusal_receipt(
         "identity_source": crate::device_profile::run_identity_source(),
         "first_missing_signal": reason,
     });
+    crate::receipts::bind_run_intent(&mut receipt);
     crate::atoms::attest::convergence_receipts::write_fixed_refusal_receipt(
         receipt_dir,
         &format!("{}-update", profile.id),
@@ -360,13 +357,10 @@ fn valid_run_receipt(receipt_dir: &Path) -> Option<serde_json::Value> {
 }
 
 fn run_receipt_matches_invocation(
-    receipt_dir: &Path,
+    receipt: &serde_json::Value,
     profile: &Profile,
     apply: bool,
 ) -> bool {
-    let Some(receipt) = valid_run_receipt(receipt_dir) else {
-        return false;
-    };
     receipt.get("profile_id").and_then(serde_json::Value::as_str)
         == Some(profile.id.as_str())
         && receipt.get("identity").and_then(serde_json::Value::as_str)
@@ -382,9 +376,9 @@ fn write_early_failed_run_receipt(
     module_root: &Path,
     apply: bool,
     error: &str,
-) -> Result<(), String> {
+) -> Result<serde_json::Value, String> {
     let signal = transaction_failure_signal(Some(error), "rolling-run-failed-before-receipt");
-    crate::receipts::write_engine_run_receipt_with_duration_and_steps_and_debt(
+    let mut receipt = crate::receipts::build_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         apply,
@@ -399,7 +393,12 @@ fn write_early_failed_run_receipt(
         None,
         None,
         None,
-    )
+        &[],
+        None,
+    )?;
+    receipt["error"] = serde_json::json!(error);
+    crate::receipts::bind_run_intent(&mut receipt);
+    Ok(receipt)
 }
 
 fn finish_receipt_run_marker(
@@ -567,10 +566,12 @@ pub(crate) fn rolling_update_run(
         });
     carrier.borrow_mut().device_module_policy = Some(policy);
     let notify_outcome = RefCell::new(if apply { serde_json::json!([]) } else { serde_json::json!("report-only") });
+    let mut deferred_deed = None;
     // Retain the scope through the lifecycle projection after this closure.
     let mut touch_scope = None;
     let mut run = || {
         carrier.borrow_mut().rung_promoted.clear();
+        carrier.borrow_mut().pending_run_receipt = None;
         carrier.borrow_mut().known_good_pointer_moves.clear();
         carrier.borrow_mut().terminal_deed_emitted = false;
         carrier.borrow_mut().terminal_failures.clear();
@@ -679,7 +680,7 @@ pub(crate) fn rolling_update_run(
                 let mut return_error = error.clone();
                 append_errors(&mut return_error, &restore_errors);
                 if let Err(write_error) = attach_pointer_rollback_to_run_receipt(
-                    &effective_receipt_dir,
+                    &carrier,
                     &error,
                     &restores,
                     &restore_errors,
@@ -687,7 +688,7 @@ pub(crate) fn rolling_update_run(
                     return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
                 }
                 if failure_receipt.is_ok() {
-                    if let Err(error) = refresh_run_touch_after_rollback(&effective_receipt_dir) {
+                    if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
                         return_error.push_str(&format!("; touch-refresh-failed: {error}"));
                     }
                 }
@@ -770,7 +771,7 @@ pub(crate) fn rolling_update_run(
                 return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
             }
             if failure_receipt.is_ok() {
-                if let Err(error) = refresh_run_touch_after_rollback(&effective_receipt_dir) {
+                if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
                     return_error.push_str(&format!("; touch-refresh-failed: {error}"));
                 }
             }
@@ -799,7 +800,7 @@ pub(crate) fn rolling_update_run(
             let mut return_error = "stage-profile-transaction-missing".to_string();
             append_errors(&mut return_error, &restore_errors);
             if let Err(write_error) = attach_pointer_rollback_to_run_receipt(
-                &effective_receipt_dir,
+                &carrier,
                 &return_error,
                 &restores,
                 &restore_errors,
@@ -807,7 +808,7 @@ pub(crate) fn rolling_update_run(
                 return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
             }
             if failure_receipt.is_ok() {
-                if let Err(error) = refresh_run_touch_after_rollback(&effective_receipt_dir) {
+                if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
                     return_error.push_str(&format!("; touch-refresh-failed: {error}"));
                 }
             }
@@ -866,7 +867,7 @@ pub(crate) fn rolling_update_run(
                         return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
                     }
                     if failure_receipt.is_ok() {
-                        if let Err(error) = refresh_run_touch_after_rollback(&effective_receipt_dir) {
+                        if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
                             return_error.push_str(&format!("; touch-refresh-failed: {error}"));
                         }
                     }
@@ -907,7 +908,7 @@ pub(crate) fn rolling_update_run(
                 return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
             }
             if failure_receipt.is_ok() {
-                if let Err(error) = refresh_run_touch_after_rollback(&effective_receipt_dir) {
+                if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
                     return_error.push_str(&format!("; touch-refresh-failed: {error}"));
                 }
             }
@@ -968,7 +969,7 @@ pub(crate) fn rolling_update_run(
                     return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
                 }
                 if failure_receipt.is_ok() {
-                    if let Err(error) = refresh_run_touch_after_rollback(&effective_receipt_dir) {
+                    if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
                         return_error.push_str(&format!("; touch-refresh-failed: {error}"));
                     }
                 }
@@ -1044,7 +1045,7 @@ pub(crate) fn rolling_update_run(
         };
         // The set can commit while an outside Hermes module remains honestly red.
         let outside_failure = (!summary.ok).then(|| summary.first_missing_signal.clone());
-        let deed = match crate::bands::report_home::finalize_deferred_terminal(
+        let (deed, mut run_receipt) = match crate::bands::report_home::finalize_deferred_terminal(
             summary,
             profile,
             module_root,
@@ -1068,34 +1069,20 @@ pub(crate) fn rolling_update_run(
                 return Err(error);
             }
         };
-        if let Err(error) =
-            crate::atoms::attest::augment_run_json_with_stamp(&effective_receipt_dir, &mint)
-        {
-            if let Err(write_error) = write_transaction_failure_run_receipt(
-                &effective_receipt_dir,
-                profile,
-                module_root,
-                "transaction-stamp-run-receipt-failed",
-                Some(&error),
-                changed,
-                operation_count,
-                &transaction_failures,
-                &carrier,
-                run_started,
-            ) {
-                return Err(format!(
-                    "{error}; transaction-stamp-run-failure-receipt-failed: {write_error}"
-                ));
-            }
-            return Err(error);
+        run_receipt["stamp_verdict"] = serde_json::json!(mint.stamp_verdict);
+        run_receipt["stamp_sha"] = serde_json::json!(mint.stamp_sha);
+        run_receipt["stamp_signal"] = serde_json::json!(mint.stamp_signal);
+        run_receipt["wukong_staff_stamp"] = mint.observations.get("wukong_staff_stamp").cloned().unwrap_or(serde_json::Value::Null);
+        if let Some(seal) = mint.observations.get("wukong_fire_seal") {
+            run_receipt["wukong_fire_seal"] = seal.clone();
         }
-        // Construct and persist the committed closure.
-        let mut run_receipt = valid_run_receipt(&effective_receipt_dir)
-            .ok_or_else(|| "transaction-final-receipt-unavailable".to_string())?;
+        run_receipt["wukong_staff_member_sources"] = mint.observations.get("wukong_staff_member_sources").cloned().unwrap_or(serde_json::Value::Null);
+        run_receipt["syzygy_sha"] = serde_json::json!(mint.mint.syzygy_sha);
+        run_receipt["syzygy_signal"] = serde_json::json!(mint.mint.signal);
         let promoted = carrier.borrow().rung_promoted.clone();
         crate::receipts::project_run_alkahest(&mut run_receipt, Some(true), &promoted, &effective_receipt_dir);
-        write_json(&effective_receipt_dir.join("run.json"), &run_receipt)?;
-        crate::bands::report_home::emit_run_profile_deed(deed);
+        carrier.borrow_mut().pending_run_receipt = Some(run_receipt);
+        deferred_deed = Some(deed);
         carrier.borrow_mut().terminal_deed_emitted = true;
         match outside_failure {
             Some(signal) => Err(signal),
@@ -1108,24 +1095,25 @@ pub(crate) fn rolling_update_run(
         let close_error = format!("rollback-shadow-close-failed: {error}");
         run_result = Err(match run_result { Ok(()) => close_error, Err(prior) => format!("{prior}; {close_error}") });
     }
-    let mut lifecycle_receipt_ready =
-        run_receipt_matches_invocation(&effective_receipt_dir, profile, apply);
+    // Only a legacy inner path that bypassed the builder needs disk readback.
+    let mut receipt = carrier.borrow_mut().pending_run_receipt.take()
+        .or_else(|| valid_run_receipt(&effective_receipt_dir));
     if let Some(run_error) = run_result.as_ref().err().cloned() {
-        let existing_valid_receipt = valid_run_receipt(&effective_receipt_dir).is_some();
-        let failure_receipt_result = if existing_valid_receipt {
-            Ok(())
-        } else {
-            write_early_failed_run_receipt(
+        let failure_receipt_result = if receipt.is_none() {
+            match write_early_failed_run_receipt(
                 &effective_receipt_dir,
                 profile,
                 module_root,
                 apply,
                 &run_error,
-            )
+            ) {
+                Ok(value) => { receipt = Some(value); Ok(()) }
+                Err(error) => Err(error),
+            }
+        } else {
+            Ok(())
         };
-        let empty_ledger_result = if !existing_valid_receipt
-            || run_receipt_matches_invocation(&effective_receipt_dir, profile, apply)
-        {
+        let empty_ledger_result = if receipt.as_ref().is_none_or(|r| run_receipt_matches_invocation(r, profile, apply)) {
             crate::receipts::write_profile_ledger_run(
                 &effective_receipt_dir,
                 Some(receipt_dir),
@@ -1134,11 +1122,8 @@ pub(crate) fn rolling_update_run(
                 &[],
             )
             .map(|ledger_report| {
-                if let Err(error) = crate::receipts::record_profile_ledger_projection(
-                    &effective_receipt_dir,
-                    &ledger_report,
-                ) {
-                    eprintln!("profile-ledger-projection-warning: {error}");
+                if let Some(value) = receipt.as_mut() {
+                    crate::receipts::apply_profile_ledger_projection(value, &ledger_report);
                 }
             })
         } else {
@@ -1162,8 +1147,6 @@ pub(crate) fn rolling_update_run(
         if let Err(error) = empty_ledger_result {
             receipt_errors.push(format!("failed-run-ledger-write-failed: {error}"));
         }
-        lifecycle_receipt_ready = receipt_errors.is_empty()
-            && run_receipt_matches_invocation(&effective_receipt_dir, profile, apply);
         if !receipt_errors.is_empty() {
             run_result = Err(format!("{run_error}; {}", receipt_errors.join("; ")));
         }
@@ -1171,14 +1154,15 @@ pub(crate) fn rolling_update_run(
     if let Err(error) = finish_receipt_run_marker(receipt_dir, &effective_receipt_dir, &run_id, &profile.id) {
         receipt_warnings.push(format!("receipt-run-marker-finish-failed: {error}"));
     }
-    if lifecycle_receipt_ready {
+    let mut receipt_persisted = false;
+    if let Some(mut receipt) = receipt.filter(|r| run_receipt_matches_invocation(r, profile, apply)) {
         let run_path = effective_receipt_dir.join("run.json");
         let projection = (|| -> Result<(), String> {
-            let mut receipt = valid_run_receipt(&effective_receipt_dir)
-                .ok_or_else(|| "receipt-lifecycle-run-receipt-unavailable".to_string())?;
             if let Err(error) = &run_result {
+                receipt["ok"] = serde_json::json!(false);
+                receipt["overall_ok"] = serde_json::json!(false);
+                receipt["error"] = serde_json::json!(error);
                 if receipt.pointer("/final_receipt/converged").and_then(serde_json::Value::as_bool) == Some(true) {
-                    receipt["ok"] = serde_json::json!(false);
                     if receipt.get("first_missing_signal").and_then(serde_json::Value::as_str) == Some("none") {
                         receipt["first_missing_signal"] = serde_json::json!(error);
                     }
@@ -1191,7 +1175,8 @@ pub(crate) fn rolling_update_run(
             receipt["receipt_lifecycle"] = serde_json::json!({
                 "directory_mode": "overwrite-in-place", "warnings": receipt_warnings,
             });
-            write_json(&run_path, &receipt)
+            crate::receipts::bind_run_intent(&mut receipt);
+            crate::receipts::persist_engine_run_receipt(&run_path, &receipt)
         })();
         if let Err(error) = projection {
             receipt_warnings.push(error.clone());
@@ -1199,23 +1184,8 @@ pub(crate) fn rolling_update_run(
                 Ok(()) => format!("receipt-lifecycle-projection-failed: {error}"),
                 Err(previous) => format!("{previous}; receipt-lifecycle-projection-failed: {error}"),
             });
-            // If the projection failed after commit, preserve the committed four
-            // parts and make one bounded attempt to record the closure failure.
-            if let Some(mut receipt) = valid_run_receipt(&effective_receipt_dir) {
-                if receipt.pointer("/final_receipt/converged").and_then(serde_json::Value::as_bool) == Some(true) {
-                    receipt["ok"] = serde_json::json!(false);
-                    if receipt.get("first_missing_signal").and_then(serde_json::Value::as_str) == Some("none") {
-                        receipt["first_missing_signal"] = serde_json::json!(run_result.as_ref().err());
-                    }
-                    receipt["notify"] = notify_outcome.borrow().clone();
-                    receipt["receipt_lifecycle"] = serde_json::json!({
-                        "directory_mode": "overwrite-in-place", "warnings": receipt_warnings,
-                    });
-                    if let Err(retry_error) = write_json(&run_path, &receipt) {
-                        receipt_warnings.push(format!("receipt-lifecycle-failure-record-failed: {retry_error}"));
-                    }
-                }
-            }
+        } else {
+            receipt_persisted = true;
         }
     } else {
         let error = "receipt-lifecycle-run-receipt-missing";
@@ -1224,6 +1194,16 @@ pub(crate) fn rolling_update_run(
     }
     if !receipt_warnings.is_empty() {
         eprintln!("receipt-lifecycle-warning: {}", receipt_warnings.join("; "));
+    }
+    if let Some(deed) = deferred_deed {
+        if receipt_persisted {
+            crate::bands::report_home::emit_run_profile_deed(deed);
+        } else {
+            crate::bands::report_home::emit_transaction_failure(
+                profile, run_started, &carrier.borrow().terminal_failures,
+                run_result.as_ref().err().map(String::as_str),
+            );
+        }
     }
     drop(touch_scope);
     run_result
@@ -1246,7 +1226,7 @@ fn write_transaction_failure_run_receipt(
             && summary.profile_id == profile.id)
         .map(|summary| (Some(summary.module_steps.clone()), summary.stamps.clone()))
         .unwrap_or_else(|| {
-            let module_steps = valid_run_receipt(receipt_dir)
+            let module_steps = carrier.borrow().pending_run_receipt.as_ref()
                 .and_then(|run| run.get("steps").and_then(serde_json::Value::as_array).cloned());
             (module_steps, Vec::new())
         });
@@ -1259,7 +1239,7 @@ fn write_transaction_failure_run_receipt(
         .map_err(|error| format!("transaction-engine-debt-serialize-failed: {error}"))?;
     let module_artifact_debt =
         crate::bands::module_artifact_debt::collect_exhaustion_receipts(receipt_dir)?;
-    crate::receipts::write_engine_run_receipt_with_stamps_and_ledger(
+    let mut run = crate::receipts::build_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         true,
@@ -1277,14 +1257,11 @@ fn write_transaction_failure_run_receipt(
         &stamps,
         None,
     )?;
-    let mut run = serde_json::from_reader::<_, serde_json::Value>(
-        fs::File::open(receipt_dir.join("run.json")).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
     if let Some(error_text) = error {
         run["error"] = serde_json::Value::String(error_text.to_string());
-        write_json(&receipt_dir.join("run.json"), &run)?;
     }
+    crate::receipts::bind_run_intent(&mut run);
+    carrier.borrow_mut().pending_run_receipt = Some(run);
 
     println!("schema=harmonia.run_profile.v1");
     println!("run_id={}", crate::receipts::run_id_from_stamp());

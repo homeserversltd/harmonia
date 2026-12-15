@@ -2,7 +2,7 @@ use super::Band;
 use crate::bands::stage_profile::ProfileProjection;
 use crate::module_dispatch::ModuleExecution;
 use crate::receipts::{
-    write_engine_run_receipt_with_stamps_and_ledger, write_json,
+    build_engine_run_receipt_with_stamps_and_ledger, write_json,
     write_profile_ledger_run, ProfileLedgerEntry,
 };
 use crate::Profile;
@@ -563,8 +563,10 @@ fn bind_cli_run_receipt(
         let _parent_lock = crate::lock_receipt_parent_exclusive(&absolute_dir, "run-intent")?;
         receipt = read_current_cli_receipt(&path);
         if let Some(value) = receipt.as_mut() {
-            crate::receipts::bind_run_intent(value);
-            write_json(&path, value)?;
+            if value["intent_id"].as_str() != Some(intent_id.as_str()) {
+                crate::receipts::bind_run_intent(value);
+                write_json(&path, value)?;
+            }
         }
         Ok(())
     })();
@@ -731,7 +733,7 @@ pub(crate) fn settle(
         };
     }
     let module_steps = closing_module_steps(&state, receipt_dir);
-    write_engine_run_receipt_with_stamps_and_ledger(
+    let receipt = build_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         state.apply,
@@ -749,6 +751,11 @@ pub(crate) fn settle(
         &stamps,
         Some(&ledger_report),
     )?;
+    if let Some(carrier) = carrier {
+        carrier.borrow_mut().pending_run_receipt = Some(receipt);
+    } else {
+        crate::receipts::persist_engine_run_receipt(&receipt_dir.join("run.json"), &receipt)?;
+    }
     println!("schema=harmonia.run_profile.v1");
     println!("run_id={}", state.run_id);
     let run_ok = state.ok && state.module_states.values().all(|step| step.ok);
@@ -813,14 +820,14 @@ pub(crate) fn finalize_deferred_terminal(
     module_root: &Path,
     receipt_dir: &Path,
     run_started: Instant,
-) -> Result<RunProfileDeed, String> {
+) -> Result<(RunProfileDeed, serde_json::Value), String> {
     let engine_debt = summary
         .engine_debt
         .as_ref()
         .map(serde_json::to_value)
         .transpose()
         .map_err(|error| format!("report-engine-debt-serialize-failed: {error}"))?;
-    write_engine_run_receipt_with_stamps_and_ledger(
+    let receipt = build_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         summary.apply,
@@ -885,5 +892,5 @@ pub(crate) fn finalize_deferred_terminal(
     println!("operation_count={}", summary.operation_count);
     println!("first_missing_signal={}", summary.first_missing_signal);
     println!("receipt_dir={}", receipt_dir.display());
-    Ok(deed)
+    Ok((deed, receipt))
 }
