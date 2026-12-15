@@ -17,6 +17,14 @@ pub(crate) struct Plan {
     pub restore: Option<PathBuf>,
 }
 pub(crate) fn copy(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Result<(), String> {
+    copy_impl(a, i, p, true)
+}
+
+pub(crate) fn copy_into_existing_parent(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Result<(), String> {
+    copy_impl(a, i, p, false)
+}
+
+fn copy_impl(a: &ActionAuthorization, i: InvocationKey, p: &Plan, create_parent: bool) -> Result<(), String> {
     if p.source.as_os_str().is_empty() || p.target.as_os_str().is_empty() {
         return Err("copy-file-input-missing".into());
     };
@@ -29,9 +37,16 @@ pub(crate) fn copy(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Resul
     let bytes = observation.source.bytes.ok_or_else(|| {
         "copy-file-source-read-failed: source is not a regular file".to_string()
     })?;
-    if let Some(parent) = p.target.parent().filter(|p| !p.as_os_str().is_empty()) {
-        crate::atoms::projectio::act_make_dir(a, parent)
-            .map_err(|e| format!("copy-file-parent-create-failed: {e}"))?;
+    if create_parent {
+        if let Some(parent) = p.target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::atoms::projectio::act_make_dir(a, parent)
+                .map_err(|e| format!("copy-file-parent-create-failed: {e}"))?;
+        }
+    } else {
+        let parent = p.target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        if !parent.is_dir() {
+            return Err(format!("copy-file-parent-absent {}", parent.display()));
+        }
     }
     let result = match fs::symlink_metadata(&p.target) {
         Ok(metadata) if metadata.file_type().is_file() => {

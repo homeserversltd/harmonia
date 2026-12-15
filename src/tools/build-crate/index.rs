@@ -141,104 +141,201 @@ fn run_build_with_mode_and_component(
     identity_mode: IdentityMode,
     component: Option<&str>,
 ) -> Result<Option<crate::atoms::CommandObservation>, String> {
-    let run = crate::tools::declaration::execute_with_failure_receipt(
-        "build-crate",
-        "build-crate",
-        || {
-            crate::atoms::ask::build_crate::build_identity_with_environment_and_component(
-                source_build_sha,
-                installed_build_sha,
-                artifact,
-                identity_mode,
-                environment,
-                component,
-            )
-        },
-        |observation| {
-            if apply && !observation.identity_matches() {
-                comparison::DiffDecision::Different
-            } else {
-                comparison::DiffDecision::Empty
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+    use std::os::unix::fs::MetadataExt;
+
+    if identity_mode == IdentityMode::RegularExecutable {
+        let name = artifact.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
+        for path in [artifact.to_path_buf(),
+            artifact.with_file_name(format!("{name}.source-build-sha")),
+            artifact.with_file_name(format!("{name}.build-environment-sha"))] {
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_file() => (),
+                Ok(_) => return Err(format!("build-crate-non-regular-file-refused {}", path.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("build-crate-path-stat-failed {}: {e}", path.display())),
             }
-        },
-        |auth, _observation| {
-            let key = invocation.ok_or("build-crate-invocation-key-missing")?;
-            if identity_mode == IdentityMode::RegularExecutable {
-                crate::atoms::r#do::build_crate::cargo_build_and_stamp(
-                    &auth,
-                    *key,
-                    cwd,
-                    environment,
-                    bearer,
-                    std::time::Duration::from_secs(timeout_secs),
-                    artifact,
-                    source_build_sha,
-                    &crate::atoms::ask::build_crate::environment_sha(environment),
-                )
-            } else {
-                crate::atoms::r#do::build_crate::cargo_build(
-                    &auth,
-                    *key,
-                    cwd,
-                    environment,
-                    bearer,
-                    std::time::Duration::from_secs(timeout_secs),
-                )
-            }
-        },
-        |before, movement, after| {
-            crate::atoms::attest::build_crate::attest(
-                log,
-                Some(movement),
-                source_build_sha,
-                installed_build_sha,
-                after.artifact_present,
-                cwd,
-                bearer,
-                environment,
-            )?;
-            crate::atoms::r#do::build_crate::failure(
-                log,
-                artifact,
-                source_build_sha,
-                before,
-                after,
-                movement.ok,
-            )
-        },
-    )?;
-    match run {
-        comparison::ComparisonRun::Moved {
-            observation,
-            movement,
-            ..
-        } => {
-            crate::atoms::attest::build_crate::attest(
-                log,
-                Some(&movement),
-                source_build_sha,
-                installed_build_sha,
-                observation.artifact_present,
-                cwd,
-                bearer,
-                environment,
-            )?;
-            Ok(Some(movement))
-        }
-        comparison::ComparisonRun::Current { observation, .. } => {
-            crate::atoms::attest::build_crate::attest(
-                log,
-                None,
-                source_build_sha,
-                installed_build_sha,
-                observation.artifact_present,
-                cwd,
-                bearer,
-                environment,
-            )?;
-            Ok(None)
         }
     }
+    let observe = || crate::atoms::ask::build_crate::build_identity_with_environment_and_component(
+        source_build_sha, installed_build_sha, artifact, identity_mode, environment, component,
+    );
+    let before = observe()?;
+    let movement = RefCell::new(None);
+    let mut envelope = AtomEnvelope::for_active_press("build-crate", serde_json::json!({"artifact": artifact}), apply);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "build-crate", "build-crate", "",
+    ));
+    let scratch = artifact.starts_with(cwd.join("target"))
+        && !artifact.components().any(|part| matches!(part, std::path::Component::ParentDir));
+    let outcome = comparison::execute_envelope_once(
+        &mut envelope, invocation,
+        || {
+            let current = if movement.borrow().is_some() && identity_mode == IdentityMode::RegularExecutable {
+                let name = artifact.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
+                let built = cwd.join("target/release").join(name);
+                std::fs::symlink_metadata(built)
+                    .is_ok_and(|meta| meta.file_type().is_file() && meta.mode() & 0o111 != 0)
+            } else {
+                observe()?.identity_matches()
+            };
+            Ok(serde_json::json!({"current": current}))
+        },
+        |observed| Ok(if observed["current"] == true { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |auth, key, _, _, _| {
+            if identity_mode == IdentityMode::RegularExecutable && !scratch && !artifact.exists() {
+                return Err(format!("build-crate-artifact-absent-refused {}", artifact.display()));
+            }
+            let result = crate::atoms::r#do::build_crate::cargo_build(
+                &auth, *key, cwd, environment, bearer, std::time::Duration::from_secs(timeout_secs),
+            )?;
+            let ok = result.ok;
+            *movement.borrow_mut() = Some(result);
+            if !ok { return Err("build-crate-act-did-not-converge".into()); }
+            Ok(serde_json::Value::Null)
+        },
+        |_, _, _| Ok(()),
+    );
+    let movement = movement.into_inner();
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if let Some(ref movement) = movement {
+                let after = observe()?;
+                crate::atoms::attest::build_crate::attest(log, Some(movement), source_build_sha, installed_build_sha,
+                    after.artifact_present, cwd, bearer, environment)?;
+                crate::atoms::r#do::build_crate::failure(log, artifact, source_build_sha, &before, &after, movement.ok)?;
+            }
+            return Err(error);
+        }
+    };
+    if outcome != CompareOutcome::Different {
+        crate::atoms::attest::build_crate::attest(log, None, source_build_sha, installed_build_sha,
+            before.artifact_present, cwd, bearer, environment)?;
+        return Ok(None);
+    }
+    let movement = movement.ok_or("build-crate-movement-missing")?;
+    let staging = (|| -> Result<(), String> {
+        if movement.ok && identity_mode == IdentityMode::RegularExecutable {
+            let key = invocation.ok_or("build-crate-invocation-key-missing")?;
+            let name = artifact.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
+            let built = cwd.join("target/release").join(name);
+            if built != artifact {
+                if scratch {
+                    let parent = artifact.parent().ok_or("build-crate-staged-artifact-parent-missing")?;
+                    if !parent.exists() {
+                        staging_atom("build-crate-parent", "make-dir", parent, key,
+                            || Ok(parent.is_dir()),
+                            |auth, key| crate::atoms::r#do::make_dir::create_dir_all_reporting_created(&auth, *key, parent)
+                                .map(|_| ()).map_err(|(_, e)| format!("build-crate-staged-artifact-parent-create-failed: {e}")),
+                        )?;
+                    }
+                    remove_staging_file(artifact, key)?;
+                }
+                let mode = std::fs::symlink_metadata(&built).map_err(|e| format!("build-crate-built-metadata-failed: {e}"))?;
+                if !mode.file_type().is_file() { return Err("build-crate-built-not-regular-file".into()); }
+                let plan = crate::atoms::r#do::copy_file::Plan {
+                    source: built.clone(), target: artifact.to_path_buf(), mode: Some(mode.mode() & 0o7777),
+                    uid: None, gid: None, no_follow: true, restore: None,
+                };
+                let copied = std::cell::Cell::new(false);
+                staging_atom("build-crate-copy", "copy-file", artifact, key,
+                    || {
+                        if !copied.get() { return Ok(false); }
+                        let target = std::fs::symlink_metadata(artifact).map_err(|e| e.to_string())?;
+                        Ok(target.file_type().is_file() && target.mode() & 0o7777 == mode.mode() & 0o7777
+                            && std::fs::read(&built).map_err(|e| e.to_string())? == std::fs::read(artifact).map_err(|e| e.to_string())?)
+                    },
+                    |auth, key| {
+                        crate::atoms::r#do::copy_file::copy_into_existing_parent(&auth, *key, &plan)
+                            .map_err(|e| format!("build-crate-staged-artifact-copy-failed {} -> {}: {e}", built.display(), artifact.display()))?;
+                        copied.set(true);
+                        Ok(())
+                    },
+                )?;
+            }
+            let owner = std::fs::symlink_metadata(artifact).map_err(|e| format!("build-crate-artifact-metadata-failed: {e}"))?;
+            if !owner.file_type().is_file() { return Err("build-crate-artifact-not-regular-file".into()); }
+            let environment_sha = crate::atoms::ask::build_crate::environment_sha(environment);
+            for (path, value, signal) in [
+                (artifact.with_file_name(format!("{name}.source-build-sha")), source_build_sha, "build-crate-source-head-stamp-write-failed"),
+                (artifact.with_file_name(format!("{name}.build-environment-sha")), environment_sha.as_str(), "build-crate-environment-stamp-write-failed"),
+            ] {
+                let bytes = format!("{value}\n");
+                if scratch { remove_staging_file(&path, key)?; }
+                let written = std::cell::Cell::new(false);
+                staging_atom("build-crate-stamp", "write-file", &path, key,
+                    || {
+                        if !written.get() { return Ok(false); }
+                        let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+                        Ok(meta.file_type().is_file() && meta.mode() & 0o7777 == 0o644
+                            && (scratch || (meta.uid() == owner.uid() && meta.gid() == owner.gid()))
+                            && std::fs::read(&path).map_err(|e| e.to_string())? == bytes.as_bytes())
+                    },
+                    |auth, key| {
+                        crate::atoms::r#do::write_file::file_write(&auth, *key, &path, bytes.as_bytes(),
+                            crate::atoms::r#do::write_file::FileWriteOptions {
+                                write_bytes: true, mode: Some(0o644),
+                                uid: if scratch { None } else { Some(owner.uid()) },
+                                gid: if scratch { None } else { Some(owner.gid()) }, backup_to: None,
+                            }).map_err(|e| format!("{signal}: {e}"))?;
+                        written.set(true);
+                        Ok(())
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    })();
+    let after = observe()?;
+    crate::atoms::attest::build_crate::attest(log, Some(&movement), source_build_sha, installed_build_sha,
+        after.artifact_present, cwd, bearer, environment)?;
+    if staging.is_err() || !movement.ok || !after.identity_matches() {
+        crate::atoms::r#do::build_crate::failure(log, artifact, source_build_sha, &before, &after, movement.ok)?;
+        return Err(staging.err().unwrap_or_else(|| "build-crate-act-did-not-converge".into()));
+    }
+    Ok(Some(movement))
+}
+
+// Each envelope authorizes one named filesystem primitive; the outer shadow owns rollback.
+fn staging_atom(
+    transition: &str, atom: &str, path: &Path, key: &atoms::r#do::InvocationKey,
+    mut current: impl FnMut() -> Result<bool, String>,
+    act: impl FnOnce(ActionAuthorization, &atoms::r#do::InvocationKey) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    let mut envelope = AtomEnvelope::for_active_press(transition, serde_json::json!({"path": path}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "build-crate", atom, "",
+    ));
+    comparison::execute_envelope_once(&mut envelope, Some(key),
+        || Ok(serde_json::json!({"current": current()?})),
+        |observed| Ok(if observed["current"] == true { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |auth, key, _, _, _| { act(auth, key)?; Ok(serde_json::Value::Null) },
+        |_, _, _| Ok(()),
+    )?;
+    if !current()? { return Err(format!("{transition}-act-did-not-converge")); }
+    Ok(())
+}
+
+fn remove_staging_file(path: &Path, key: &atoms::r#do::InvocationKey) -> Result<(), String> {
+    let absent = || match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(format!("build-crate-staging-stat-failed {}: {e}", path.display())),
+    };
+    if !absent()? {
+        staging_atom("build-crate-remove", "remove-file", path, key, absent,
+            |auth, key| crate::atoms::r#do::remove_file::remove_file(&auth, *key, path)
+                .map_err(|e| format!("build-crate-staging-remove-failed {}: {e}", path.display())),
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn run(
