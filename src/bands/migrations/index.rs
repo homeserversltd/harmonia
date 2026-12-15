@@ -1,5 +1,5 @@
 use super::Band;
-use crate::{subscription_path, tools, write_json, Profile};
+use crate::{subscription_path, write_json, Profile};
 
 pub(crate) fn enter(enter: &mut impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
     enter(Band::Migrations)
@@ -71,41 +71,28 @@ fn run_one(
     let ledger_open = ledger.is_none();
     let payload = parse_payload(object.get("payload"))?;
     let eligible = predicate.0 && ledger_open && payload.is_some();
-    let decision = if eligible {
-        tools::comparison::DiffDecision::Different
-    } else {
-        tools::comparison::DiffDecision::Empty
-    };
-    let run = tools::comparison::execute_mode(
-        "hotfix",
-        || Ok::<_, String>(()),
-        |_| decision,
-        |_, _| {
-            let payload = payload.as_ref().expect("nonempty eligibility has payload");
-            let backup = payload.target_path.with_extension("harmonia-hotfix.bak");
-            let ownership = crate::backfill_file::resolve_ownership(payload.owner.as_deref())?;
-            let backup_policy = crate::backfill_file::BackupPolicy::Observed(&backup);
-            let outcome =
-                crate::backfill_file::execute(crate::backfill_file::BackfillFileRequest {
-                    path: &payload.target_path,
-                    declared_bytes: &payload.file_bytes,
-                    mode: payload.mode,
-                    ownership,
-                    backup: backup_policy,
-                    invocation: invocation,
-                })?;
-            Ok(outcome.hotfix_receipt)
-        },
-        false,
-    )?;
-
-    let (movement, changed, tool_receipt) = match run {
-        tools::comparison::ComparisonRun::Current { .. } => ("none", false, Value::Null),
-        tools::comparison::ComparisonRun::Moved { movement, .. } => (
+    let (movement, changed, tool_receipt) = if eligible {
+        // Preserve the hotfix's pre-backfill shadow guard, including no-op and error paths.
+        crate::atoms::r#do::ritual::authorize_shadow()?;
+        let payload = payload.as_ref().expect("nonempty eligibility has payload");
+        let backup = payload.target_path.with_extension("harmonia-hotfix.bak");
+        let ownership = crate::backfill_file::resolve_ownership(payload.owner.as_deref())?;
+        let backup_policy = crate::backfill_file::BackupPolicy::Observed(&backup);
+        let outcome = crate::backfill_file::execute(crate::backfill_file::BackfillFileRequest {
+            path: &payload.target_path,
+            declared_bytes: &payload.file_bytes,
+            mode: payload.mode,
+            ownership,
+            backup: backup_policy,
+            invocation: invocation,
+        })?;
+        (
             "comparison-gated-file-backfill",
-            movement.changed,
-            serde_json::to_value(&movement).map_err(|error| error.to_string())?,
-        ),
+            outcome.hotfix_receipt.changed,
+            serde_json::to_value(&outcome.hotfix_receipt).map_err(|error| error.to_string())?,
+        )
+    } else {
+        ("none", false, Value::Null)
     };
     let closing_reason = if !predicate.0 {
         Some("predicate-false")
