@@ -241,10 +241,6 @@
       "file": "schema/intents/network/dns/blocklist/verify.json",
       "schema_version": null
     },
-    "intents/python/staff-path": {
-      "file": "schema/intents/python/staff-path.json",
-      "schema_version": null
-    },
     "intents/settings/datetime/household-time/state": {
       "file": "schema/intents/settings/datetime/household-time/state.json",
       "schema_version": null

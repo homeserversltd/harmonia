@@ -65,17 +65,18 @@
     },
     {
       "step_id": "settings-window-relaunch",
-      "tool": "staff",
-      "permutation": "ask",
+      "tool": "command",
+      "permutation": "act",
       "args": {
-        "intent": "face/settings-relaunch",
-        "observe": {"check": true},
-        "act": {},
-        "converged": {
-          "receipt": {"ok": true, "outcome": "current", "firstMissingSignal": "none"},
-          "different_receipt": {"outcome": "stale"}
-        },
-        "timeout_secs": 60
+        "program": "/usr/bin/python3",
+        "args": ["${module_dir}/settings-relaunch.py", "apply"],
+        "timeout_secs": 60,
+        "observation": {
+          "program": "/usr/bin/python3",
+          "args": ["${module_dir}/settings-relaunch.py", "check"],
+          "expected_exit_code": 0,
+          "expected_stdout": "current"
+        }
       }
     }
   ]
