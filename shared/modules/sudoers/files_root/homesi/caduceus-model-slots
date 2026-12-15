@@ -1,4 +1,4 @@
-# The local-ai slot lever may restart or stop only these four instances.
+# The local-ai slot lever may restart or stop only these six instances.
 caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl restart model-slot@brain.service
 caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl stop model-slot@brain.service
 caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl restart model-slot@embed.service
@@ -7,3 +7,7 @@ caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl restart model-slot@ear.service
 caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl stop model-slot@ear.service
 caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl restart model-slot@rerank.service
 caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl stop model-slot@rerank.service
+caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl restart model-slot@eye.service
+caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl stop model-slot@eye.service
+caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl restart model-slot@mouth.service
+caduceus ALL=(root) NOPASSWD: /usr/bin/systemctl stop model-slot@mouth.service

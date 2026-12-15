@@ -12,7 +12,7 @@ use std::path::Path;
 
 const TARGET: &str = "/etc/systemd/system/model-slot@.service";
 const PAYLOAD: &str = "files_root/etc/systemd/system/model-slot@.service";
-const SLOTS: [&str; 4] = ["brain", "embed", "ear", "rerank"];
+const SLOTS: [&str; 6] = ["brain", "embed", "ear", "rerank", "eye", "mouth"];
 
 #[derive(Clone, Serialize)]
 pub(crate) struct UnitState {
