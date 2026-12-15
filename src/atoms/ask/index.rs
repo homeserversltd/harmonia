@@ -446,6 +446,44 @@ pub(crate) struct ParentIdentity {
     pub identity: Option<FsIdentity>,
 }
 
+/// Capture no-follow extended attributes without treating errors as absence.
+pub(crate) fn capture_xattrs_strict(path: &Path) -> Result<Vec<crate::atoms::r#do::remove_dir::Xattr>, String> {
+    use std::os::unix::ffi::OsStrExt;
+    use crate::atoms::r#do::remove_dir::Xattr;
+
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| "ask-path-nul".to_string())?;
+    let size = unsafe { libc::llistxattr(path.as_ptr(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        return Err(format!("ask-llistxattr: {}", std::io::Error::last_os_error()));
+    }
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let mut names = vec![0u8; size as usize];
+    let size = unsafe { libc::llistxattr(path.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
+    if size < 0 {
+        return Err(format!("ask-llistxattr: {}", std::io::Error::last_os_error()));
+    }
+    let mut out = Vec::new();
+    for name in names[..size as usize].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+        let c_name = std::ffi::CString::new(name).map_err(|_| "ask-xattr-nul".to_string())?;
+        let size = unsafe { libc::lgetxattr(path.as_ptr(), c_name.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 {
+            return Err(format!("ask-lgetxattr: {}", std::io::Error::last_os_error()));
+        }
+        let mut value = vec![0u8; (size as usize).max(1)];
+        let read = unsafe { libc::lgetxattr(path.as_ptr(), c_name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+        if read < 0 {
+            return Err(format!("ask-lgetxattr: {}", std::io::Error::last_os_error()));
+        }
+        value.truncate(read as usize);
+        out.push(Xattr { name: name.to_vec(), value });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 #[cfg(unix)]
 fn observed_xattrs(path: &Path) -> Result<Vec<XattrObservation>, String> {
     use std::os::unix::ffi::OsStrExt;

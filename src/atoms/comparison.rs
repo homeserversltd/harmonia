@@ -17,6 +17,15 @@ pub(crate) enum DiffDecision {
 #[derive(Debug)]
 pub(crate) struct ActionAuthorization(());
 
+/// Authority available only to the active rollback callback.
+pub(crate) struct RollbackAuthority(());
+
+impl RollbackAuthority {
+    pub(crate) fn authorize(&self) -> ActionAuthorization {
+        ActionAuthorization(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CeilingAuthorization(());
 
@@ -282,6 +291,26 @@ pub(crate) fn execute_envelope(
     rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
 ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
     let result = execute_envelope_inner(envelope, invocation, observe, compare, acquire, preimage, act, rollback);
+    finalize_stage7_stamp(envelope, &result);
+    result
+}
+
+/// Execute the same envelope with fresh, rollback-scoped action authority.
+#[allow(dead_code)]
+pub(crate) fn execute_envelope_owned_rollback(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    observe: impl FnMut() -> Result<serde_json::Value, String>,
+    compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
+    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
+    rollback: impl FnOnce(&RollbackAuthority, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
+) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+    let result = execute_envelope_inner(
+        envelope, invocation, observe, compare, acquire, preimage, act,
+        |_, key, image| rollback(&RollbackAuthority(()), key, image),
+    );
     finalize_stage7_stamp(envelope, &result);
     result
 }
