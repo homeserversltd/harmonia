@@ -508,9 +508,9 @@
       "tool": "files.managed-files"
     },
     {
-      "module": "element",
+      "module": "cinny",
       "path": "/etc/cinny/config.json",
-      "step": "element-managed-files",
+      "step": "cinny-managed-files",
       "tool": "files.managed-files"
     },
     {
@@ -530,12 +530,6 @@
       "path": "/etc/default/unbound",
       "step": "firewall-product-config",
       "tool": "files.converge"
-    },
-    {
-      "module": "element",
-      "path": "/etc/element-web/config.json",
-      "step": "element-managed-files",
-      "tool": "files.managed-files"
     },
     {
       "module": "synapse",
@@ -574,9 +568,9 @@
       "tool": "files.converge"
     },
     {
-      "module": "element",
+      "module": "cinny",
       "path": "/etc/nginx/conf.d/agathodaimon-agora-home-arpa.conf",
-      "step": "element-hestia-config",
+      "step": "cinny-hestia-config",
       "tool": "files.converge"
     },
     {
@@ -664,9 +658,9 @@
       "tool": "files.converge"
     },
     {
-      "module": "element",
+      "module": "cinny",
       "path": "/etc/nginx/conf.d/agora-chat-redirect.conf",
-      "step": "element-hestia-config",
+      "step": "cinny-hestia-config",
       "tool": "files.converge"
     },
     {
@@ -922,9 +916,9 @@
       "tool": "files.converge"
     },
     {
-      "module": "element",
+      "module": "cinny",
       "path": "/etc/unbound/unbound.conf.d/matrix.conf",
-      "step": "element-managed-files",
+      "step": "cinny-managed-files",
       "tool": "files.managed-files"
     },
     {

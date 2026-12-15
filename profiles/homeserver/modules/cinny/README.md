@@ -1,0 +1,11 @@
+# Cinny (Agora)
+
+This public HOMESERVER module maintains Cinny, the sole Agora Matrix web client, at `https://agora.home.arpa`.
+
+The Agora nginx entry point serves Cinny from `/usr/share/cinny` and aliases `/config.json` to `/etc/cinny/config.json`. Cinny targets `matrix.home.arpa`, so Synapse must be converged first. The module also maintains local DNS records for `agora.home.arpa` and the Synapse-facing host.
+
+Cinny's mobile browser PWA works with the household House CA.
+
+`chat.home.arpa` answers only as a 301 redirect to `agora.home.arpa` on the Agora leaf, and `agora.home.arpa` remains the one Agora address.
+
+This module does not own the Synapse service, its systemd unit, its PostgreSQL declaration, or the Synapse convergence helper. Runtime assets and instance state remain outside public source.

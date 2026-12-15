@@ -11,7 +11,7 @@
     "keyman",
     "caduceus",
     "synapse",
-    "element",
+    "cinny",
     "searx"
   ],
   "description": "Public HOMESERVER appliance profile. Harmonia keeps this profile current by running ordered modules and writing receipts.",
@@ -40,7 +40,7 @@
       "searx",
       "sudoers",
       "synapse",
-      "element",
+      "cinny",
       "xenia",
       "adblock"
     ]
@@ -79,7 +79,7 @@
     "vaultwarden",
     "udev",
     "synapse",
-    "element",
+    "cinny",
     "searx",
     "homeserver-update-runtime",
     "xenia",
@@ -88,7 +88,7 @@
     "journal-vacuum",
     "sshd-pq-kex"
   ],
-  "scaffold_status": "public product profile; executable Coronatio, Caduceus, Forgejo, Jellyfin, Synapse and Element service modules, and the shared sudoers policy module; remaining homeserver ghosts stay README-only for later slices",
+  "scaffold_status": "public product profile; executable Coronatio, Caduceus, Forgejo, Jellyfin, Synapse and Cinny service modules, and the shared sudoers policy module; remaining homeserver ghosts stay README-only for later slices",
   "public_module_scaffold": [
     "caduceus",
     "dot-files",
@@ -112,7 +112,7 @@
     "searx",
     "sudoers",
     "synapse",
-    "element",
+    "cinny",
     "xenia"
   ],
   "public_source_boundary": "public reusable product module concerns and non-secret configuration only",
@@ -175,10 +175,10 @@
     "secret_values": "generated once on the appliance when absent; repo owns only paths/modes/presence/validity and never overwrites filled values",
     "maintenance_executor": "public Harmonia profiles/homeserver"
   },
-  "element_contract": {
-    "schema": "harmonia.homeserver.element_contract.v1",
-    "module": "element",
-    "element_domain": "agora.home.arpa",
+  "cinny_contract": {
+    "schema": "harmonia.homeserver.cinny_contract.v1",
+    "module": "cinny",
+    "cinny_domain": "agora.home.arpa",
     "portal_name": "Agora",
     "portal_local_url": "https://agora.home.arpa"
   }

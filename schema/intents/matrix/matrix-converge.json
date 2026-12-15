@@ -27,7 +27,7 @@
       "type": "string",
       "meaning": "The plan/apply outcome. Floor and reload failures can carry variable detail.",
       "anyOf": [
-        {"enum": ["none", "agathodaimon-matrix-matrix-converge-arguments-invalid", "matrix-floor-missing:element-web-index", "matrix-floor-missing:element-web-artifact-sha256", "matrix-config-validation-failed", "agathodaimon-config-unreachable", "agathodaimon-stop-raised"]},
+        {"enum": ["none", "agathodaimon-matrix-matrix-converge-arguments-invalid", "matrix-floor-missing:agora-web-client", "matrix-config-validation-failed", "agathodaimon-config-unreachable", "agathodaimon-stop-raised"]},
         {"pattern": "^matrix-floor-missing:(matrix-synapse-py3|nginx|postgresql-client|logrotate|openssl|unbound|ca-certificates|curl|tar|python3)(,(matrix-synapse-py3|nginx|postgresql-client|logrotate|openssl|unbound|ca-certificates|curl|tar|python3))*$", "meaning": "The missing packages in the order of the declared floor."},
         {"pattern": "^reload-(fingerprint|command|fingerprint-state)-failed:(nginx|unbound):[\\s\\S]+$", "meaning": "The reload helper's service and OS or command detail."}
       ]

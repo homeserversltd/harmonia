@@ -7,7 +7,7 @@ Harmonia keeps HomeServer current by running the ordered modules of the `homeser
 - `coronatio` updates the web front end, while `caduceus` maintains the local appliance control service.
 - `nginx`, `firewall`, `tailscale`, and `samba` maintain web routing, network policy, remote access, and LAN discovery respectively.
 - `postgres` maintains the shared database service configuration without taking ownership of live database contents.
-- `synapse` maintains the chat server. `element` follows it and maintains the web client configuration for that endpoint.
+- `synapse` maintains the chat server. `cinny` follows it and maintains the web client configuration for that endpoint.
 - `udev` maintains the RAPL rule for reading CPU energy counters. `nas-units` maintains the mount and opener units for the primary and backup NAS roles.
 
 ## Managed files
