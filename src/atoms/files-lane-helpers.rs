@@ -13,7 +13,7 @@ pub(crate) use crate::atoms::r#do::make_dir::create_dir_all as make_dir;
 pub(crate) use crate::atoms::r#do::remove_dir::capture as remove_dir_capture;
 pub(crate) fn remove_dir(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     path: &Path,
 ) -> Result<RemoveDirImage, String> {
     crate::atoms::r#do::remove_dir::operate(authorization, invocation, path, None)

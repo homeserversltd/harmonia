@@ -393,7 +393,7 @@ pub(crate) fn converge_managed_files(
                         .path
                         .parent()
                         .ok_or("managed-file-parent-missing")?;
-                    make_dir(authorization, key, parent)?;
+                    make_dir(authorization, *key, parent)?;
                 }
                 if !observation.content_equal || !observation.mode_equal {
                     crate::atoms::r#do::write_file::atomic_write_bytes_with_ownership(

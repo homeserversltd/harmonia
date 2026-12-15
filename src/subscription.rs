@@ -396,7 +396,7 @@ pub(crate) fn write_json_value_atomic_with_invocation(
                 crate::tools::comparison::DiffDecision::Different
             }
         },
-        |authorization, _| crate::atoms::r#do::make_dir::create_dir_all(&authorization, key, parent),
+        |authorization, _| crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, parent),
     )?;
     crate::tools::comparison::execute(
         "subscription-json-write",
@@ -455,7 +455,7 @@ fn ensure_subscription_parent(
                 crate::tools::comparison::DiffDecision::Different
             }
         },
-        |authorization, _| crate::atoms::r#do::make_dir::create_dir_all(&authorization, key, parent),
+        |authorization, _| crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, parent),
     )?;
     Ok(())
 }

@@ -471,7 +471,7 @@ fn molt_from_source_kind_inner(
                 |authorization, _| {
                     crate::tools::files::remove_dir_authorized(
                         &authorization,
-                        key,
+                        *key,
                         &module_output_dir,
                     )
                     .and_then(|_| verify_absent(&module_output_dir))
@@ -728,7 +728,7 @@ fn prune_retired_module_dirs(
                     crate::tools::comparison::DiffDecision::Empty
                 }
             },
-            |authorization, _| crate::tools::files::remove_dir(&authorization, key, &module_path),
+            |authorization, _| crate::tools::files::remove_dir(&authorization, *key, &module_path),
         )?;
         pruned_modules.push(module_name);
     }
@@ -866,19 +866,19 @@ fn restore_export_preimage(
         return Ok(());
     }
     if let Some(preimage) = preimage {
-        crate::tools::files::remove_dir_replace(authorization, key, output, &preimage.image)?;
+        crate::tools::files::remove_dir_replace(authorization, *key, output, &preimage.image)?;
     } else {
         match fs::symlink_metadata(output) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.to_string()),
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                crate::tools::files::remove_dir_authorized(authorization, key, output)?;
+                crate::tools::files::remove_dir_authorized(authorization, *key, output)?;
             }
             Ok(metadata) if metadata.is_file() => {
                 crate::tools::files::remove_file(authorization, key, output)?;
             }
             Ok(metadata) if metadata.is_dir() => {
-                crate::tools::files::remove_dir_authorized(authorization, key, output)?;
+                crate::tools::files::remove_dir_authorized(authorization, *key, output)?;
             }
             Ok(_) => return Err(format!("molt-export-unexpected-postimage-kind {}", output.display())),
         }
@@ -1209,7 +1209,7 @@ fn export_source_symlink(
             let replacement_image = export_link_image(&link_observed);
             let result = crate::tools::files::remove_dir_replace(
                 &authorization,
-                key,
+                *key,
                 &output_observed,
                 &replacement_image,
             )
@@ -1516,11 +1516,11 @@ fn ensure_dir(
                 });
             }
             ensure_tail_can_converge(&desired, &path)?;
-            let result = crate::tools::files::make_dir(&authorization, key, &path)
+            let result = crate::tools::files::make_dir(&authorization, *key, &path)
                 .and_then(|_| apply_dir_tail(&authorization, key, &path, desired))
                 .and_then(|_| verify_dir_tail(&path, desired));
             result.map_err(|error| {
-                let rollback = crate::tools::files::remove_dir(&authorization, key, &path)
+                let rollback = crate::tools::files::remove_dir(&authorization, *key, &path)
                     .and_then(|_| verify_absent(&path));
                 match rollback {
                     Ok(()) => error,
@@ -1642,7 +1642,7 @@ fn replace_export_directory_entry(
             let act = (|| {
                 crate::tools::files::remove_dir_authorized(
                     &authorization,
-                    key,
+                    *key,
                     &output_observed,
                 )?;
                 verify_absent(&output_observed)?;
@@ -1980,7 +1980,7 @@ fn prune_deleted_tree_paths(
                 let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
                 if metadata.file_type().is_symlink() {
                     let restoration_testimony = crate::tools::files::remove_dir_capture(&path)?;
-                    crate::tools::files::remove_dir_authorized(&authorization, key, &path)?;
+                    crate::tools::files::remove_dir_authorized(&authorization, *key, &path)?;
                     let _restoration_testimony_root = restoration_testimony.root.relative.len();
                     Ok(())
                 } else {
@@ -2064,7 +2064,7 @@ fn prune_empty_dirs(
                             }
                         },
                         |authorization, _| {
-                            crate::tools::files::remove_dir(&authorization, key, &path)
+                            crate::tools::files::remove_dir(&authorization, *key, &path)
                         },
                     )?;
                     let _restoration_testimony_root = restoration_testimony.root.relative.len();

@@ -475,8 +475,8 @@ fn execute_action(
         .target
         .parent()
         .ok_or_else(|| "validated-file-symlink-target-parent-missing".to_string())?;
-    atoms::r#do::make_dir::create_dir_all(authorization, invocation, source_parent)?;
-    atoms::r#do::make_dir::create_dir_all(authorization, invocation, target_parent)?;
+    atoms::r#do::make_dir::create_dir_all(authorization, *invocation, source_parent)?;
+    atoms::r#do::make_dir::create_dir_all(authorization, *invocation, target_parent)?;
     let source_candidate_exists = std::cell::Cell::new(source_candidate_observed);
     let link_candidate_exists = std::cell::Cell::new(link_candidate_observed);
     let mut clean = || {

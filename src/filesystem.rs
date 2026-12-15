@@ -164,7 +164,7 @@ pub fn converge(root: &RootPrefix, op: &FilesystemOperation) -> Result<Filesyste
                 |a| {
                     atoms::r#do::make_dir::create_dir_all(
                         a,
-                        &atoms::r#do::InvocationKey::for_apply(),
+                        atoms::r#do::InvocationKey::for_apply(),
                         &p,
                     )
                 },

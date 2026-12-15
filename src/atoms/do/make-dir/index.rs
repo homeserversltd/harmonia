@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub(crate) fn create_dir_all(
     authorization: &ActionAuthorization,
-    invocation: &InvocationKey,
+    invocation: InvocationKey,
     path: &Path,
 ) -> Result<(), String> {
     let mut missing = Vec::new();

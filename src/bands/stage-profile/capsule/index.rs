@@ -134,7 +134,7 @@ impl<'a> Drop for CapsuleStageGuard<'a> {
                 |authorization, _| {
                     crate::tools::files::remove_dir_authorized(
                         &authorization,
-                        &self.key,
+                        *self.key,
                         &self.path,
                     )
                 },
@@ -191,7 +191,7 @@ fn capsule_pack_inner(
         "capsule-stage-create",
         || Ok(false),
         |_| DiffDecision::Different,
-        |authorization, _| crate::tools::files::make_dir(&authorization, key, &stage_dir),
+        |authorization, _| crate::tools::files::make_dir(&authorization, *key, &stage_dir),
     )?;
     let mut stage_guard = CapsuleStageGuard {
         path: stage_dir.clone(),
@@ -344,7 +344,7 @@ fn capsule_pack_inner(
         || Ok(fs::symlink_metadata(&destination_dir).is_ok()),
         |_| DiffDecision::Different,
         |authorization, _| {
-            crate::tools::files::remove_dir_replace(&authorization, key, &destination_dir, &staged)
+            crate::tools::files::remove_dir_replace(&authorization, *key, &destination_dir, &staged)
         },
     )?;
     comparison::execute(
@@ -358,7 +358,7 @@ fn capsule_pack_inner(
             }
         },
         |authorization, _| {
-            crate::tools::files::remove_dir_authorized(&authorization, key, &stage_dir)
+            crate::tools::files::remove_dir_authorized(&authorization, *key, &stage_dir)
         },
     )?;
     stage_guard.active = false;
@@ -666,7 +666,7 @@ fn capsule_install_after_verify(
                             |authorization, _| {
                                 crate::tools::files::remove_dir_authorized(
                                     &authorization,
-                                    key,
+                                    *key,
                                     &path,
                                 )
                                 .map(|_| ())
@@ -719,7 +719,7 @@ fn capsule_install_after_verify(
                     }
                 },
                 |authorization, _| {
-                    crate::tools::files::remove_dir_authorized(&authorization, key, &locks_dst)
+                    crate::tools::files::remove_dir_authorized(&authorization, *key, &locks_dst)
                         .map(|_| ())
                 },
             )?;
@@ -1134,7 +1134,7 @@ fn copy_node_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(),
                     DiffDecision::Different
                 }
             },
-            |authorization, _| crate::tools::files::make_dir(&authorization, key, parent),
+            |authorization, _| crate::tools::files::make_dir(&authorization, *key, parent),
         )?;
     }
     comparison::execute_once(
@@ -1142,7 +1142,7 @@ fn copy_node_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(),
         || Ok(fs::symlink_metadata(dst).is_ok()),
         |_| DiffDecision::Different,
         |authorization, _| {
-            crate::tools::files::remove_dir_replace(&authorization, key, dst, &image)
+            crate::tools::files::remove_dir_replace(&authorization, *key, dst, &image)
         },
     )?;
     Ok(())
@@ -1245,9 +1245,9 @@ fn copy_tree_exact(
             },
             |authorization, _| {
                 if target_image.is_none() {
-                    crate::tools::files::make_dir(&authorization, key, dst)?;
+                    crate::tools::files::make_dir(&authorization, *key, dst)?;
                 }
-                crate::tools::files::remove_dir_replace(&authorization, key, dst, &source_image)
+                crate::tools::files::remove_dir_replace(&authorization, *key, dst, &source_image)
                     .map(|_| ())
             },
         )?;
@@ -1328,11 +1328,11 @@ fn converge_exact_node(
             |authorization, _| {
                 if fs::symlink_metadata(dst).is_err() {
                     if let Some(parent) = dst.parent() {
-                        crate::tools::files::make_dir(&authorization, key, parent)?;
+                        crate::tools::files::make_dir(&authorization, *key, parent)?;
                     }
-                    crate::tools::files::make_dir(&authorization, key, dst)?;
+                    crate::tools::files::make_dir(&authorization, *key, dst)?;
                 }
-                crate::tools::files::remove_dir_replace(&authorization, key, dst, &source_image)
+                crate::tools::files::remove_dir_replace(&authorization, *key, dst, &source_image)
                     .map(|_| ())
             },
         )?;
@@ -1372,7 +1372,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8], key: &InvocationKey) -> Result<
                     DiffDecision::Different
                 }
             },
-            |authorization, _| crate::tools::files::make_dir(&authorization, key, parent),
+            |authorization, _| crate::tools::files::make_dir(&authorization, *key, parent),
         )?;
     }
     comparison::execute(
