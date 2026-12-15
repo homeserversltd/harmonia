@@ -145,7 +145,7 @@ fn run_build_with_mode_and_component(
     use std::cell::RefCell;
     use std::os::unix::fs::MetadataExt;
 
-    if identity_mode == IdentityMode::RegularExecutable {
+    if apply && identity_mode == IdentityMode::RegularExecutable {
         let name = artifact.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
         for path in [artifact.to_path_buf(),
             artifact.with_file_name(format!("{name}.source-build-sha")),
