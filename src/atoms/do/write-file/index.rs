@@ -8,6 +8,52 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static ARTIFACT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// A failed restore retains its created inode for separately authorized cleanup.
+pub(crate) struct RestoreAtError {
+    pub error: String,
+    pub created: Option<fs::File>,
+}
+
+/// Restore into a vacant leaf. A failure never unlinks the created inode.
+pub(crate) fn restore_at_checked(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    directory: &fs::File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+    bytes: &[u8],
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    xattrs: &[(Vec<u8>, Vec<u8>)],
+) -> Result<fs::File, RestoreAtError> {
+    let _ = invocation;
+    projectio::check_at_parent(directory, name, path)
+        .map_err(|e| RestoreAtError { error: e.to_string(), created: None })?;
+    let file = projectio::act_at_create_new_without_cleanup(&authorization, directory, name, 0o600, Some(path))
+        .map_err(|e| RestoreAtError { error: e.to_string(), created: None })?;
+    let result = (|| -> std::io::Result<()> {
+        projectio::check_at_identity(directory, name, &file, path)?;
+        projectio::act_fd_write(&authorization, &file, bytes, Some(path))?;
+        projectio::act_fd_owner(&authorization, &file, uid, gid, Some(path))?;
+        projectio::act_fd_xattrs(&authorization, &file, xattrs, Some(path))?;
+        projectio::act_fd_mode(&authorization, &file, mode, Some(path))?;
+        let mut expected = xattrs.to_vec();
+        expected.sort();
+        if projectio::list_fd_xattrs(&file)? != expected {
+            return Err(std::io::Error::other("restore-xattrs-changed-after-mode"));
+        }
+        file.sync_all()?;
+        projectio::check_at_identity(directory, name, &file, path)?;
+        directory.sync_all()?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(file),
+        Err(error) => Err(RestoreAtError { error: error.to_string(), created: Some(file) }),
+    }
+}
+
 /// Place already-verified artifact bytes using the comparison gate's capabilities.
 pub(crate) fn place_verified_artifact(
     authorization: ActionAuthorization,

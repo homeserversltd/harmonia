@@ -11,6 +11,35 @@ pub(crate) struct RemovePolicy {
     pub rollback_exact: bool,
 }
 
+/// Check identity immediately before unlink. Callers must protect the directory
+/// from concurrent writers: the check and unlink are not one atomic syscall.
+pub(crate) fn unlink_at_checked(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    directory: &std::fs::File,
+    name: &std::ffi::OsStr,
+    opened: &std::fs::File,
+    path: &Path,
+) -> Result<(), String> {
+    let _ = invocation;
+    crate::atoms::projectio::check_at_identity(directory, name, opened, path).map_err(|e| e.to_string())?;
+    crate::atoms::projectio::act_at_unlink(&authorization, directory, name, false, Some(path)).map_err(|e| e.to_string())
+}
+
+/// Remove the link itself, not its referent. Callers must exclude name swaps.
+pub(crate) fn remove_file_or_symlink(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    path: &Path,
+) -> Result<(), String> {
+    let _ = invocation;
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
+        return Err("remove-file-collision-refused".into());
+    }
+    crate::atoms::projectio::act_remove(&authorization, path, false).map_err(|e| e.to_string())
+}
+
 pub(crate) fn remove_file_with_policy(
     authorization: &ActionAuthorization,
     invocation: InvocationKey,

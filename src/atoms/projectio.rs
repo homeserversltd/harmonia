@@ -1245,6 +1245,90 @@ fn pen_error(act: &str, record: Option<&Path>) -> std::io::Error {
     act_mismatch(act, record.unwrap_or_else(|| Path::new("<fd>")))
 }
 
+/// Check that the supplied path names this directory and exactly this leaf.
+pub(crate) fn check_at_parent(dir: &File, name: &std::ffi::OsStr, path: &Path) -> std::io::Result<()> {
+    check_act_path(path)?;
+    let _ = pen_name(name)?;
+    if path.file_name() != Some(name) { return Err(pen_error("parent-at", Some(path))); }
+    let parent = path.parent().ok_or_else(|| pen_error("parent-at", Some(path)))?;
+    let held = dir.metadata()?;
+    let named = fs::symlink_metadata(parent)?;
+    if !held.is_dir() || !named.is_dir() || file_identity(&held) != file_identity(&named) {
+        return Err(pen_error("parent-at", Some(path)));
+    }
+    Ok(())
+}
+
+/// A check rather than an atomic conditional unlink; protect the directory.
+pub(crate) fn check_at_identity(dir: &File, name: &std::ffi::OsStr, file: &File, path: &Path) -> std::io::Result<()> {
+    check_at_parent(dir, name, path)?;
+    let name = pen_name(name)?;
+    let held = file.metadata()?;
+    let named = stat_at_nofollow(dir, &name)?;
+    if !held.is_file() || named.st_mode & libc::S_IFMT != libc::S_IFREG
+        || file_identity(&held) != stat_identity(&named) {
+        return Err(pen_error("identity-at", Some(path)));
+    }
+    Ok(())
+}
+
+/// Read complete xattr names and values through the held file descriptor.
+pub(crate) fn list_fd_xattrs(file: &File) -> std::io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let fd = file.as_raw_fd();
+    let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+    if size < 0 { return Err(std::io::Error::last_os_error()); }
+    let mut names = vec![0u8; size as usize];
+    if size > 0 {
+        let got = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) };
+        if got < 0 { return Err(std::io::Error::last_os_error()); }
+        names.truncate(got as usize);
+        if names.last() != Some(&0) { return Err(std::io::Error::other("projectio-xattr-list-invalid")); }
+    }
+    let mut result = Vec::new();
+    for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let c = std::ffi::CString::new(name).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let size = unsafe { libc::fgetxattr(fd, c.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 { return Err(std::io::Error::last_os_error()); }
+        let mut value = vec![0u8; size as usize];
+        if size > 0 {
+            let got = unsafe { libc::fgetxattr(fd, c.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+            if got < 0 { return Err(std::io::Error::last_os_error()); }
+            value.truncate(got as usize);
+        }
+        result.push((name.to_vec(), value));
+    }
+    result.sort();
+    Ok(result)
+}
+
+/// Reconcile the entire xattr set on the held inode; fail closed on read errors.
+pub(crate) fn act_fd_xattrs<'a>(w: impl Into<PenWitness<'a>>, file: &File, xattrs: &[(Vec<u8>, Vec<u8>)], record: Option<&Path>) -> std::io::Result<()> {
+    pen_check(record)?;
+    let lane = w.into().lane();
+    let mut expected = xattrs.to_vec();
+    expected.sort();
+    if expected.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "projectio-duplicate-xattr"));
+    }
+    let before = list_fd_xattrs(file)?;
+    for (name, _) in &before {
+        if !expected.iter().any(|(wanted, _)| wanted == name) {
+            let c = std::ffi::CString::new(name.as_slice()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            if unsafe { libc::fremovexattr(file.as_raw_fd(), c.as_ptr()) } != 0 { return Err(std::io::Error::last_os_error()); }
+            pen_record(record, lane);
+        }
+    }
+    for (name, value) in &expected {
+        if !before.iter().any(|(old_name, old_value)| old_name == name && old_value == value) {
+            let c = std::ffi::CString::new(name.as_slice()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            if unsafe { libc::fsetxattr(file.as_raw_fd(), c.as_ptr(), value.as_ptr().cast(), value.len(), 0) } != 0 { return Err(std::io::Error::last_os_error()); }
+            pen_record(record, lane);
+        }
+    }
+    if list_fd_xattrs(file)? != expected { return Err(pen_error("fd-xattrs", record)); }
+    Ok(())
+}
+
 pub(crate) fn act_fd_owner<'a>(w: impl Into<PenWitness<'a>>, file: &File, uid: libc::uid_t, gid: libc::gid_t, record: Option<&Path>) -> std::io::Result<()> {
     pen_check(record)?;
     let lane = w.into().lane();
@@ -1361,6 +1445,17 @@ pub(crate) fn act_at_create_new<'a>(w: impl Into<PenWitness<'a>>, dir: &File, na
         cleanup_created_at(dir, &name, &file, false);
         return Err(error);
     }
+    Ok(file)
+}
+/// Return the created descriptor without any implicit unlink, even on later failure.
+pub(crate) fn act_at_create_new_without_cleanup<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name: &std::ffi::OsStr, mode: u32, record: Option<&Path>) -> std::io::Result<File> {
+    pen_check(record)?;
+    let name = pen_name(name)?;
+    let lane = w.into().lane();
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode as libc::mode_t) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    let file = unsafe { File::from_raw_fd(fd) };
+    pen_record(record, lane);
     Ok(file)
 }
 pub(crate) fn act_at_unlink<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name: &std::ffi::OsStr, directory: bool, record: Option<&Path>) -> std::io::Result<()> {
