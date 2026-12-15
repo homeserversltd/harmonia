@@ -41,12 +41,22 @@ pub(crate) fn create_dir_all_reporting_created(
     invocation: InvocationKey,
     target: &Path,
 ) -> Result<Vec<PathBuf>, (Vec<PathBuf>, String)> {
-    let created = crate::atoms::projectio::act_make_dir_reporting_created(authorization, target)?;
+    let (created, creation_error) = match crate::atoms::projectio::act_make_dir_reporting_created(authorization, target) {
+        Ok(created) => (created, None),
+        Err((created, error)) => (created, Some(error)),
+    };
     for directory in &created {
         if let Err(error) = crate::atoms::projectio::act_mode(authorization, directory, 0o755) {
-            return Err((created, error.to_string()));
+            let error = match creation_error {
+                Some(creation_error) => format!("{creation_error}; mode: {error}"),
+                None => error.to_string(),
+            };
+            return Err((created, error));
         }
     }
     let _ = invocation;
-    Ok(created)
+    match creation_error {
+        Some(error) => Err((created, error)),
+        None => Ok(created),
+    }
 }
