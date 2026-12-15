@@ -44,14 +44,20 @@
     },
     {
       "step_id": "caduceus-staff-module-path",
-      "tool": "staff",
-      "permutation": "ask",
+      "tool": "command",
+      "permutation": "act",
       "args": {
-        "intent": "python/staff-path",
-        "observe": {"args": ["--check"]},
-        "act": {"args": ["--apply"]},
-        "converged": {"stdout": "/usr/local/sbin\n"}
-      }
+        "program": "/usr/bin/python3",
+        "args": ["${module_dir}/staff-path.py", "apply"],
+        "timeout_secs": 20,
+        "observation": {
+          "program": "/usr/bin/python3",
+          "args": ["${module_dir}/staff-path.py", "check"],
+          "expected_exit_code": 0,
+          "expected_stdout": "current"
+        }
+      },
+      "on_failure": "stop"
     },
     {
       "step_id": "caduceus-service-runtime",

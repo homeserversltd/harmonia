@@ -11,16 +11,21 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const DOOR: &str = "/usr/local/sbin/agathodaimon/cli.py";
-const PYTHON: &str = "/usr/bin/python3";
+const SOCKET: &str = "/run/caduceus/staff.sock";
+const CURL: &str = "/usr/bin/curl";
 static SEND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn door() -> PathBuf {
-    #[cfg(any(test, feature = "test-facade"))]
-    if let Some(path) = std::env::var_os("HARMONIA_TEST_STAFF_DOOR") {
-        return PathBuf::from(path);
-    }
-    PathBuf::from(DOOR)
+    std::env::var_os("CADUCEUS_STAFF_SOCKET").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(SOCKET))
+}
+
+fn curl_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
+    vec!["-sS".into(), "--fail-with-body".into(), "--noproxy".into(), "*".into(),
+        "--unix-socket".into(), door().to_string_lossy().into_owned(),
+        "--connect-timeout".into(), "2".into(), "--max-time".into(), timeout.to_string(),
+        "-H".into(), "Content-Type: application/json".into(), "--data-raw".into(),
+        json.into(), format!("http://localhost/api/v1/{intent}")]
 }
 
 fn timestamp() -> Option<String> {
@@ -201,8 +206,10 @@ fn result(intent: &str, diff: &str, executed: bool, id: &str, signal: Option<&st
 pub(crate) fn capture_intent(intent: &str, id: &str, payload: &Value, options: CaptureOptions<'_>)
     -> Option<CmdResult> {
     let json = envelope(intent, id, payload)?;
-    let door = door();
-    let mut cmd = capture_with_options(PYTHON, &["-B", &door.to_string_lossy(), intent, &json], options);
+    let timeout = if options.timeout_secs == 0 { DEFAULT_TIMEOUT_SECS } else { options.timeout_secs };
+    let argv = curl_args(intent, &json, timeout);
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut cmd = capture_with_options(CURL, &args, options);
     // A spawn error can contain argv, including the envelope.
     cmd.stderr = cmd.stderr.replace(&json, "[redacted]");
     Some(cmd)
@@ -243,7 +250,7 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
     let Some(json) = envelope(act_intent, &id, &step.args["act"]) else {
         return Ok(result(act_intent, diff, false, &id, Some("staff-ask-act-failed"), false, false, last));
     };
-    let argv = vec!["-B".into(), door.to_string_lossy().into_owned(), act_intent.into(), json.clone()];
+    let argv = curl_args(act_intent, &json, timeout);
     let attempted = Cell::new(false);
     let mut atom = AtomEnvelope::for_active_press("staff-ask", serde_json::json!({"intent": act_intent}), true);
     let movement = std::cell::RefCell::new(None);
@@ -255,7 +262,7 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
         |_| Ok(Value::Null), |_, _| Ok(None),
         |authorization, key, _, _, _| {
             attempted.set(true);
-            let value = authorized_capture(&authorization, key, PYTHON, &argv, None,
+            let value = authorized_capture(&authorization, key, CURL, &argv, None,
                 Duration::from_secs(timeout), None, None)?;
             *movement.borrow_mut() = Some(value);
             Ok(Value::Null)
