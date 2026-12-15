@@ -2,23 +2,9 @@
 use crate::tools::ladder::{LadderManifest, ValidatedStep};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
 use std::io::{Read, Write};
 
 use std::process::{Command, Stdio};
-
-thread_local! {
-    // Query-local output, drained into the one answer before it is emitted.
-    static NEWER: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn take_newer() -> Vec<Value> {
-    NEWER.with(|rows| std::mem::take(&mut *rows.borrow_mut()))
-}
-
-fn record(surface: &str, worn: &str, newest: &str) {
-    NEWER.with(|rows| rows.borrow_mut().push(json!({"surface":surface,"worn":worn,"newest":newest})));
-}
 
 fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     if !url.starts_with("https://git.home.arpa/") {
@@ -62,7 +48,7 @@ fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub(crate) fn binary(step: &ValidatedStep, surface: &str) -> Result<bool, String> {
+pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut Vec<Value>) -> Result<bool, String> {
     let component = step.args.get("component").and_then(Value::as_str).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).ok_or("update-check-release-component-invalid")?;
     let target = step.args.get("installed_binary").or_else(|| step.args.get("path"))
         .and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("update-check-release-target-missing")?;
@@ -111,11 +97,11 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str) -> Result<bool, String
     };
     if door_sha.as_deref().is_some_and(|sha| sha.eq_ignore_ascii_case(&newest.1)) { return Ok(false); }
     let worn = matched.or(door_sha.as_deref()).unwrap_or("unknown-build");
-    record(surface, worn, &newest.1);
+    releases_newer.push(json!({"surface":surface,"worn":worn,"newest":&newest.1}));
     Ok(true)
 }
 
-pub(crate) fn source(step: &ValidatedStep, manifest: &LadderManifest, surface: &str) -> Result<bool, String> {
+pub(crate) fn source(step: &ValidatedStep, manifest: &LadderManifest, surface: &str, releases_newer: &mut Vec<Value>) -> Result<bool, String> {
     let plan = crate::bands::pull_source::routine_source_plan(step, manifest)?;
     if !plan.destination.join(".git").exists() { return Err("update-check-checkout-unavailable".into()); }
     let candidate = plan.candidates.iter().find(|c| c.kind == crate::atoms::git_artifact::SourceCandidateKind::Git).ok_or("update-check-source-remote-unavailable")?;
@@ -143,6 +129,6 @@ pub(crate) fn source(step: &ValidatedStep, manifest: &LadderManifest, surface: &
     let newest = remote.stdout.lines().find_map(|line| line.split_once('\t').filter(|(_, name)| *name == reference).map(|(sha, _)| sha)).filter(|s| valid_hex(s, 40)).ok_or("update-check-source-tip-unavailable")?;
     if !remote.ok { return Err("update-check-source-tip-unavailable".into()); }
     if worn == newest { return Ok(false); }
-    record(surface, worn, newest);
+    releases_newer.push(json!({"surface":surface,"worn":worn,"newest":newest}));
     Ok(true)
 }

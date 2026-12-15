@@ -51,14 +51,13 @@ fn owner_environment(owner: &OwnerContext) -> BTreeMap<String, String> {
     ])
 }
 
-pub(super) fn run_owner_command(
+pub(super) fn run_owner_command(owner: &OwnerContext,
     program: &str,
     args: &[&str],
     cwd: Option<&Path>,
     extra_env: BTreeMap<String, String>,
     timeout_secs: u64,
 ) -> Result<CapturedOutput, String> {
-    let owner = current_owner_context()?;
     let mut env = owner_environment(&owner);
     env.extend(extra_env);
     let cwd = cwd
@@ -124,7 +123,7 @@ fn settle_restart_obligation(
         Ok(false) => "stood=false launch=false".into(),
         Err(()) => "stood=unknown launch=false".into(),
         Ok(true) => {
-            let result = run_owner_command(
+            let result = run_owner_command(owner,
                 &launcher.to_string_lossy(),
                 &["gateway", "--help"],
                 Some(cwd),
@@ -152,14 +151,13 @@ struct UpdaterOutput {
     error: Option<String>,
 }
 
-fn run_owner_updater(
+fn run_owner_updater(owner: &OwnerContext,
     program: &str,
     args: &[&str],
     cwd: Option<&Path>,
     extra_env: BTreeMap<String, String>,
     timeout_secs: u64,
 ) -> Result<UpdaterOutput, String> {
-    let owner = current_owner_context()?;
     let mut env = owner_environment(&owner);
     env.extend(extra_env);
     let cwd = cwd
@@ -294,7 +292,7 @@ pub(crate) struct Movement {
     pub(super) snapshot: Option<RollbackSnapshot>,
 }
 
-pub(super) fn apply(
+pub(super) fn apply(owner: &OwnerContext,
     authorization: &ActionAuthorization,
     _invocation: &InvocationKey,
     _software: &SoftwareApplyAuthorization,
@@ -302,7 +300,6 @@ pub(super) fn apply(
     observed: &Observation,
 ) -> Result<Movement, String> {
     let started = Instant::now();
-    let owner = current_owner_context()?;
     if owner.name != observed.owner || owner.uid != observed.owner_uid {
         return Err("failed-stage=custody-owner-binding predecessor=preserved".into());
     }
@@ -310,7 +307,7 @@ pub(super) fn apply(
         .map_err(|_| "failed-stage=custody-euid predecessor=preserved".to_string())?;
     prepare_receipt_directory(&request.receipt_dir, request.receipt_custody)?;
     validate_receipt_output_custody(request)?;
-    let current_origin = validate_origin(&observed.source_root, &observed.source_selection.catalog)
+    let current_origin = validate_origin(owner, &observed.source_root, &observed.source_selection.catalog)
         .map_err(|error| format!("failed-stage=foreign-origin predecessor=preserved: {error}"))?;
     if current_origin != observed.origin_before {
         return Err("failed-stage=origin-changed predecessor=preserved".into());
@@ -324,7 +321,7 @@ pub(super) fn apply(
     {
         return Err("failed-stage=pre-action-custody-binding predecessor=preserved".into());
     }
-    let pre_sha = git_text(&observed.source_root, &["rev-parse", "HEAD"])?;
+    let pre_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"])?;
     if pre_sha != observed.anchor_sha {
         return Err("failed-stage=pre-action-source-changed predecessor=preserved".into());
     }
@@ -385,7 +382,7 @@ pub(super) fn apply(
     };
     let previous_native_receipt =
         latest_native_receipt(&owner.hermes_home.join("logs/update_receipts"));
-    let action_scratch = isolated_tempdir()?;
+    let action_scratch = isolated_tempdir(owner)?;
     let mut pre_update_stash_sha = None;
     let mut pre_update_work_snapshot = None;
     let mut pre_update_work_snapshot_error = None;
@@ -395,18 +392,18 @@ pub(super) fn apply(
             return Err("native-updater-live-retry".into());
         }
         movement.stage = "preserve-head-ref".into();
-        let ref_name = preserve_head_ref(&observed.source_root, &pre_sha)?;
+        let ref_name = preserve_head_ref(owner, &observed.source_root, &pre_sha)?;
         movement.preserved_refs_created.push(ref_name);
         movement.stage = "preserve-local-worktree".into();
-        let status = git_output_raw(
+        let status = git_output_raw(owner,
             &observed.source_root,
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         )?;
         if !status.status.success() {
             return Err("source-status-before-stash-failed".into());
         }
-        if !local_work_status(&observed.source_root, &status.stdout)?.0.is_empty() {
-            match snapshot_local_worktree(&observed.source_root) {
+        if !local_work_status(owner, &observed.source_root, &status.stdout)?.0.is_empty() {
+            match snapshot_local_worktree(owner, &observed.source_root) {
                 Ok(snapshot) => pre_update_work_snapshot = Some(snapshot),
                 Err(error) => pre_update_work_snapshot_error = Some(error),
             }
@@ -414,7 +411,7 @@ pub(super) fn apply(
             if updater_is_live(&observed.source_root, &owner)? {
                 return Err("native-updater-live-retry".into());
             }
-            let stash = git_output(
+            let stash = git_output(owner,
                 &observed.source_root,
                 &[
                     "stash",
@@ -427,23 +424,23 @@ pub(super) fn apply(
             if !stash.status.success() {
                 return Err("local-work-stash-failed".into());
             }
-            let stash_subject = git_text(
+            let stash_subject = git_text(owner,
                 &observed.source_root,
                 &["stash", "list", "--format=%gs", "-n", "1"],
             )?;
             if !stash_subject.contains(&stash_message) {
                 return Err("local-work-stash-readback-missing".into());
             }
-            let stash_sha = git_text(
+            let stash_sha = git_text(owner,
                 &observed.source_root,
                 &["rev-parse", "--verify", "refs/stash"],
             )?;
             validate_sha(&stash_sha, "stash")?;
-            let after_stash = git_output_raw(
+            let after_stash = git_output_raw(owner,
                 &observed.source_root,
                 &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
             )?;
-            if !after_stash.status.success() || !local_work_status(&observed.source_root, &after_stash.stdout)?.0.is_empty() {
+            if !after_stash.status.success() || !local_work_status(owner, &observed.source_root, &after_stash.stdout)?.0.is_empty() {
                 return Err("local-work-stash-incomplete".into());
             }
             pre_update_stash_sha = Some(stash_sha.clone());
@@ -465,16 +462,16 @@ pub(super) fn apply(
             }
         }
         movement.stage = "origin-selection".into();
-        if git_text(&observed.source_root, &["remote", "get-url", "origin"])? != observed.origin_before {
+        if git_text(owner, &observed.source_root, &["remote", "get-url", "origin"])? != observed.origin_before {
             return Err("origin-changed-by-another-actor".into());
         }
         if observed.origin_before != observed.source_selection.candidate.url {
-            let set = git_output(&observed.source_root, &["remote", "set-url", "origin", &observed.source_selection.candidate.url])?;
+            let set = git_output(owner, &observed.source_root, &["remote", "set-url", "origin", &observed.source_selection.candidate.url])?;
             if !set.status.success() {
                 return Err("origin-set-url-failed".into());
             }
         }
-        if git_text(&observed.source_root, &["remote", "get-url", "origin"])?
+        if git_text(owner, &observed.source_root, &["remote", "get-url", "origin"])?
             != observed.source_selection.candidate.url
         {
             return Err("selected-origin-effective-url-mismatch".into());
@@ -501,7 +498,7 @@ pub(super) fn apply(
             &observed.source_root,
             &updater_env,
         ));
-        let result = run_owner_updater(
+        let result = run_owner_updater(owner,
             &observed.launcher.to_string_lossy(),
             &args,
             Some(&observed.source_root),
@@ -525,22 +522,22 @@ pub(super) fn apply(
             Err(error) => return Err(format!("native-updater-start-failed: {error}")),
         }
         movement.stage = "post-update-proof".into();
-        let post_sha = git_text(&observed.source_root, &["rev-parse", "HEAD"])?;
+        let post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"])?;
         validate_sha(&post_sha, "post-update-head")?;
-        if !is_ancestor(&observed.source_root, &observed.target_sha, &post_sha)? {
+        if !is_ancestor(owner, &observed.source_root, &observed.target_sha, &post_sha)? {
             return Err("post-update-head-is-not-target-or-descendant".into());
         }
-        if validate_origin(&observed.source_root, &observed.source_selection.catalog)? != observed.source_selection.candidate.url {
+        if validate_origin(owner, &observed.source_root, &observed.source_selection.catalog)? != observed.source_selection.candidate.url {
             return Err("post-update-origin-changed".into());
         }
-        let post_branch = git_optional_text(
+        let post_branch = git_optional_text(owner,
             &observed.source_root,
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
         )?;
         if post_branch.as_deref() != Some("main") {
             return Err("post-update-branch-is-not-main".into());
         }
-        let source_status = git_output_raw(
+        let source_status = git_output_raw(owner,
             &observed.source_root,
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         )?;
@@ -564,11 +561,11 @@ pub(super) fn apply(
                 native_state.reasons.join(",")
             ));
         }
-        let (local_status, _) = local_work_status(&observed.source_root, &source_status.stdout)?;
+        let (local_status, _) = local_work_status(owner, &observed.source_root, &source_status.stdout)?;
         if !source_status_is_clean(&local_status, native_state.stamp_coherent) {
             return Err("post-update-source-not-clean".into());
         }
-        prove_launch_isolated(&observed.launcher, &observed.source_root)?;
+        prove_launch_isolated(owner, &observed.launcher, &observed.source_root)?;
         movement.post_sha = Some(post_sha.clone());
         movement.config_sha256_after = hash_optional_file(&owner.hermes_home.join("config.yaml"))?;
         movement.env_sha256_after = hash_optional_file(&owner.hermes_home.join(".env"))?;
@@ -600,7 +597,7 @@ pub(super) fn apply(
         if live_after_stash {
             movement.movement = "retry-live-native-updater".into();
             movement.stage = "live-updater-retry".into();
-            movement.post_sha = git_text(&observed.source_root, &["rev-parse", "HEAD"]).ok();
+            movement.post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).ok();
             movement.config_sha256_after =
                 hash_optional_file(&owner.hermes_home.join("config.yaml"))
                     .ok()
@@ -610,7 +607,7 @@ pub(super) fn apply(
                 .flatten();
             if let Some(stash_sha) = pre_update_stash_sha.as_deref() {
                 movement.stash_restore_sha = Some(stash_sha.to_owned());
-                match restore_created_stash(
+                match restore_created_stash(owner,
                     &observed.source_root,
                     stash_sha,
                     pre_update_work_snapshot.as_ref(),
@@ -640,7 +637,7 @@ pub(super) fn apply(
         if action_error.contains("native-updater-live-retry") {
             movement.movement = "retry-live-native-updater".into();
             movement.stage = "live-updater-retry".into();
-            movement.post_sha = git_text(&observed.source_root, &["rev-parse", "HEAD"]).ok();
+            movement.post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).ok();
             movement.config_sha256_after =
                 hash_optional_file(&owner.hermes_home.join("config.yaml"))
                     .ok()
@@ -652,8 +649,8 @@ pub(super) fn apply(
             return Ok(movement);
         }
         movement.movement = "rolled-back-after-native-update-failure".into();
-        let rollback_result = restore_snapshot(authorization, &snapshot, &mut movement);
-        movement.post_sha = git_text(&observed.source_root, &["rev-parse", "HEAD"]).ok();
+        let rollback_result = restore_snapshot(owner, authorization, &snapshot, &mut movement);
+        movement.post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).ok();
         movement.config_sha256_after = hash_optional_file(&owner.hermes_home.join("config.yaml"))
             .ok()
             .flatten();
@@ -918,31 +915,31 @@ fn read_owner_executable_launcher(
     Ok((bytes, opened))
 }
 
-fn preserve_head_ref(root: &Path, sha: &str) -> Result<String, String> {
+fn preserve_head_ref(owner: &OwnerContext, root: &Path, sha: &str) -> Result<String, String> {
     let ref_name = format!(
         "refs/hermes-maintenance/preserved/{}-{}",
         std::process::id(),
         now_nanos()?
     );
-    let output = git_output(root, &["update-ref", &ref_name, sha])?;
+    let output = git_output(owner, root, &["update-ref", &ref_name, sha])?;
     if !output.status.success() {
         return Err("pre-update-head-preservation-ref-failed".into());
     }
-    if git_text(root, &["rev-parse", "--verify", &ref_name])? != sha {
+    if git_text(owner, root, &["rev-parse", "--verify", &ref_name])? != sha {
         return Err("pre-update-head-preservation-ref-readback-mismatch".into());
     }
     Ok(ref_name)
 }
 
-fn snapshot_local_worktree(root: &Path) -> Result<LocalWorkSnapshot, String> {
-    let status = git_output_raw(
+fn snapshot_local_worktree(owner: &OwnerContext, root: &Path) -> Result<LocalWorkSnapshot, String> {
+    let status = git_output_raw(owner,
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
     if !status.status.success() {
         return Err("stash-restore-status-snapshot-failed".into());
     }
-    let staged = git_output_raw(
+    let staged = git_output_raw(owner,
         root,
         &[
             "diff",
@@ -955,14 +952,14 @@ fn snapshot_local_worktree(root: &Path) -> Result<LocalWorkSnapshot, String> {
     if !staged.status.success() {
         return Err("stash-restore-index-snapshot-failed".into());
     }
-    let worktree = git_output_raw(
+    let worktree = git_output_raw(owner,
         root,
         &["diff", "--binary", "--no-ext-diff", "--no-textconv"],
     )?;
     if !worktree.status.success() {
         return Err("stash-restore-worktree-snapshot-failed".into());
     }
-    let untracked_output = git_output_raw(
+    let untracked_output = git_output_raw(owner,
         root,
         &[
             "ls-files",
@@ -1014,7 +1011,7 @@ fn snapshot_local_worktree(root: &Path) -> Result<LocalWorkSnapshot, String> {
             sha256: digest(&bytes),
         });
     }
-    let status_readback = git_output_raw(
+    let status_readback = git_output_raw(owner,
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
@@ -1029,14 +1026,14 @@ fn snapshot_local_worktree(root: &Path) -> Result<LocalWorkSnapshot, String> {
     })
 }
 
-fn restore_created_stash(
+fn restore_created_stash(owner: &OwnerContext,
     root: &Path,
     stash_sha: &str,
     expected: Option<&LocalWorkSnapshot>,
     snapshot_error: Option<&str>,
 ) -> Result<(), String> {
     validate_sha(stash_sha, "stash")?;
-    let applied = git_output(root, &["stash", "apply", "--index", stash_sha])?;
+    let applied = git_output(owner, root, &["stash", "apply", "--index", stash_sha])?;
     if !applied.status.success() {
         return Err(format!(
             "stash-apply-index-failed-exit-{:?}",
@@ -1047,7 +1044,7 @@ fn restore_created_stash(
         return Err(format!("stash-restore-preimage-unavailable: {error}"));
     }
     let expected = expected.ok_or("stash-restore-preimage-unavailable")?;
-    let actual = snapshot_local_worktree(root)?;
+    let actual = snapshot_local_worktree(owner, root)?;
     if &actual != expected {
         return Err("stash-restore-index-worktree-untracked-readback-mismatch".into());
     }
@@ -1059,21 +1056,21 @@ fn preserve_post_update_worktree(
     movement: &mut Movement,
     owner: &OwnerContext,
 ) -> Result<(), String> {
-    let status = git_output_raw(
+    let status = git_output_raw(owner,
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
     if !status.status.success() {
         return Err("rollback-post-update-status-failed".into());
     }
-    if local_work_status(root, &status.stdout)?.0.is_empty() {
+    if local_work_status(owner, root, &status.stdout)?.0.is_empty() {
         return Ok(());
     }
     let stash_message = unique_name("hermes-maintenance-post-update-preserved");
     if updater_is_live(root, owner)? {
         return Err("native-updater-live-retry".into());
     }
-    let stash = git_output(
+    let stash = git_output(owner,
         root,
         &[
             "stash",
@@ -1086,17 +1083,17 @@ fn preserve_post_update_worktree(
     if !stash.status.success() {
         return Err("rollback-post-update-work-stash-failed".into());
     }
-    let stash_subject = git_text(root, &["stash", "list", "--format=%gs", "-n", "1"])?;
+    let stash_subject = git_text(owner, root, &["stash", "list", "--format=%gs", "-n", "1"])?;
     if !stash_subject.contains(&stash_message) {
         return Err("rollback-post-update-work-stash-readback-missing".into());
     }
-    let stash_sha = git_text(root, &["rev-parse", "--verify", "refs/stash"])?;
+    let stash_sha = git_text(owner, root, &["rev-parse", "--verify", "refs/stash"])?;
     validate_sha(&stash_sha, "rollback-stash")?;
-    let after_stash = git_output_raw(
+    let after_stash = git_output_raw(owner,
         root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
-    if !after_stash.status.success() || !local_work_status(root, &after_stash.stdout)?.0.is_empty() {
+    if !after_stash.status.success() || !local_work_status(owner, root, &after_stash.stdout)?.0.is_empty() {
         return Err("rollback-post-update-work-stash-incomplete".into());
     }
     movement
@@ -1105,29 +1102,28 @@ fn preserve_post_update_worktree(
     Ok(())
 }
 
-pub(super) fn restore_snapshot(
+pub(super) fn restore_snapshot(owner: &OwnerContext,
     authorization: &ActionAuthorization,
     snapshot: &RollbackSnapshot,
     movement: &mut Movement,
 ) -> Result<(), String> {
-    let owner = current_owner_context()?;
     if owner.uid != snapshot.owner_uid {
         return Err("rollback-owner-binding-changed".into());
     }
     if updater_is_live(&snapshot.source_root, &owner)? {
         return Err("rollback-refused-while-native-updater-live".into());
     }
-    let current_origin = git_text(&snapshot.source_root, &["remote", "get-url", "origin"])?;
+    let current_origin = git_text(owner, &snapshot.source_root, &["remote", "get-url", "origin"])?;
     if current_origin != snapshot.origin_before && current_origin != snapshot.selected_origin {
         return Err("rollback-origin-changed-by-another-actor".into());
     }
     if current_origin != snapshot.origin_before {
-        let restored = git_output(&snapshot.source_root, &["remote", "set-url", "origin", &snapshot.origin_before])?;
-        if !restored.status.success() || git_text(&snapshot.source_root, &["remote", "get-url", "origin"])? != snapshot.origin_before {
+        let restored = git_output(owner, &snapshot.source_root, &["remote", "set-url", "origin", &snapshot.origin_before])?;
+        if !restored.status.success() || git_text(owner, &snapshot.source_root, &["remote", "get-url", "origin"])? != snapshot.origin_before {
             return Err("rollback-origin-restore-failed".into());
         }
     }
-    if git_text(
+    if git_text(owner,
         &snapshot.source_root,
         &[
             "cat-file",
@@ -1139,15 +1135,15 @@ pub(super) fn restore_snapshot(
     {
         return Err("rollback-pre-sha-object-unavailable".into());
     }
-    let current_sha = git_text(&snapshot.source_root, &["rev-parse", "HEAD"])?;
-    let current_branch = git_optional_text(
+    let current_sha = git_text(owner, &snapshot.source_root, &["rev-parse", "HEAD"])?;
+    let current_branch = git_optional_text(owner,
         &snapshot.source_root,
         &["symbolic-ref", "--quiet", "--short", "HEAD"],
     )?;
     if current_sha != snapshot.pre_sha || current_branch != snapshot.branch {
-        preserve_post_update_worktree(&snapshot.source_root, movement, &owner)?;
+        preserve_post_update_worktree(&snapshot.source_root, movement, owner)?;
         if let Some(branch) = snapshot.branch.as_deref() {
-            let exists = git_output(
+            let exists = git_output(owner,
                 &snapshot.source_root,
                 &[
                     "show-ref",
@@ -1160,7 +1156,7 @@ pub(super) fn restore_snapshot(
                 if updater_is_live(&snapshot.source_root, &owner)? {
                     return Err("native-updater-live-retry".into());
                 }
-                let switched = git_output(
+                let switched = git_output(owner,
                     &snapshot.source_root,
                     &["switch", "--quiet", "--force", "--", branch],
                 )?;
@@ -1170,7 +1166,7 @@ pub(super) fn restore_snapshot(
                 if updater_is_live(&snapshot.source_root, &owner)? {
                     return Err("native-updater-live-retry".into());
                 }
-                let reset = git_output(
+                let reset = git_output(owner,
                     &snapshot.source_root,
                     &["reset", "--hard", &snapshot.pre_sha],
                 )?;
@@ -1181,7 +1177,7 @@ pub(super) fn restore_snapshot(
                 if updater_is_live(&snapshot.source_root, &owner)? {
                     return Err("native-updater-live-retry".into());
                 }
-                let create = git_output(
+                let create = git_output(owner,
                     &snapshot.source_root,
                     &[
                         "switch",
@@ -1200,7 +1196,7 @@ pub(super) fn restore_snapshot(
             if updater_is_live(&snapshot.source_root, &owner)? {
                 return Err("native-updater-live-retry".into());
             }
-            let switched = git_output(
+            let switched = git_output(owner,
                 &snapshot.source_root,
                 &[
                     "switch",
@@ -1215,8 +1211,8 @@ pub(super) fn restore_snapshot(
             }
         }
     }
-    if git_text(&snapshot.source_root, &["rev-parse", "HEAD"])? != snapshot.pre_sha
-        || git_optional_text(
+    if git_text(owner, &snapshot.source_root, &["rev-parse", "HEAD"])? != snapshot.pre_sha
+        || git_optional_text(owner,
             &snapshot.source_root,
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
         )? != snapshot.branch
@@ -1253,7 +1249,7 @@ pub(super) fn restore_snapshot(
     }
     let main_bytes = main_bytes.ok_or("rollback-main-launcher-snapshot-missing")?;
     static_runnable_probe(&snapshot.launcher, &main_bytes)?;
-    prove_launch_isolated(&snapshot.launcher, &snapshot.source_root)?;
+    prove_launch_isolated(owner, &snapshot.launcher, &snapshot.source_root)?;
     Ok(())
 }
 
@@ -1344,8 +1340,8 @@ fn restorable_launcher_identity(
     }
 }
 
-pub(super) fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = git_output(root, args)?;
+pub(super) fn git_text(owner: &OwnerContext, root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = git_output(owner, root, args)?;
     if !output.status.success() {
         return Err(format!(
             "git-command-failed-{}-exit-{:?}",
@@ -1357,8 +1353,8 @@ pub(super) fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
         .map(|text| text.trim().to_owned())
         .map_err(|_| "git-command-output-not-utf8".into())
 }
-pub(super) fn git_optional_text(root: &Path, args: &[&str]) -> Result<Option<String>, String> {
-    let output = git_output(root, args)?;
+pub(super) fn git_optional_text(owner: &OwnerContext, root: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let output = git_output(owner, root, args)?;
     match output.status.code() {
         Some(0) => String::from_utf8(output.stdout)
             .map(|text| Some(text.trim().to_owned()))
@@ -1370,11 +1366,11 @@ pub(super) fn git_optional_text(root: &Path, args: &[&str]) -> Result<Option<Str
         )),
     }
 }
-pub(super) fn git_output(root: &Path, args: &[&str]) -> Result<CapturedOutput, String> {
+pub(super) fn git_output(owner: &OwnerContext, root: &Path, args: &[&str]) -> Result<CapturedOutput, String> {
     let root = root.to_str().ok_or("maintenance-git-path-not-utf8")?;
     let mut argv = vec!["-C", root];
     argv.extend_from_slice(args);
-    run_owner_command(
+    run_owner_command(owner,
         "git",
         &argv,
         None,
@@ -1385,11 +1381,10 @@ pub(super) fn git_output(root: &Path, args: &[&str]) -> Result<CapturedOutput, S
         UPDATER_TIMEOUT_SECS,
     )
 }
-pub(super) fn git_output_raw(root: &Path, args: &[&str]) -> Result<Output, String> {
+pub(super) fn git_output_raw(owner: &OwnerContext, root: &Path, args: &[&str]) -> Result<Output, String> {
     let root = root.to_str().ok_or("maintenance-git-path-not-utf8")?;
     let mut argv = vec!["-C", root];
     argv.extend_from_slice(args);
-    let owner = current_owner_context()?;
     let mut env = owner_environment(&owner);
     env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
@@ -1403,8 +1398,8 @@ pub(super) fn git_output_raw(root: &Path, args: &[&str]) -> Result<Output, Strin
         COMMAND_OUTPUT_LIMIT,
     )
 }
-pub(super) fn is_ancestor(root: &Path, older: &str, newer: &str) -> Result<bool, String> {
-    let output = git_output(root, &["merge-base", "--is-ancestor", older, newer])?;
+pub(super) fn is_ancestor(owner: &OwnerContext, root: &Path, older: &str, newer: &str) -> Result<bool, String> {
+    let output = git_output(owner, root, &["merge-base", "--is-ancestor", older, newer])?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -1419,8 +1414,8 @@ pub(super) fn validate_sha(value: &str, label: &str) -> Result<(), String> {
     }
 }
 
-fn prove_launch_isolated(launcher: &Path, source_root: &Path) -> Result<(), String> {
-    let temp = isolated_tempdir()?;
+fn prove_launch_isolated(owner: &OwnerContext, launcher: &Path, source_root: &Path) -> Result<(), String> {
+    let temp = isolated_tempdir(owner)?;
     let hermes_home = temp.path.join("hermes-home");
     let config_home = temp.path.join("config");
     let data_home = temp.path.join("data");
@@ -1440,18 +1435,17 @@ fn prove_launch_isolated(launcher: &Path, source_root: &Path) -> Result<(), Stri
         own_path(
             &temp.witness,
             path,
-            current_owner_context()?.uid,
-            current_owner_context()?.gid,
+            owner.uid,
+            owner.gid,
             0o700,
             false,
         )?;
     }
-    let owner = current_owner_context()?;
     // Both the native launcher and the born venv fallback can enter Hermes's
     // dependency manager. Preserve its committed selection when one exists;
     // a legacy installation with no selection still gets the isolated probe.
     stage_isolated_native_dependency_selection(source_root, &hermes_home, &owner, &temp.witness)?;
-    let output = run_owner_command(
+    let output = run_owner_command(owner,
         &launcher.to_string_lossy(),
         &["--version"],
         Some(source_root),
@@ -1613,9 +1607,8 @@ impl Drop for ScopedTempDir {
         }
     }
 }
-fn isolated_tempdir() -> Result<ScopedTempDir, String> {
+fn isolated_tempdir(owner: &OwnerContext) -> Result<ScopedTempDir, String> {
     let witness = projectio::engine_state_witness();
-    let owner = current_owner_context()?;
     let base = owner.home.join(".cache/hermes-maintenance/tmp");
     let created_parents =
         create_owned_directory_tree_track(&witness, &base, &owner.home, owner.uid, owner.gid)?;

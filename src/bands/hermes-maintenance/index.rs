@@ -77,31 +77,6 @@ impl ReceiptCustody {
     }
 }
 
-thread_local! {
-    static OWNER_CONTEXT: std::cell::RefCell<Option<OwnerContext>> = const { std::cell::RefCell::new(None) };
-}
-
-struct OwnerContextScope(Option<OwnerContext>);
-impl OwnerContextScope {
-    fn install(owner: OwnerContext) -> Self {
-        Self(OWNER_CONTEXT.with(|slot| slot.replace(Some(owner))))
-    }
-}
-impl Drop for OwnerContextScope {
-    fn drop(&mut self) {
-        let previous = self.0.take();
-        OWNER_CONTEXT.with(|slot| {
-            slot.replace(previous);
-        });
-    }
-}
-
-fn current_owner_context() -> Result<OwnerContext, String> {
-    OWNER_CONTEXT
-        .with(|slot| slot.borrow().clone())
-        .ok_or_else(|| "maintenance-owner-context-unavailable".to_string())
-}
-
 fn resolve_owner_context(name: &str) -> Result<OwnerContext, String> {
     let c_name = CString::new(name).map_err(|_| "owner-account-name-invalid")?;
     let (uid, gid, home) = unsafe {
@@ -330,7 +305,6 @@ pub(crate) fn execute_step_with_outputs(
         permit.validate_install_owner_uid(owner.uid)?;
     }
     validate_caller_identity(&owner)?;
-    let _owner_scope = OwnerContextScope::install(owner.clone());
     if parsed_window.is_some() {
         canonical_install_root(&request.source_root, owner.uid)?;
     }
@@ -354,7 +328,7 @@ pub(crate) fn execute_step_with_outputs(
         || {
             let observation = {
                 let mut binding = binding_slot.borrow_mut();
-                observe_native::observe(&request, &mut binding, &mut source_skipped.borrow_mut())?
+                observe_native::observe(&owner, &request, &mut binding, &mut source_skipped.borrow_mut())?
             };
             // Only an applying, differing step needs this final observation
             // before it can authorize movement. A hold is neither Current nor Moved.
@@ -380,7 +354,7 @@ pub(crate) fn execute_step_with_outputs(
                 .ok_or_else(|| "hermes-maintenance-software-authorization-missing".to_string())?;
             let key = invocation
                 .ok_or_else(|| "hermes-maintenance-invocation-key-missing".to_string())?;
-            let movement = transact_update::apply(
+            let movement = transact_update::apply(&owner,
                 &authorization,
                 key,
                 software,
@@ -390,7 +364,7 @@ pub(crate) fn execute_step_with_outputs(
             let mut movement = movement;
             let post = {
                 let mut binding = binding_slot.borrow_mut();
-                observe_native::observe(&request, &mut binding, &mut source_skipped.borrow_mut())
+                observe_native::observe(&owner, &request, &mut binding, &mut source_skipped.borrow_mut())
             }.and_then(|after| {
                 if apply && after.changed {
                     Err("converge-act-did-not-converge".to_string())
@@ -402,14 +376,14 @@ pub(crate) fn execute_step_with_outputs(
                 if movement.ok {
                     let rollback = movement.snapshot.clone()
                         .ok_or_else(|| "rollback-snapshot-missing".to_string())
-                        .and_then(|snapshot| restore_snapshot(&authorization, &snapshot, &mut movement));
+                        .and_then(|snapshot| restore_snapshot(&owner, &authorization, &snapshot, &mut movement));
                     match rollback {
                         Ok(()) => {
                             movement.ok = false;
                             movement.changed = false;
                             movement.stage = "rolled-back".into();
                             movement.error = Some("post-update-observation-failed; rollback=pre-sha-and-launcher-restored-runnable".into());
-                            movement.post_sha = git_text(&observation.source_root, &["rev-parse", "HEAD"]).ok();
+                            movement.post_sha = git_text(&owner, &observation.source_root, &["rev-parse", "HEAD"]).ok();
                             error = format!("failed-stage=post-update-observation rollback=pre-sha-and-launcher-restored-runnable; original={error}");
                         }
                         Err(debt) => {
@@ -431,7 +405,7 @@ pub(crate) fn execute_step_with_outputs(
     match run {
         Ok(crate::atoms::comparison::ComparisonRun::Current { observation, .. }) => {
             if observation.changed && !apply {
-                receipt(
+                receipt(&owner,
                     &request,
                     &observation,
                     false,
@@ -511,7 +485,7 @@ pub(crate) fn execute_step_with_outputs(
                     }
                 }
             }
-            receipt(
+            receipt(&owner,
                 &request,
                 &initial,
                 apply,
@@ -555,14 +529,14 @@ pub(crate) fn execute_step_with_outputs(
             let mut movement = movement_slot.borrow().clone();
             let error = original_error;
             if let (Some(initial), Some(movement)) = (initial.as_ref(), movement.as_mut()) {
-                receipt(
+                receipt(&owner,
                     &request,
                     initial,
                     apply,
                     Some(movement),
                 )?;
             } else {
-                failure(
+                failure(&owner,
                     &request,
                     initial.as_ref(),
                     apply,
@@ -710,13 +684,12 @@ fn official_url(url: &str) -> bool {
     )
 }
 
-pub(crate) fn receipt(
+fn receipt(owner: &OwnerContext,
     request: &Request,
     observation: &Observation,
     apply: bool,
     movement: Option<&Movement>,
 ) -> Result<(), String> {
-    let owner = current_owner_context()?;
     let receipt = match movement {
         Some(movement) => RunReceipt {
             ok: movement.ok,
@@ -730,7 +703,7 @@ pub(crate) fn receipt(
                 "failed"
             }
             .into(),
-            owner: owner.name,
+            owner: owner.name.clone(),
             uid: owner.uid,
             home: owner.home.to_string_lossy().into_owned(),
             timeout_secs: UPDATER_TIMEOUT_SECS,
@@ -775,7 +748,7 @@ pub(crate) fn receipt(
             apply,
             changed: false,
             status: if apply { "current" } else { "proposal" }.into(),
-            owner: owner.name,
+            owner: owner.name.clone(),
             uid: owner.uid,
             home: owner.home.to_string_lossy().into_owned(),
             timeout_secs: UPDATER_TIMEOUT_SECS,
@@ -817,7 +790,7 @@ pub(crate) fn receipt(
     write_receipt(request, &receipt)
 }
 
-pub(crate) fn failure(
+fn failure(owner: &OwnerContext,
     request: &Request,
     observation: Option<&Observation>,
     apply: bool,
@@ -825,14 +798,13 @@ pub(crate) fn failure(
     error: &str,
     skipped: &[String],
 ) -> Result<(), String> {
-    let owner = current_owner_context()?;
     let receipt = RunReceipt {
         ok: false,
         apply,
         changed: false,
         status: "failed".into(),
         byte_equal_paths_set_aside: observation.map_or(0, |value| value.byte_equal_paths_set_aside),
-        owner: owner.name,
+        owner: owner.name.clone(),
         uid: owner.uid,
         home: owner.home.to_string_lossy().into_owned(),
         timeout_secs: UPDATER_TIMEOUT_SECS,
@@ -880,7 +852,6 @@ pub(crate) fn failure(
 }
 
 fn write_receipt(request: &Request, receipt: &RunReceipt) -> Result<(), String> {
-    let _owner = current_owner_context()?;
     prepare_receipt_directory(&request.receipt_dir, request.receipt_custody)?;
     validate_receipt_output_custody(request)?;
     let receipt_path = request

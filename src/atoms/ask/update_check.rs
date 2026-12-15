@@ -112,6 +112,7 @@ pub(crate) fn observe_value() -> Result<Value, String> {
     let mut pending_steps = BTreeSet::new();
     let mut config_proposals = BTreeSet::new();
     let mut package_updates = Vec::new();
+    let mut releases_newer = Vec::new();
     let mut cached_roots = Vec::new();
     let mut kernel_plan = Vec::new();
     let mut packages = BTreeSet::new();
@@ -135,7 +136,7 @@ pub(crate) fn observe_value() -> Result<Value, String> {
                         if matches!(child_step.tool.as_str(), "package" | "packages") {
                             package_observers.insert((module_id.clone(), child_step.step_id.clone()));
                         }
-                        if observe_step(&child_step, manifest, module_id, &profile, &mut pending_steps, &mut step_proposals, &mut package_updates).is_err() {
+                        if observe_step(&child_step, manifest, module_id, &profile, &mut pending_steps, &mut step_proposals, &mut package_updates, &mut releases_newer).is_err() {
                             fail_step(&mut modules, &mut errors, module_id, &child_step.step_id, "update-check-step-unobserved");
                         }
                     }
@@ -146,7 +147,7 @@ pub(crate) fn observe_value() -> Result<Value, String> {
                 if matches!(step.tool.as_str(), "package" | "packages") {
                     package_observers.insert((module_id.clone(), step.step_id.clone()));
                 }
-                if observe_step(step, manifest, module_id, &profile, &mut pending_steps, &mut step_proposals, &mut package_updates).is_err() {
+                if observe_step(step, manifest, module_id, &profile, &mut pending_steps, &mut step_proposals, &mut package_updates, &mut releases_newer).is_err() {
                     fail_step(&mut modules, &mut errors, module_id, &step.step_id, "update-check-step-unobserved");
                 }
             }
@@ -238,7 +239,7 @@ pub(crate) fn observe_value() -> Result<Value, String> {
     Ok(json!({"schema":"harmonia.update.check.v1","ok":true,"pending":!pending_steps.is_empty(),"first_missing_signal":signal,"checked_at":checked_at(),
         "wearing":{"profile":profile.id,"harmonia_sha":option_env!("HARMONIA_BUILD_SHA"),"caduceus_sha":null,"set_digest":null},
         "modules":{"total":list.len(),"current":count("current"),"pending":count("pending"),"config":count("config"),"unobserved":count("unobserved"),"list":list},
-        "software":{"pending_steps":pending_steps.len(),"packages_upgradable":packages.len(),"releases_newer":crate::atoms::ask::update_check_releases::take_newer(),"kernel_purge_plan":kernel_plan},
+        "software":{"pending_steps":pending_steps.len(),"packages_upgradable":packages.len(),"releases_newer":releases_newer,"kernel_purge_plan":kernel_plan},
         "config":{"proposals":config_proposals.len()},"interactables":interactables,"interactables_signal":ledger_signal,"last_run":last_run(),"unobserved_steps":errors,
         "index_refresh":index_refresh,"freshness":freshness,"cached_index_roots_consulted":cached_roots,
         "coverage":"readable file steps observed; package lists refreshed first; our releases and source checkouts compared against the house; unsupported or unreadable steps marked unobserved"}))
@@ -377,6 +378,7 @@ fn observe_step(
     pending_steps: &mut BTreeSet<String>,
     config_proposals: &mut BTreeSet<PathBuf>,
     package_updates: &mut Vec<PackageUpdateScope>,
+    releases_newer: &mut Vec<Value>,
 ) -> Result<(), String> {
     match step.tool.as_str() {
         "files" => match step.permutation.as_str() {
@@ -438,13 +440,13 @@ fn observe_step(
         "check-health" | "health" | "probe" | "executable-present" => {}
         "pull-repo" | "pull_repo" | "git-artifact" => {
             let label = format!("{module_id}:{}", step.step_id);
-            if crate::atoms::ask::update_check_releases::source(step, manifest, &label)? {
+            if crate::atoms::ask::update_check_releases::source(step, manifest, &label, releases_newer)? {
                 pending_steps.insert(label);
             }
         }
         "fetch-artifact" | "artifact" | "source" | "release-binary" => {
             let label = format!("{module_id}:{}", step.step_id);
-            if crate::atoms::ask::update_check_releases::binary(step, &label)? {
+            if crate::atoms::ask::update_check_releases::binary(step, &label, releases_newer)? {
                 pending_steps.insert(label);
             }
         }

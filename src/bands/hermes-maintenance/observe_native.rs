@@ -36,7 +36,7 @@ pub(crate) struct ObservationBinding {
     source_selection: source_catalog::Selection,
 }
 
-pub(super) fn observe(
+pub(super) fn observe(owner: &OwnerContext,
     request: &Request,
     retained: &mut Option<ObservationBinding>,
     skipped: &mut Vec<String>,
@@ -44,7 +44,6 @@ pub(super) fn observe(
     if request.branch != "main" {
         return Err("upstream-branch-must-be-main".into());
     }
-    let owner = current_owner_context()?;
     if owner.name != request.owner {
         return Err("maintenance-observation-custody-binding-changed".into());
     }
@@ -60,7 +59,7 @@ pub(super) fn observe(
     if !catalog.allows(&request.upstream_url) {
         return Err("upstream-url-not-declared".into());
     }
-    let origin_before = validate_origin(&root, &catalog)?;
+    let origin_before = validate_origin(owner, &root, &catalog)?;
     if updater_is_live(&root, &owner)? {
         return Err("native-updater-live-retry".into());
     }
@@ -76,16 +75,16 @@ pub(super) fn observe(
         }
         binding.source_selection.clone()
     } else {
-        catalog.select(skipped)?
+        catalog.select(owner, skipped)?
     };
-    if validate_origin(&root, &catalog)? != origin_before {
+    if validate_origin(owner, &root, &catalog)? != origin_before {
         return Err("origin-changed-during-observation".into());
     }
     let target_sha = selection.target_sha.clone();
-    let pre_sha = git_text(&root, &["rev-parse", "HEAD"])?;
+    let pre_sha = git_text(owner, &root, &["rev-parse", "HEAD"])?;
     validate_sha(&pre_sha, "installed-head")?;
-    let branch = git_optional_text(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    let status = git_output_raw(
+    let branch = git_optional_text(owner, &root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let status = git_output_raw(owner,
         &root,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
@@ -110,14 +109,14 @@ pub(super) fn observe(
     validate_launcher_binding(&root, &launcher, &owner, &launcher_bytes)?;
     static_runnable_probe(&launcher, &launcher_bytes)?;
     let native_state = inspect_native_install_state(&root, &launcher, &owner, &pre_sha)?;
-    let (local_status, byte_equal_paths_set_aside) = local_work_status(&root, &status.stdout)?;
+    let (local_status, byte_equal_paths_set_aside) = local_work_status(owner, &root, &status.stdout)?;
     let dirty = !source_status_is_clean(&local_status, native_state.stamp_coherent);
     let mut reasons = native_state.reasons.clone();
     if origin_before != selection.candidate.url {
         reasons.push("origin-differs-from-declared-source".into());
     }
     let target_or_retained_descendant =
-        pre_sha == target_sha || (!first && is_ancestor(&root, &target_sha, &pre_sha)?);
+        pre_sha == target_sha || (!first && is_ancestor(owner, &root, &target_sha, &pre_sha)?);
     if !target_or_retained_descendant {
         reasons.push("installed-head-differs-from-official-main".into());
     }
@@ -386,11 +385,11 @@ pub(super) fn inspect_native_install_state(
     })
 }
 
-fn git_path_output(root: &Path, args: &[&str], path: &[u8]) -> Result<CapturedOutput, String> {
+fn git_path_output(owner: &OwnerContext, root: &Path, args: &[&str], path: &[u8]) -> Result<CapturedOutput, String> {
     if let Ok(path) = std::str::from_utf8(path) {
         let mut argv = args.to_vec();
         argv.extend(["--", path]);
-        return git_output(root, &argv);
+        return git_output(owner, root, &argv);
     }
     // The command API accepts UTF-8 argv. Encode non-UTF-8 path bytes as
     // shell printf octals, then pass them as one quoted Git argument.
@@ -398,13 +397,13 @@ fn git_path_output(root: &Path, args: &[&str], path: &[u8]) -> Result<CapturedOu
     let script = "p=$(printf '%bX' \"$1\"); p=${p%X}; shift; exec git \"$@\" -- \"$p\"";
     let mut argv = vec!["-c", script, "git-path", encoded.as_str()];
     argv.extend_from_slice(args);
-    run_owner_command("sh", &argv, Some(root), BTreeMap::from([
+    run_owner_command(owner, "sh", &argv, Some(root), BTreeMap::from([
         ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
     ]), UPDATER_TIMEOUT_SECS)
 }
 
-fn raw_file_matches_head(root: &Path, raw_path: &[u8]) -> Result<bool, String> {
+fn raw_file_matches_head(owner: &OwnerContext, root: &Path, raw_path: &[u8]) -> Result<bool, String> {
     let relative = Path::new(OsStr::from_bytes(raw_path));
     if relative.is_absolute() || relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
         return Ok(false);
@@ -413,7 +412,7 @@ fn raw_file_matches_head(root: &Path, raw_path: &[u8]) -> Result<bool, String> {
         Ok(value) if value.is_file() && !value.file_type().is_symlink() => {},
         _ => return Ok(false),
     }
-    let tree = git_path_output(root, &["--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD"], raw_path)?;
+    let tree = git_path_output(owner, root, &["--literal-pathspecs", "ls-tree", "-z", "--full-tree", "HEAD"], raw_path)?;
     if !tree.status.success() { return Ok(false) }
     let Some(row) = tree.stdout.strip_suffix(b"\0") else { return Ok(false) };
     let Some(tab) = row.iter().position(|b| *b == b'\t') else { return Ok(false) };
@@ -424,11 +423,11 @@ fn raw_file_matches_head(root: &Path, raw_path: &[u8]) -> Result<bool, String> {
     if kind != b"blob" || !matches!(mode, b"100644" | b"100755") {
         return Ok(false);
     }
-    let hash = git_path_output(root, &["hash-object", "--no-filters"], raw_path)?;
+    let hash = git_path_output(owner, root, &["hash-object", "--no-filters"], raw_path)?;
     Ok(hash.status.success() && hash.stdout.strip_suffix(b"\n") == Some(oid))
 }
 
-pub(super) fn local_work_status(root: &Path, status: &[u8]) -> Result<(Vec<u8>, usize), String> {
+pub(super) fn local_work_status(owner: &OwnerContext, root: &Path, status: &[u8]) -> Result<(Vec<u8>, usize), String> {
     let mut remaining = status;
     let mut local = Vec::new();
     let mut count = 0;
@@ -444,7 +443,7 @@ pub(super) fn local_work_status(root: &Path, status: &[u8]) -> Result<(Vec<u8>, 
             remaining = &remaining[end + 1..];
             Some(path)
         } else { None };
-        if &entry[..3] == b" M " && raw_file_matches_head(root, &entry[3..])? {
+        if &entry[..3] == b" M " && raw_file_matches_head(owner, root, &entry[3..])? {
             count += 1;
         } else {
             local.extend_from_slice(entry);
@@ -581,8 +580,8 @@ fn find_on_fixed_path(command: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-fn resolve_remote_main(url: &str) -> Result<String, String> {
-    let output = run_owner_command(
+fn resolve_remote_main(owner: &OwnerContext, url: &str) -> Result<String, String> {
+    let output = run_owner_command(owner,
         "git",
         &["ls-remote", url, "refs/heads/main"],
         None,
@@ -611,8 +610,8 @@ fn resolve_remote_main(url: &str) -> Result<String, String> {
     Ok(sha.to_ascii_lowercase())
 }
 
-pub(super) fn validate_origin(root: &Path, catalog: &source_catalog::Catalog) -> Result<String, String> {
-    let origin = git_text(root, &["remote", "get-url", "origin"])?;
+pub(super) fn validate_origin(owner: &OwnerContext, root: &Path, catalog: &source_catalog::Catalog) -> Result<String, String> {
+    let origin = git_text(owner, root, &["remote", "get-url", "origin"])?;
     if !catalog.allows(&origin) {
         return Err("foreign-origin-preserved".into());
     }
@@ -634,7 +633,7 @@ pub(super) fn update_marker_present(root: &Path, owner: &OwnerContext) -> Result
 }
 
 pub(super) fn updater_is_live(root: &Path, owner: &OwnerContext) -> Result<bool, String> {
-    let common = PathBuf::from(git_text(root, &["rev-parse", "--git-common-dir"])?);
+    let common = PathBuf::from(git_text(owner, root, &["rev-parse", "--git-common-dir"])?);
     let common = if common.is_absolute() {
         common
     } else {

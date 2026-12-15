@@ -1,5 +1,5 @@
 //! Ordered declared source selection for the native Hermes updater.
-use super::{official_url, OFFICIAL_URL};
+use super::{official_url, OwnerContext, OFFICIAL_URL};
 use super::transact_update::run_owner_command;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -102,7 +102,7 @@ impl Catalog {
         official_url(url) || self.candidates.iter().any(|candidate| !candidate.refused && normalized(&candidate.url) == normalized(url))
     }
 
-    pub fn select(&self, skipped: &mut Vec<String>) -> Result<Selection, String> {
+    pub fn select(&self, owner: &OwnerContext, skipped: &mut Vec<String>) -> Result<Selection, String> {
         skipped.clear();
         for candidate in &self.candidates {
             if candidate.refused {
@@ -113,7 +113,7 @@ impl Catalog {
                 Ok(env) => env,
                 Err(_) => { skipped.push(format!("{}: refused", candidate.url)); continue; }
             };
-            let output = run_owner_command("git", &["ls-remote", "--refs", &candidate.url, "refs/heads/main"], None, env, 30);
+            let output = run_owner_command(owner, "git", &["ls-remote", "--refs", &candidate.url, "refs/heads/main"], None, env, 30);
             match output {
                 Ok(output) if output.status.success() => {
                     let text = std::str::from_utf8(&output.stdout).unwrap_or("");
