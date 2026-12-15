@@ -18,6 +18,97 @@ use std::process::Command;
 
 const CAPSULE_SCHEMA: &str = "harmonia.capsule.v1";
 
+// Project only the facts needed by the envelope; never render captured file
+// bytes or xattrs into the transient JSON observation.
+pub(super) trait StageObservation {
+    fn stage_observation(&self) -> Value;
+}
+impl StageObservation for bool {
+    fn stage_observation(&self) -> Value { serde_json::json!(*self) }
+}
+impl StageObservation for (bool, bool) {
+    fn stage_observation(&self) -> Value { serde_json::json!([self.0, self.1]) }
+}
+impl StageObservation for (bool, Option<bool>) {
+    fn stage_observation(&self) -> Value {
+        serde_json::json!({"present": self.0, "matches_intended": self.1})
+    }
+}
+impl StageObservation for Option<crate::tools::files::RemoveDirImage> {
+    fn stage_observation(&self) -> Value { serde_json::json!({"present": self.is_some()}) }
+}
+
+// Preserve the typed comparison result used by the stage while the lifecycle,
+// including its terminal stamp, is owned by the atom envelope.
+pub(super) fn envelope_run<O: StageObservation, M>(
+    operation: &str,
+    key: &InvocationKey,
+    once: bool,
+    mut observe: impl FnMut() -> Result<O, String>,
+    mut compare: impl FnMut(&O) -> DiffDecision,
+    act: impl FnOnce(comparison::ActionAuthorization, &O) -> Result<M, String>,
+) -> Result<comparison::ComparisonRun<O, M>, String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+
+    let mut envelope = AtomEnvelope::for_active_press(operation, serde_json::json!({"operation": operation}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "stage-profile", operation, "",
+    ));
+    let observations = RefCell::new(Vec::<O>::new());
+    let movement = RefCell::new(None::<M>);
+    let observe_envelope = || {
+        let value = observe()?;
+        let projection = value.stage_observation();
+        observations.borrow_mut().push(value);
+        Ok(projection)
+    };
+    let compare_envelope = |_: &Value| {
+        let observations = observations.borrow();
+        let value = observations.last().ok_or_else(|| format!("{operation}-observation-missing"))?;
+        let decision = compare(value);
+        if once && observations.len() > 1 && decision == DiffDecision::Different {
+            return Err(format!("{operation}-act-did-not-converge"));
+        }
+        Ok(if decision == DiffDecision::Empty { CompareOutcome::Current } else { CompareOutcome::Different })
+    };
+    let act_envelope = |authorization, _: &InvocationKey, _: &Value, _: &Value, _: Option<&Value>| {
+        let observations = observations.borrow();
+        let value = observations.last().ok_or_else(|| format!("{operation}-observation-missing"))?;
+        *movement.borrow_mut() = Some(act(authorization, value)?);
+        Ok(Value::Null)
+    };
+    let result = if once {
+        comparison::execute_envelope_once(&mut envelope, Some(key), observe_envelope, compare_envelope,
+            |_| Ok(Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
+    } else {
+        comparison::execute_envelope(&mut envelope, Some(key), observe_envelope, compare_envelope,
+            |_| Ok(Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
+    };
+    match result {
+        Ok(CompareOutcome::Current) => Ok(comparison::ComparisonRun::Current {
+            observation: observations.into_inner().pop().ok_or_else(|| format!("{operation}-observation-missing"))?,
+            decision: DiffDecision::Empty,
+        }),
+        Ok(CompareOutcome::Different) => {
+            let mut observations = observations.into_inner();
+            let observation = if once { observations.remove(0) } else { observations.pop().ok_or_else(|| format!("{operation}-observation-missing"))? };
+            Ok(comparison::ComparisonRun::Moved {
+                observation, decision: DiffDecision::Different,
+                movement: movement.into_inner().ok_or_else(|| format!("{operation}-movement-missing"))?,
+            })
+        }
+        Ok(other) => Err(format!("{operation}-unexpected-outcome-{other:?}")),
+        Err(error) if envelope.movement.get("verification_error").and_then(Value::as_str) == Some(error.as_str())
+            && envelope.movement.get("verification").and_then(Value::as_str)
+                .is_some_and(|outcome| error == format!("envelope-act-did-not-converge: {outcome}")) => {
+            Err(format!("{operation}-act-did-not-converge"))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CapsuleManifest {
     pub schema: String,
@@ -121,8 +212,8 @@ struct CapsuleStageGuard<'a> {
 impl<'a> Drop for CapsuleStageGuard<'a> {
     fn drop(&mut self) {
         if self.active {
-            let _ = comparison::execute(
-                "capsule-stage-cleanup",
+            let _ = envelope_run(
+                "capsule-stage-cleanup", self.key, false,
                 || Ok(fs::symlink_metadata(&self.path).is_ok()),
                 |present| {
                     if *present {
@@ -187,17 +278,39 @@ fn capsule_pack_inner(
             stage_dir.display()
         ));
     }
-    comparison::execute_once(
-        "capsule-stage-create",
-        || Ok(false),
-        |_| DiffDecision::Different,
-        |authorization, _| crate::tools::files::make_dir(&authorization, *key, &stage_dir),
-    )?;
     let mut stage_guard = CapsuleStageGuard {
         path: stage_dir.clone(),
         key,
-        active: true,
+        active: false,
     };
+    let stage_create_compared = std::cell::Cell::new(false);
+    envelope_run(
+        "capsule-stage-create", key, true,
+        || {
+            if !stage_create_compared.get() {
+                return Ok(fs::symlink_metadata(&stage_dir).is_ok());
+            }
+            match fs::symlink_metadata(&stage_dir) {
+                Ok(metadata) => Ok(metadata.is_dir() && !metadata.file_type().is_symlink()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.to_string()),
+            }
+        },
+        |present| {
+            if stage_create_compared.replace(true) && *present {
+                DiffDecision::Empty
+            } else {
+                DiffDecision::Different
+            }
+        },
+        |authorization, _| {
+            let result = crate::tools::files::make_dir(&authorization, *key, &stage_dir);
+            if result.is_ok() {
+                stage_guard.active = true;
+            }
+            result
+        },
+    )?;
     let output_dir = stage_dir.as_path();
     let profile_src = harmonia_root
         .join("profiles")
@@ -339,16 +452,40 @@ fn capsule_pack_inner(
     };
     write_receipt_json_atomic(&output_dir.join("pack-receipt.json"), &receipt)?;
     let staged = crate::tools::files::remove_dir_capture(output_dir)?;
-    comparison::execute_once(
-        "capsule-output-promote",
-        || Ok(fs::symlink_metadata(&destination_dir).is_ok()),
-        |_| DiffDecision::Different,
+    let promote_compared = std::cell::Cell::new(false);
+    envelope_run(
+        "capsule-output-promote", key, true,
+        || {
+            let present = if promote_compared.get() {
+                match fs::symlink_metadata(&destination_dir) {
+                    Ok(_) => true,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error.to_string()),
+                }
+            } else {
+                fs::symlink_metadata(&destination_dir).is_ok()
+            };
+            let matches = if promote_compared.get() {
+                Some(if present {
+                    let actual = crate::tools::files::remove_dir_capture(&destination_dir)?;
+                    crate::tools::files::remove_dir_exact(&actual, &staged)
+                } else { false })
+            } else { None };
+            Ok((present, matches))
+        },
+        |(_, matches)| {
+            if promote_compared.replace(true) && *matches == Some(true) {
+                DiffDecision::Empty
+            } else {
+                DiffDecision::Different
+            }
+        },
         |authorization, _| {
             crate::tools::files::remove_dir_replace(&authorization, *key, &destination_dir, &staged)
         },
     )?;
-    comparison::execute(
-        "capsule-stage-cleanup",
+    envelope_run(
+        "capsule-stage-cleanup", key, false,
         || Ok(fs::symlink_metadata(&stage_dir).is_ok()),
         |present| {
             if *present {
@@ -653,8 +790,8 @@ fn capsule_install_after_verify(
                         let key = invocation
                             .ok_or_else(|| "capsule-install-invocation-missing".to_string())?;
                         let path = entry.path();
-                        comparison::execute(
-                            "capsule-install-stale-module",
+                        envelope_run(
+                            "capsule-install-stale-module", key, false,
                             || Ok(fs::symlink_metadata(&path).is_ok()),
                             |present| {
                                 if *present {
@@ -708,8 +845,8 @@ fn capsule_install_after_verify(
         });
         if apply {
             let key = invocation.ok_or_else(|| "capsule-install-invocation-missing".to_string())?;
-            comparison::execute(
-                "capsule-install-lock-tree-remove",
+            envelope_run(
+                "capsule-install-lock-tree-remove", key, false,
                 || Ok(fs::symlink_metadata(&locks_dst).is_ok()),
                 |present| {
                     if *present {
@@ -1124,8 +1261,8 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 fn copy_node_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(), String> {
     let image = crate::tools::files::remove_dir_capture(src)?;
     if let Some(parent) = dst.parent() {
-        comparison::execute(
-            "capsule-artifact-parent",
+        envelope_run(
+            "capsule-artifact-parent", key, false,
             || Ok(fs::symlink_metadata(parent).is_ok()),
             |present| {
                 if *present {
@@ -1137,10 +1274,34 @@ fn copy_node_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(),
             |authorization, _| crate::tools::files::make_dir(&authorization, *key, parent),
         )?;
     }
-    comparison::execute_once(
-        "capsule-artifact-replace",
-        || Ok(fs::symlink_metadata(dst).is_ok()),
-        |_| DiffDecision::Different,
+    let replace_compared = std::cell::Cell::new(false);
+    envelope_run(
+        "capsule-artifact-replace", key, true,
+        || {
+            let present = if replace_compared.get() {
+                match fs::symlink_metadata(dst) {
+                    Ok(_) => true,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error.to_string()),
+                }
+            } else {
+                fs::symlink_metadata(dst).is_ok()
+            };
+            let matches = if replace_compared.get() {
+                Some(if present {
+                    let actual = crate::tools::files::remove_dir_capture(dst)?;
+                    crate::tools::files::remove_dir_exact(&actual, &image)
+                } else { false })
+            } else { None };
+            Ok((present, matches))
+        },
+        |(_, matches)| {
+            if replace_compared.replace(true) && *matches == Some(true) {
+                DiffDecision::Empty
+            } else {
+                DiffDecision::Different
+            }
+        },
         |authorization, _| {
             crate::tools::files::remove_dir_replace(&authorization, *key, dst, &image)
         },
@@ -1225,8 +1386,8 @@ fn copy_tree_exact(
     }
     if apply {
         let key = invocation.ok_or_else(|| "capsule-install-invocation-missing".to_string())?;
-        comparison::execute(
-            "capsule-install-tree",
+        envelope_run(
+            "capsule-install-tree", key, false,
             || {
                 if fs::symlink_metadata(dst).is_ok() {
                     Ok(Some(crate::tools::files::remove_dir_capture(dst)?))
@@ -1308,8 +1469,8 @@ fn converge_exact_node(
     });
     if apply {
         let key = invocation.ok_or_else(|| "capsule-install-invocation-missing".to_string())?;
-        comparison::execute(
-            "capsule-install-exact-node",
+        envelope_run(
+            "capsule-install-exact-node", key, false,
             || {
                 Ok(fs::symlink_metadata(dst)
                     .ok()
@@ -1362,8 +1523,8 @@ fn write_receipt_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(),
 
 fn write_bytes_atomic(path: &Path, bytes: &[u8], key: &InvocationKey) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        comparison::execute(
-            "capsule-payload-parent",
+        envelope_run(
+            "capsule-payload-parent", key, false,
             || Ok(fs::symlink_metadata(parent).is_ok()),
             |present| {
                 if *present {
@@ -1375,8 +1536,8 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8], key: &InvocationKey) -> Result<
             |authorization, _| crate::tools::files::make_dir(&authorization, *key, parent),
         )?;
     }
-    comparison::execute(
-        "capsule-payload-write",
+    envelope_run(
+        "capsule-payload-write", key, false,
         || Ok(fs::read(path).ok().as_deref() == Some(bytes)),
         |same| {
             if *same {

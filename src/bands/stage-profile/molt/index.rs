@@ -355,8 +355,8 @@ fn molt_from_source_kind_inner(
             }
         }
         let bytes = serde_json::to_vec_pretty(&materialized).map_err(|error| error.to_string())?;
-        crate::tools::comparison::execute(
-            "molt-materialize-profile-union-index",
+        super::capsule::envelope_run(
+            "molt-materialize-profile-union-index", key, false,
             || Ok(fs::read(&index_path).ok().as_deref() == Some(bytes.as_slice())),
             |same| {
                 if *same {
@@ -397,10 +397,26 @@ fn molt_from_source_kind_inner(
             .join("modules")
             .join(module);
         if shared {
-            let prune = crate::atoms::comparison::execute_once(
-                "molt-shared-module-shadow-prune",
-                || Ok::<_, String>(shadow.exists()),
-                |present| if *present { crate::atoms::comparison::DiffDecision::Different } else { crate::atoms::comparison::DiffDecision::Empty },
+            let shadow_compared = std::cell::Cell::new(false);
+            let prune = super::capsule::envelope_run(
+                "molt-shared-module-shadow-prune", key, true,
+                || {
+                    if !shadow_compared.get() {
+                        return Ok(match fs::metadata(&shadow) {
+                            Ok(_) => ShadowObservation { detected: true, probe: "metadata-following-links", metadata_error: None },
+                            Err(error) => ShadowObservation { detected: false, probe: "metadata-following-links", metadata_error: Some(error.to_string()) },
+                        });
+                    }
+                    match fs::symlink_metadata(&shadow) {
+                        Ok(_) => Ok(ShadowObservation { detected: true, probe: "symlink-metadata", metadata_error: None }),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ShadowObservation { detected: false, probe: "symlink-metadata", metadata_error: Some(error.to_string()) }),
+                        Err(error) => Err(error.to_string()),
+                    }
+                },
+                |observation| {
+                    shadow_compared.set(true);
+                    if observation.detected { crate::atoms::comparison::DiffDecision::Different } else { crate::atoms::comparison::DiffDecision::Empty }
+                },
                 |authorization, _| {
                     let metadata = fs::symlink_metadata(&shadow).map_err(|e| format!("molt-shared-module-shadow-prune-failed {}: {e}", shadow.display()))?;
                     if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -458,8 +474,8 @@ fn molt_from_source_kind_inner(
         }
         if mode == MoltMode::Copy && forced_modules.contains(module) {
             // A replaced file/link root already has a journaled directory postimage.
-            crate::tools::comparison::execute(
-                "molt-forced-module-root-replace",
+            super::capsule::envelope_run(
+                "molt-forced-module-root-replace", key, false,
                 || Ok(fs::symlink_metadata(&module_output_dir).is_ok()),
                 |present| {
                     if *present && !output_is_replaceable {
@@ -718,8 +734,8 @@ fn prune_retired_module_dirs(
             continue;
         }
         let _restoration_testimony = crate::tools::files::remove_dir_capture(&module_path)?;
-        crate::tools::comparison::execute(
-            "molt-retired-tree-remove",
+        super::capsule::envelope_run(
+            "molt-retired-tree-remove", key, false,
             || Ok(fs::symlink_metadata(&module_path).is_ok()),
             |present| {
                 if *present {
@@ -793,6 +809,28 @@ struct MetadataTail {
     uid: u32,
     gid: u32,
     no_follow: bool,
+}
+
+struct ShadowObservation {
+    detected: bool,
+    probe: &'static str,
+    metadata_error: Option<String>,
+}
+
+impl super::capsule::StageObservation for ShadowObservation {
+    fn stage_observation(&self) -> serde_json::Value {
+        serde_json::json!({"detected": self.detected, "probe": self.probe, "metadata_error": self.metadata_error})
+    }
+}
+
+impl super::capsule::StageObservation for Option<(bool, MetadataTail)> {
+    fn stage_observation(&self) -> serde_json::Value {
+        match self {
+            Some((is_dir, tail)) => serde_json::json!({"directory": is_dir, "mode": tail.mode,
+                "uid": tail.uid, "gid": tail.gid, "no_follow": tail.no_follow}),
+            None => serde_json::Value::Null,
+        }
+    }
 }
 
 const DECLARED_NO_FOLLOW: bool = true;
@@ -924,8 +962,8 @@ fn rollback_link_exports(
             | ExportPostimage::Absent
             | ExportPostimage::Symlink { .. } => "molt-export-symlink-rollback",
         };
-        let result = crate::tools::comparison::execute(
-            operation,
+        let result = super::capsule::envelope_run(
+            operation, key, false,
             || {
                 Ok((
                     export_preimage_is_current(&output, preimage.as_ref())?,
@@ -1161,8 +1199,8 @@ fn export_source_symlink(
     let output_observed = output.to_path_buf();
     let link_observed = link_text.clone();
     let mut replacement: Option<(Option<ExportPreimage>, &'static str)> = None;
-    let comparison = crate::tools::comparison::execute(
-        "molt-export-symlink",
+    let comparison = super::capsule::envelope_run(
+        "molt-export-symlink", key, false,
         || export_is_current(&source_observed, &output_observed, mode),
         |same| {
             if *same {
@@ -1295,8 +1333,8 @@ fn export_one(
     let source_observed = source.to_path_buf();
     let output_observed = output.to_path_buf();
     let mut replaced_link_preimage: Option<Option<ExportPreimage>> = None;
-    let comparison = crate::tools::comparison::execute(
-        "molt-export",
+    let comparison = super::capsule::envelope_run(
+        "molt-export", key, false,
         || export_is_current(&source_observed, &output_observed, mode),
         |same| {
             if *same {
@@ -1476,8 +1514,8 @@ fn ensure_dir(
 ) -> Result<bool, String> {
     let desired = metadata_tail(source)?;
     let path = path.to_path_buf();
-    let run = crate::tools::comparison::execute(
-        "molt-ensure-dir",
+    let run = super::capsule::envelope_run(
+        "molt-ensure-dir", key, false,
         || {
             Ok(match fs::symlink_metadata(&path) {
                 Ok(metadata) => Some((
@@ -1621,8 +1659,8 @@ fn replace_export_directory_entry(
         preimage: Some(preimage.clone()),
     });
 
-    let comparison = crate::tools::comparison::execute(
-        "molt-export-directory-replace",
+    let comparison = super::capsule::envelope_run(
+        "molt-export-directory-replace", key, false,
         || export_preimage_is_current(&output_observed, Some(&preimage)),
         |is_preimage| {
             if *is_preimage {
@@ -1962,8 +2000,8 @@ fn prune_deleted_tree_paths(
             continue;
         }
         let path = output_root.join(rel);
-        crate::tools::comparison::execute(
-            "molt-stale-file-remove",
+        super::capsule::envelope_run(
+            "molt-stale-file-remove", key, false,
             || match fs::symlink_metadata(&path) {
                 Ok(_) => Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -2053,8 +2091,8 @@ fn prune_empty_dirs(
                 }
                 if visit(key, root, &path, protected_leaves)? {
                     let restoration_testimony = crate::tools::files::remove_dir_capture(&path)?;
-                    crate::tools::comparison::execute(
-                        "molt-empty-dir-remove",
+                    super::capsule::envelope_run(
+                        "molt-empty-dir-remove", key, false,
                         || Ok(fs::symlink_metadata(&path).is_ok()),
                         |present| {
                             if *present {
