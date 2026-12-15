@@ -162,6 +162,11 @@ fn run_build_with_mode_and_component(
         source_build_sha, installed_build_sha, artifact, identity_mode, environment, component,
     );
     let before = observe()?;
+    if !apply {
+        crate::atoms::attest::build_crate::attest(log, None, source_build_sha, installed_build_sha,
+            before.artifact_present, cwd, bearer, environment)?;
+        return Ok(None);
+    }
     let movement = RefCell::new(None);
     let mut envelope = AtomEnvelope::for_active_press("build-crate", serde_json::json!({"artifact": artifact}), apply);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
