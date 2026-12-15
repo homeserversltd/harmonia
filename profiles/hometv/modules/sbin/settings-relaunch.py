@@ -15,6 +15,8 @@ from pathlib import Path
 
 CLI = "/usr/local/sbin/agathodaimon/cli.py"
 FRONT = "/usr/local/bin/agathodaimon"
+RUNUSER = "/usr/sbin/runuser"
+SWAYMSG = "/usr/bin/swaymsg"
 GUI = Path(os.environ.get("HARMONIA_SETTINGS_GUI_DIR", "/usr/local/sbin/agathodaimon/gui"))
 PROC = Path("/proc")
 
@@ -121,6 +123,42 @@ def socket_for(pid, uid):
     return matches.pop()
 
 
+def sway(sock, *args, timeout=10):
+    result = subprocess.run([RUNUSER, "-u", "owner", "--", SWAYMSG, "-s", sock, *args],
+                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            timeout=timeout)
+    return json.loads(result.stdout)
+
+
+def window_pids(sock, timeout=10):
+    tree = sway(sock, "-t", "get_tree", timeout=timeout)
+    if not isinstance(tree, dict):
+        raise RuntimeError("settings-window-tree-invalid")
+    found = set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if type(node.get("pid")) is int:
+            found.add(node["pid"])
+        for key in ("nodes", "floating_nodes"):
+            children = node.get(key, [])
+            if not isinstance(children, list):
+                raise RuntimeError("settings-window-tree-invalid")
+            pending.extend(child for child in children if isinstance(child, dict))
+    return found
+
+
+def wait_for_window(sock, previous, uid):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
+        observed = window_pids(sock, timeout=max(0.01, min(remaining, 2))) - previous
+        if observed.intersection(pid for pid, _start in candidates(uid)):
+            return
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    raise RuntimeError("settings-relaunch-window-unobserved")
+
+
 def stop(fd):
     poller = select.poll()
     poller.register(fd, select.POLLIN)
@@ -147,18 +185,14 @@ def relaunch(uid):
                         (PROC / str(pid)).stat().st_uid != uid or not settings(command(pid))):
                     raise RuntimeError("settings-process-changed")
                 sock = socket_for(pid, uid)
-                # Confirm that the socket answers before stopping an existing window.
-                subprocess.run(["runuser", "-u", "owner", "--", "swaymsg", "-s", sock,
-                                "-t", "get_version"], check=True, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.PIPE, timeout=10)
+                # Snapshot the real compositor tree before stopping the old window.
+                previous = window_pids(sock)
                 stop(fd)
-                result = subprocess.run(["runuser", "-u", "owner", "--", "swaymsg", "-s", sock,
-                                         "exec", CLI + " gui settings"], check=True,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
-                replies = json.loads(result.stdout)
+                replies = sway(sock, "exec", CLI + " gui settings")
                 if (not isinstance(replies, list) or not replies or
                         any(not isinstance(row, dict) or row.get("success") is not True for row in replies)):
                     raise RuntimeError("settings-relaunch-rejected")
+                wait_for_window(sock, previous, uid)
             finally:
                 os.close(fd)
         if stale_processes(uid):
