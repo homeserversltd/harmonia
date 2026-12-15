@@ -25,8 +25,6 @@ pub(crate) mod change_mode;
 pub(crate) mod change_owner;
 #[path = "change-unit/index.rs"]
 pub(crate) mod change_unit;
-#[path = "convergence-lock.rs"]
-pub(crate) mod convergence_lock;
 #[path = "copy-file/index.rs"]
 pub(crate) mod copy_file;
 #[path = "install-aur/index.rs"]

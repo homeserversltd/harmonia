@@ -278,7 +278,7 @@ mod deeds;
 mod subscription;
 
 pub(crate) use atoms::attest::convergence_receipts::*;
-pub(crate) use atoms::r#do::convergence_lock::*;
+pub(crate) use atoms::r#do::transaction::convergence_lock::*;
 pub(crate) use atoms::r#do::transaction::RunContext;
 pub(crate) use bands::renew_self::schedule;
 pub(crate) use bands::stage_profile::capsule::*;

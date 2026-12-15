@@ -429,7 +429,7 @@ pub(crate) fn remove_shadow_roots(roots: &[PathBuf]) -> Result<(), String> {
 }
 
 fn shadow_owner_is_live(press: &crate::ledger::RollbackPress) -> Result<bool, String> {
-    let live = super::convergence_lock::engine_run_lock_pid_is_live(press.pid)
+    let live = super::transaction::convergence_lock::engine_run_lock_pid_is_live(press.pid)
         .map_err(|error| format!("rollback-shadow-cleanup-failed pid={}: {error}", press.pid))?;
     let ticks = crate::atoms::attest::convergence_receipts::process_start_ticks(press.pid);
     Ok(live && (press.start_ticks.is_none() || ticks.is_none() || press.start_ticks == ticks))
