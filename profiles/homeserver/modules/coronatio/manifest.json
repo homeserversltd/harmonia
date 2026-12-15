@@ -55,7 +55,7 @@
         "run_schema": "harmonia.homeserver.install_coronatio.v1",
         "managed_files_schema": "harmonia.homeserver.coronatio_managed_files.v1",
         "bearer": "owner",
-        "identity": "embedded-sha"
+        "identity": "liveness-marker"
       },
       "on_failure": "stop"
     }

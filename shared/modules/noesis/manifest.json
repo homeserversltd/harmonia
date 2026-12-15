@@ -30,7 +30,7 @@
         "retries": 30,
         "binary_name": "noesis",
         "release_repo": "HOMESERVERSLTD/noesis",
-        "identity": "embedded-sha",
+        "identity": "liveness-marker",
         "op_prefix": "noesis",
         "run_schema": "harmonia.noesis_runtime.v1",
         "managed_files_schema": "harmonia.noesis_runtime.managed_files.v1",
