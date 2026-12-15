@@ -56,34 +56,6 @@ impl<Observed, Movement> CeilingComparisonRun<Observed, Movement> {
     }
 }
 
-/// Ceiling variant with an optional post-action observation and ordered failure receipt.
-pub(crate) fn execute_with_ceiling_failure_receipt<Observed, Movement, Error>(
-    operation: &str,
-    mut observe: impl FnMut() -> Result<Observed, Error>,
-    mut compare: impl FnMut(&Observed) -> CeilingComparison,
-    act: impl FnOnce(ActionAuthorization, CeilingAuthorization, &Observed) -> Result<Movement, Error>,
-    require_convergence: bool,
-    write_failure_receipt: impl FnOnce(&Observed, &Movement, &Observed) -> Result<(), Error>,
-) -> Result<CeilingComparisonRun<Observed, Movement>, Error>
-where Error: From<String> {
-    let before = observe()?;
-    let comparison = compare(&before);
-    if !matches!(comparison, CeilingComparison::DifferentAndWithinCeiling) {
-        return Ok(CeilingComparisonRun::Current { observation: before, comparison });
-    }
-    crate::atoms::r#do::ritual::authorize_shadow().map_err(Error::from)?;
-    let movement = act(ActionAuthorization(()), CeilingAuthorization(()), &before)?;
-    if !require_convergence {
-        return Ok(CeilingComparisonRun::Moved { observation: before, comparison, movement });
-    }
-    let after = observe()?;
-    if !matches!(compare(&after), CeilingComparison::Empty) {
-        write_failure_receipt(&before, &movement, &after)?;
-        return Err(format!("{operation}-ceiling-act-did-not-converge").into());
-    }
-    Ok(CeilingComparisonRun::Moved { observation: after, comparison: CeilingComparison::Empty, movement })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuiescenceDecision {
     Settled,
@@ -142,27 +114,42 @@ impl<Observed, Movement> ComparisonRun<Observed, Movement> {
 /// Runs Observe -> Compare -> Act-if-different.  `act` is structurally absent
 /// from the empty branch: it can run only when this executor constructs the
 /// private `ActionAuthorization` after a nonempty comparison.
-pub(crate) fn execute<Observed, Movement, Error>(
+#[cfg(test)]
+fn execute<Observed, Movement, Error>(
     operation: &str,
-    observe: impl FnMut() -> Result<Observed, Error>,
-    compare: impl FnMut(&Observed) -> DiffDecision,
+    mut observe: impl FnMut() -> Result<Observed, Error>,
+    mut compare: impl FnMut(&Observed) -> DiffDecision,
     act: impl FnOnce(ActionAuthorization, &Observed) -> Result<Movement, Error>,
 ) -> Result<ComparisonRun<Observed, Movement>, Error>
 where
     Error: From<String>,
 {
-    execute_with_failure_receipt(
-        operation,
-        observe,
-        compare,
-        act,
-        |_before, _movement, _after| Ok(()),
-    )
+    let observed_before = observe()?;
+    match compare(&observed_before) {
+        DiffDecision::Empty => Ok(ComparisonRun::Current {
+            observation: observed_before,
+            decision: DiffDecision::Empty,
+        }),
+        DiffDecision::Different => {
+            crate::atoms::r#do::ritual::authorize_shadow().map_err(Error::from)?;
+            let movement = act(ActionAuthorization(()), &observed_before)?;
+            let observed_after = observe()?;
+            if compare(&observed_after) == DiffDecision::Different {
+                return Err(format!("{operation}-act-did-not-converge").into());
+            }
+            Ok(ComparisonRun::Moved {
+                observation: observed_after,
+                decision: DiffDecision::Different,
+                movement,
+            })
+        }
+    }
 }
 
 /// Runs one bounded plan command after a real comparison. This is for
 /// planners whose dry-run action is intentionally non-converging: the action
 /// still receives authorization only when the observed state differs.
+#[cfg(any(test, feature = "test-facade"))]
 pub(crate) fn execute_once<Observed, Movement, Error>(
     _operation: &str,
     mut observe: impl FnMut() -> Result<Observed, Error>,
@@ -186,79 +173,6 @@ where
                 decision: DiffDecision::Different,
             })
         },
-    }
-}
-
-/// Runs the comparison and gives the owner one last chance to persist the
-/// complete guard receipt before a persistent post-act mismatch is returned.
-pub(crate) fn execute_with_failure_receipt<Observed, Movement, Error>(
-    operation: &str,
-    mut observe: impl FnMut() -> Result<Observed, Error>,
-    mut compare: impl FnMut(&Observed) -> DiffDecision,
-    act: impl FnOnce(ActionAuthorization, &Observed) -> Result<Movement, Error>,
-    write_failure_receipt: impl FnOnce(&Observed, &Movement, &Observed) -> Result<(), Error>,
-) -> Result<ComparisonRun<Observed, Movement>, Error>
-where
-    Error: From<String>,
-{
-    let observed_before = observe()?;
-    match compare(&observed_before) {
-        DiffDecision::Empty => Ok(ComparisonRun::Current {
-            observation: observed_before,
-            decision: DiffDecision::Empty,
-        }),
-        DiffDecision::Different => {
-            crate::atoms::r#do::ritual::authorize_shadow().map_err(Error::from)?;
-            let movement = act(ActionAuthorization(()), &observed_before)?;
-            let observed_after = observe()?;
-            if compare(&observed_after) == DiffDecision::Different {
-                write_failure_receipt(&observed_before, &movement, &observed_after)?;
-                return Err(format!("{operation}-act-did-not-converge").into());
-            }
-            Ok(ComparisonRun::Moved {
-                observation: observed_after,
-                decision: DiffDecision::Different,
-                movement,
-            })
-        }
-    }
-}
-pub(crate) fn execute_mode<Observed, Movement, Error>(
-    operation: &str,
-    mut observe: impl FnMut() -> Result<Observed, Error>,
-    mut compare: impl FnMut(&Observed) -> DiffDecision,
-    act: impl FnOnce(ActionAuthorization, &Observed) -> Result<Movement, Error>,
-    require_convergence: bool,
-) -> Result<ComparisonRun<Observed, Movement>, Error>
-where
-    Error: From<String>,
-{
-    let observed_before = observe()?;
-    match compare(&observed_before) {
-        DiffDecision::Empty => Ok(ComparisonRun::Current {
-            observation: observed_before,
-            decision: DiffDecision::Empty,
-        }),
-        DiffDecision::Different => {
-            crate::atoms::r#do::ritual::authorize_shadow().map_err(Error::from)?;
-            let movement = act(ActionAuthorization(()), &observed_before)?;
-            if !require_convergence {
-                return Ok(ComparisonRun::Moved {
-                    observation: observed_before,
-                    decision: DiffDecision::Different,
-                    movement,
-                });
-            }
-            let observed_after = observe()?;
-            if compare(&observed_after) == DiffDecision::Different {
-                return Err(format!("{operation}-act-did-not-converge").into());
-            }
-            Ok(ComparisonRun::Moved {
-                observation: observed_after,
-                decision: DiffDecision::Different,
-                movement,
-            })
-        }
     }
 }
 
