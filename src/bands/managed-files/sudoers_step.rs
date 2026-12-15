@@ -199,13 +199,14 @@ where
         );
         return Ok(outcome);
     }
-    match crate::atoms::r#do::batch_prune::prune_unselected_sudoers(
+    match super::batch_prune::prune_unselected_sudoers(
         &request.target_root,
         &files,
         module_dir,
         &step.step_id,
         validator_program,
         authorization.is_some(),
+        invocation,
         &mut validator,
     ) {
         Ok(prune) => {

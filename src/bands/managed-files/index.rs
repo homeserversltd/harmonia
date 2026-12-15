@@ -17,11 +17,12 @@ mod dispatch;
 mod fragments;
 mod config_plane;
 mod sudoers_step;
+pub(crate) mod batch_prune;
 
 pub(crate) use dispatch::*;
 pub(crate) use fragments::*;
 pub(crate) use config_plane::*;
-pub(crate) use crate::atoms::r#do::batch_prune::{
+pub(crate) use batch_prune::{
     snapshot_unselected_sudoers_preimages, SudoersSnapshotPreimage,
 };
 use fragments::absent_config_offer_persisted;

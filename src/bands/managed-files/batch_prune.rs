@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use std::{collections::BTreeSet, ffi::{CStr, CString, OsStr, OsString}, fs, io::{Read, Seek, SeekFrom, Write}, os::unix::{ffi::{OsStrExt, OsStringExt}, io::{AsRawFd, FromRawFd}}, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::BTreeSet, ffi::{CStr, CString, OsStr, OsString}, fs, io::{Read, Seek, SeekFrom}, os::unix::{ffi::{OsStrExt, OsStringExt}, io::{AsRawFd, FromRawFd}}, time::{SystemTime, UNIX_EPOCH}};
 #[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
 
@@ -26,6 +26,7 @@ struct SudoersPruneCandidate {
     ctime: i64,
     ctime_nsec: i64,
     bytes: Vec<u8>,
+    xattrs: Vec<(Vec<u8>, Vec<u8>)>,
     sha256: String,
     backup_file: String,
     final_state: String,
@@ -49,6 +50,7 @@ pub(crate) fn prune_unselected_sudoers<F>(
     step_id: &str,
     validator_program: &str,
     apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
     validator: &mut F,
 ) -> Result<SudoersPruneResult, String>
 where
@@ -107,15 +109,16 @@ where
             ),
         });
     }
-    let run = crate::atoms::comparison::execute_once(
-        "validated-sudoers-prune",
-        || Ok::<_, String>(planned.clone()),
-        |observed| if observed.is_empty() {
-            crate::atoms::comparison::DiffDecision::Empty
-        } else {
-            crate::atoms::comparison::DiffDecision::Different
-        },
-        |witness, _observed| {
+    if planned.is_empty() {
+        return Ok(SudoersPruneResult {
+            ok: true,
+            changed: false,
+            message: "applied planned-prunes=none; no-unlink; visudo-not-needed".into(),
+        });
+    }
+    if invocation.is_none() {
+        return Err("validated-sudoers-prune-invocation-required".into());
+    }
     let (receipt_path, receipt_dir) = create_sudoers_prune_receipt_dir(module_dir, target_root)?;
     for (index, candidate) in candidates.iter_mut().enumerate() {
         candidate.backup_file = format!("pruned-{index:04}.bin");
@@ -161,29 +164,45 @@ where
     for index in 0..candidates.len() {
         let unlink_result = {
             let candidate = &candidates[index];
-            verify_sudoers_candidate_unchanged(&target_dir, candidate)
-                .and_then(|_name| unlink_sudoers_name(&witness, &target_dir, target_root, candidate))
+            unlink_sudoers_name(invocation, &target_dir, target_root, candidate)
         };
-        if let Err(error) = unlink_result {
+        if let Err((error, rollback_incomplete)) = unlink_result {
             let failed_path = target_root
                 .join(&candidates[index].name)
                 .display()
                 .to_string();
-            let restorations = restore_sudoers_candidates(&witness, &target_dir, target_root, &candidates, &removed);
+            let mut restorations = Vec::new();
+            if rollback_incomplete {
+                let candidate = &candidates[index];
+                let outcome = if verify_sudoers_candidate_unchanged(&target_dir, candidate).is_ok() {
+                    SudoersRestoreOutcome { index, name: candidate.display_name.clone(), restored: true, detail: "original-image-intact".into() }
+                } else {
+                    restore_sudoers_candidate(invocation, &target_dir, target_root, candidate, index)
+                };
+                restorations.push(outcome);
+            }
+            restorations.extend(restore_sudoers_candidates(invocation, &target_dir, target_root, &candidates, &removed));
+            if let Err(sync_error) = sync_directory(&target_dir) {
+                for restoration in &mut restorations {
+                    restoration.restored = false;
+                    restoration.detail = format!("{}; directory-sync-failed={sync_error}", restoration.detail);
+                }
+            }
             apply_sudoers_restoration_states(&mut candidates, &restorations);
+            let recovery_incomplete = restorations.iter().any(|restore| !restore.restored);
             let receipt_error = write_sudoers_prune_manifest(
                 &receipt_dir,
                 &receipt_path,
                 target_root,
                 &candidates,
-                "unlink-failed-restored",
+                if recovery_incomplete { "unlink-failed-recovery-incomplete" } else { "unlink-failed-restored" },
                 None,
                 &restorations,
             )
             .err();
             return Ok(SudoersPruneResult {
                 ok: false,
-                changed: restorations.iter().any(|restore| !restore.restored),
+                changed: recovery_incomplete,
                 message: format!(
                     "prune-refused path={failed_path} reason={error}; {}; backup-receipt={}; receipt-finalize={}",
                     format_sudoers_restorations(&restorations),
@@ -197,7 +216,7 @@ where
         candidates[index].final_detail = None;
     }
     if let Err(error) = sync_directory(&target_dir) {
-        let restorations = restore_sudoers_candidates(&witness, &target_dir, target_root, &candidates, &removed);
+        let restorations = restore_sudoers_candidates(invocation, &target_dir, target_root, &candidates, &removed);
         apply_sudoers_restoration_states(&mut candidates, &restorations);
         let receipt_error = write_sudoers_prune_manifest(
             &receipt_dir,
@@ -259,7 +278,7 @@ where
         "command_receipt_error": validation_receipt.as_ref().err(),
     });
     if !validation.ok || !validation.stderr.is_empty() || validation_receipt.is_err() {
-        let restorations = restore_sudoers_candidates(&witness, &target_dir, target_root, &candidates, &removed);
+        let restorations = restore_sudoers_candidates(invocation, &target_dir, target_root, &candidates, &removed);
         apply_sudoers_restoration_states(&mut candidates, &restorations);
         let status = if validation_receipt.is_err() {
             "validation-receipt-write-failed-restored"
@@ -302,7 +321,7 @@ where
         Some(&validation_value),
         &[],
     ) {
-        let restorations = restore_sudoers_candidates(&witness, &target_dir, target_root, &candidates, &removed);
+        let restorations = restore_sudoers_candidates(invocation, &target_dir, target_root, &candidates, &removed);
         apply_sudoers_restoration_states(&mut candidates, &restorations);
         let recovery_receipt = write_sudoers_prune_manifest(
             &receipt_dir,
@@ -335,16 +354,6 @@ where
             receipt_path.display()
         ),
     })
-        },
-    )?;
-    match run {
-        crate::atoms::comparison::ComparisonRun::Current { .. } => Ok(SudoersPruneResult {
-            ok: true,
-            changed: false,
-            message: "applied planned-prunes=none; no-unlink; visudo-not-needed".into(),
-        }),
-        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => Ok(movement),
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -598,7 +607,7 @@ fn scan_sudoers_prune_candidates(
         if selected.contains(name.as_bytes()) {
             continue;
         }
-        let (bytes, sha256, opened) = if capture_bytes {
+        let (bytes, xattrs, sha256, opened) = if capture_bytes {
             let name_c = CString::new(name.as_bytes()).map_err(|_| {
                 format!("validated-sudoers-prune-invalid-name-refused {path_display}")
             })?;
@@ -630,6 +639,9 @@ fn scan_sudoers_prune_candidates(
             file.read_to_end(&mut bytes).map_err(|error| {
                 format!("validated-sudoers-prune-file-read-failed {path_display}: {error}")
             })?;
+            let xattrs = crate::atoms::projectio::list_fd_xattrs(&file).map_err(|error| {
+                format!("validated-sudoers-prune-xattrs-read-failed {path_display}: {error}")
+            })?;
             let after_read = fstat_fd(file.as_raw_fd()).map_err(|error| {
                 format!("validated-sudoers-prune-file-stat-failed {path_display}: {error}")
             })?;
@@ -639,9 +651,9 @@ fn scan_sudoers_prune_candidates(
                 ));
             }
             let sha256 = sha256_hex(&bytes);
-            (bytes, sha256, Some(file))
+            (bytes, xattrs, sha256, Some(file))
         } else {
-            (Vec::new(), String::new(), None)
+            (Vec::new(), Vec::new(), String::new(), None)
         };
         candidates.push(SudoersPruneCandidate {
             name: name.clone(),
@@ -657,6 +669,7 @@ fn scan_sudoers_prune_candidates(
             ctime: initial.st_ctime,
             ctime_nsec: initial.st_ctime_nsec,
             bytes,
+            xattrs,
             sha256,
             backup_file: String::new(),
             final_state: "untouched".into(),
@@ -796,6 +809,7 @@ fn sudoers_prune_manifest_value(
                 "mode": candidate.mode,
                 "uid": candidate.uid,
                 "gid": candidate.gid,
+                "xattrs_hex": candidate.xattrs.iter().map(|(name, value)| serde_json::json!({"name": bytes_hex(name), "value": bytes_hex(value)})).collect::<Vec<_>>(),
                 "sha256": candidate.sha256,
                 "final_state": candidate.final_state,
                 "final_detail": candidate.final_detail,
@@ -917,6 +931,7 @@ fn verify_sudoers_candidate_unchanged(
     })?;
     if bytes != candidate.bytes
         || sha256_hex(&bytes) != candidate.sha256
+        || crate::atoms::projectio::list_fd_xattrs(opened).map_err(|error| error.to_string())? != candidate.xattrs
         || !same_candidate_stat(&after_read, candidate)
     {
         return Err(format!(
@@ -948,19 +963,58 @@ fn same_candidate_stat(stat: &libc::stat, candidate: &SudoersPruneCandidate) -> 
 
 #[cfg(target_os = "linux")]
 fn unlink_sudoers_name(
-    witness: &crate::atoms::comparison::ActionAuthorization,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
     directory: &fs::File,
     target_root: &Path,
     candidate: &SudoersPruneCandidate,
-) -> Result<(), String> {
+) -> Result<(), (String, bool)> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use serde_json::json;
     let record = target_root.join(&candidate.name);
-    crate::atoms::projectio::act_at_unlink(witness, directory, &candidate.name, false, Some(&record))
-        .map_err(|error| error.to_string())
+    let mut envelope = AtomEnvelope::for_active_press("remove-file", json!({"path":record.display().to_string(),"path_bytes_hex":bytes_hex(record.as_os_str().as_bytes())}), true);
+    let mut stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "remove-file", "");
+    stamp.touched.push(json!({"path":record.display().to_string(),"path_bytes_hex":bytes_hex(record.as_os_str().as_bytes())}));
+    envelope.set_stamp_template(stamp);
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope, invocation,
+        || match fstatat_nofollow(directory, &candidate.name) {
+            Ok(_) => { verify_sudoers_candidate_unchanged(directory, candidate)?; Ok(json!({"present":true})) },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"present":false})),
+            Err(e) => Err(e.to_string()),
+        },
+        |v| Ok(if v["present"] == false { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(Some(json!({"bytes":candidate.bytes,"mode":candidate.mode,"uid":candidate.uid,"gid":candidate.gid,"xattrs":candidate.xattrs,"device":candidate.device,"inode":candidate.inode}))),
+        |authorization, key, _, _, _| {
+            verify_sudoers_candidate_unchanged(directory, candidate)?;
+            let opened = candidate.opened.as_ref().ok_or("prune-open-handle-missing")?;
+            crate::atoms::r#do::remove_file::unlink_at_checked(authorization, *key, directory, &candidate.name, opened, &record)?;
+            Ok(json!("removed"))
+        },
+        |_, key, _| {
+            match fstatat_nofollow(directory, &candidate.name) {
+                Ok(_) => { verify_sudoers_candidate_unchanged(directory, candidate)?; Ok(()) },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let outcome = restore_sudoers_candidate(Some(key), directory, target_root, candidate, 0);
+                    if outcome.restored { Ok(()) } else { Err(outcome.detail) }
+                },
+                Err(e) => Err(e.to_string()),
+            }
+        },
+    );
+    match result {
+        Ok(CompareOutcome::Different) => Ok(()),
+        Ok(other) => Err((format!("validated-sudoers-prune-unexpected-outcome-{other:?}"), false)),
+        Err(e) => {
+            let incomplete = envelope.movement.get("rollback").and_then(|value| value.get("error")).is_some();
+            Err((e, incomplete))
+        },
+    }
 }
 
 #[cfg(target_os = "linux")]
 fn restore_sudoers_candidates(
-    witness: &crate::atoms::comparison::ActionAuthorization,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
     directory: &fs::File,
     target_root: &Path,
     candidates: &[SudoersPruneCandidate],
@@ -969,7 +1023,7 @@ fn restore_sudoers_candidates(
     let mut outcomes = removed
         .iter()
         .rev()
-        .map(|index| restore_sudoers_candidate(witness, directory, target_root, &candidates[*index], *index))
+        .map(|index| restore_sudoers_candidate(invocation, directory, target_root, &candidates[*index], *index))
         .collect::<Vec<_>>();
     if let Err(error) = sync_directory(directory) {
         for outcome in &mut outcomes {
@@ -984,80 +1038,116 @@ fn restore_sudoers_candidates(
 
 #[cfg(target_os = "linux")]
 fn restore_sudoers_candidate(
-    witness: &crate::atoms::comparison::ActionAuthorization,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
     directory: &fs::File,
     target_root: &Path,
     candidate: &SudoersPruneCandidate,
     index: usize,
 ) -> SudoersRestoreOutcome {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use serde_json::json;
+    use std::cell::RefCell;
     let record = target_root.join(&candidate.name);
-    let mut file = match crate::atoms::projectio::act_at_create_new(
-        witness, directory, &candidate.name, 0o600, Some(&record),
-    ) {
-        Ok(file) => file,
-        Err(error) => return SudoersRestoreOutcome {
-            index,
-            name: candidate.display_name.clone(),
-            restored: false,
-            detail: format!("restore-open-failed={error}"),
+    let created = RefCell::new(None::<fs::File>);
+    let mut envelope = AtomEnvelope::for_active_press("write-file", json!({"path":record.display().to_string(),"path_bytes_hex":bytes_hex(record.as_os_str().as_bytes())}), true);
+    let mut stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "write-file", "");
+    stamp.touched.push(json!({"path":record.display().to_string(),"path_bytes_hex":bytes_hex(record.as_os_str().as_bytes())}));
+    envelope.set_stamp_template(stamp);
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope, invocation,
+        || match fstatat_nofollow(directory, &candidate.name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"restored":false})),
+            Err(e) => Err(e.to_string()),
+            Ok(_) => {
+                let borrowed = created.borrow();
+                let file = borrowed.as_ref().ok_or("restore-foreign-image-refused")?;
+                crate::atoms::projectio::check_at_identity(directory, &candidate.name, file, &record).map_err(|e| e.to_string())?;
+                let mut reader = file.try_clone().map_err(|e| e.to_string())?;
+                reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                let stat = fstat_fd(file.as_raw_fd()).map_err(|e| e.to_string())?;
+                let exact = bytes == candidate.bytes && (stat.st_mode as u32) & 0o7777 == candidate.mode
+                    && stat.st_uid as u32 == candidate.uid && stat.st_gid as u32 == candidate.gid
+                    && crate::atoms::projectio::list_fd_xattrs(file).map_err(|e| e.to_string())? == candidate.xattrs;
+                Ok(json!({"restored":exact}))
+            },
         },
-    };
-    let created = fstat_fd(file.as_raw_fd()).ok();
-    let attempt = (|| -> Result<(), String> {
-        crate::atoms::projectio::act_fd_write(witness, &file, &candidate.bytes, Some(&record))
-            .map_err(|error| format!("restore-write-failed={error}"))?;
-        crate::atoms::projectio::act_fd_owner(witness, &file, candidate.uid, candidate.gid, Some(&record))
-            .map_err(|error| format!("restore-owner-failed={error}"))?;
-        crate::atoms::projectio::act_fd_mode(witness, &file, candidate.mode, Some(&record))
-            .map_err(|error| format!("restore-mode-failed={error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("restore-sync-failed={error}"))?;
-        file.seek(SeekFrom::Start(0))
-            .map_err(|error| format!("restore-rewind-failed={error}"))?;
-        let mut restored_bytes = Vec::new();
-        file.read_to_end(&mut restored_bytes)
-            .map_err(|error| format!("restore-readback-failed={error}"))?;
-        let stat =
-            fstat_fd(file.as_raw_fd()).map_err(|error| format!("restore-stat-failed={error}"))?;
-        if restored_bytes != candidate.bytes
-            || sha256_hex(&restored_bytes) != candidate.sha256
-            || (stat.st_mode as u32) & 0o7777 != candidate.mode
-            || stat.st_uid as u32 != candidate.uid
-            || stat.st_gid as u32 != candidate.gid
-        {
-            return Err("restore-readback-bytes-mode-or-owner-mismatch".into());
-        }
-        Ok(())
-    })();
-    match attempt {
-        Ok(()) => SudoersRestoreOutcome {
-            index,
-            name: candidate.display_name.clone(),
-            restored: true,
-            detail: format!(
-                "restored-exact-bytes-mode-owner sha256={}",
-                candidate.sha256
-            ),
-        },
-        Err(error) => {
-            let cleanup = created
-                .and_then(|created| {
-                    let current = fstatat_nofollow(directory, &candidate.name).ok()?;
-                    (current.st_dev == created.st_dev && current.st_ino == created.st_ino)
-                        .then_some(())
-                })
-                .and_then(|()| {
-                    crate::atoms::projectio::act_at_unlink(witness, directory, &candidate.name, false, Some(&record))
-                        .is_ok().then_some("partial-restore-removed")
-                })
-                .unwrap_or("partial-restore-cleanup-not-proven");
-            SudoersRestoreOutcome {
-                index,
-                name: candidate.display_name.clone(),
-                restored: false,
-                detail: format!("{error}; cleanup={cleanup}"),
+        |v| Ok(if v["restored"] == true { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null),
+        |_, _| Ok(Some(json!({"absent":true}))),
+        |authorization, key, _, _, _| {
+            match crate::atoms::r#do::write_file::restore_at_checked(authorization, *key, directory, &candidate.name, &record, &candidate.bytes, candidate.uid, candidate.gid, candidate.mode, &candidate.xattrs) {
+                Ok(file) => { *created.borrow_mut() = Some(file); Ok(json!("restored")) },
+                Err(e) => { *created.borrow_mut() = e.created; Err(e.error) },
             }
-        }
+        },
+        |_, key, _| {
+            let borrowed = created.borrow();
+            if let Some(file) = borrowed.as_ref() {
+                cleanup_partial_restore(Some(key), directory, &candidate.name, file, &record)
+            } else {
+                match fstatat_nofollow(directory, &candidate.name) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    _ => Err("restore-cleanup-unowned-image".into()),
+                }
+            }
+        },
+    );
+    let (restored, detail) = match result {
+        Ok(CompareOutcome::Different) => (true, format!("restored-exact-bytes-mode-owner-xattrs sha256={}", candidate.sha256)),
+        Ok(other) => (false, format!("restore-unexpected-outcome-{other:?}")),
+        Err(error) => (false, error),
+    };
+    SudoersRestoreOutcome { index, name: candidate.display_name.clone(), restored, detail }
+}
+
+#[cfg(target_os = "linux")]
+fn cleanup_partial_restore(
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    directory: &fs::File,
+    name: &OsStr,
+    opened: &fs::File,
+    record: &Path,
+) -> Result<(), String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use serde_json::json;
+    let mut envelope = AtomEnvelope::for_active_press("remove-file", json!({"path":record.display().to_string(),"path_bytes_hex":bytes_hex(record.as_os_str().as_bytes())}), true);
+    let mut stamp = crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "remove-file", "");
+    stamp.touched.push(json!({"path":record.display().to_string(),"path_bytes_hex":bytes_hex(record.as_os_str().as_bytes())}));
+    envelope.set_stamp_template(stamp);
+    let result = crate::atoms::comparison::execute_envelope(
+        &mut envelope, invocation,
+        || match fstatat_nofollow(directory, name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"present":false})),
+            Err(e) => Err(e.to_string()),
+            Ok(_) => {
+                crate::atoms::projectio::check_at_identity(directory, name, opened, record).map_err(|e| e.to_string())?;
+                Ok(json!({"present":true}))
+            },
+        },
+        |v| Ok(if v["present"] == false { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null),
+        |_, _| {
+            crate::atoms::projectio::check_at_identity(directory, name, opened, record).map_err(|e| e.to_string())?;
+            let stat = fstat_fd(opened.as_raw_fd()).map_err(|e| e.to_string())?;
+            let mut reader = opened.try_clone().map_err(|e| e.to_string())?;
+            reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            let xattrs = crate::atoms::projectio::list_fd_xattrs(opened).map_err(|e| e.to_string())?;
+            Ok(Some(json!({"bytes":bytes,"mode":stat.st_mode,"uid":stat.st_uid,"gid":stat.st_gid,"xattrs":xattrs,"device":stat.st_dev,"inode":stat.st_ino})))
+        },
+        |authorization, key, _, _, _| {
+            crate::atoms::r#do::remove_file::unlink_at_checked(authorization, *key, directory, name, opened, record)?;
+            Ok(json!("partial-restore-removed"))
+        },
+        |_, _, _| Err("partial-restore-cleanup-rollback-unavailable".into()),
+    );
+    match result {
+        Ok(CompareOutcome::Different | CompareOutcome::Current) => Ok(()),
+        Ok(other) => Err(format!("partial-restore-cleanup-unexpected-{other:?}")),
+        Err(e) => Err(e),
     }
 }
 
@@ -1110,6 +1200,7 @@ pub(crate) fn prune_unselected_sudoers<F>(
     _step_id: &str,
     _validator_program: &str,
     _apply: bool,
+    _invocation: Option<&crate::atoms::r#do::InvocationKey>,
     _validator: &mut F,
 ) -> Result<SudoersPruneResult, String>
 where
