@@ -137,27 +137,8 @@ fn apply_theme(
     receipt["could_change"]["grub_defaults"] = json!(defaults);
     receipt["could_change"]["grub_cfg"] = json!(root.join("boot/grub/grub.cfg"));
     receipt["changed"] = json!(changed);
-    if !apply {
-        receipt["ok"] = json!(true);
-        receipt["skipped"] = json!(true);
-        receipt["attempt"] = json!("observe-only");
-        receipt["final_state"] = json!(if changed { "drift-observed" } else { "current" });
-        receipt["first_missing_signal"] = json!("none");
-        return Ok(OperationOutcome {
-            ok: true,
-            changed: false,
-            skipped: true,
-            message: if changed {
-                "GRUB theme drift observed"
-            } else {
-                "GRUB theme current"
-            }
-            .into(),
-            command: None,
-        });
-    }
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
-        "grub-theme-material", json!({"theme_directory": theme_dir, "grub_defaults": defaults}), true,
+        "grub-theme-material", json!({"theme_directory": theme_dir, "grub_defaults": defaults}), apply,
     );
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
         "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
@@ -212,6 +193,21 @@ fn apply_theme(
     receipt["observed"]["theme_material_current"] = json!(!theme_changed);
     receipt["observed"]["defaults_current"] = json!(!defaults_changed);
     receipt["changed"] = json!(defaults_changed || theme_changed);
+    if !apply {
+        let changed = defaults_changed || theme_changed;
+        receipt["ok"] = json!(true);
+        receipt["skipped"] = json!(true);
+        receipt["attempt"] = json!("observe-only");
+        receipt["final_state"] = json!(if changed { "drift-observed" } else { "current" });
+        receipt["first_missing_signal"] = json!("none");
+        return Ok(OperationOutcome {
+            ok: true,
+            changed: false,
+            skipped: true,
+            message: if changed { "GRUB theme drift observed" } else { "GRUB theme current" }.into(),
+            command: None,
+        });
+    }
     if comparison == crate::atoms::envelope::CompareOutcome::Current {
         receipt["ok"] = json!(true);
         receipt["attempt"] = json!("no-op");
@@ -255,17 +251,49 @@ fn apply_theme(
             receipt["changed"] = json!(true);
             return Err("grub-mkconfig-not-installed".into());
         };
-        let result = crate::atoms::command::capture_with_timeout(command.0, &command.1, 300);
-        receipt["mkconfig"] = json!({"attempted": true, "skipped": false, "argv": std::iter::once(command.0.to_string()).chain(command.1.iter().map(|s| s.to_string())).collect::<Vec<_>>(), "exit_code": result.code, "stdout": result.stdout, "stderr": result.stderr});
-        if !result.ok {
-            receipt["changed"] = json!(true);
-            return Err(if result.stderr.is_empty() {
-                "grub-mkconfig-failed".into()
+        let argv: Vec<String> = command.1.iter().map(|arg| (*arg).to_string()).collect();
+        let mut mkconfig_envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+            "grub-mkconfig", json!({"command": command.0, "args": argv}), true,
+        );
+        mkconfig_envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""),
+            "grub", "run-command", "",
+        ));
+        let mut command_observation = None;
+        crate::atoms::comparison::execute_envelope_once(
+            &mut mkconfig_envelope,
+            invocation,
+            || Ok(json!({"material_changed": defaults_changed || theme_changed, "theme_readback_matches": theme_readback, "defaults_readback_matches": defaults_readback})),
+            |observed| Ok(if observed["material_changed"] == true
+                && observed["theme_readback_matches"] == true
+                && observed["defaults_readback_matches"] == true {
+                crate::atoms::envelope::CompareOutcome::Different
             } else {
-                format!("grub-mkconfig-failed:{}", result.stderr)
-            });
-        }
-        Some(result)
+                crate::atoms::envelope::CompareOutcome::Current
+            }),
+            |_| Ok(Value::Null),
+            |_, _| Ok(None),
+            |authorization, key, _, _, _| {
+                let result = crate::atoms::command::authorized_capture(
+                    &authorization, key, command.0, &argv, None,
+                    std::time::Duration::from_secs(300), None, None,
+                )?;
+                receipt["mkconfig"] = json!({"attempted": true, "skipped": false, "argv": std::iter::once(command.0.to_string()).chain(argv.iter().cloned()).collect::<Vec<_>>(), "exit_code": result.code.unwrap_or(-1), "stdout": result.stdout, "stderr": result.stderr});
+                if !result.ok {
+                    receipt["changed"] = json!(true);
+                    return Err(if result.stderr.is_empty() {
+                        "grub-mkconfig-failed".into()
+                    } else {
+                        format!("grub-mkconfig-failed:{}", result.stderr)
+                    });
+                }
+                command_observation = Some(result);
+                Ok(Value::Null)
+            },
+            |_, _, _| Ok(()),
+        )?;
+        Some(command_observation.ok_or("grub-mkconfig-not-run")?)
     };
     receipt["ok"] = json!(true);
     receipt["final_state"] = json!("converged");
@@ -273,7 +301,7 @@ fn apply_theme(
     receipt["changed"] = json!(true);
     let command = command_result.map(|result| CmdResult {
         ok: result.ok,
-        code: result.code,
+        code: result.code.unwrap_or(-1),
         stdout: result.stdout,
         stderr: result.stderr,
     });
