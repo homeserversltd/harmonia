@@ -277,6 +277,25 @@ pub(crate) fn execute(
 ) -> Result<OperationOutcome, String> {
     let plan = plan(module_dir)?;
     if invocation.is_none() || !plan.different() {
+        let mut envelope = AtomEnvelope::for_active_press(
+            "model-slots", serde_json::json!({"target": TARGET}), false,
+        );
+        envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slots", "",
+        ));
+        comparison::execute_envelope_once(
+            &mut envelope, None,
+            || Ok(serde_json::json!(plan.different())),
+            |different| Ok(if different.as_bool() == Some(true) {
+                CompareOutcome::Different
+            } else {
+                CompareOutcome::Current
+            }),
+            |_| Ok(Value::Null), |_, _| Ok(None),
+            |_, _, _, _, _| Err("model-slots-observe-only".into()),
+            |_, _, _| Ok(()),
+        )?;
         return Ok(OperationOutcome {
             ok: true,
             changed: false,
@@ -304,12 +323,13 @@ pub(crate) fn execute(
             changed |= file.movement.changed();
             template_moved = file.movement.changed();
             if template_moved {
+                let reloaded = std::cell::Cell::new(false);
                 let mut envelope = AtomEnvelope::for_active_press("model-slots-daemon-reload", serde_json::json!({"unit": ""}), true);
                 envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
                     crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slots-daemon-reload", ""));
                 let result = comparison::execute_envelope_once(
                     &mut envelope, Some(invocation),
-                    || Ok(serde_json::json!(template_moved)),
+                    || Ok(serde_json::json!(!reloaded.get())),
                     |moved| {
                         Ok(if moved.as_bool() == Some(true) {
                             CompareOutcome::Different
@@ -329,6 +349,7 @@ pub(crate) fn execute(
                             30,
                         )?;
                         if result.ok {
+                            reloaded.set(true);
                             Ok(Value::Null)
                         } else {
                             Err("model-slots-daemon-reload-failed".into())
