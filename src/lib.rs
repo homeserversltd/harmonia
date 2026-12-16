@@ -323,11 +323,15 @@ mod invocation_face {
                 )
             })
             || matches!(args, [command, action, ..] if matches!(command.as_str(), "interactable" | "config-proposal") && matches!(action.as_str(), "run" | "accept" | "swap"));
+        mint_for(args.first().map(String::as_str).unwrap_or("invoke"), applies)
+    }
+
+    pub(super) fn mint_for(face: &str, applies: bool) -> super::Invocation {
         let key = super::atoms::r#do::InvocationKey::from_apply_or_timer(applies, Mint(()));
         let context = key.as_ref().map(|_| super::RunContext {
             run_id: super::run_id_from_stamp(),
             profile: "production".into(),
-            face: args.first().cloned().unwrap_or_else(|| "invoke".into()),
+            face: face.to_owned(),
             carrier: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::atoms::r#do::transaction::RunCarrier::default(),
             )),
@@ -800,12 +804,81 @@ pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, 
     }))
 }
 
-pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
-    run_inner(args, invocation, false)
+pub(crate) fn run_certificate_update_typed(apply: bool, receipt_dir: &Path, invocation: Invocation) -> Result<(), String> {
+    let authorized_apply = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key()).is_software_apply();
+    if env::var("HARMONIA_TOOLCHAIN_RATCHET_HANDOFF").ok().as_deref() != Some("1") {
+        schedule::reconcile_update_timer(authorized_apply, invocation.key())?;
+    }
+    device_profile::update_from_certificate_typed(apply, receipt_dir, invocation)
 }
 
-pub(crate) fn run_envelope_update(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
-    run_inner(args, invocation, true)
+pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool, require_categories: bool,
+    invocation: &Invocation) -> Result<(), String> {
+    let module_root = default_module_root(Path::new(path));
+    let profile = match load_profile(Path::new(path)) {
+        Ok(profile) => profile,
+        Err(error) => {
+            let reason = error.to_string();
+            write_cli_run_refusal(
+                receipt_dir,
+                "run-profile",
+                apply,
+                None,
+                &reason,
+            )?;
+            return Err(reason);
+        }
+    };
+    let fallback_stem = match profile.id.as_str() {
+        "hometv" => "hometv-update",
+        "homeconsole" => "homeconsole-update",
+        "homeserver" => "homeserver-update",
+        _ => "run-profile",
+    };
+    let mode = UpdateMode::from_apply_flag_with_invocation(
+        apply,
+        invocation.key(),
+    );
+    let profile_requires_categories = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| {
+            value
+                .get("categories_required")
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false);
+    let require_categories =
+        require_categories || profile_requires_categories;
+    if let Err(reason) =
+        validate_profile_managed_file_categories(&profile, &module_root, require_categories)
+    {
+        write_cli_run_refusal(
+            receipt_dir,
+            fallback_stem,
+            mode.is_software_apply(),
+            Some(&profile.id),
+            &reason,
+        )?;
+        return Err(reason);
+    }
+    let _proposal_observation = crate::receipts::ProposalObservationGuard::enter();
+    let run_rolling: fn(&Profile, &Path, &Path, UpdateMode<'_>) -> Result<(), String> =
+        if profile.id == "homeserver" && profile.identity == "homeserver" {
+            homeserver_update
+        } else if profile.id == "homeconsole" && profile.identity == "homeconsole" {
+            homeconsole_update
+        } else if is_hometv_update_profile(&profile) {
+            hometv_update
+        } else {
+            return run_profile_engine(&profile, &module_root, receipt_dir, mode);
+        };
+    crate::interactables::reconcile_for_profile_run(&profile);
+    run_rolling(&profile, &module_root, receipt_dir, mode)
+}
+
+pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
+    run_inner(args, invocation, false)
 }
 
 fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -> Result<(), String> {
@@ -899,67 +972,8 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
                 write_cli_run_refusal(&receipt_dir, "run-profile", apply, None, reason)?;
                 return Err(reason.into());
             };
-            let module_root = default_module_root(Path::new(path));
-            let profile = match load_profile(Path::new(path)) {
-                Ok(profile) => profile,
-                Err(error) => {
-                    let reason = error.to_string();
-                    write_cli_run_refusal(
-                        &receipt_dir,
-                        "run-profile",
-                        apply,
-                        None,
-                        &reason,
-                    )?;
-                    return Err(reason);
-                }
-            };
-            let fallback_stem = match profile.id.as_str() {
-                "hometv" => "hometv-update",
-                "homeconsole" => "homeconsole-update",
-                "homeserver" => "homeserver-update",
-                _ => "run-profile",
-            };
-            let mode = UpdateMode::from_apply_flag_with_invocation(
-                apply,
-                invocation.key(),
-            );
-            let profile_requires_categories = std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|value| {
-                    value
-                        .get("categories_required")
-                        .and_then(serde_json::Value::as_bool)
-                })
-                .unwrap_or(false);
-            let require_categories =
-                args.iter().any(|arg| arg == "--require-categories") || profile_requires_categories;
-            if let Err(reason) =
-                validate_profile_managed_file_categories(&profile, &module_root, require_categories)
-            {
-                write_cli_run_refusal(
-                    &receipt_dir,
-                    fallback_stem,
-                    mode.is_software_apply(),
-                    Some(&profile.id),
-                    &reason,
-                )?;
-                return Err(reason);
-            }
-            let _proposal_observation = crate::receipts::ProposalObservationGuard::enter();
-            let run_rolling: fn(&Profile, &Path, &Path, UpdateMode<'_>) -> Result<(), String> =
-                if profile.id == "homeserver" && profile.identity == "homeserver" {
-                    homeserver_update
-                } else if profile.id == "homeconsole" && profile.identity == "homeconsole" {
-                    homeconsole_update
-                } else if is_hometv_update_profile(&profile) {
-                    hometv_update
-                } else {
-                    return run_profile_engine(&profile, &module_root, &receipt_dir, mode);
-                };
-            crate::interactables::reconcile_for_profile_run(&profile);
-            run_rolling(&profile, &module_root, &receipt_dir, mode)
+            run_profile_typed(path, &receipt_dir, apply,
+                args.iter().any(|arg| arg == "--require-categories"), &invocation)
         }
         Some("capsule") => {
             let action = args
@@ -1427,11 +1441,11 @@ pub(crate) fn usage() -> Result<(), String> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct UpdateModuleArgs {
-    profile_path: PathBuf,
-    module_id: String,
-    receipt_dir: Option<PathBuf>,
-    apply: bool,
+pub(crate) struct UpdateModuleArgs {
+    pub(crate) profile_path: PathBuf,
+    pub(crate) module_id: String,
+    pub(crate) receipt_dir: Option<PathBuf>,
+    pub(crate) apply: bool,
 }
 
 fn parse_update_module_args(args: &[String]) -> Result<UpdateModuleArgs, String> {
@@ -1505,7 +1519,14 @@ fn update_module_command(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     envelope_update: bool,
 ) -> Result<(), String> {
-    let parsed = parse_update_module_args(args)?;
+    update_module_typed(parse_update_module_args(args)?, invocation, envelope_update)
+}
+
+pub(crate) fn update_module_typed(
+    parsed: UpdateModuleArgs,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    envelope_update: bool,
+) -> Result<(), String> {
     let mut profile = load_profile(&parsed.profile_path).map_err(|e| e.to_string())?;
     if !profile.modules.iter().any(|id| id == &parsed.module_id) {
         return Err(format!("module-not-in-profile-spine-{}", parsed.module_id));

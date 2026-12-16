@@ -508,12 +508,28 @@ pub(crate) fn update_from_certificate(
     args: &[String],
     invocation: crate::Invocation,
 ) -> Result<(), String> {
+    update_from_certificate_inner(Some(args), false, None, invocation)
+}
+
+pub(crate) fn update_from_certificate_typed(
+    apply: bool,
+    receipt_dir: &Path,
+    invocation: crate::Invocation,
+) -> Result<(), String> {
+    update_from_certificate_inner(None, apply, Some(receipt_dir), invocation)
+}
+
+fn update_from_certificate_inner(
+    args: Option<&[String]>, apply: bool, receipt_dir: Option<&Path>,
+    invocation: crate::Invocation,
+) -> Result<(), String> {
     let context = invocation.context();
     let refused_run_id = context
         .map(|context| context.run_id.clone())
         .unwrap_or_else(crate::receipts::run_id_from_stamp);
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&refused_run_id);
-    let requested_receipt_dir = receipt_dir_arg(args)
+    let requested_receipt_dir = receipt_dir.map(Path::to_path_buf)
+        .or_else(|| args.and_then(receipt_dir_arg))
         .unwrap_or_else(|| PathBuf::from("/var/lib/harmonia/receipts/update-latest"));
     let write_early_refusal = |receipt: serde_json::Value,
                                reason: &str,
@@ -528,7 +544,8 @@ pub(crate) fn update_from_certificate(
             failure_label,
         )
     };
-    let mode = match parse_update_mode(args, invocation.key()) {
+    let mode = match args.map(|args| parse_update_mode(args, invocation.key()))
+        .unwrap_or_else(|| Ok(UpdateMode::from_apply_flag_with_invocation(apply, invocation.key()))) {
         Ok(mode) => mode,
         Err(reason) => {
             write_early_refusal(

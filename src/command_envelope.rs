@@ -208,30 +208,32 @@ fn action_result(outcome: crate::interactables::ActionOutcome) -> (Result<Value,
 }
 
 fn timer_payload(envelope: &Value, installing: bool) -> Result<Value, String> {
-    let name = if installing { "install-timer" } else { "uninstall-timer" };
-    let mut args = Vec::<String>::new();
-    if let Some(root) = envelope.pointer("/target/systemd_root").filter(|v| !v.is_null()) {
-        args.extend(["--systemd-root".into(), root.as_str().ok_or("timer-systemd-root-invalid")?.into()]);
-    }
-    for (plain, cli) in [("calendar", "--calendar"), ("config", "--config")] {
-        if let Some(value) = flag(envelope, plain, cli) {
-            args.extend([cli.into(), value.as_str().ok_or_else(|| format!("timer-{plain}-invalid"))?.into()]);
-        }
-    }
-    for (plain, cli) in [("no_enable", "--no-enable"), ("no_reload", "--no-reload"), ("no_start", "--no-start")] {
-        if flag(envelope, plain, cli).and_then(Value::as_bool) == Some(true) { args.push(cli.into()); }
-    }
-    if flag(envelope, "help", "--help").and_then(Value::as_bool) == Some(true) { args.push("--help".into()); }
-    let apply = flag(envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true);
-    let dry_run = flag(envelope, "dry_run", "--dry-run").and_then(Value::as_bool) == Some(true);
-    if apply { args.push("--apply".into()); }
-    if dry_run { args.push("--dry-run".into()); }
-    let invocation = crate::invocation_face::mint(&[name.into()]);
+    use crate::bands::renew_self::schedule::{self, TimerRequest};
+    let root = envelope.pointer("/target/systemd_root").filter(|v| !v.is_null())
+        .map(|v| v.as_str().map(str::to_owned).ok_or("timer-systemd-root-invalid"))
+        .transpose()?;
+    let field = |plain: &str, cli: &str| -> Result<Option<String>, String> {
+        flag(envelope, plain, cli).map(|v| v.as_str().map(str::to_owned)
+            .ok_or_else(|| format!("timer-{plain}-invalid"))).transpose()
+    };
+    let request = TimerRequest {
+        root,
+        calendar: field("calendar", "--calendar")?,
+        config: field("config", "--config")?,
+        no_enable: flag(envelope, "no_enable", "--no-enable").and_then(Value::as_bool) == Some(true),
+        no_reload: flag(envelope, "no_reload", "--no-reload").and_then(Value::as_bool) == Some(true),
+        no_start: flag(envelope, "no_start", "--no-start").and_then(Value::as_bool) == Some(true),
+        help: flag(envelope, "help", "--help").and_then(Value::as_bool) == Some(true),
+        apply: flag(envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true),
+        dry_run: flag(envelope, "dry_run", "--dry-run").and_then(Value::as_bool) == Some(true),
+    };
+    let force_dry_run = !request.apply || request.dry_run;
+    let invocation = crate::invocation_face::mint_for(if installing { "install-timer" } else { "uninstall-timer" }, true);
     let key = invocation.key().ok_or("schedule-invocation-key-missing")?;
     let result = if installing {
-        crate::bands::renew_self::schedule::install_timer_value(&args, key, !apply || dry_run)
+        schedule::install_timer_options(request, key, force_dry_run)
     } else {
-        crate::bands::renew_self::schedule::uninstall_timer_value(&args, key, !apply || dry_run)
+        schedule::uninstall_timer_options(request, key, force_dry_run)
     };
     result.map(|output| output.payload).map_err(|failure| failure.signal)
 }
@@ -263,24 +265,18 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
     if command == "update-module" && profile.is_none() {
         return Err("update-module-profile-index-missing".into());
     }
-    let mut args = vec![if command == "update" && profile.is_some() { "run-profile" } else { command }.to_owned()];
-    if let Some(profile) = profile { args.push(profile.to_owned()); }
-    if command == "update-module" {
-        let module = flag(envelope, "module", "--module").and_then(Value::as_str)
+    let module = if command == "update-module" {
+        Some(flag(envelope, "module", "--module").and_then(Value::as_str)
             .filter(|s| !s.is_empty() && !s.starts_with('-'))
-            .ok_or("update-module-module-missing")?;
-        args.extend(["--module".into(), module.into()]);
-    }
+            .ok_or("update-module-module-missing")?)
+    } else { None };
     let apply = flag(envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true);
-    if apply { args.push("--apply".into()); }
-    if command == "update" && profile.is_some()
-        && flag(envelope, "require_categories", "--require-categories").and_then(Value::as_bool) == Some(true) {
-        args.push("--require-categories".into());
-    }
-    let receipt_dir = if let Some(value) = flag(envelope, "receipt_dir", "--receipt-dir") {
+    let require_categories = command == "update" && profile.is_some()
+        && flag(envelope, "require_categories", "--require-categories").and_then(Value::as_bool) == Some(true);
+    let explicit_receipt = flag(envelope, "receipt_dir", "--receipt-dir");
+    let receipt_dir = if let Some(value) = explicit_receipt {
         let path = value.as_str().filter(|s| !s.is_empty() && !s.starts_with('-'))
             .ok_or("update-receipt-dir-invalid")?;
-        args.extend(["--receipt-dir".into(), path.into()]);
         PathBuf::from(path)
     } else if command == "update-module" {
         PathBuf::from("/var/lib/harmonia/receipts/update-module-latest")
@@ -289,13 +285,30 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
     } else {
         PathBuf::from("/var/lib/harmonia/receipts/update-latest")
     };
-    let invocation = crate::invocation_face::mint(&args);
+    let face = if command == "update" && profile.is_some() { "run-profile" } else { command };
+    let invocation = crate::invocation_face::mint_for(face, apply);
     let run_id = invocation.context().map(|context| context.run_id.clone())
         .unwrap_or_else(crate::receipts::run_id_from_stamp);
     let _run_id = crate::receipts::RunIdGuard::enter(&run_id);
     let _intent = crate::receipts::IntentIdGuard::enter(envelope["intent_id"].as_str());
     let _stdout = crate::receipts::JsonRunStdoutGuard::enter(true);
-    let result = crate::run_envelope_update(args, invocation);
+    let result = {
+        let nested_run_id = crate::receipts::run_id_from_stamp();
+        let _nested_run_id = crate::receipts::RunIdGuard::enter(&nested_run_id);
+        let _receipt_scope = explicit_receipt.map(|_| crate::receipts::ReceiptScopeGuard::enter(&receipt_dir));
+        if let Some(module_id) = module {
+            crate::update_module_typed(crate::UpdateModuleArgs {
+                profile_path: PathBuf::from(profile.expect("module profile validated")),
+                module_id: module_id.to_owned(),
+                receipt_dir: explicit_receipt.map(|_| receipt_dir.clone()),
+                apply,
+            }, invocation.key(), true)
+        } else if let Some(path) = profile {
+            crate::run_profile_typed(path, &receipt_dir, apply, require_categories, &invocation)
+        } else {
+            crate::run_certificate_update_typed(apply, &receipt_dir, invocation)
+        }
+    };
     Ok(crate::bands::report_home::finish_cli_run_receipt_value(&receipt_dir, apply, result))
 }
 
