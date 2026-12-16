@@ -965,8 +965,7 @@ fn source_acquisition_detail(precondition: &[String], detail: &str) -> String {
 struct SourceStagingGuard(PathBuf);
 impl Drop for SourceStagingGuard {
     fn drop(&mut self) {
-        let witness = crate::atoms::projectio::engine_state_witness();
-        let _ = crate::atoms::projectio::act_scratch_remove_tree(&witness, &self.0);
+        let _ = crate::atoms::attest::scratch_remove_tree(&self.0);
     }
 }
 
@@ -991,8 +990,7 @@ pub(crate) fn promote_staged_source(authorization: &crate::atoms::comparison::Ac
     crate::atoms::projectio::act_rename(authorization, destination, &backup, false, true).map_err(|err| format!("promotion-backup-failed: {err}"))?;
     match crate::atoms::projectio::act_rename(authorization, stage, destination, true, false) {
         Ok(()) => {
-            let witness = crate::atoms::projectio::engine_state_witness();
-            let _ = crate::atoms::projectio::act_scratch_remove_tree(&witness, &backup);
+            let _ = crate::atoms::attest::scratch_remove_tree(&backup);
             Ok(())
         }
         Err(err) => {
@@ -1005,8 +1003,7 @@ pub(crate) fn promote_staged_source(authorization: &crate::atoms::comparison::Ac
 }
 
 pub(crate) fn discard_staged_source(stage: &Path) {
-    let witness = crate::atoms::projectio::engine_state_witness();
-    let _ = crate::atoms::projectio::act_scratch_remove_tree(&witness, stage);
+    let _ = crate::atoms::attest::scratch_remove_tree(stage);
 }
 
 fn source_failure(

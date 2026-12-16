@@ -102,8 +102,7 @@ where
         .map_err(|error| format!("validated-sudoers-staging-clock-failed: {error}"))?
         .as_nanos();
     let staged_root = module_dir.join(format!(".sudoers-staging-{}-{nonce}", std::process::id()));
-    let scratch_witness = crate::atoms::projectio::engine_state_witness();
-    crate::atoms::projectio::act_scratch_make_dir_new(&scratch_witness, &staged_root).map_err(|error| {
+    crate::atoms::attest::scratch_make_dir_new(&staged_root).map_err(|error| {
         format!(
             "validated-sudoers-staging-create-failed {}: {error}",
             staged_root.display()
@@ -112,8 +111,7 @@ where
     struct StagedSudoersSource(PathBuf);
     impl Drop for StagedSudoersSource {
         fn drop(&mut self) {
-            let witness = crate::atoms::projectio::engine_state_witness();
-            let _ = crate::atoms::projectio::act_scratch_remove_tree(&witness, &self.0);
+            let _ = crate::atoms::attest::scratch_remove_tree(&self.0);
         }
     }
     let _staged_source = StagedSudoersSource(staged_root.clone());
@@ -124,7 +122,7 @@ where
                 fragment.source_path.display()
             )
         })?;
-        crate::atoms::projectio::act_scratch_write_new(&scratch_witness, &staged_root.join(&fragment.name), &bytes, 0o644).map_err(|error| {
+        crate::atoms::attest::scratch_write_new(&staged_root.join(&fragment.name), &bytes, 0o644).map_err(|error| {
             format!(
                 "validated-sudoers-staging-write-failed {}: {error}",
                 fragment.name
@@ -155,7 +153,7 @@ where
         let name = target.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| "validated-sudoers-fragment-name-invalid".to_string())?;
         let candidate = staged_root.join(format!(".validation-{name}"));
-        crate::atoms::projectio::act_scratch_write_new(&scratch_witness, &candidate, bytes, 0o644).map_err(|error| {
+        crate::atoms::attest::scratch_write_new(&candidate, bytes, 0o644).map_err(|error| {
             format!("validated-sudoers-validation-stage-failed {name}: {error}")
         })?;
         let candidate_text = candidate.to_string_lossy();
