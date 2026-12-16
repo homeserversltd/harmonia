@@ -694,7 +694,7 @@ fn remove_new_launcher_dirs(
             crate::atoms::projectio::act_scratch_remove_dir(authorization, path)
                 .map_err(|error| error.to_string())
         } else {
-            crate::atoms::r#do::symlink_converge::remove_dir(authorization, invocation, path)
+            crate::atoms::r#do::make_link::converge::remove_dir(authorization, invocation, path)
         };
         match removed {
             Ok(()) => {

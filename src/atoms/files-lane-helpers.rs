@@ -575,7 +575,7 @@ pub(crate) fn ownership_equal(
     Ok((true, true))
 }
 
-pub(crate) use crate::atoms::r#do::place_file::converge_files_authorized_with_interactable_policy;
+pub(crate) use crate::atoms::r#do::write_file::place::converge_files_authorized_with_interactable_policy;
 
 fn validate_executable_name(executable: &str) -> Result<(), String> {
     let path = Path::new(executable);

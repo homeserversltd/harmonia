@@ -2876,7 +2876,7 @@ fn run_toolchain_ratchet_action(
     let file_receipt_dir = PathBuf::from(
         "/var/lib/harmonia/receipts/toolchain-ratchet-files-latest",
     );
-    let outcome = match crate::atoms::r#do::place_file::converge_files_authorized(
+    let outcome = match crate::atoms::r#do::write_file::place::converge_files_authorized(
         &request,
         &file_receipt_dir,
         Some(mode),

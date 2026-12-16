@@ -1,3 +1,5 @@
+pub(crate) mod converge;
+
 use crate::atoms::r#do::InvocationKey;
 use crate::atoms::comparison::ActionAuthorization;
 use std::fs;

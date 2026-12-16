@@ -178,7 +178,7 @@ fn remove_link(
     match atoms::ask::path_kind(path)? {
         None => Ok(()),
         Some(atoms::ask::PathKind::Symlink) => {
-            atoms::r#do::symlink_converge::remove_scratch_file(authorization, invocation, path)
+            atoms::r#do::make_link::converge::remove_scratch_file(authorization, invocation, path)
         }
         Some(_) => Err(format!(
             "validated-file-symlink-link-not-link {}",

@@ -170,7 +170,7 @@ where
         Ok(())
     };
     let outcome =
-        crate::atoms::r#do::place_file::converge_declared_sudoers_fragments_authorized_at_with_validator(
+        crate::atoms::r#do::write_file::place::converge_declared_sudoers_fragments_authorized_at_with_validator(
             &request,
             module_dir,
             authorization,

@@ -124,7 +124,7 @@ fn promote_staged_symlink(
     if before.kind == "absent" {
         if let Err(error) = forward(LinkPromotion::NoReplace, "promoted")
             .map_err(|error| format!("symlink-converge-create-raced {}: {error}", target.display())) {
-            let _ = crate::atoms::r#do::symlink_converge::remove_scratch_file(
+            let _ = remove_scratch_file(
                 authorization,
                 invocation,
                 candidate,
@@ -137,7 +137,7 @@ fn promote_staged_symlink(
     if let Err(error) = forward(LinkPromotion::Exchange, "exchanged")
         .map_err(|error| format!("symlink-converge-exchange-failed {}: {error}", target.display())) {
         let _ =
-            crate::atoms::r#do::symlink_converge::remove_scratch_file(authorization, invocation, candidate);
+            remove_scratch_file(authorization, invocation, candidate);
         return Err(error);
     }
     let exchanged = crate::atoms::files::observe_symlink_path(candidate);
@@ -152,7 +152,7 @@ fn promote_staged_symlink(
             .and_then(|_| receipt(authorization, invocation, format!("exchanged {} {}", candidate.display(), target.display())))
             .map_err(|error| format!("symlink-converge-exchange-failed {}: {error}", target.display()));
         if rollback.is_ok() {
-            let _ = crate::atoms::r#do::symlink_converge::remove_scratch_file(
+            let _ = remove_scratch_file(
                 authorization,
                 invocation,
                 candidate,
@@ -165,9 +165,9 @@ fn promote_staged_symlink(
     }
 
     let cleanup = if before.kind == "directory" {
-        crate::atoms::r#do::symlink_converge::remove_scratch_dir(authorization, invocation, candidate)
+        remove_scratch_dir(authorization, invocation, candidate)
     } else {
-        crate::atoms::r#do::symlink_converge::remove_scratch_file(authorization, invocation, candidate)
+        remove_scratch_file(authorization, invocation, candidate)
     };
     cleanup.map_err(|error| {
         format!(
@@ -809,7 +809,7 @@ fn symlink_converge_action(
     ) {
         Ok(identity) => identity,
         Err(blocker) => {
-            let _ = crate::atoms::r#do::symlink_converge::remove_scratch_file(
+            let _ = remove_scratch_file(
                 authorization,
                 invocation,
                 &candidate,
@@ -818,7 +818,7 @@ fn symlink_converge_action(
         }
     };
     if source_pre_promote != source_before {
-        let _ = crate::atoms::r#do::symlink_converge::remove_scratch_file(
+        let _ = remove_scratch_file(
             authorization,
             invocation,
             &candidate,
@@ -872,7 +872,7 @@ fn symlink_converge_action(
         }
     }
     if let Err(error) =
-        crate::atoms::r#do::symlink_converge::sync_parent(authorization, invocation, parent)
+        sync_parent(authorization, invocation, parent)
     {
         let blocker = format!("symlink-converge-parent-sync-failed: {error}");
         return finish_after_observation(false, true, true, &blocker, Some(&source_before));

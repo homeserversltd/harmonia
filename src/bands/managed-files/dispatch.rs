@@ -233,7 +233,7 @@ pub(crate) fn symlink_converge_step(
             ))
         }
     };
-    crate::atoms::r#do::symlink_converge::symlink_converge(
+    crate::atoms::r#do::make_link::converge::symlink_converge(
         &crate::atoms::files::SymlinkConvergeRequest {
             source: PathBuf::from(string_arg(&step.args, "source")),
             target: PathBuf::from(string_arg(&step.args, "target")),
@@ -411,7 +411,7 @@ pub(crate) fn files_converge_step(
             .get("allow_same_root")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-    if let Some(outcome) = crate::atoms::r#do::place_file::same_root_directory_sync(
+    if let Some(outcome) = crate::atoms::r#do::write_file::place::same_root_directory_sync(
         &source_root,
         &target_root,
         module_dir,
@@ -707,7 +707,7 @@ fn hotfix_file_backfill_step(
         .as_deref()
         .map(crate::atoms::files::resolve_uid)
         .transpose()?;
-    crate::atoms::r#do::place_file::hotfix_file_backfill(
+    crate::atoms::r#do::write_file::place::hotfix_file_backfill(
         &target,
         &declared_bytes,
         mode,

@@ -3,8 +3,6 @@
 
 pub(crate) mod projectio;
 
-#[path = "place_file.rs"]
-pub(crate) mod place_file;
 #[path = "build-aur-pinned/index.rs"]
 pub(crate) mod build_aur_pinned;
 #[path = "build-crate/index.rs"]
@@ -68,6 +66,3 @@ impl InvocationKey {
         v.then_some(Self(()))
     }
 }
-
-#[path = "symlink-converge.rs"]
-pub(crate) mod symlink_converge;
