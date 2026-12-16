@@ -7,12 +7,59 @@ use crate::atoms::r#do::{change_unit::UnitVerb, InvocationKey};
 use crate::OperationOutcome;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path};
 
-const TARGET: &str = "/etc/systemd/system/model-slot@.service";
-const PAYLOAD: &str = "files_root/etc/systemd/system/model-slot@.service";
-const SLOTS: [&str; 6] = ["brain", "embed", "ear", "rerank", "eye", "mouth"];
+struct Adapter<'a> {
+    target: &'a str,
+    payload: &'a str,
+    slots: Vec<&'a str>,
+    unit_prefix: &'a str,
+    unit_suffix: &'a str,
+}
+
+fn adapter(args: &BTreeMap<String, Value>) -> Result<Adapter<'_>, String> {
+    let required = |name: &str| {
+        args.get(name).and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("template-instances-{name}-missing-or-empty"))
+    };
+    let target = required("template_target")?;
+    let payload = required("template_payload")?;
+    let unit_prefix = target
+        .strip_prefix("/etc/systemd/system/")
+        .and_then(|name| name.strip_suffix("@.service"))
+        .filter(|name| {
+            !name.is_empty()
+                && !name.contains("..")
+                && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
+        })
+        .ok_or("template-instances-template_target-invalid")?;
+    let unit_suffix = "service";
+    if payload.contains('\0')
+        || payload.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        || !Path::new(payload).components().all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err("template-instances-template_payload-invalid".to_string());
+    }
+    let mut seen = BTreeSet::new();
+    let slots = args.get("slots").and_then(Value::as_array)
+        .filter(|slots| !slots.is_empty())
+        .ok_or("template-instances-slots-missing-or-empty")?
+        .iter()
+        .map(|slot| {
+            let slot = slot.as_str().filter(|slot| {
+                !slot.is_empty()
+                    && slot.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-'))
+            }).ok_or_else(|| "template-instances-slots-invalid-or-empty".to_string())?;
+            if !seen.insert(slot) {
+                return Err("template-instances-slots-duplicate".to_string());
+            }
+            Ok(slot)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Adapter { target, payload, slots, unit_prefix, unit_suffix })
+}
 
 #[derive(Clone, Serialize)]
 pub(crate) struct UnitState {
@@ -30,7 +77,7 @@ pub(crate) struct Instance {
 
 #[derive(Serialize)]
 pub(crate) struct Template {
-    target: &'static str,
+    target: String,
     changed: bool,
     desired_sha256: String,
     mode: u32,
@@ -90,7 +137,8 @@ fn observe_unit(unit: &str) -> Result<UnitState, String> {
     })
 }
 
-pub(crate) fn plan(module_dir: &Path) -> Result<Plan, String> {
+pub(crate) fn plan(module_dir: &Path, args: &BTreeMap<String, Value>) -> Result<Plan, String> {
+    let adapter = adapter(args)?;
     let Some(local_ai) =
         crate::bands::stage_profile::read_device_local_ai()?.filter(|value| !value.is_null())
     else {
@@ -116,7 +164,7 @@ pub(crate) fn plan(module_dir: &Path) -> Result<Plan, String> {
     }
     // Validate every desired slot before observing a target or acquiring a mutation capability.
     let mut desired = Vec::new();
-    for slot in SLOTS {
+    for slot in adapter.slots {
         let model = slots
             .and_then(|slots| slots.get(slot))
             .and_then(|slot| slot.get("model"));
@@ -125,9 +173,9 @@ pub(crate) fn plan(module_dir: &Path) -> Result<Plan, String> {
             Some(Value::String(model)) if !model.is_empty() => true,
             _ => return Err(format!("model-slots-invalid-local_ai.slots.{slot}.model")),
         };
-        desired.push((format!("model-slot@{slot}.service"), filled));
+        desired.push((format!("{}@{slot}.{}", adapter.unit_prefix, adapter.unit_suffix), filled));
     }
-    let source = module_dir.join(PAYLOAD);
+    let source = module_dir.join(adapter.payload);
     let metadata = std::fs::symlink_metadata(&source)
         .map_err(|error| format!("model-slots-template-read-failed: {error}"))?;
     if !metadata.file_type().is_file() {
@@ -136,7 +184,7 @@ pub(crate) fn plan(module_dir: &Path) -> Result<Plan, String> {
     let bytes = std::fs::read(&source)
         .map_err(|error| format!("model-slots-template-read-failed: {error}"))?;
     let observed = crate::atoms::ask::backfill_file::probe::file(
-        Path::new(TARGET),
+        Path::new(adapter.target),
         &bytes,
         Some(0o644),
         DeclaredOwnership {
@@ -188,7 +236,7 @@ pub(crate) fn plan(module_dir: &Path) -> Result<Plan, String> {
             "current"
         },
         template: Some(Template {
-            target: TARGET,
+            target: adapter.target.to_owned(),
             changed,
             desired_sha256: crate::atoms::file_sha256(&bytes),
             mode: 0o644,
@@ -273,12 +321,13 @@ fn change(unit: &str, action: &str, invocation: &InvocationKey) -> Result<bool, 
 
 pub(crate) fn execute(
     module_dir: &Path,
+    args: &BTreeMap<String, Value>,
     invocation: Option<&InvocationKey>,
 ) -> Result<OperationOutcome, String> {
-    let plan = plan(module_dir)?;
+    let plan = plan(module_dir, args)?;
     if invocation.is_none() || !plan.different() {
         let mut envelope = AtomEnvelope::for_active_press(
-            "model-slots", serde_json::json!({"target": TARGET}), false,
+            "model-slots", serde_json::json!({"target": adapter(args)?.target}), false,
         );
         envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
             "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
@@ -310,7 +359,7 @@ pub(crate) fn execute(
     if let Some(template) = &plan.template {
         if template.changed {
             let file = crate::backfill_file::execute(crate::backfill_file::BackfillFileRequest {
-                path: Path::new(TARGET),
+                path: Path::new(&template.target),
                 declared_bytes: &template.bytes,
                 mode: Some(0o644),
                 ownership: DeclaredOwnership {

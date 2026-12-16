@@ -12,7 +12,11 @@
       "step_id": "model-slots-converge",
       "tool": "systemd",
       "permutation": "model-slots",
-      "args": {},
+      "args": {
+        "template_target": "/etc/systemd/system/model-slot@.service",
+        "template_payload": "files_root/etc/systemd/system/model-slot@.service",
+        "slots": ["brain", "embed", "ear", "rerank", "eye", "mouth"]
+      },
       "on_failure": "stop"
     }
   ]

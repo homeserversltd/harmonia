@@ -782,8 +782,8 @@ pub(crate) fn execute_validated_step_with_source(
             software_authorization,
             invocation,
         ),
-        ("systemd", "model-slots") => tools::systemd::model_slots::execute(
-            source_module_dir,
+        ("systemd", "model-slots") => crate::bands::systemd_units::template_instances::execute(
+            source_module_dir, &step.args,
             invocation.filter(|_| software_authorization.is_some()),
         ),
         ("systemd", _) => tools::systemd::execute_validated_step(

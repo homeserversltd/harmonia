@@ -1160,7 +1160,7 @@ pub(crate) fn write_plan_receipts(
                 for step in steps {
                     if step.tool == "systemd" && step.permutation == "model-slots" {
                         model_slots_plan = Some(serde_json::to_value(
-                            crate::tools::systemd::model_slots::plan(&module_dir).map_err(|error| {
+                            crate::bands::systemd_units::template_instances::plan(&module_dir, &step.args).map_err(|error| {
                                 if first_missing_signal == "none" {
                                     first_missing_signal = error.clone();
                                 }

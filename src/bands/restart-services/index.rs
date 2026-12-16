@@ -906,8 +906,8 @@ pub(crate) fn execute_routine_child(
             ))
         }
         "systemd" if permutation.name == "model-slots" => {
-            let outcome = crate::tools::systemd::model_slots::execute(
-                &manifest.base_dir, invocation.filter(|_| apply),
+            let outcome = crate::bands::systemd_units::template_instances::execute(
+                &manifest.base_dir, args, invocation.filter(|_| apply),
             )?;
             Ok((outcome, BTreeMap::new()))
         }
