@@ -72,11 +72,13 @@
             "MkDocs": true,
             "Vaultwarden": true,
             "Forgejo": true,
+            "Woodpecker": true,
             "Navidrome": true,
             "FileBrowser": true,
             "Calibre Web": true,
-            "FreshRSS": true,
-            "TTYD": true
+            "Yarr": true,
+            "SearXNG": true,
+            "Agora": true
           }
         },
         "data": {
@@ -178,6 +180,24 @@
               "type": "systemd",
               "port": 7070,
               "localURL": "https://rss.home.arpa",
+              "remoteURL": ""
+            },
+            {
+              "name": "SearXNG",
+              "description": "Private search",
+              "services": ["searxng"],
+              "type": "systemd",
+              "port": 8888,
+              "localURL": "https://search.home.arpa",
+              "remoteURL": ""
+            },
+            {
+              "name": "Agora",
+              "description": "Matrix chat",
+              "services": ["matrix-synapse"],
+              "type": "systemd",
+              "port": 8008,
+              "localURL": "https://agora.home.arpa",
               "remoteURL": ""
             }
           ]
