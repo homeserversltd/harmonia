@@ -1,3 +1,5 @@
 # Root is the safety net and runs nothing on its own.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+export EDITOR=micro
+export VISUAL=micro

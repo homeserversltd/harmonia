@@ -1,0 +1,8 @@
+for _dir in /usr/local/sbin /usr/sbin /sbin "$HOME/bin" "$HOME/.local/bin"; do
+  case ":$PATH:" in
+    *":$_dir:"*) ;;
+    *) PATH="${PATH:+$PATH:}$_dir" ;;
+  esac
+done
+unset _dir
+export PATH
