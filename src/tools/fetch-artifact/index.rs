@@ -1,4 +1,5 @@
 use serde_json::Value;
+use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
@@ -79,6 +80,26 @@ fn same_source_sha(left: &str, right: &str) -> bool {
     left.strip_prefix("sha-")
         .unwrap_or(left)
         .eq_ignore_ascii_case(right.strip_prefix("sha-").unwrap_or(right))
+}
+
+fn stamp_observe_only(component: &str, destination: &Path, outcome: CompareOutcome) -> Result<(), String> {
+    let declaration = declaration()?.ok_or("unknown-declaration-fetch-artifact")?;
+    let mut envelope = AtomEnvelope::for_active_press(
+        "fetch-artifact", serde_json::json!({"component": component, "destination": destination}), false,
+    );
+    let stamp = crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "fetch-artifact", "write-file", "",
+    );
+    declaration.execute_envelope_once(
+        &mut envelope, stamp, None,
+        || Ok(serde_json::json!({"outcome": format!("{outcome:?}")})),
+        |_| Ok(outcome), |_| Ok(Value::Null), |_, _| Ok(None),
+        |_, _, _, _, _| Err("fetch-artifact-unexpected-act".into()),
+        |_, _, _| Ok(()),
+    )?;
+    Ok(())
 }
 
 pub(crate) fn execute(
@@ -297,6 +318,7 @@ fn execute_with_module_provenance(
                 "state=Current; care=pull-repo digest and source identity match installed bytes; after=Current; road=artifact; digest_supplier=pull-repo; observed={installed_digest}; desired={installed_digest}; source_sha={source_identity}; diff=empty; movement=none{profile_receipt_fields}"
             ),
         )?;
+        stamp_observe_only(component, destination, CompareOutcome::Current)?;
         return Ok(FetchArtifactExecution {
             outcome: crate::OperationOutcome {
                 ok: true,
@@ -432,6 +454,7 @@ fn execute_with_module_provenance(
                 &receipt_dir.join("harmonia-atoms.log"), true, false,
                 &format!("state=Current; care=bytes-true currentness; after=Current; road=artifact; digest_supplier=release; observed={observed}; desired={desired}; diff=empty; movement=none{profile_receipt_fields}"),
             )?;
+            stamp_observe_only(component, destination, CompareOutcome::Current)?;
             return Ok(FetchArtifactExecution {
                 outcome: crate::OperationOutcome {
                     ok: true, changed: false, skipped: true,
@@ -532,6 +555,7 @@ fn execute_with_module_provenance(
                     "state=Drift; care=all configured Release candidates refused; after=Drift; reason={exhaustion_signal}; installed_artifact_preserved=true"
                 ),
             )?;
+            stamp_observe_only(component, destination, CompareOutcome::Debt)?;
             return Ok(FetchArtifactExecution {
                 outcome: crate::OperationOutcome {
                     ok: true,
@@ -647,6 +671,7 @@ fn execute_with_module_provenance(
                 release_digest.as_deref().unwrap_or(&effective_source_sha)
             ),
         )?;
+        stamp_observe_only(component, destination, CompareOutcome::Current)?;
         return Ok(FetchArtifactExecution {
             outcome: crate::OperationOutcome {
                 ok: true,
@@ -675,12 +700,7 @@ fn execute_with_module_provenance(
             false,
             &format!("state=Drift; care=release digest/marker comparison only; after=Drift (planned); observed={observed_identity}; desired={desired_identity}; diff=nonempty; movement=none{profile_receipt_fields}"),
         )?;
-        let stamp = crate::module_dispatch::execution_stamp(
-            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-            crate::deeds::active_step_id().as_deref().unwrap_or(""),
-            "fetch-artifact", "fetch-artifact", "Planned",
-        );
-        crate::receipts::record_atom_stamp(stamp);
+        stamp_observe_only(component, destination, CompareOutcome::Different)?;
         return Ok(FetchArtifactExecution {
             outcome: crate::OperationOutcome {
                 ok: true,
@@ -787,25 +807,6 @@ fn execute_with_module_provenance(
             );
         }
         crate::write_json(&receipt_dir.join("fallback.json"), &fallback_receipt)?;
-        if !apply {
-            crate::atoms::attest::fetch_artifact::attest(
-                &receipt_dir.join("harmonia-atoms.log"),
-                true,
-                false,
-                &format!("state=Drift; care=release miss requires source build; after=Drift (planned){profile_receipt_fields}"),
-            )?;
-            return Ok(FetchArtifactExecution {
-                outcome: crate::OperationOutcome {
-                    ok: true,
-                    changed: false,
-                    skipped: true,
-                    message: "fetch-artifact-planned".into(),
-                    command: None,
-                },
-                source_sha: effective_source_sha,
-                artifact_path: installed_binary.to_path_buf(),
-            });
-        }
         let build = crate::build_crate::run_build_with_mode_for_component(
             source_dir,
             &effective_source_sha,
@@ -852,49 +853,25 @@ fn execute_with_module_provenance(
     } else {
         registry_download.ok_or("fetch-artifact-registry-download-missing")?
     };
-    if !apply {
-        crate::atoms::attest::fetch_artifact::attest(
-            &receipt_dir.join("harmonia-atoms.log"),
-            true,
-            false,
-            &format!("state=Drift; care=manifest and digest verified; after=Drift (planned){profile_receipt_fields}"),
-        )?;
-        let stamp = crate::module_dispatch::execution_stamp(
-            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
-            crate::deeds::active_step_id().as_deref().unwrap_or(""),
-            "fetch-artifact", "fetch-artifact", "Planned",
-        );
-        crate::receipts::record_atom_stamp(stamp);
-        return Ok(FetchArtifactExecution {
-            outcome: crate::OperationOutcome {
-                ok: true,
-                changed: false,
-                skipped: true,
-                message: "fetch-artifact-planned".into(),
-                command: None,
-            },
-            source_sha: effective_source_sha,
-            artifact_path: installed_binary.to_path_buf(),
-        });
-    }
     let invocation = invocation.ok_or("fetch-artifact-invocation-key-missing")?;
     let mut xenia_stage = if xenia_artifact { Some(XeniaStage::create()?) } else { None };
     let staged_artifact = xenia_stage.as_ref().map(XeniaStage::artifact);
     let destination = staged_artifact.as_deref().unwrap_or(destination);
     let release_staging = if xenia_artifact { None } else { release_staging };
-    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
     let mut envelope = AtomEnvelope::for_active_press(
         "fetch-artifact", serde_json::json!({"component": component, "destination": destination}), true,
     );
     // Force Drift only for the pre-act observation; allow convergence afterward.
     let force_stage_pre_act = std::cell::Cell::new(true);
-    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+    let stamp = crate::module_dispatch::execution_stamp(
         "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""),
         "fetch-artifact", "write-file", "",
-    ));
-    let result = crate::atoms::comparison::execute_envelope(
+    );
+    let declaration = declaration()?.ok_or("unknown-declaration-fetch-artifact")?;
+    let result = declaration.execute_envelope(
         &mut envelope,
+        stamp,
         Some(invocation),
         || {
             if force_stage_pre_act.replace(false) {
