@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod dispatch;
+mod make_symlink;
 mod fragments;
 mod config_plane;
 mod sudoers_step;

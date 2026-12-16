@@ -6,8 +6,6 @@ pub(crate) mod projectio;
 #[path = "backfill_file.rs"]
 pub(crate) mod backfill_file;
 
-#[path = "make_symlink.rs"]
-pub(crate) mod make_symlink;
 #[path = "place_file.rs"]
 pub(crate) mod place_file;
 #[path = "build-aur-pinned/index.rs"]

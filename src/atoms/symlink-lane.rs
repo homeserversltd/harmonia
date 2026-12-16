@@ -161,35 +161,3 @@ pub(crate) fn symlink_diff_decision(
         crate::atoms::comparison::DiffDecision::Different
     }
 }
-
-pub(crate) fn validated_symlink(
-    receipt_dir: &Path,
-    name: &str,
-    source: &Path,
-    target: &Path,
-    validator_program: &str,
-    validator_args: &[String],
-    reload_program: Option<&str>,
-    reload_args: &[String],
-    timeout_secs: u64,
-    apply: bool,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<crate::OperationOutcome, String> {
-    crate::atoms::r#do::make_symlink::execute(
-        crate::atoms::r#do::make_symlink::ValidatedFileSymlinkRequest {
-            receipt_dir,
-            name,
-            desired_source: source,
-            source,
-            target,
-            validator_program,
-            validator_args,
-            reload_program,
-            reload_args,
-            timeout_secs,
-            apply,
-            returned_receipt: None,
-        },
-        invocation,
-    )
-}

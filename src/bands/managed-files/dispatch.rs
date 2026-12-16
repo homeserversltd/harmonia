@@ -191,8 +191,8 @@ pub(crate) fn validated_symlink_step_with_receipt(
 ) -> Result<OperationOutcome, String> {
     let source = PathBuf::from(string_arg(&step.args, "source"));
     let target = PathBuf::from(string_arg(&step.args, "target"));
-    crate::atoms::r#do::make_symlink::execute(
-        crate::atoms::r#do::make_symlink::ValidatedFileSymlinkRequest {
+    super::make_symlink::execute(
+        super::make_symlink::ValidatedFileSymlinkRequest {
             receipt_dir: module_dir,
             name: &step.step_id,
             desired_source: &source,
@@ -260,8 +260,8 @@ pub(crate) fn validated_file_symlink_step(
     let target = PathBuf::from(string_arg(&step.args, "target"));
     let validator_args = string_array_arg(&step.args, "validator_args");
     let reload_args = string_array_arg(&step.args, "reload_args");
-    crate::atoms::r#do::make_symlink::execute(
-        crate::atoms::r#do::make_symlink::ValidatedFileSymlinkRequest {
+    super::make_symlink::execute(
+        super::make_symlink::ValidatedFileSymlinkRequest {
             receipt_dir: module_dir,
             name: &step.step_id,
             desired_source: &desired_source,
