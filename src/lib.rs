@@ -16,7 +16,6 @@ pub(crate) mod build_crate;
 pub(crate) mod build_venv;
 #[path = "tools/check-health/index.rs"]
 pub(crate) mod check_health;
-mod demo_registry;
 #[cfg(feature = "test-facade")]
 pub mod filesystem;
 pub(crate) mod known_good_ledger;
@@ -266,8 +265,6 @@ struct OperationOutcome {
 
 #[path = "bands/index.rs"]
 mod bands;
-
-pub(crate) use ratchet_aur_package::pinned_artifacts_command;
 
 pub mod device_profile;
 mod interactables;
@@ -893,8 +890,6 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
         Some("capsule") => args.get(1).is_some_and(|arg| arg == "verify"),
         Some("run-profile") => !args.iter().any(|arg| arg == "--apply"),
         Some("ruyi") => matches!(args.get(1).map(String::as_str), None | Some("show")),
-        Some("demo") => matches!(args.get(1).map(String::as_str), None | Some("list")),
-        Some("pinned-artifacts") => args.get(1).is_some_and(|arg| arg == "check"),
         _ => false,
     };
     let _read_forwarding = (!envelope_update).then(|| hyalos::ReadGuard::enter(read_only));
@@ -904,9 +899,7 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
     let _receipt_scope = receipt_dir_arg(&args).map(|path| crate::receipts::ReceiptScopeGuard::enter(&path));
     match args.first().map(String::as_str) {
         Some("version") => {
-            let marker = std::hint::black_box(env!("HARMONIA_LIVENESS_MARKER"));
-            let sha = marker.strip_prefix("harmonia.liveness.v1").unwrap_or("unknown");
-            println!("{{\"binary\":\"harmonia\",\"component\":\"{}\",\"source_sha\":\"{}\"}}", COMPILED_COMPONENT, sha);
+            println!("{}", version_payload());
             Ok(())
         }
         Some("touch") => touch_command(&args[1..]),
@@ -936,7 +929,6 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
             }
             update_from_certificate(&args[1..], invocation)
         }
-        Some("demo") => demo_command(&args[1..], invocation),
         Some("beam") => beam_command(&args[1..]),
         Some("ruyi") => ruyi_command(&args[1..]),
         Some("xenia") => xenia_command(&args[1..]),
@@ -1029,20 +1021,6 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
             let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| output_dir.join("receipts"));
             let mode = MoltMode::parse(value_arg_string(&args, "--mode"))?;
             molt(&harmonia_root, profile_id, &output_dir, &receipt_dir, mode)
-        }
-        Some("pinned-artifacts") => {
-            let action = args
-                .get(1)
-                .ok_or("pinned-artifacts requires <check|nudge|bless>")?;
-            let path = args
-                .get(2)
-                .ok_or("pinned-artifacts requires <profile-index-json>")?;
-            let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-            let receipt_dir = receipt_dir_arg(&args)
-                .unwrap_or_else(|| PathBuf::from("target/harmonia-pinned-artifacts"));
-            let lock_path =
-                value_arg(&args, "--lock").unwrap_or_else(|| default_pinned_lock_path(&profile));
-            pinned_artifacts_command(action, &profile, &lock_path, &receipt_dir, &args, invocation.key())
         }
         Some("homeserver-update") => {
             let path = args
@@ -1175,7 +1153,8 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
                     .unwrap_or_else(|| "homeconsole-sync-failed".to_string()))
             }
         }
-        _ => usage(),
+        Some(command) => { usage()?; Err(format!("unknown-command:{command}")) },
+        None => usage(),
     }
 }
 
@@ -1310,21 +1289,10 @@ pub(crate) fn explain() -> Result<(), String> {
     Ok(())
 }
 
-fn demo_command(args: &[String], _invocation: Invocation) -> Result<(), String> {
-    let name = args.first().map(String::as_str);
-    if name.is_none() || name == Some("list") {
-        println!("schema=harmonia.demo.list.v1");
-        println!("ok=true");
-        for name in demo_registry::NAMES {
-            println!("name={name}");
-        }
-        return Ok(());
-    }
-    let name = name.unwrap();
-    if !demo_registry::NAMES.contains(&name) {
-        return Err(format!("unknown-demo-name={name}"));
-    }
-    demo_registry::run(name)
+pub(crate) fn version_payload() -> serde_json::Value {
+    let marker = std::hint::black_box(env!("HARMONIA_LIVENESS_MARKER"));
+    let sha = marker.strip_prefix("harmonia.liveness.v1").unwrap_or("unknown");
+    json!({"binary": "harmonia", "component": COMPILED_COMPONENT, "source_sha": sha})
 }
 
 fn ruyi_command(args: &[String]) -> Result<(), String> {
@@ -1407,7 +1375,6 @@ pub(crate) fn usage() -> Result<(), String> {
     println!("harmonia {}", VERSION);
     println!("usage:");
     println!("  --debug (any position): mark this invocation's Hyalos deeds for full logging");
-    println!("  harmonia demo [<name>|list]");
     println!("  harmonia explain");
     println!("  harmonia inspect-profile <profiles/<id>/index.json>");
     println!("  harmonia toolbelt");
@@ -1429,9 +1396,6 @@ pub(crate) fn usage() -> Result<(), String> {
     println!("  harmonia run-profile <profiles/<id>/index.json> [--apply] [--receipt-dir <path>] [--intent-id <id>]");
     println!("  harmonia subscription show");
     println!("  harmonia molt <profile-id> --out <path> [--harmonia-root <path>] [--mode copy|symlink] [--receipt-dir <path>]");
-    println!("  harmonia pinned-artifacts check <profiles/<id>/index.json> [--lock <path>] [--receipt-dir <path>]");
-    println!("  harmonia pinned-artifacts nudge <profiles/<id>/index.json> --lock <path> --artifact <name> --candidate <path> --version <version> --sha256 <sha256> [--receipt-dir <path>]");
-    println!("  harmonia pinned-artifacts bless <profiles/<id>/index.json> --lock <path> --artifact <name> --candidate <path> --version <version> --sha256 <sha256> [--install-path <path>] [--apply] [--receipt-dir <path>]");
     println!("  harmonia homeserver-update <profiles/homeserver/index.json> [--apply] [--receipt-dir <path>]");
     println!("  harmonia homeconsole-update <profiles/homeconsole/index.json> [--apply] [--receipt-dir <path>] [--intent-id <id>]");
     println!("  harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");

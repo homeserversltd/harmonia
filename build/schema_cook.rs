@@ -39,6 +39,18 @@ fn emit_table(out: &mut String, name: &str, entries: &[(String, String)]) {
     out.push_str("];\n");
 }
 
+fn aliases(value: &Value) -> Vec<Vec<String>> {
+    value.get("aliases").map(|aliases| {
+        aliases.as_array().expect("aliases array").iter().map(|alias| {
+            let tokens: Vec<String> = alias.as_array().expect("alias token array").iter()
+                .map(|token| token.as_str().filter(|s| !s.is_empty())
+                    .expect("non-empty alias token").to_owned()).collect();
+            assert!(!tokens.is_empty(), "empty alias token array");
+            tokens
+        }).collect()
+    }).unwrap_or_default()
+}
+
 pub fn generate() {
     println!("cargo:rerun-if-changed=schema");
     let mut files = Vec::new();
@@ -85,12 +97,15 @@ pub fn generate() {
             let tokens = value.get("cli_tokens").and_then(Value::as_array).expect("cli_tokens array");
             assert!(!tokens.is_empty(), "empty cli_tokens: {}", path.display());
             let tokens: Vec<String> = tokens.iter().map(|v| v.as_str().filter(|s| !s.is_empty()).expect("non-empty cli token").to_owned()).collect();
-            routes.push((tokens, name.clone()));
+            for alias in aliases(&value) {
+                routes.push((alias, name.clone()));
+            }
             if let Some(aliases) = value.get("legacy_aliases") {
                 for alias in aliases.as_array().expect("legacy_aliases array") {
                     routes.push((vec![alias.as_str().filter(|s| !s.is_empty()).expect("non-empty legacy alias").to_owned()], name.clone()));
                 }
             }
+            let mut parent_claimed = false;
             if let Some(declared) = value.get("variants") {
                 for variant in declared.as_array().expect("variants array") {
                     let variant_name = variant.get("path").and_then(Value::as_str)
@@ -110,9 +125,14 @@ pub fn generate() {
                     object.insert("read_only".into(), Value::Bool(read_only));
                     commands.push((variant_name.to_owned(), serde_json::to_string(&seat).expect("variant JSON")));
                     routes.push((variant_tokens.clone(), variant_name.to_owned()));
+                    for alias in aliases(variant) {
+                        parent_claimed |= alias == tokens;
+                        routes.push((alias, variant_name.to_owned()));
+                    }
                     variants.push((variant_name.to_owned(), variant_tokens, read_only));
                 }
             }
+            if !parent_claimed { routes.push((tokens, name.clone())); }
             commands.push((name, raw));
         } else if path.starts_with("schema/intents") {
             let name = relative_name(&path, Path::new("schema/intents"));

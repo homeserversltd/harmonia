@@ -494,7 +494,7 @@ fn dispatch(envelope: Value) -> i32 {
     if matches!(transition.as_str(), "update" | "update-module") {
         return dispatch_update(envelope, &transition);
     }
-    let read_only = matches!(transition.as_str(), "toolbelt" | "explain" | "touch/check"
+    let read_only = matches!(transition.as_str(), "version" | "ruyi" | "toolbelt" | "explain" | "touch/check"
         | "interactable/list" | "interactable/inspect" | "update-check"
         | "ledger" | "beam" | "xenia/plan" | "subscription/show" | "validate-ladder"
         | "inspect-profile" | "plan-run")
@@ -503,6 +503,9 @@ fn dispatch(envelope: Value) -> i32 {
     let _read_deeds = read_only.then(|| crate::deeds::ObservationGuard::enter(true));
     let mut failure_payload = None;
     let result = match transition.as_str() {
+        "version" => Ok(crate::version_payload()),
+        "ruyi" => crate::ruyi_show_value(),
+        "capsule" => Err("capsule-subcommand-required".into()),
         "toolbelt" => toolbelt_payload(),
         "explain" => explain_payload(),
         "touch/check" => touch_payload(&envelope),
