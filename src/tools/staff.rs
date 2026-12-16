@@ -5,7 +5,7 @@ use crate::atoms::r#do::InvocationKey;
 use crate::tools::ladder::ValidatedStep;
 use crate::{CmdResult, OperationOutcome};
 use serde_json::{Map, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -251,53 +251,71 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
     };
     let timeout = step.args.get("timeout_secs").and_then(Value::as_u64)
         .filter(|seconds| *seconds != 0).unwrap_or(DEFAULT_TIMEOUT_SECS);
-    let (id, last) = observe(step, observe_intent, "observe", timeout);
-    let Some(decision) = convergence.compare(last.as_ref(), observe_intent) else {
-        return Ok(result(observe_intent, "Blocked", false, &id, Some("staff-ask-observation-failed"), false, false, last));
-    };
-    let diff = match decision { DiffDecision::Empty => "Empty", DiffDecision::Different => "Different" };
     let lane = step.args.get("lane").and_then(Value::as_str);
-    if decision == DiffDecision::Empty || !apply || (lane.is_some() && lane != active_lane) {
-        return Ok(result(observe_intent, diff, false, &id, None, false, false, last));
-    }
-    let id = send_id(&step.step_id, "act");
-    let Some(json) = envelope(act_intent, &id, &step.args["act"]) else {
-        return Ok(result(act_intent, diff, false, &id, Some("staff-ask-act-failed"), false, false, last));
-    };
-    let argv = curl_args(act_intent, &json, timeout);
-    let attempted = Cell::new(false);
-    let mut atom = AtomEnvelope::for_active_press("staff-ask", serde_json::json!({"intent": act_intent}), true);
-    let movement = std::cell::RefCell::new(None);
+    let effective_apply = apply && !(lane.is_some() && lane != active_lane);
+    let mut atom = AtomEnvelope::for_active_press("staff-ask", serde_json::json!({"intent": act_intent}), effective_apply);
     atom.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "staff", "staff-ask", ""));
-    let action = comparison::execute_envelope_once(&mut atom, invocation,
-        || Ok(serde_json::json!(decision == DiffDecision::Different)),
-        |different| Ok(if different.as_bool() == Some(true) { CompareOutcome::Different } else { CompareOutcome::Current }),
+
+    let observations = Cell::new(0);
+    let latest = RefCell::new((String::new(), None));
+    let act_id = RefCell::new(None::<String>);
+    let attempted = Cell::new(false);
+    let act_result = RefCell::new(None::<CmdResult>);
+    let action = comparison::execute_envelope(&mut atom, invocation,
+        || {
+            let phase = if observations.replace(observations.get() + 1) == 0 { "observe" } else { "read-back" };
+            let (id, last) = observe(step, observe_intent, phase, timeout);
+            let decision = match convergence.compare(last.as_ref(), observe_intent) {
+                Some(DiffDecision::Empty) => "Empty",
+                Some(DiffDecision::Different) => "Different",
+                None => "Blocked",
+            };
+            *latest.borrow_mut() = (id, last);
+            Ok(serde_json::json!(decision))
+        },
+        |decision| Ok(match decision.as_str() {
+            Some("Empty") => CompareOutcome::Current,
+            Some("Different") => CompareOutcome::Different,
+            _ => CompareOutcome::Blocked,
+        }),
         |_| Ok(Value::Null), |_, _| Ok(None),
         |authorization, key, _, _, _| {
+            let id = send_id(&step.step_id, "act");
+            *act_id.borrow_mut() = Some(id.clone());
+            let json = envelope(act_intent, &id, &step.args["act"])
+                .ok_or_else(|| "staff-ask-act-failed".to_string())?;
+            let argv = curl_args(act_intent, &json, timeout);
             attempted.set(true);
-            let value = authorized_capture(&authorization, key, CURL, &argv, None,
-                Duration::from_secs(timeout), None, None)?;
-            *movement.borrow_mut() = Some(value);
+            let movement = authorized_capture(&authorization, key, CURL, &argv, None,
+                Duration::from_secs(timeout), None, None)
+                .map_err(|_| "staff-ask-act-failed".to_string())?;
+            let mut act = CmdResult { ok: movement.ok, code: movement.code.unwrap_or(-1),
+                stdout: movement.stdout, stderr: movement.stderr.replace(&json, "[redacted]") };
+            let succeeded = convergence.act_succeeded(&act, act_intent);
+            act.stdout = act.stdout.replace(&json, "[redacted]");
+            *act_result.borrow_mut() = Some(act);
+            if !succeeded { return Err("staff-ask-act-failed".into()); }
             Ok(Value::Null)
         }, |_, _, _| Ok(()));
-    let movement = match (action, movement.into_inner()) {
-        (Ok(CompareOutcome::Different), Some(movement)) => movement,
-        _ => return Ok(result(act_intent, diff, attempted.get(), &id, Some("staff-ask-act-failed"), false, false,
-            if attempted.get() { None } else { last })),
-    };
-    let mut act = CmdResult { ok: movement.ok, code: movement.code.unwrap_or(-1),
-        stdout: movement.stdout,
-        stderr: movement.stderr.replace(&json, "[redacted]") };
-    if !convergence.act_succeeded(&act, act_intent) {
-        act.stdout = act.stdout.replace(&json, "[redacted]");
-        return Ok(result(act_intent, diff, true, &id, Some("staff-ask-act-failed"), false, false, Some(act)));
+
+    let (id, last) = latest.into_inner();
+    match action {
+        Ok(CompareOutcome::Blocked) => Ok(result(observe_intent, "Blocked", false, &id, Some("staff-ask-observation-failed"), false, false, last)),
+        Ok(CompareOutcome::Current) => Ok(result(observe_intent, "Empty", false, &id, None, false, false, last)),
+        Ok(CompareOutcome::Planned) => Ok(result(observe_intent, "Different", false, &id, None, false, false, last)),
+        Ok(CompareOutcome::Different) => Ok(result(observe_intent, "Different", true, &id, None, false, true, last)),
+        Err(_) if observations.get() > 1 => {
+            let signal = match atom.movement.get("verification").and_then(Value::as_str) {
+                Some("Different") => "staff-ask-act-did-not-converge",
+                _ => "staff-ask-observation-failed",
+            };
+            Ok(result(observe_intent, "Different", true, &id, Some(signal), false, false, last))
+        },
+        _ => {
+            let id = act_id.into_inner().unwrap_or_else(|| send_id(&step.step_id, "act"));
+            let command = if attempted.get() { act_result.into_inner() } else { last };
+            Ok(result(act_intent, "Different", attempted.get(), &id, Some("staff-ask-act-failed"), false, false, command))
+        },
     }
-    let (id, last) = observe(step, observe_intent, "read-back", timeout);
-    let signal = match convergence.compare(last.as_ref(), observe_intent) {
-        Some(DiffDecision::Empty) => None,
-        Some(DiffDecision::Different) => Some("staff-ask-act-did-not-converge"),
-        None => Some("staff-ask-observation-failed"),
-    };
-    Ok(result(observe_intent, diff, true, &id, signal, false, signal.is_none(), last))
 }
