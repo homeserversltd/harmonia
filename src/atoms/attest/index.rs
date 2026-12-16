@@ -62,6 +62,209 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use sha2::{Digest, Sha256};
 
+// Engine-private state is not an appliance projection. Keep its durable writes
+// in the attestation engine, without acquiring a Do capability.
+fn engine_check_path(path: &Path, allow_leaf_symlink: bool) -> std::io::Result<()> {
+    use std::path::{Component, PathBuf};
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        if component == Component::ParentDir {
+            return Err(std::io::Error::other(format!("projectio-path-dotdot-refused {}", path.display())));
+        }
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink()
+                && !(allow_leaf_symlink && current == path) => {
+                return Err(std::io::Error::other(format!("engine-path-symlink-refused {}", current.display())));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_engine_dir(path: &Path) -> std::io::Result<()> {
+    engine_check_path(path, false)?;
+    if path.as_os_str().is_empty() { return Ok(()); }
+    let mut missing = Vec::new();
+    for part in path.ancestors().filter(|part| !part.as_os_str().is_empty()) {
+        match fs::symlink_metadata(part) {
+            Ok(metadata) if metadata.is_dir() => break,
+            Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::NotADirectory, "projectio-parent-not-directory")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(part.to_path_buf()),
+            Err(error) => return Err(error),
+        }
+    }
+    for part in missing.iter().rev() {
+        match fs::create_dir(part) {
+            Ok(()) => crate::atoms::touch::record_made_directory(part, "self"),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(part).is_ok_and(|m| m.is_dir()) => {},
+            Err(error) => return Err(error),
+        }
+        if !fs::symlink_metadata(part).is_ok_and(|m| m.is_dir()) {
+            return Err(std::io::Error::other(format!("projectio-readback-make-dir-mismatch {}", part.display())));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn set_engine_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // Preserve the original leaf-symlink refusal signal.
+    engine_check_path(path, true)?;
+    let before = fs::symlink_metadata(path)?;
+    if before.file_type().is_symlink() {
+        return Err(std::io::Error::other(format!("projectio-mode-symlink-refused {}", path.display())));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    if before.mode() & 0o7777 != mode & 0o7777 {
+        crate::atoms::touch::record_lane(path, "self");
+    }
+    if !fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.mode() & 0o7777 == mode & 0o7777) {
+        return Err(std::io::Error::other(format!("projectio-readback-mode-mismatch {}", path.display())));
+    }
+    Ok(())
+}
+
+pub(crate) fn sync_engine_dir(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    engine_check_path(path, false)?;
+    let directory = OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    let before = directory.metadata()?;
+    directory.sync_all()?;
+    if !fs::symlink_metadata(path).is_ok_and(|after| after.is_dir() && after.dev() == before.dev() && after.ino() == before.ino()) {
+        return Err(std::io::Error::other(format!("projectio-readback-sync-mismatch {}", path.display())));
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_engine_alias(path: &Path) -> std::io::Result<()> {
+    engine_check_path(path, true)?;
+    fs::remove_file(path)?;
+    crate::atoms::touch::record_lane(path, "self");
+    if !matches!(fs::symlink_metadata(path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(std::io::Error::other(format!("projectio-readback-remove-mismatch {}", path.display())));
+    }
+    Ok(())
+}
+
+fn engine_temp_owner(name: &str, target: &str) -> Option<u32> {
+    if let Some(body) = name.strip_prefix(".projectio-absent-") {
+        let (pid, sequence) = body.split_once('-')?;
+        return (!sequence.is_empty() && sequence.bytes().all(|b| b.is_ascii_digit()) && !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| pid.parse::<u32>().ok().filter(|pid| *pid != 0)).flatten();
+    }
+    let body = if let Some(body) = name.strip_prefix(".projectio-engine-state-").or_else(|| name.strip_prefix(".projectio-known-good-")) {
+        body.strip_suffix(".backup")?
+    } else {
+        name.strip_prefix(".projectio-")?
+    };
+    let mut fields = body.splitn(3, '-');
+    let pid = fields.next()?;
+    let sequence = fields.next()?;
+    let filename = fields.next()?;
+    if pid.is_empty() || sequence.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit())
+        || !sequence.bytes().all(|b| b.is_ascii_digit()) || filename != target { return None; }
+    pid.parse::<u32>().ok().filter(|pid| *pid != 0)
+}
+
+fn cleanup_engine_temporaries(target: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) else { return Ok(()); };
+    let Some(name) = target.file_name().and_then(|name| name.to_str()) else { return Ok(()); };
+    let error = |operation: &str, path: &Path, error: std::io::Error| format!("projectio-{operation} {}: {error}", path.display());
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(error("temp-cleanup-read", parent, e)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| error("temp-cleanup-entry", parent, e))?;
+        let Some(entry_name) = entry.file_name().to_str().map(str::to_owned) else { continue; };
+        let Some(pid) = engine_temp_owner(&entry_name, name) else { continue; };
+        let path = entry.path();
+        let before = match fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_file() => m,
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(error("temp-cleanup-stat", &path, e)),
+        };
+        let live = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if live == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) { continue; }
+        let after = match fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_file() => m,
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(error("temp-cleanup-recheck", &path, e)),
+        };
+        if before.dev() != after.dev() || before.ino() != after.ino() { continue; }
+        match fs::remove_file(&path) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(error("temp-cleanup-remove", &path, e)),
+        }
+    }
+    Ok(())
+}
+
+fn engine_write_file(target: &Path, bytes: &[u8], mode: u32, exclusive: bool) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    // An existing leaf, including a symlink, must reach RENAME_NOREPLACE so
+    // immutable-rung collisions retain their AlreadyExists result.
+    engine_check_path(target, exclusive)?;
+    if !exclusive { cleanup_engine_temporaries(target).map_err(std::io::Error::other)?; }
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("target");
+    let mut temporary = None;
+    for sequence in 0..1000u32 {
+        let path = parent.join(format!(".projectio-{}-{sequence}-{name}", std::process::id()));
+        match OpenOptions::new().write(true).read(true).create_new(true).open(&path) {
+            Ok(file) => { temporary = Some((file, path)); break; }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(std::io::Error::other(format!("projectio-temp-create {}: {error}", path.display()))),
+        }
+    }
+    let (mut file, path) = temporary.ok_or_else(|| std::io::Error::other(format!("projectio-temp-create-exhausted {}", parent.display())))?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        if exclusive {
+            let from = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            let to = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+            if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        } else {
+            fs::rename(&path, target)?;
+        }
+        crate::atoms::touch::record_lane(target, "self");
+        sync_engine_dir(parent)?;
+        if !fs::symlink_metadata(target).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o7777 == mode & 0o7777)
+            || !fs::read(target).is_ok_and(|actual| actual == bytes) {
+            return Err(std::io::Error::other(format!("projectio-readback-write-mismatch {}", target.display())));
+        }
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&path); }
+    result
+}
+
+pub(crate) fn put_engine_file(target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    engine_write_file(target, bytes, mode, false)
+}
+
+pub(crate) fn create_engine_file_exclusive(target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    engine_write_file(target, bytes, mode, true)
+}
+
 /// Attestation-owned no-follow read handle for source observation.
 #[cfg(unix)]
 pub(crate) fn open_nofollow_read(path: &Path) -> Result<File, String> {

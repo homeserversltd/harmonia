@@ -228,16 +228,14 @@ pub(crate) fn materialize_latest_receipt_dir(
     }
     crate::atoms::attest::prepare_receipt_parent(receipt_dir)?;
     let parent = receipt_dir.parent().unwrap_or_else(|| Path::new("."));
-    let witness = crate::atoms::projectio::engine_state_witness();
-    crate::atoms::projectio::act_sync(&witness, parent)
+    crate::atoms::attest::sync_engine_dir(parent)
         .map_err(|error| format!("{error_prefix}-parent-sync-failed: {error}"))?;
     Ok(receipt_dir.to_path_buf())
 }
 
 fn unlink_latest_alias(path: &Path) -> Result<(), String> {
     // unlink(2) removes the alias itself and never follows its old run target.
-    let witness = crate::atoms::projectio::engine_state_witness();
-    crate::atoms::projectio::engine_remove(&witness, path, false)
+    crate::atoms::attest::remove_engine_alias(path)
         .map_err(|error| format!("receipt-latest-alias-unlink-failed {}: {error}", path.display()))
 }
 

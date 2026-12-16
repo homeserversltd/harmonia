@@ -244,8 +244,7 @@ pub(crate) fn prove_installed_state(
             ));
         }
     }
-    let witness = crate::atoms::projectio::engine_state_witness();
-    crate::atoms::projectio::engine_make_dir(&witness, receipt_boundary).map_err(|e| e.to_string())?;
+    crate::atoms::attest::ensure_engine_dir(receipt_boundary).map_err(|e| e.to_string())?;
     let proof_time_unix_ms = now_ms();
     let (syzygy_sha, syzygy_signal, stamp_verdict, stamp_sha, stamp_signal) =
         committed_transaction_evidence(receipt_boundary);
@@ -265,7 +264,7 @@ pub(crate) fn prove_installed_state(
     let path = receipt_boundary.join("proof-aggregate-latest.json");
     let mut bytes = serde_json::to_vec_pretty(&aggregate).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    crate::atoms::projectio::engine_put(&witness, &path, &bytes, 0o644)
+    crate::atoms::attest::put_engine_file(&path, &bytes, 0o644)
         .map_err(|e| e.to_string())?;
     let aggregate_receipt_ref = path.to_string_lossy().into_owned();
     Ok(InstalledStateProof {
@@ -480,8 +479,7 @@ impl PreparedPointer {
                 }
                 let current = read_current_inner(root, &rung.surface)?.map(|rung| rung.identity);
                 if current != from { return Err("known-good-pointer-changed-before-move".into()); }
-                let witness = crate::atoms::projectio::engine_state_witness();
-                let result = crate::atoms::projectio::engine_put(&witness, &current_path(&dir), format!("{}\n", rung.identity).as_bytes(), 0o644);
+                let result = crate::atoms::attest::put_engine_file(&current_path(&dir), format!("{}\n", rung.identity).as_bytes(), 0o644);
                 report_pointer_put(&dir, &rung, proof.proof_battery, proof.aggregate_receipt_ref, result)
             }
         }
@@ -509,8 +507,7 @@ pub(crate) fn prepare_pointer_move(
         ));
     }
     let dir = surface_dir(root, &proof.surface)?;
-    let witness = crate::atoms::projectio::engine_state_witness();
-    crate::atoms::projectio::engine_make_dir(&witness, &dir.join("rungs")).map_err(|e| e.to_string())?;
+    crate::atoms::attest::ensure_engine_dir(&dir.join("rungs")).map_err(|e| e.to_string())?;
     let current = read_current_inner(root, &proof.surface)?;
     let history = read_history(root, &proof.surface)?;
     let tail = history.last();
@@ -607,7 +604,7 @@ pub(crate) fn prepare_pointer_move(
     };
     let rung_bytes = serde_json::to_vec_pretty(&rung).map_err(|e| e.to_string())?;
     let rung_file = rung_path(&dir, &identity);
-    if let Err(e) = crate::atoms::projectio::engine_create_new(&witness, &rung_file, &rung_bytes, 0o644) {
+    if let Err(e) = crate::atoms::attest::create_engine_file_exclusive(&rung_file, &rung_bytes, 0o644) {
         if e.kind() != std::io::ErrorKind::AlreadyExists && fs::read(&rung_file).is_ok_and(|actual| actual == rung_bytes) {
             return Err(format!("known-good-rung-written {}: {e}", rung_file.display()));
         }
@@ -673,20 +670,19 @@ pub(crate) fn restore_run_pointer(
     }
 
     let pointer = current_path(&dir);
-    let witness = crate::atoms::projectio::engine_state_witness();
     let mut blockers = Vec::new();
     let mutation = if let Some(identity) = restore_to {
-        crate::atoms::projectio::engine_put(&witness, &pointer, format!("{identity}\n").as_bytes(), 0o644)
+        crate::atoms::attest::put_engine_file(&pointer, format!("{identity}\n").as_bytes(), 0o644)
             .map_err(|error| format!("known-good-pointer-rollback-rename-failed: {error}"))
     } else {
-        crate::atoms::projectio::engine_remove(&witness, &pointer, false)
+        crate::atoms::attest::remove_engine_alias(&pointer)
             .map_err(|error| format!("known-good-pointer-rollback-remove-failed: {error}"))
     };
     let mutation_failed = mutation.is_err();
     if let Err(error) = mutation {
         blockers.push(error);
     }
-    if let Err(error) = File::open(&dir).and_then(|directory| directory.sync_all()) {
+    if let Err(error) = crate::atoms::attest::sync_engine_dir(&dir) {
         blockers.push(format!("known-good-pointer-rollback-fsync-failed: {error}"));
     }
     let observed_restored = match read_current_inner(root, surface) {
@@ -743,8 +739,7 @@ fn move_pointer(
         Ok(_) => Some("known-good-pointer-readback-mismatch".to_string()),
         Err(e) => Some(format!("known-good-pointer-readback-failed: {e}")),
     };
-    let sync_error = File::open(dir)
-        .and_then(|d| d.sync_all())
+    let sync_error = crate::atoms::attest::sync_engine_dir(dir)
         .err()
         .map(|e| format!("known-good-pointer-fsync-failed: {e}"));
     let blocker = readback.or(sync_error);
