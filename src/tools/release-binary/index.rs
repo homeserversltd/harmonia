@@ -52,10 +52,9 @@ fn extract_archive_member(archive: &[u8], member: &str) -> Result<Vec<u8>, Strin
     let path = std::env::temp_dir().join(format!(
         "harmonia-external-archive-{}", crate::atoms::ask::fetch_artifact::unique_temp_suffix()
     ));
-    let witness = crate::atoms::projectio::engine_state_witness();
-    if let Err(error) = crate::atoms::projectio::act_scratch_write_new(&witness, &path, archive, 0o644) {
+    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
         if error.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = crate::atoms::projectio::act_scratch_remove(&witness, &path);
+            let _ = crate::atoms::attest::scratch_remove(&path);
         }
         return Err(format!("external-release-archive-stage-failed: {error}"));
     }
@@ -69,7 +68,7 @@ fn extract_archive_member(archive: &[u8], member: &str) -> Result<Vec<u8>, Strin
         if bytes.is_empty() { return Err("external-release-member-empty".into()); }
         Ok(bytes)
     })();
-    let _ = crate::atoms::projectio::act_scratch_remove(&witness, &path);
+    let _ = crate::atoms::attest::scratch_remove(&path);
     result
 }
 
@@ -135,10 +134,9 @@ fn safe_nested_member(member: &str) -> bool {
 fn extract_pinned_tar(archive: &[u8], member: &str) -> Result<Vec<u8>, String> {
     if !safe_nested_member(member) { return Err("pinned-release-member-invalid".into()); }
     let path = std::env::temp_dir().join(format!("harmonia-pinned-archive-{}", crate::atoms::ask::fetch_artifact::unique_temp_suffix()));
-    let witness = crate::atoms::projectio::engine_state_witness();
-    if let Err(error) = crate::atoms::projectio::act_scratch_write_new(&witness, &path, archive, 0o644) {
+    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
         if error.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = crate::atoms::projectio::act_scratch_remove(&witness, &path);
+            let _ = crate::atoms::attest::scratch_remove(&path);
         }
         return Err(format!("pinned-release-archive-stage-failed: {error}"));
     }
@@ -158,7 +156,7 @@ fn extract_pinned_tar(archive: &[u8], member: &str) -> Result<Vec<u8>, String> {
         if bytes.is_empty() { return Err("pinned-release-member-empty".into()); }
         Ok(bytes)
     })();
-    let _ = crate::atoms::projectio::act_scratch_remove(&witness, &path);
+    let _ = crate::atoms::attest::scratch_remove(&path);
     result
 }
 

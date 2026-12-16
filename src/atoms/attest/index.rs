@@ -62,6 +62,125 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use sha2::{Digest, Sha256};
 
+// Ephemeral scratch mutations retain their original lexical and readback checks.
+use std::os::unix::fs::MetadataExt;
+use std::io::Write;
+
+fn scratch_check_path(path: &Path) -> std::io::Result<()> {
+    if path.components().any(|part| part == std::path::Component::ParentDir) {
+        return Err(std::io::Error::other(format!("projectio-path-dotdot-refused {}", path.display())));
+    }
+    Ok(())
+}
+
+fn scratch_mismatch(act: &str, path: &Path) -> std::io::Error {
+    std::io::Error::other(format!("projectio-readback-{act}-mismatch {}", path.display()))
+}
+
+fn scratch_component(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "projectio-invalid-component"));
+    }
+    std::ffi::CString::new(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+}
+#[allow(dead_code)]
+pub(crate) fn scratch_symlink(text: &Path, path: &Path) -> std::io::Result<()> {
+    scratch_check_path(path)?; std::os::unix::fs::symlink(text, path)?;
+    if !fs::read_link(path).is_ok_and(|actual| actual == text) { return Err(scratch_mismatch("scratch-symlink", path)); }
+    Ok(())
+}
+#[allow(dead_code)]
+pub(crate) fn scratch_temp_dir(parent: &Path, prefix: &std::ffi::OsStr) -> std::io::Result<std::path::PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    scratch_check_path(parent)?; let _ = scratch_component(prefix)?;
+    let mut leaf = prefix.as_bytes().to_vec(); leaf.extend_from_slice(b"XXXXXX");
+    let template = parent.join(std::ffi::OsString::from_vec(leaf)); scratch_check_path(&template)?;
+    let mut bytes = std::ffi::CString::new(template.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?.into_bytes_with_nul();
+    if unsafe { libc::mkdtemp(bytes.as_mut_ptr().cast()) }.is_null() { return Err(std::io::Error::last_os_error()); }
+    bytes.pop(); let made = std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes));
+    let meta = fs::symlink_metadata(&made)?;
+    if !meta.is_dir() || meta.mode() & 0o7777 != 0o700 { return Err(scratch_mismatch("scratch-temp-dir", &made)); }
+    Ok(made)
+}
+
+// Create each missing rung separately and return the rungs created.
+fn scratch_directories(path: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    scratch_check_path(path)?;
+    if path.as_os_str().is_empty() { return Ok(Vec::new()); }
+    let mut missing = Vec::new();
+    for p in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::metadata(p) {
+            Ok(m) if m.is_dir() => break,
+            Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::NotADirectory, "projectio-parent-not-directory")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(p.to_path_buf()),
+            Err(e) => return Err(e),
+        }
+    }
+    let mut made = Vec::new();
+    for p in missing.iter().rev() {
+        match fs::create_dir(p) {
+            Ok(()) => {
+                made.push(p.clone());
+                if !fs::metadata(p).is_ok_and(|m| m.is_dir()) { return Err(scratch_mismatch("make-dir", p)); }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && fs::metadata(p).is_ok_and(|m| m.is_dir()) => {},
+            Err(e) => return Err(e),
+        }
+    }
+    if !fs::metadata(path).is_ok_and(|m| m.is_dir()) { return Err(scratch_mismatch("make-dir", path)); }
+    Ok(made)
+}
+
+#[allow(dead_code)]
+pub(crate) fn scratch_make_dir(path: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+    scratch_directories(path)
+}
+pub(crate) fn scratch_make_dir_new(path: &Path) -> std::io::Result<()> {
+    scratch_check_path(path)?; fs::create_dir(path)?;
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) { return Err(scratch_mismatch("make-dir", path)); }
+    Ok(())
+}
+fn scratch_set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    scratch_check_path(path)?;
+    let before = fs::symlink_metadata(path)?;
+    if before.file_type().is_symlink() { return Err(std::io::Error::other(format!("projectio-mode-symlink-refused {}", path.display()))); }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    if !fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.mode() & 0o7777 == mode & 0o7777) { return Err(scratch_mismatch("mode", path)); }
+    Ok(())
+}
+#[allow(dead_code)]
+pub(crate) fn scratch_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    scratch_set_mode(path, mode)
+}
+pub(crate) fn scratch_write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    scratch_check_path(path)?;
+    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
+    f.write_all(bytes)?; f.set_permissions(fs::Permissions::from_mode(mode))?; f.sync_all()?;
+    if !scratch_file_readback(path, bytes, mode) { return Err(scratch_mismatch("write", path)); }
+    Ok(())
+}
+fn scratch_file_readback(path: &Path, bytes: &[u8], mode: u32) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o7777 == mode & 0o7777)
+        && fs::read(path).is_ok_and(|b| b == bytes)
+}
+fn scratch_remove_act(path: &Path, kind: u8) -> std::io::Result<()> {
+    scratch_check_path(path)?;
+    let result = match kind {
+        0 => fs::remove_file(path),
+        1 => fs::remove_dir(path),
+        _ => { let m = fs::symlink_metadata(path)?; if m.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) } },
+    };
+    result?;
+    if !matches!(fs::symlink_metadata(path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Err(scratch_mismatch("remove", path)); }
+    Ok(())
+}
+pub(crate) fn scratch_remove(path: &Path) -> std::io::Result<()> { scratch_remove_act(path, 0) }
+pub(crate) fn scratch_remove_dir(path: &Path) -> std::io::Result<()> { scratch_remove_act(path, 1) }
+#[allow(dead_code)]
+pub(crate) fn scratch_remove_tree(path: &Path) -> std::io::Result<()> { scratch_remove_act(path, 2) }
+
 // Engine-private state is not an appliance projection. Keep its durable writes
 // in the attestation engine, without acquiring a Do capability.
 fn engine_check_path(path: &Path, allow_leaf_symlink: bool) -> std::io::Result<()> {
