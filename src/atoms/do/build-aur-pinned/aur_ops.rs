@@ -131,8 +131,7 @@ pub(crate) fn pinned_artifacts_command(
     invocation: Option<crate::atoms::r#do::InvocationKey>,
 ) -> Result<(), String> {
     if action != "bless" {
-        let witness = crate::atoms::projectio::engine_state_witness();
-        crate::atoms::projectio::engine_make_dir(&witness, receipt_dir).map_err(|e| e.to_string())?;
+        crate::atoms::attest::ensure_engine_dir(receipt_dir).map_err(|e| e.to_string())?;
     }
     match action {
         "check" => {
@@ -256,14 +255,13 @@ mod mutation {
         lock_path: &Path,
         lock: &PinnedArtifactsLock,
     ) -> Result<(), String> {
-        let witness = projectio::engine_state_witness();
         if let Some(parent) = lock_path.parent() {
-            projectio::engine_make_dir(&witness, parent).map_err(|e| e.to_string())?;
+            crate::atoms::attest::ensure_engine_dir(parent).map_err(|e| e.to_string())?;
         }
         let value = serde_json::to_value(lock).map_err(|e| e.to_string())?;
         let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
         bytes.push(b'\n');
-        projectio::engine_put(&witness, lock_path, &bytes, 0o644).map_err(|e| e.to_string())
+        crate::atoms::attest::put_engine_file(lock_path, &bytes, 0o644).map_err(|e| e.to_string())
     }
 
     pub(super) fn pinned_artifacts_nudge(
@@ -284,18 +282,17 @@ mod mutation {
             .join(&name)
             .join(candidate.file_name().unwrap_or_default());
         if ok {
-            let witness = projectio::engine_state_witness();
             if let Some(parent) = staged_path.parent() {
-                projectio::act_scratch_make_dir(&witness, parent).map_err(|e| e.to_string())?;
+                crate::atoms::attest::scratch_make_dir(parent).map_err(|e| e.to_string())?;
             }
-            if staged_path.exists() { projectio::act_scratch_remove(&witness, &staged_path).map_err(|e| e.to_string())?; }
-            projectio::act_scratch_copy(&witness, &candidate, &staged_path, None)
+            if staged_path.exists() { crate::atoms::attest::scratch_remove(&staged_path).map_err(|e| e.to_string())?; }
+            crate::atoms::attest::scratch_copy(&candidate, &staged_path, None)
                 .map_err(|e| format!("candidate-stage-failed {}: {e}", staged_path.display()))?;
             let mode = fs::metadata(&candidate)
                 .map_err(|e| e.to_string())?
                 .permissions()
                 .mode();
-            projectio::act_scratch_mode(&witness, &staged_path, mode)
+            crate::atoms::attest::scratch_mode(&staged_path, mode)
                 .map_err(|e| e.to_string())?;
         }
         let first_missing_signal = if ok {
@@ -424,8 +421,7 @@ mod mutation {
             );
         let run = run?;
         let changed = run == crate::atoms::envelope::CompareOutcome::Different;
-        let witness = projectio::engine_state_witness();
-        projectio::engine_make_dir(&witness, receipt_dir).map_err(|e| e.to_string())?;
+        crate::atoms::attest::ensure_engine_dir(receipt_dir).map_err(|e| e.to_string())?;
         crate::atoms::attest::build_aur_pinned::write_pinned_artifacts_receipt(
             &receipt_dir.join("run.json"),
             &json!({

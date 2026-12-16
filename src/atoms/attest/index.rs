@@ -161,6 +161,62 @@ pub(crate) fn scratch_write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io
     if !scratch_file_readback(path, bytes, mode) { return Err(scratch_mismatch("write", path)); }
     Ok(())
 }
+
+/// Copy a regular source to a newly published, verified scratch inode.
+pub(crate) fn scratch_copy(source: &Path, target: &Path, mode: Option<u32>) -> std::io::Result<()> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+
+    fn read_regular(path: &Path) -> std::io::Result<(Vec<u8>, fs::Metadata)> {
+        scratch_check_path(path)?;
+        let mut file = OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() { return Err(std::io::Error::other("projectio-source-not-regular")); }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok((bytes, metadata))
+    }
+
+    scratch_check_path(source)?;
+    scratch_check_path(target)?;
+    let (bytes, source_metadata) = read_regular(source)?;
+    let mode = mode.unwrap_or(source_metadata.mode() & 0o7777);
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("target");
+    let mut temporary = None;
+    for sequence in 0..1000u32 {
+        let path = parent.join(format!(".projectio-{}-{sequence}-{name}", std::process::id()));
+        match OpenOptions::new().write(true).read(true).create_new(true).open(&path) {
+            Ok(file) => { temporary = Some((file, path)); break; }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(std::io::Error::other(format!("projectio-temp-create {}: {error}", path.display()))),
+        }
+    }
+    let (mut file, path) = temporary.ok_or_else(|| std::io::Error::other(format!("projectio-temp-create-exhausted {}", parent.display())))?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        let staged = file.metadata()?;
+        let from = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let to = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        #[cfg(target_os = "linux")]
+        let rc = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+        #[cfg(not(target_os = "linux"))]
+        let rc = { let _ = (from, to); -1 };
+        if rc != 0 { return Err(std::io::Error::last_os_error()); }
+        File::open(parent)?.sync_all()?;
+        let (actual, metadata) = read_regular(target)?;
+        if actual != bytes || (metadata.dev(), metadata.ino()) != (staged.dev(), staged.ino())
+            || metadata.mode() & 0o7777 != mode & 0o7777 {
+            return Err(scratch_mismatch("put", target));
+        }
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&path); }
+    result
+}
 fn scratch_file_readback(path: &Path, bytes: &[u8], mode: u32) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o7777 == mode & 0o7777)
         && fs::read(path).is_ok_and(|b| b == bytes)
