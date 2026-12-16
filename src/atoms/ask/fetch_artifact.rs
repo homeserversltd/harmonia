@@ -11,6 +11,97 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as ReleaseCommand, Stdio as ReleaseStdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+const MAX_ARCHIVE_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
+
+fn safe_archive_member(value: &str) -> bool {
+    !value.is_empty() && value != "." && value != ".."
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+'))
+}
+
+/// Extract only the exact member to stdout, never archive paths to the body.
+/// Both the member list and decompressed bytes are bounded before promotion.
+pub(crate) fn extract_archive_member(archive: &[u8], member: &str) -> Result<Vec<u8>, String> {
+    if !safe_archive_member(member) {
+        return Err("external-release-member-invalid".into());
+    }
+    let path = std::env::temp_dir().join(format!(
+        "harmonia-external-archive-{}", unique_temp_suffix()
+    ));
+    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = crate::atoms::attest::scratch_remove(&path);
+        }
+        return Err(format!("external-release-archive-stage-failed: {error}"));
+    }
+    let result = (|| {
+        let list = bounded_unzip(&["-Z1", path.to_str().ok_or("external-release-stage-path-invalid")?], 1024 * 1024)?;
+        let list = std::str::from_utf8(&list).map_err(|_| "external-release-member-list-invalid")?;
+        if list.lines().filter(|line| *line == member).count() != 1 {
+            return Err("external-release-member-missing-or-duplicate".into());
+        }
+        let bytes = bounded_unzip(&["-p", path.to_str().ok_or("external-release-stage-path-invalid")?, member], MAX_ARCHIVE_MEMBER_BYTES)?;
+        if bytes.is_empty() { return Err("external-release-member-empty".into()); }
+        Ok(bytes)
+    })();
+    let _ = crate::atoms::attest::scratch_remove(&path);
+    result
+}
+
+pub(crate) fn safe_nested_member(member: &str) -> bool {
+    !member.is_empty() && member.split('/').all(safe_archive_member)
+}
+
+/// GNU tar lists and streams a single regular member, never extracting paths.
+/// Escaped listings plus the restricted member alphabet make duplicate and type
+/// checks unambiguous even if the archive contains malicious filenames.
+pub(crate) fn extract_pinned_tar(archive: &[u8], member: &str) -> Result<Vec<u8>, String> {
+    if !safe_nested_member(member) { return Err("pinned-release-member-invalid".into()); }
+    let path = std::env::temp_dir().join(format!("harmonia-pinned-archive-{}", unique_temp_suffix()));
+    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = crate::atoms::attest::scratch_remove(&path);
+        }
+        return Err(format!("pinned-release-archive-stage-failed: {error}"));
+    }
+    let result = (|| {
+        let archive_path = path.to_str().ok_or("pinned-release-stage-path-invalid")?;
+        let list = bounded_tar(&["--list", "--gzip", "--file", archive_path, "--quoting-style=escape"], 1024 * 1024)?;
+        let list = std::str::from_utf8(&list).map_err(|_| "pinned-release-member-list-invalid")?;
+        if list.lines().filter(|line| *line == member).count() != 1 {
+            return Err("pinned-release-member-missing-or-duplicate".into());
+        }
+        let detail = bounded_tar(&["--list", "--verbose", "--gzip", "--file", archive_path, "--quoting-style=escape", "--no-wildcards", "--", member], 1024 * 1024)?;
+        let detail = std::str::from_utf8(&detail).map_err(|_| "pinned-release-member-type-invalid")?;
+        if detail.lines().count() != 1 || !detail.starts_with('-') {
+            return Err("pinned-release-member-not-regular-or-symlink".into());
+        }
+        let bytes = bounded_tar(&["--extract", "--to-stdout", "--gzip", "--file", archive_path, "--no-wildcards", "--", member], MAX_ARCHIVE_MEMBER_BYTES)?;
+        if bytes.is_empty() { return Err("pinned-release-member-empty".into()); }
+        Ok(bytes)
+    })();
+    let _ = crate::atoms::attest::scratch_remove(&path);
+    result
+}
+
+fn archive_capture(program: &str, args: &[&str], env_remove: &[&str], limit: u64, prefix: &str) -> Result<Vec<u8>, String> {
+    use crate::atoms::ask::BoundedBytesError;
+    crate::atoms::ask::capture_bounded_bytes(program, args, env_remove, limit).map_err(|error| match error {
+        BoundedBytesError::Spawn(error) => format!("{prefix}-unavailable: {error}"),
+        BoundedBytesError::OutputMissing => format!("{prefix}-output-missing"),
+        BoundedBytesError::OutputTooLargeOrUnreadable => format!("{prefix}-output-too-large-or-unreadable"),
+        BoundedBytesError::Wait(error) => format!("{prefix}-wait-failed: {error}"),
+        BoundedBytesError::NonZeroExit => format!("{prefix}-failed"),
+    })
+}
+
+fn bounded_unzip(args: &[&str], limit: u64) -> Result<Vec<u8>, String> {
+    archive_capture("/usr/bin/unzip", args, &[], limit, "external-release-unzip")
+}
+
+fn bounded_tar(args: &[&str], limit: u64) -> Result<Vec<u8>, String> {
+    archive_capture("/usr/bin/tar", args, &["TAR_OPTIONS", "GZIP"], limit, "pinned-release-tar")
+}
+
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const INSPECTION_MAX_BODY_BYTES: &str = "67108864";
 const INSPECTION_OVERSIZE_BLOCKER: &str = "release-inspection-fetch-oversize max_bytes=67108864";

@@ -157,6 +157,41 @@ pub(crate) fn file_if_present(path: &Path) -> Result<Option<FileObservation>, St
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum BoundedBytesError {
+    Spawn(std::io::Error),
+    OutputMissing,
+    OutputTooLargeOrUnreadable,
+    Wait(std::io::Error),
+    NonZeroExit,
+}
+
+/// Capture an observation as raw bytes, refusing rather than truncating output.
+pub(crate) fn capture_bounded_bytes(
+    program: &str, args: &[&str], env_remove: &[&str], limit: u64,
+) -> Result<Vec<u8>, BoundedBytesError> {
+    let mut command = Command::new(program);
+    command.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+    for name in env_remove { command.env_remove(name); }
+    let mut child = command.spawn().map_err(BoundedBytesError::Spawn)?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedBytesError::OutputMissing);
+    };
+    let mut bytes = Vec::new();
+    if stdout.take(limit.saturating_add(1)).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > limit
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(BoundedBytesError::OutputTooLargeOrUnreadable);
+    }
+    let status = child.wait().map_err(BoundedBytesError::Wait)?;
+    if !status.success() { return Err(BoundedBytesError::NonZeroExit); }
+    Ok(bytes)
+}
+
 pub(crate) fn read_only_command(program: &str, args: &[String]) -> CommandObservation {
     read_only_command_with_timeout(program, args, COMMAND_TIMEOUT)
 }

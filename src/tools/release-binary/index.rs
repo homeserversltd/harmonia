@@ -1,14 +1,12 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 const INSTALL_MODE: u32 = 0o755;
 const INSTALL_UID: u32 = 0;
 const INSTALL_GID: u32 = 0;
-const MAX_ARCHIVE_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Resolve a third-party archive only from the component's appliance source
 /// declaration. This lane does not change the Git or internal flag resolvers.
@@ -41,52 +39,6 @@ fn external_archive(component: &str, asset: &str) -> Result<(String, String, Vec
         }
     }
     Err(format!("external-release-candidates-exhausted component={component} {}", refusals.join("; ")))
-}
-
-/// Extract only the exact member to stdout, never archive paths to the body.
-/// Both the member list and decompressed bytes are bounded before promotion.
-fn extract_archive_member(archive: &[u8], member: &str) -> Result<Vec<u8>, String> {
-    if !safe_asset(member) {
-        return Err("external-release-member-invalid".into());
-    }
-    let path = std::env::temp_dir().join(format!(
-        "harmonia-external-archive-{}", crate::atoms::ask::fetch_artifact::unique_temp_suffix()
-    ));
-    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = crate::atoms::attest::scratch_remove(&path);
-        }
-        return Err(format!("external-release-archive-stage-failed: {error}"));
-    }
-    let result = (|| {
-        let list = bounded_unzip(&["-Z1", path.to_str().ok_or("external-release-stage-path-invalid")?], 1024 * 1024)?;
-        let list = std::str::from_utf8(&list).map_err(|_| "external-release-member-list-invalid")?;
-        if list.lines().filter(|line| *line == member).count() != 1 {
-            return Err("external-release-member-missing-or-duplicate".into());
-        }
-        let bytes = bounded_unzip(&["-p", path.to_str().ok_or("external-release-stage-path-invalid")?, member], MAX_ARCHIVE_MEMBER_BYTES)?;
-        if bytes.is_empty() { return Err("external-release-member-empty".into()); }
-        Ok(bytes)
-    })();
-    let _ = crate::atoms::attest::scratch_remove(&path);
-    result
-}
-
-fn bounded_unzip(args: &[&str], limit: u64) -> Result<Vec<u8>, String> {
-    let mut child = std::process::Command::new("/usr/bin/unzip")
-        .args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-        .spawn().map_err(|error| format!("external-release-unzip-unavailable: {error}"))?;
-    let mut bytes = Vec::new();
-    let read = child.stdout.take().ok_or("external-release-unzip-output-missing")?
-        .take(limit + 1).read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() as u64 > limit {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("external-release-unzip-output-too-large-or-unreadable".into());
-    }
-    let status = child.wait().map_err(|error| format!("external-release-unzip-wait-failed: {error}"))?;
-    if !status.success() { return Err("external-release-unzip-failed".into()); }
-    Ok(bytes)
 }
 
 struct PinnedArchive<'a> {
@@ -124,57 +76,55 @@ fn pinned_external_archive(component: &str, asset: &str, tag: &str, digest: &str
     Err(format!("pinned-release-candidates-exhausted component={component} {}", refusals.join("; ")))
 }
 
-fn safe_nested_member(member: &str) -> bool {
-    !member.is_empty() && member.split('/').all(safe_asset)
-}
-
-/// GNU tar lists and streams a single regular member, never extracting paths.
-/// Escaped listings plus the restricted member alphabet make duplicate and type
-/// checks unambiguous even if the archive contains malicious filenames.
-fn extract_pinned_tar(archive: &[u8], member: &str) -> Result<Vec<u8>, String> {
-    if !safe_nested_member(member) { return Err("pinned-release-member-invalid".into()); }
-    let path = std::env::temp_dir().join(format!("harmonia-pinned-archive-{}", crate::atoms::ask::fetch_artifact::unique_temp_suffix()));
-    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = crate::atoms::attest::scratch_remove(&path);
-        }
-        return Err(format!("pinned-release-archive-stage-failed: {error}"));
-    }
-    let result = (|| {
-        let archive_path = path.to_str().ok_or("pinned-release-stage-path-invalid")?;
-        let list = bounded_tar(&["--list", "--gzip", "--file", archive_path, "--quoting-style=escape"], 1024 * 1024)?;
-        let list = std::str::from_utf8(&list).map_err(|_| "pinned-release-member-list-invalid")?;
-        if list.lines().filter(|line| *line == member).count() != 1 {
-            return Err("pinned-release-member-missing-or-duplicate".into());
-        }
-        let detail = bounded_tar(&["--list", "--verbose", "--gzip", "--file", archive_path, "--quoting-style=escape", "--no-wildcards", "--", member], 1024 * 1024)?;
-        let detail = std::str::from_utf8(&detail).map_err(|_| "pinned-release-member-type-invalid")?;
-        if detail.lines().count() != 1 || !detail.starts_with('-') {
-            return Err("pinned-release-member-not-regular-or-symlink".into());
-        }
-        let bytes = bounded_tar(&["--extract", "--to-stdout", "--gzip", "--file", archive_path, "--no-wildcards", "--", member], MAX_ARCHIVE_MEMBER_BYTES)?;
-        if bytes.is_empty() { return Err("pinned-release-member-empty".into()); }
-        Ok(bytes)
-    })();
-    let _ = crate::atoms::attest::scratch_remove(&path);
-    result
-}
-
-fn bounded_tar(args: &[&str], limit: u64) -> Result<Vec<u8>, String> {
-    let mut child = std::process::Command::new("/usr/bin/tar")
-        .env_remove("TAR_OPTIONS").env_remove("GZIP")
-        .args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-        .spawn().map_err(|e| format!("pinned-release-tar-unavailable: {e}"))?;
-    let mut bytes = Vec::new();
-    let read = child.stdout.take().ok_or("pinned-release-tar-output-missing")?
-        .take(limit + 1).read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() as u64 > limit {
-        let _ = child.kill(); let _ = child.wait();
-        return Err("pinned-release-tar-output-too-large-or-unreadable".into());
-    }
-    let status = child.wait().map_err(|e| format!("pinned-release-tar-wait-failed: {e}"))?;
-    if !status.success() { return Err("pinned-release-tar-failed".into()); }
-    Ok(bytes)
+/// Carry the already verified target observation and the real placement through
+/// one release-binary envelope. The placement atom supplies the post-image.
+fn release_envelope(
+    component: &str, path: &Path, apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    observed: &InstalledObservation, desired_sha: &str, ignore_sha_case: bool, metadata_matters: bool,
+    missing_key: &str,
+    act: impl FnOnce(&crate::atoms::r#do::InvocationKey) -> Result<crate::place_file::PlaceFileOutcome, String>,
+) -> Result<(crate::atoms::envelope::CompareOutcome, Option<crate::place_file::PlaceFileOutcome>), String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    use std::cell::RefCell;
+    let placed = RefCell::new(None::<crate::place_file::PlaceFileOutcome>);
+    let mut envelope = AtomEnvelope::for_active_press("release-binary", json!({"component": component, "path": path}), apply);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "release-binary", "write-file", "",
+    ));
+    let result = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, invocation,
+        || {
+            let value = placed.borrow();
+            if let Some(placed) = value.as_ref() {
+                let after = &placed.observation;
+                Ok(json!({"bytes_equal": after.regular && after.bytes_equal,
+                    "metadata_equal": after.mode_equal && after.owner_equal && after.group_equal,
+                    "mode": after.mode, "uid": after.uid, "gid": after.gid}))
+            } else {
+                Ok(observed.receipt_value())
+            }
+        },
+        |value| {
+            let bytes_equal = value.get("bytes_equal").and_then(Value::as_bool).unwrap_or_else(|| {
+                value.get("sha256").and_then(Value::as_str).is_some_and(|sha|
+                    if ignore_sha_case { sha.eq_ignore_ascii_case(desired_sha) } else { sha == desired_sha })
+            });
+            let metadata_equal = value.get("metadata_equal").and_then(Value::as_bool).unwrap_or_else(||
+                value["mode"] == INSTALL_MODE && value["uid"] == INSTALL_UID && value["gid"] == INSTALL_GID);
+            Ok(if bytes_equal && (!metadata_matters || metadata_equal) { CompareOutcome::Current } else { CompareOutcome::Different })
+        },
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |_, key, _, _, _| {
+            let outcome = act(key)?;
+            let changed = outcome.movement.changed();
+            *placed.borrow_mut() = Some(outcome);
+            Ok(json!({"changed": changed}))
+        },
+        |_, _, _| Ok(()),
+    ).map_err(|error| if error == "envelope-apply-requires-invocation-key" { missing_key.to_string() } else { error })?;
+    Ok((result, placed.into_inner()))
 }
 
 // Refuse a missing manager before any resolution or promotion.
@@ -234,7 +184,7 @@ fn execute_external_archive(
     }
     let old_sha = observed.sha256.as_deref().ok_or("external-release-birth-binary-missing")?;
     let (provider, tag, binary) = if let Some(pin) = pinned {
-        if !safe_nested_member(member) { return Err("pinned-release-member-invalid".into()); }
+        if !crate::atoms::ask::fetch_artifact::safe_nested_member(member) { return Err("pinned-release-member-invalid".into()); }
         if !asset.ends_with(".tar.gz") { return Err("pinned-release-archive-kind-unsupported".into()); }
         if !valid_sha256(pin.archive_sha256) { return Err("pinned-release-archive-digest-invalid".into()); }
         if !valid_sha256(pin.binary_sha256) { return Err("pinned-release-binary-digest-invalid".into()); }
@@ -243,18 +193,20 @@ fn execute_external_archive(
             if stable_installed_observation(path)? != *observed {
                 return Err("external-release-standing-target-changed-during-resolution".into());
             }
+            release_envelope(component, path, apply, invocation, observed, pin.binary_sha256, true, false,
+                "external-release-invocation-key-missing", |_| Err("external-release-unexpected-placement".into()))?;
             return Ok(crate::OperationOutcome { ok: true, changed: false, skipped: true,
                 message: format!("{} tag={}", if current {"external-release-current"} else {"external-release-planned"}, pin.tag), command: None });
         }
         let (provider, archive) = pinned_external_archive(component, asset, pin.tag, pin.archive_sha256)?;
-        let binary = extract_pinned_tar(&archive, member)?;
+        let binary = crate::atoms::ask::fetch_artifact::extract_pinned_tar(&archive, member)?;
         if !crate::atoms::file_sha256(&binary).eq_ignore_ascii_case(pin.binary_sha256) {
             return Err("pinned-release-binary-digest-mismatch".into());
         }
         (provider, pin.tag.to_owned(), binary)
     } else {
         let (provider, tag, archive) = external_archive(component, asset)?;
-        let binary = extract_archive_member(&archive, member)?;
+        let binary = crate::atoms::ask::fetch_artifact::extract_archive_member(&archive, member)?;
         (provider, tag, binary)
     };
     let desired_sha = crate::atoms::file_sha256(&binary);
@@ -263,6 +215,8 @@ fn execute_external_archive(
     }
     if old_sha == desired_sha || !apply {
         let current = old_sha == desired_sha;
+        release_envelope(component, path, apply, invocation, observed, &desired_sha, false, false,
+            "external-release-invocation-key-missing", |_| Err("external-release-unexpected-placement".into()))?;
         return Ok(crate::OperationOutcome { ok: true, changed: false, skipped: true,
             message: format!("{} provider={provider} tag={tag}", if current {"external-release-current"} else {"external-release-planned"}), command: None });
     }
@@ -275,11 +229,13 @@ fn execute_external_archive(
         return Err("external-release-standing-target-changed-before-placement".into());
     }
     let ownership = crate::place_file::DeclaredOwnership { uid: observed.uid, gid: observed.gid };
-    let placed = match crate::place_file::execute(crate::place_file::PlaceFileRequest {
+    let (_, placed) = release_envelope(component, path, apply, Some(invocation), observed, &desired_sha, false, false,
+        "external-release-invocation-key-missing", |invocation| {
+    match crate::place_file::execute(crate::place_file::PlaceFileRequest {
         path, declared_bytes: &binary, mode: Some(mode), ownership,
         backup: crate::place_file::BackupPolicy::None, invocation: Some(invocation), pre_write_validator: None,
     }) {
-        Ok(placed) => placed,
+        Ok(placed) => Ok(placed),
         Err(signal) => {
             let current = stable_installed_observation(path);
             let restored = match current {
@@ -295,7 +251,9 @@ fn execute_external_archive(
             };
             return Err(format!("external-release-placement-failed: {signal} rollback_process_verified={restored}"));
         }
-    };
+    }
+    })?;
+    let placed = placed.ok_or("external-release-placement-missing")?;
     let restarted = restart_release_service(
         receipt_dir, "external-release-restart", service, service_user, invocation
     );
@@ -886,6 +844,8 @@ fn execute_inner(
 
     let release_repo = format!("HOMESERVERSLTD/{component}");
     if observed.current(&expected_sha256) {
+        release_envelope(component, path, apply, invocation, &observed, &expected_sha256, false, true,
+            "release-binary-invocation-key-missing", |_| Err("release-binary-unexpected-placement".into()))?;
         capture_receipt(
             receipt_dir,
             receipt,
@@ -924,6 +884,8 @@ fn execute_inner(
     }
 
     if !apply {
+        release_envelope(component, path, apply, invocation, &observed, &expected_sha256, false, true,
+            "release-binary-invocation-key-missing", |_| Err("release-binary-unexpected-placement".into()))?;
         capture_receipt(
             receipt_dir,
             receipt,
@@ -967,7 +929,8 @@ fn execute_inner(
     if pre_placement_observed != observed {
         return Err("release-binary-standing-target-changed-before-placement".into());
     }
-    let placed = crate::place_file::execute(crate::place_file::PlaceFileRequest {
+    let (_, placed) = release_envelope(component, path, apply, Some(invocation), &observed, &expected_sha256, false, true,
+        "release-binary-invocation-key-missing", |invocation| crate::place_file::execute(crate::place_file::PlaceFileRequest {
         path,
         declared_bytes: &download.bytes,
         mode: Some(mode),
@@ -978,7 +941,8 @@ fn execute_inner(
         backup: crate::place_file::BackupPolicy::None,
         invocation: Some(invocation),
         pre_write_validator: None,
-    })?;
+    }))?;
+    let placed = placed.ok_or("release-binary-placement-missing")?;
     crate::atoms::attest::attest(&receipt_dir.join("harmonia"), &placed.receipt, &[], placed.movement.changed())?;
 
     let final_observation = stable_installed_observation(path)?;
