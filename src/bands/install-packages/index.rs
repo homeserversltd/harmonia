@@ -1,48 +1,15 @@
 use super::Band;
 use crate::tools::ladder::{LadderManifest, ProjectedRoutineChild, ValidatedStep};
 use crate::ModuleExecution;
-use crate::{OperationOutcome, PackageAuthority, PackageBackend, SoftwareApplyAuthorization};
+use crate::{OperationOutcome, PackageAuthority, SoftwareApplyAuthorization};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(crate) fn enter(enter: &mut impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
     enter(Band::InstallPackages)
 }
-fn string_arg<'a>(a: &'a std::collections::BTreeMap<String, Value>, n: &str) -> &'a str {
-    a.get(n).and_then(Value::as_str).unwrap_or_default()
-}
-fn optional_string_arg<'a>(
-    a: &'a std::collections::BTreeMap<String, Value>,
-    n: &str,
-) -> Option<&'a str> {
-    a.get(n).and_then(Value::as_str)
-}
-fn string_array_arg(a: &std::collections::BTreeMap<String, Value>, n: &str) -> Vec<String> {
-    a.get(n)
-        .and_then(Value::as_array)
-        .map(|v| {
-            v.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-fn integer_arg(a: &std::collections::BTreeMap<String, Value>, n: &str, d: u64) -> u64 {
-    a.get(n).and_then(Value::as_u64).unwrap_or(d)
-}
-fn resolve_path(m: &LadderManifest, p: &str) -> PathBuf {
-    let p = PathBuf::from(p);
-    if p.is_absolute() {
-        p
-    } else {
-        m.base_dir.join(p)
-    }
-}
-
-/// Sole chartered owner of package-family selection, authority gating, and policy.
+/// Compatibility dispatch until declared bands replace the legacy walk.
 pub(crate) fn execute_step(
     s: &ValidatedStep,
     m: &LadderManifest,
@@ -51,139 +18,15 @@ pub(crate) fn execute_step(
     pa: Option<&PackageAuthority>,
     key: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<OperationOutcome, String> {
-    let apply = auth.is_some()
-        && matches!(
-            (s.tool.as_str(), s.permutation.as_str()),
-            ("package", "upgrade")
-                | ("package", "keyring-repair")
-                | ("aur", "build-pinned")
-                | ("venv", "converge")
-        );
     match (s.tool.as_str(), s.permutation.as_str()) {
-        ("package", p) => package_step(s, m, d, apply, pa, key, p),
-        ("aur", p) => aur_step(s, m, d, apply, key, p),
-        ("venv", "converge") => {
-            crate::tools::venv::execute_step(&s.args, d, &s.step_id, apply, key)
-        }
+        ("package", _) | ("venv", "converge") =>
+            crate::bands::package_set::execute_step(s, m, d, auth, pa, key),
+        ("aur", _) => crate::bands::aur_ratchet::execute_step(s, m, d, auth, key),
         _ => Err(format!(
             "install-packages-unsupported-{}-{}",
             s.tool, s.permutation
         )),
     }
-}
-fn package_step(
-    s: &ValidatedStep,
-    m: &LadderManifest,
-    d: &Path,
-    apply: bool,
-    pa: Option<&PackageAuthority>,
-    key: Option<&crate::atoms::r#do::InvocationKey>,
-    p: &str,
-) -> Result<OperationOutcome, String> {
-    let backend = pa
-        .ok_or_else(|| "profile-package-authority-missing".to_string())?
-        .backend()?;
-    let packages = string_array_arg(&s.args, "packages");
-    let timeout = integer_arg(&s.args, "timeout_secs", 1800);
-    match p {
-        "check" => crate::tools::package::package_tool_for_backend(
-            d, &s.step_id, "check", &packages, apply, backend, key.copied(),
-        ),
-        "upgrade" if !m.package_ceilings.is_empty() => crate::tools::package::package_tool_with_policy_for_backend_and_ceilings(
-            d, &s.step_id, "upgrade", &[], apply, None, &[], timeout, backend, key.copied(),
-            &m.package_pins, &m.package_ceilings,
-        ),
-        "upgrade" => crate::tools::package::package_tool_with_policy_for_backend_and_pins(
-            d,
-            &s.step_id,
-            "upgrade",
-            &[],
-            apply,
-            None,
-            &[],
-            timeout,
-            backend,
-            key.copied(),
-            &m.package_pins,
-        ),
-        "keyring-repair" if backend == PackageBackend::Pacman => {
-            crate::tools::package::keyring_repair_tool(
-                d,
-                &s.step_id,
-                optional_string_arg(&s.args, "package").unwrap_or("archlinux-keyring"),
-                apply,
-                timeout,
-                &m.package_pins,
-                key.copied(),
-            )
-        }
-        "keyring-repair" => Err("package-keyring-repair-backend-unsupported".into()),
-        other => Err(format!("package-permutation-unsupported-{other}")),
-    }
-}
-fn aur_step(
-    s: &ValidatedStep,
-    m: &LadderManifest,
-    d: &Path,
-    apply: bool,
-    key: Option<&crate::atoms::r#do::InvocationKey>,
-    p: &str,
-) -> Result<OperationOutcome, String> {
-    let package = string_arg(&s.args, "package");
-    match p {
-        "check" => {
-            let result = crate::tools::aur::check(
-                d,
-                &s.step_id,
-                package,
-                &resolve_path(m, string_arg(&s.args, "lock")),
-                optional_string_arg(&s.args, "upstream_state"),
-            );
-            close_aur_attest_error(&result, d, &s.step_id, "check", package)?;
-            result
-        }
-        "build-pinned" => {
-            let result = crate::tools::aur::build_pinned(
-                d,
-                &s.step_id,
-                package,
-                &resolve_path(m, string_arg(&s.args, "lock")),
-                &PathBuf::from(string_arg(&s.args, "build_root")),
-                optional_string_arg(&s.args, "source_dir"),
-                optional_string_arg(&s.args, "builder_user"),
-                integer_arg(&s.args, "timeout_secs", 3600),
-                s.args
-                    .get("install")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                apply,
-                key.copied(),
-                &m.package_pins,
-            );
-            close_aur_attest_error(&result, d, &s.step_id, "build-pinned", package)?;
-            result
-        }
-        other => Err(format!("aur-permutation-unsupported-{other}")),
-    }
-}
-
-fn close_aur_attest_error(
-    result: &Result<OperationOutcome, String>,
-    receipt_dir: &Path,
-    receipt_name: &str,
-    operation: &str,
-    package: &str,
-) -> Result<(), String> {
-    if let Err(error) = result {
-        crate::atoms::attest::install_aur::report_failure(
-            receipt_dir,
-            receipt_name,
-            operation,
-            package,
-            error,
-        )?;
-    }
-    Ok(())
 }
 
 /// Execute the complete InstallPackages band lifecycle for one projected module.
