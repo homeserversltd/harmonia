@@ -224,10 +224,34 @@ fn restore_node(
     } else {
         base.join(std::ffi::OsString::from_vec(n.relative.clone()))
     };
+    // Root kind changes are exchanged by restore() before this walk. For
+    // descendants, remove only an entry that cannot be replaced by the act.
+    let existing = match fs::symlink_metadata(&p) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("remove-dir-stat {}: {e}", p.display())),
+    };
+    let conflict = existing.as_ref().is_some_and(|m| match n.kind {
+        Kind::Directory => !m.file_type().is_dir(),
+        Kind::File => !m.file_type().is_file(),
+        Kind::Symlink => m.file_type().is_dir(),
+    });
+    if conflict {
+        if n.relative.is_empty() {
+            return Err(format!("remove-dir-root-kind-conflict {}", p.display()));
+        }
+        remove(authorization, &p)?;
+    }
     match n.kind {
         Kind::Directory => {
             crate::atoms::projectio::act_make_dir(authorization, &p)
                 .map_err(|e| e.to_string())?;
+            let mode = fs::symlink_metadata(&p)
+                .map_err(|e| format!("remove-dir-stat {}: {e}", p.display()))?.mode() & 0o7777;
+            if mode & 0o700 != 0o700 {
+                crate::atoms::projectio::act_mode(authorization, &p, mode | 0o700)
+                    .map_err(|e| e.to_string())?;
+            }
             for c in &n.children {
                 restore_node(authorization, base, c)?
             }
@@ -291,7 +315,7 @@ fn restore_node(
                 &link,
                 &candidate,
                 &p,
-                crate::atoms::projectio::LinkPromotion::NoReplace,
+                crate::atoms::projectio::LinkPromotion::Rename,
                 false,
             ) {
                 return match cleanup_link_stage(authorization, &candidate, &link) {
@@ -337,7 +361,80 @@ pub(crate) fn restore(
     base: &Path,
     image: &Image,
 ) -> Result<(), String> {
+    // A different root kind cannot be unlinked first. Build the old root in
+    // a private sibling and exchange it with the partial root atomically.
+    let existing = match fs::symlink_metadata(base) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("remove-dir-stat {}: {e}", base.display())),
+    };
+    let root_conflict = existing.as_ref().is_some_and(|m| match image.root.kind {
+        Kind::Directory => !m.file_type().is_dir(),
+        Kind::File => !m.file_type().is_file(),
+        Kind::Symlink => m.file_type().is_dir(),
+    });
+    if root_conflict {
+        let parent = base.parent().filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let scratch = crate::atoms::projectio::act_scratch_temp_dir(
+            authorization, parent, std::ffi::OsStr::new(".remove-dir-restore-"),
+        ).map_err(|e| e.to_string())?;
+        let staged = scratch.join("image");
+        let result = restore(authorization, &staged, image).and_then(|()| {
+            crate::atoms::projectio::act_exchange_back(authorization, &staged, base, false)
+                .map_err(|e| e.to_string())
+        });
+        let cleanup = crate::atoms::projectio::act_scratch_remove_tree(authorization, &scratch)
+            .map_err(|e| e.to_string());
+        return match (result, cleanup) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+            (Err(error), Err(cleanup)) => Err(format!("{error}; remove-dir-stage-cleanup-failed: {cleanup}")),
+        };
+    }
     restore_node(authorization, base, &image.root)?;
+    fn prune(authorization: &ActionAuthorization, dir: &fs::File, path: &Path, n: Option<&Node>) -> Result<(), String> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        let fd_path = format!("/proc/self/fd/{}", dir.as_raw_fd());
+        for entry in fs::read_dir(&fd_path).map_err(|e| format!("remove-dir-read {}: {e}", path.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name();
+            let child_path = path.join(&name);
+            let mut relative = n.map_or_else(Vec::new, |node| node.relative.clone());
+            if !relative.is_empty() { relative.push(b'/'); }
+            relative.extend_from_slice(name.as_bytes());
+            let child = n.and_then(|node| node.children.iter().find(|child| child.relative == relative));
+            let kind = entry.file_type().map_err(|e| format!("remove-dir-stat {}: {e}", child_path.display()))?;
+            if kind.is_dir() {
+                if child.is_some_and(|child| child.kind != Kind::Directory) {
+                    return Err(format!("remove-dir-node-changed {}", child_path.display()));
+                }
+                let c = std::ffi::CString::new(name.as_bytes()).map_err(|_| "remove-dir-path-nul")?;
+                let fd = unsafe { libc::openat(dir.as_raw_fd(), c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+                if fd < 0 { return Err(format!("remove-dir-open {}: {}", child_path.display(), std::io::Error::last_os_error())); }
+                let opened = unsafe { fs::File::from_raw_fd(fd) };
+                prune(authorization, &opened, &child_path, child)?;
+                if child.is_none() {
+                    crate::atoms::projectio::act_at_unlink(authorization, dir, &name, true, Some(&child_path))
+                        .map_err(|e| e.to_string())?;
+                }
+            } else if child.is_none() {
+                crate::atoms::projectio::act_at_unlink(authorization, dir, &name, false, Some(&child_path))
+                    .map_err(|e| e.to_string())?;
+            } else if child.is_some_and(|child| child.kind == Kind::Directory) {
+                return Err(format!("remove-dir-directory-changed {}", child_path.display()));
+            }
+        }
+        Ok(())
+    }
+    if image.root.kind == Kind::Directory {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = fs::OpenOptions::new().read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(base).map_err(|e| format!("remove-dir-open {}: {e}", base.display()))?;
+        prune(authorization, &dir, base, Some(&image.root))?;
+    }
     fn walk(authorization: &ActionAuthorization, base: &Path, n: &Node) -> Result<(), String> {
         for c in &n.children {
             walk(authorization, base, c)?
@@ -371,19 +468,19 @@ pub(crate) fn exact(a: &Image, b: &Image) -> bool {
 /// Replace a path with an exact image, including an absent destination.
 ///
 /// The old image is captured before any mutation. If removal or restoration of
-/// the replacement fails, the partial destination is removed and the captured
-/// image is restored before returning the original error. Any rollback failure
-/// is appended without hiding the original failure.
+/// the replacement fails, a captured image is restored in place and extra
+/// entries pruned. An originally absent destination is removed on failure.
+/// Any rollback failure is appended without hiding the original failure.
 pub(crate) fn replace_authorized(
     a: &ActionAuthorization,
     i: InvocationKey,
     root: &Path,
     replacement: &Image,
 ) -> Result<(), String> {
-    let old = if fs::symlink_metadata(root).is_ok() {
-        Some(capture(root)?)
-    } else {
-        None
+    let old = match fs::symlink_metadata(root) {
+        Ok(_) => Some(capture(root)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("remove-dir-stat {}: {e}", root.display())),
     };
     let result = (|| {
         if old.is_some() {
@@ -393,11 +490,14 @@ pub(crate) fn replace_authorized(
     })();
     if let Err(original) = result {
         let rollback = (|| {
-            if fs::symlink_metadata(root).is_ok() {
-                remove(a, root)?;
-            }
             if let Some(image) = old.as_ref() {
                 restore(a, root, image)?;
+            } else {
+                match fs::symlink_metadata(root) {
+                    Ok(_) => remove(a, root)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(e) => return Err(format!("remove-dir-stat {}: {e}", root.display())),
+                }
             }
             Ok::<(), String>(())
         })();
