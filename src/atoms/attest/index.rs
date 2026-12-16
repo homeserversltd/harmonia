@@ -265,6 +265,101 @@ pub(crate) fn create_engine_file_exclusive(target: &Path, bytes: &[u8], mode: u3
     engine_write_file(target, bytes, mode, true)
 }
 
+/// Claim the engine-state name before verifying or removing its inode.
+pub(crate) fn remove_engine_file_if_matches(path: &Path, expected: &[u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+        let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        #[cfg(target_os = "linux")]
+        let rc = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+        #[cfg(not(target_os = "linux"))]
+        let rc = { let _ = (from, to); -1 };
+        if rc != 0 { return Err(std::io::Error::last_os_error()); }
+        Ok(())
+    }
+    fn same_metadata(current: &fs::Metadata, expected: &fs::Metadata) -> bool {
+        current.file_type().is_file() && (current.dev(), current.ino()) == (expected.dev(), expected.ino())
+            && current.len() == expected.len() && current.mode() == expected.mode()
+            && current.uid() == expected.uid() && current.gid() == expected.gid()
+            && current.mtime() == expected.mtime() && current.mtime_nsec() == expected.mtime_nsec()
+            && current.ctime() == expected.ctime() && current.ctime_nsec() == expected.ctime_nsec()
+    }
+    let io_error = |operation: &str, target: &Path, error: std::io::Error| {
+        std::io::Error::other(format!("projectio-{operation} {}: {error}", target.display()))
+    };
+    if path.components().any(|part| part == std::path::Component::ParentDir) {
+        return Err(std::io::Error::other(format!("projectio-path-dotdot-refused {}", path.display())));
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().and_then(|n| n.to_str())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "projectio-remove-if-invalid-name"))?;
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let claim = loop {
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let claim = parent.join(format!(".projectio-{}-{sequence}-{name}", std::process::id()));
+        match rename_noreplace(path, &claim) {
+            Ok(()) => break claim,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let checked = (|| -> std::io::Result<(u64, u64)> {
+        let metadata = fs::symlink_metadata(&claim)?;
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::other(format!("projectio-remove-if-not-regular {}", path.display())));
+        }
+        let observed = fs::symlink_metadata(&claim).map_err(|e| io_error("state-verify-stat", &claim, e))?;
+        if !observed.file_type().is_file() {
+            return Err(std::io::Error::other(format!("projectio-state-verify-target-not-regular {}", claim.display())));
+        }
+        let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&claim).map_err(|e| io_error("state-verify-open", &claim, e))?;
+        let opened = file.metadata().map_err(|e| io_error("state-verify-fstat", &claim, e))?;
+        if !opened.file_type().is_file() || (opened.dev(), opened.ino()) != (observed.dev(), observed.ino()) {
+            return Err(std::io::Error::other(format!("projectio-state-verify-target-changed {}", claim.display())));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| io_error("state-verify-read", &claim, e))?;
+        if bytes != expected {
+            return Err(std::io::Error::other(format!("projectio-remove-if-refused {}", path.display())));
+        }
+        let stale = || std::io::Error::other(format!("projectio-target-preimage-changed {}", claim.display()));
+        let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&claim).map_err(|e| io_error("preimage-open", &claim, e))?;
+        let before = file.metadata().map_err(|e| io_error("preimage-stat", &claim, e))?;
+        if !same_metadata(&before, &metadata) { return Err(stale()); }
+        let mut bytes = Vec::new();
+        (&mut file).take((expected.len() as u64).saturating_add(1)).read_to_end(&mut bytes)
+            .map_err(|e| io_error("preimage-read", &claim, e))?;
+        let after = file.metadata().map_err(|e| io_error("preimage-recheck", &claim, e))?;
+        let named = fs::symlink_metadata(&claim).map_err(|e| io_error("preimage-path-recheck", &claim, e))?;
+        if bytes != expected || !same_metadata(&after, &metadata) || !same_metadata(&named, &metadata) { return Err(stale()); }
+        Ok((metadata.dev(), metadata.ino()))
+    })();
+    let identity = match checked {
+        Ok(identity) => identity,
+        Err(error) => {
+            if let Err(restore) = rename_noreplace(&claim, path) {
+                return Err(std::io::Error::other(format!("{error}; projectio-remove-if-put-back {} -> {}: {restore}; claim retained", claim.display(), path.display())));
+            }
+            return Err(error);
+        }
+    };
+    fs::remove_file(&claim).map_err(|e| std::io::Error::new(e.kind(), format!("projectio-remove-if-claim-remove {} (target {}): {e}", claim.display(), path.display())))?;
+    crate::atoms::touch::record_lane(path, "self");
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(metadata) if (metadata.dev(), metadata.ino()) != identity => Ok(()),
+        Ok(_) => Err(std::io::Error::other(format!("projectio-readback-remove-if-mismatch {}", path.display()))),
+        Err(e) => Err(e),
+    }
+}
+
 /// Attestation-owned no-follow read handle for source observation.
 #[cfg(unix)]
 pub(crate) fn open_nofollow_read(path: &Path) -> Result<File, String> {

@@ -85,8 +85,7 @@ struct CanaryLock {
 }
 impl Drop for CanaryLock {
     fn drop(&mut self) {
-        let witness = crate::atoms::projectio::engine_state_witness();
-        let _ = crate::atoms::projectio::engine_remove_if(&witness, &self.path, &self.contents, false);
+        let _ = crate::atoms::attest::remove_engine_file_if_matches(&self.path, &self.contents);
     }
 }
 
@@ -183,14 +182,13 @@ pub(crate) fn artifact_head_divergence_canary_with_bearer(
     let mut tracking_error = None;
     let mut first_observed = None;
     let mut persistence = None;
-    let witness = crate::atoms::projectio::engine_state_witness();
-    if let Err(error) = crate::atoms::projectio::engine_make_dir(&witness, &state_dir) {
+    if let Err(error) = crate::atoms::attest::ensure_engine_dir(&state_dir) {
         tracking_error = Some(format!("canary-state-dir: {error}"));
     } else {
         static LOCK_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let sequence = LOCK_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let contents = format!("pid={} sequence={sequence}\n", std::process::id()).into_bytes();
-        match crate::atoms::projectio::engine_create_new(&witness, &lock_path, &contents, 0o644) {
+        match crate::atoms::attest::create_engine_file_exclusive(&lock_path, &contents, 0o644) {
             Ok(()) => {
                 let _lock = CanaryLock { path: lock_path.clone(), contents: contents.clone() };
                 let previous: CanaryState = fs::read(&state_path)
@@ -223,7 +221,7 @@ pub(crate) fn artifact_head_divergence_canary_with_bearer(
             }
             Err(error) => {
                 if error.kind() != std::io::ErrorKind::AlreadyExists {
-                    let _ = crate::atoms::projectio::engine_remove_if(&witness, &lock_path, &contents, false);
+                    let _ = crate::atoms::attest::remove_engine_file_if_matches(&lock_path, &contents);
                 }
                 tracking_error = Some(format!("canary-state-lock: {error}"));
             }
