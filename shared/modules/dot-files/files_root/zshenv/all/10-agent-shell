@@ -9,6 +9,8 @@ done
 unset _zshenv_dir
 export PATH
 export LANG="${LANG:-C.UTF-8}"
+export EDITOR=micro
+export VISUAL=micro
 # A shell nobody is typing into never parks on a pager.
 if [[ ! -o interactive ]]; then
   export PAGER=cat GIT_PAGER=cat MANPAGER=cat SYSTEMD_PAGER=

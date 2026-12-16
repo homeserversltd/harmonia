@@ -17,8 +17,8 @@ fi
 #############################################
 #EXPORTS
 #############################################
-export EDITOR=nano
-export VISUAL=nano
+export EDITOR=micro
+export VISUAL=micro
 export PAGER=less
 export PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/bin:/bin:$HOME/bin:$HOME/.local/bin:$PATH"
 
