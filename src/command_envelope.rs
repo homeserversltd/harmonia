@@ -265,7 +265,12 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
     if command == "update-module" && profile.is_none() {
         return Err("update-module-profile-index-missing".into());
     }
-    let module = if command == "update-module" {
+    let asserted = flag(envelope, "asserted_profile", "--asserted-profile").and_then(Value::as_str);
+    let manifest = flag(envelope, "module_manifest_path", "--module-manifest-path").and_then(Value::as_str);
+    if (asserted.is_some() || manifest.is_some()) && profile.is_none() {
+        return Err("update-profile-index-missing".into());
+    }
+    let module = if command == "update-module" && manifest.is_none() {
         Some(flag(envelope, "module", "--module").and_then(Value::as_str)
             .filter(|s| !s.is_empty() && !s.starts_with('-'))
             .ok_or("update-module-module-missing")?)
@@ -278,6 +283,15 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
         let path = value.as_str().filter(|s| !s.is_empty() && !s.starts_with('-'))
             .ok_or("update-receipt-dir-invalid")?;
         PathBuf::from(path)
+    } else if manifest.is_some() {
+        PathBuf::from("/var/lib/harmonia/receipts/homeconsole-sync-latest")
+    } else if let Some(asserted) = asserted {
+        match asserted {
+            "homeserver" => crate::homeserver_update_receipt_latest(),
+            "homeconsole" => crate::homeconsole_update_receipt_latest(),
+            "hometv" => crate::hometv_update_receipt_latest(),
+            _ => return Err("update-asserted-profile-invalid".into()),
+        }
     } else if command == "update-module" {
         PathBuf::from("/var/lib/harmonia/receipts/update-module-latest")
     } else if profile.is_some() {
@@ -296,7 +310,11 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
         let nested_run_id = crate::receipts::run_id_from_stamp();
         let _nested_run_id = crate::receipts::RunIdGuard::enter(&nested_run_id);
         let _receipt_scope = explicit_receipt.map(|_| crate::receipts::ReceiptScopeGuard::enter(&receipt_dir));
-        if let Some(module_id) = module {
+        if let Some(path) = manifest {
+            crate::homeconsole_sync_typed(profile.expect("sync profile validated"), path, &receipt_dir, apply, &invocation)
+        } else if let Some(asserted) = asserted {
+            crate::asserted_update_typed(profile.expect("asserted profile validated"), &receipt_dir, apply, asserted, &invocation)
+        } else if let Some(module_id) = module {
             crate::update_module_typed(crate::UpdateModuleArgs {
                 profile_path: PathBuf::from(profile.expect("module profile validated")),
                 module_id: module_id.to_owned(),
@@ -480,7 +498,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
     }
 }
 
-fn dispatch(envelope: Value) -> i32 {
+fn dispatch(envelope: Value, named_cli: bool) -> i32 {
     if !crate::schema::accepts("harmonia.command.v1", &envelope) {
         return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
     }
@@ -491,6 +509,15 @@ fn dispatch(envelope: Value) -> i32 {
     });
     let _kernel = crate::receipts::KernelGuard::enter(Some(projected_kernel));
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
+    if named_cli && matches!(transition.as_str(), "update" | "renew-self")
+        && flag(&envelope, "help", "--help").and_then(Value::as_bool) == Some(true) {
+        let usage = if transition == "update" {
+            "usage: harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]"
+        } else {
+            "usage: harmonia renew-self (--plan|--apply) --receipt-dir <path> [--module-root <path>]"
+        };
+        return print_receipt(envelope, Ok(json!({"usage": usage})), false);
+    }
     if matches!(transition.as_str(), "update" | "update-module") {
         return dispatch_update(envelope, &transition);
     }
@@ -546,13 +573,16 @@ fn dispatch(envelope: Value) -> i32 {
             return print_receipt(envelope, Err(format!("command-envelope-unwired:{transition}")), false),
         _ => return print_receipt(envelope, Err(format!("command-unknown:{transition}")), false),
     };
+    let current_check = named_cli && transition == "update-check"
+        && result.as_ref().ok().and_then(|value| value.get("pending")).and_then(Value::as_bool) == Some(false);
     if let Some(payload) = failure_payload {
         let (mut answer, code) = receipt(envelope, result, true);
         answer["payload"] = payload;
         println!("{answer}");
         code
     } else {
-        print_receipt(envelope, result, true)
+        let code = print_receipt(envelope, result, true);
+        if code == 0 && current_check { 7 } else { code }
     }
 }
 
@@ -609,36 +639,134 @@ fn timer_cli(args: &[String]) -> Result<(Value, Value), String> {
     Ok((Value::Object(target), Value::Object(flags)))
 }
 
-/// Returns None for all existing, non-JSON command paths.
+fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), String> {
+    let first = args[0].as_str();
+    if route == "touch/check" { return touch_cli(args); }
+    if matches!(route, "timer/install" | "timer/uninstall") { return timer_cli(args); }
+    let mut target = Map::new();
+    let mut flags = Map::new();
+    let mut start = if matches!(first, "interactable" | "config-proposal" | "touch" | "xenia" | "subscription") { 2 }
+        else if first == "capsule" && route != "capsule" { 2 }
+        else if first == "ruyi" && args.get(1).is_some_and(|v| v == "show" || v == "announce") { 2 }
+        else { 1 };
+    if route == "update-check" && args.get(1).is_some_and(|v| v == "--check") { start = 2; }
+    let positional = match route {
+        "validate-ladder" => Some("manifest"),
+        "inspect-profile" | "plan-run" => Some("profile_index"),
+        "update" if first != "update" => Some("profile_index_json"),
+        "update-module" => Some("profile_index_json"),
+        "interactable/inspect" | "interactable/run" | "interactable/silence" | "interactable/unsilence" => Some("id"),
+        "capsule/pack" | "molt" => Some("profile_id"),
+        "capsule/verify" | "capsule/install" => Some("capsule_dir"),
+        _ => None,
+    };
+    let mut check_count = usize::from(route == "update-check" && start == 2);
+    let mut index = start;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if route == "update-check" && arg == "--check" { check_count += 1; index += 1; continue; }
+        if !arg.starts_with('-') {
+            let key = positional.ok_or_else(|| format!("unexpected-argument:{arg}"))?;
+            if target.insert(key.into(), json!(arg)).is_some() { return Err(format!("duplicate-operand:{arg}")); }
+            index += 1;
+            continue;
+        }
+        let (key, value_field, boolean) = match (route, arg) {
+            ("update" | "update-module" | "capsule/install" | "renew-self", "--apply") => ("apply", false, true),
+            ("update" | "update-module" | "plan-run" | "renew-self" | "molt", "--receipt-dir") => ("receipt_dir", false, false),
+            ("update" | "validate-ladder" | "plan-run", "--require-categories") => ("require_categories", false, true),
+            ("update-module" | "ledger", "--module") => ("module", false, false),
+            ("interactable/list", "--silenced") => ("silenced", false, true),
+            ("rollback-dismiss", "--run-id") => ("run_id", false, false),
+            ("ledger", "--page") => ("page", false, false),
+            ("ledger", "--per-page") => ("per_page", false, false),
+            ("beam", "--lock") => ("lock_path", true, false),
+            ("beam", "--door-url") => ("door_url", true, false),
+            ("xenia/plan", "--register") => ("register", true, false),
+            ("xenia/plan", "--schema-base") => ("schema_base", true, false),
+            ("validate-ladder", "--profile-index") => ("profile_index", true, false),
+            ("capsule/pack" | "molt", "--out") => ("output_dir", true, false),
+            ("capsule/pack" | "molt", "--harmonia-root") => ("harmonia_root", true, false),
+            ("capsule/install", "--config-dir") => ("config_dir", true, false),
+            ("molt", "--mode") => ("mode", true, false),
+            ("renew-self", "--module-root") => ("module_root", true, false),
+            ("renew-self", "--plan") => ("plan", false, true),
+            ("renew-self", "--help") | ("update", "--help") if first == "tv-update" || first == "renew-self" => ("help", false, true),
+            _ => return Err(format!("unexpected-option:{arg}")),
+        };
+        let value = if boolean { json!(true) } else {
+            index += 1;
+            let value = args.get(index).filter(|v| !v.is_empty() && !v.starts_with('-'))
+                .ok_or_else(|| format!("option-value-missing:{arg}"))?;
+            json!(value)
+        };
+        let map = if value_field { &mut target } else { &mut flags };
+        if map.insert(key.into(), value).is_some() { return Err(format!("duplicate-option:{arg}")); }
+        index += 1;
+    }
+    if route == "update-check" && check_count != 1 { return Err("update-check-arguments-invalid".into()); }
+    if route == "update" && first != "update" && !target.contains_key("profile_index_json")
+        && !(first == "tv-update" && flags.get("help") == Some(&json!(true))) {
+        return Err(format!("{first}-profile-index-missing"));
+    }
+    match first {
+        "homeserver-update" => { flags.insert("asserted_profile".into(), json!("homeserver")); },
+        "homeconsole-update" => { flags.insert("asserted_profile".into(), json!("homeconsole")); },
+        "tv-update" => { flags.insert("asserted_profile".into(), json!("hometv")); },
+        "homeconsole-sync" => {
+            if let Some(value) = flags.remove("module") { flags.insert("module_manifest_path".into(), value); }
+            else { return Err("homeconsole-sync-module-missing".into()); }
+        },
+        _ => {},
+    }
+    Ok((Value::Object(target), Value::Object(flags)))
+}
+
+/// Route named commands through the cooked command envelope.
 pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) == Some("--envelope") {
         return Some(match args.get(1) {
             Some(arg) => match read_envelope(arg) {
                 Ok((envelope, stdin_text)) => {
                     let _stdin = StdinEnvelopeGuard::enter(stdin_text);
-                    dispatch(envelope)
+                    dispatch(envelope, false)
                 },
                 Err(error) => print_receipt(json!({}), Err(error), false),
             },
             None => print_receipt(json!({}), Err("command-envelope-argument-missing".into()), false),
         });
     }
-    let route = crate::schema::route_for_cli(args)?;
-    let named_button = matches!((args.first().map(String::as_str), route),
-        (Some("toolbelt"), "toolbelt") | (Some("explain"), "explain") | (Some("touch"), "touch/check")
-        | (Some("install-timer"), "timer/install") | (Some("uninstall-timer"), "timer/uninstall"));
-    if !named_button || !args.iter().any(|a| a == "--json") {
-        return None;
+    let mut clean = Vec::new();
+    let mut intent: Option<String> = None;
+    let mut invalid_intent = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" if i > 0 => { i += 1; },
+            "--intent-id" if i > 0 => {
+                let value = args.get(i + 1).filter(|s| !s.is_empty() && !s.starts_with('-'));
+                if intent.is_some() || value.is_none() { invalid_intent = true; }
+                if let Some(value) = value { intent = Some(value.clone()); i += 2; } else { i += 1; }
+            },
+            _ => { clean.push(args[i].clone()); i += 1; },
+        }
     }
-    let parts = if route == "touch/check" { touch_cli(args) }
-        else if matches!(route, "timer/install" | "timer/uninstall") { timer_cli(args) }
-        else { Ok((Value::Null, Value::Null)) };
+    let route = if clean.first().is_some_and(|v| v == "update") && clean.iter().skip(1).any(|v| v == "--check") {
+        "update-check"
+    } else if matches!((clean.first().map(String::as_str), clean.get(1).map(String::as_str)),
+        (Some("interactable" | "config-proposal"), Some("accept" | "swap"))) {
+        "interactable/run"
+    } else { crate::schema::route_for_cli(&clean)? };
+    let parts = if invalid_intent { Err("command-intent-id-invalid".into()) } else { cli_parts(route, &clean) };
     let (target, flags) = match parts {
         Ok(parts) => parts,
         Err(error) => {
-            let envelope = build_cli_envelope(route, Value::Null, Value::Null);
+            let mut envelope = build_cli_envelope(route, Value::Null, Value::Null);
+            if let Some(id) = intent { envelope["intent_id"] = json!(id); }
             return Some(print_receipt(envelope, Err(error), false));
         }
     };
-    Some(dispatch(build_cli_envelope(route, target, flags)))
+    let mut envelope = build_cli_envelope(route, target, flags);
+    if let Some(id) = intent { envelope["intent_id"] = json!(id); }
+    Some(dispatch(envelope, true))
 }

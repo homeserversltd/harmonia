@@ -365,6 +365,9 @@ pub fn invoke_with_exit_code(mut args: Vec<String>) -> i32 {
 
 pub fn invoke(mut args: Vec<String>) -> Result<(), String> {
     let _debug = take_debug_flag(&mut args);
+    if let Some(code) = command_envelope::invoke(&args) {
+        return if matches!(code, 0 | 7) { Ok(()) } else { Err(format!("command-envelope-exit-{code}")) };
+    }
     if let Some(code) = crate::atoms::ask::update_check::invoke_check(&args) {
         return if matches!(code, 0 | 7) { Ok(()) } else { Err("update-check-failed".into()) };
     }
@@ -874,6 +877,50 @@ pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool, req
     run_rolling(&profile, &module_root, receipt_dir, mode)
 }
 
+pub(crate) fn asserted_update_typed(path: &str, receipt_dir: &Path, apply: bool, asserted: &str, invocation: &Invocation) -> Result<(), String> {
+    verify_asserted_profile(asserted)?;
+    let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
+    let module_root = default_module_root(Path::new(path));
+    let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
+    if asserted == "homeserver" {
+        crate::interactables::homeserver_clock_utc::reconcile_for_update(&profile);
+    }
+    crate::interactables::household_zone::reconcile_for_update(&profile);
+    match asserted {
+        "homeserver" => homeserver_update(&profile, &module_root, receipt_dir, mode),
+        "homeconsole" => homeconsole_update(&profile, &module_root, receipt_dir, mode),
+        "hometv" => hometv_update(&profile, &module_root, receipt_dir, mode),
+        _ => Err(format!("update-asserted-profile-invalid:{asserted}")),
+    }
+}
+
+pub(crate) fn homeconsole_sync_typed(path: &str, module_path: &str, receipt_dir: &Path, apply: bool, invocation: &Invocation) -> Result<(), String> {
+    let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
+    let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
+    if profile.id != "homeconsole" || profile.identity != "homeconsole" {
+        return Err(format!("homeconsole-sync requires homeconsole/homeconsole profile, got {}/{}", profile.id, profile.identity));
+    }
+    let module = load_module(Path::new(module_path))?;
+    let module_root = default_module_root(Path::new(path));
+    let harmonia_root = harmonia_root_from_module_root(&module_root);
+    let run_started = std::time::Instant::now();
+    let execution = execute_profile_module(&module, &module_root, receipt_dir, mode.software_authorization(),
+        &harmonia_root, mode.invocation(), Some("homeconsole-sync"))?;
+    let module_steps = [crate::bands::report_home::closing_module_step(
+        &module.id, &execution, receipt_dir, &crate::receipts::run_id_from_stamp())];
+    write_engine_run_receipt_with_duration_and_steps(receipt_dir, &profile, mode.is_software_apply(),
+        execution.ok, execution.changed, 1, execution.operation_count,
+        execution.first_missing_signal.as_deref().unwrap_or("none"), &module_root, execution.ok,
+        run_started.elapsed().as_millis(), Some(&module_steps))?;
+    hyalos::forward_receipt("schema=harmonia.homeconsole_sync.v1",
+        &format!("schema=harmonia.homeconsole_sync.v1 ok={}", execution.ok),
+        Some(json!({"schema":"harmonia.homeconsole_sync.v1", "ok":execution.ok})),
+        Some(execution.ok), None);
+    if execution.ok { Ok(()) } else {
+        Err(execution.first_missing_signal.unwrap_or_else(|| "homeconsole-sync-failed".to_owned()))
+    }
+}
+
 pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
     run_inner(args, invocation, false)
 }
@@ -1153,8 +1200,8 @@ fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -
                     .unwrap_or_else(|| "homeconsole-sync-failed".to_string()))
             }
         }
+        Some("--help" | "-h" | "help") | None => usage(),
         Some(command) => { usage()?; Err(format!("unknown-command:{command}")) },
-        None => usage(),
     }
 }
 
