@@ -42,6 +42,19 @@ pub(crate) fn execution_stamp(
 }
 
 impl ModuleExecution {
+    pub(crate) fn held(module: &str, scope: &str) -> Self {
+        let mut result = Self {
+            ok: true, changed: false, operation_count: 1, first_missing_signal: None,
+            placements: Vec::new(), stamps: Vec::new(),
+        };
+        result.record_placement(serde_json::json!({
+            "module": module, "step_id": "hold-scope-check", "tool": "hold-seat",
+            "band": "Compare", "status": "held", "disposition": "held",
+            "hold_scope": scope, "ok": true, "changed": false
+        }));
+        result
+    }
+
     pub(crate) fn record_stamp(&mut self, band: &str, module: &str, step: &str, tool: &str, atom: &str, disposition: &str) {
         self.stamps.push(execution_stamp(band, module, step, tool, atom, disposition));
     }
@@ -100,6 +113,16 @@ pub(crate) fn execute_profile_module(
     if crate::atoms::ask::exists(&manifest_path) && is_ladder_manifest(&manifest_path) {
         let manifest = load_ladder_manifest(&manifest_path)?;
         let plan = plan_ladder_module(&module.id, &manifest)?;
+        let _hold_guard = if software_authorization.is_some() {
+            if let Some(scope) = manifest.hold_scope.as_deref() {
+                match crate::atoms::r#do::transaction::convergence_lock::try_acquire_module_hold(scope)? {
+                    crate::atoms::r#do::transaction::convergence_lock::ModuleHoldAcquisition::Held => {
+                        return Ok(ModuleExecution::held(&module.id, scope));
+                    }
+                    crate::atoms::r#do::transaction::convergence_lock::ModuleHoldAcquisition::Acquired(guard) => Some(guard),
+                }
+            } else { None }
+        } else { None };
         let mut routine_states = BTreeMap::new();
         let mut halted_steps = crate::bands::HaltedSteps::new();
         crate::bands::propose_edits::execute_manifest_band(

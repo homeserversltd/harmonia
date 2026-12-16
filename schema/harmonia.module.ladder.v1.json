@@ -1,6 +1,14 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "required": ["description", "id", "ladder", "schema", "version"],
+  "properties": {
+    "hold_scope": {
+      "anyOf": [
+        {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+        {"type": "null"}
+      ]
+    }
+  },
   "definitions": {
     "ladderStep": {
       "allOf": [

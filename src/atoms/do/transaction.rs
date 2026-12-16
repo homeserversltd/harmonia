@@ -5,6 +5,75 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub(crate) enum ModuleHoldAcquisition {
+    Held,
+    Acquired(ModuleHoldGuard),
+}
+
+pub(crate) struct ModuleHoldGuard {
+    _file: fs::File,
+}
+
+#[cfg(unix)]
+pub(crate) fn try_acquire_module_hold(scope: &str) -> Result<ModuleHoldAcquisition, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::io::AsRawFd;
+
+    if !crate::tools::ladder::valid_hold_scope(scope) {
+        return Err("module-hold-scope-invalid".into());
+    }
+    #[cfg(feature = "test-facade")]
+    let override_dir = std::env::var_os("HARMONIA_TEST_HOLD_DIR");
+    #[cfg(not(feature = "test-facade"))]
+    let override_dir: Option<std::ffi::OsString> = None;
+    let expected_uid = if override_dir.is_some() { unsafe { libc::geteuid() } } else { 0 };
+    let expected_gid = if override_dir.is_some() { unsafe { libc::getegid() } } else { 0 };
+    let dir = override_dir.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/run/harmonia/holds"));
+    fs::DirBuilder::new().recursive(true).mode(0o755).create(&dir)
+        .map_err(|e| format!("module-hold-dir-create-failed {}: {e}", dir.display()))?;
+    let directory = fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&dir).map_err(|e| format!("module-hold-dir-open-failed {}: {e}", dir.display()))?;
+    let meta = directory.metadata().map_err(|e| format!("module-hold-dir-stat-failed: {e}"))?;
+    if !meta.is_dir() || meta.uid() != expected_uid || meta.gid() != expected_gid {
+        return Err("module-hold-dir-owner-invalid".into());
+    }
+    if meta.mode() & 0o7777 != 0o755 {
+        directory.set_permissions(fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("module-hold-dir-mode-failed: {e}"))?;
+    }
+
+    let name = std::ffi::CString::new(format!("{scope}.lock")).map_err(|e| e.to_string())?;
+    let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(),
+        libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK, 0o644) };
+    if fd < 0 {
+        return Err(format!("module-hold-file-open-failed: {}", io::Error::last_os_error()));
+    }
+    use std::os::unix::io::FromRawFd;
+    let file = unsafe { fs::File::from_raw_fd(fd) };
+    let meta = file.metadata().map_err(|e| format!("module-hold-file-stat-failed: {e}"))?;
+    if !meta.is_file() || meta.uid() != expected_uid || meta.gid() != expected_gid || meta.nlink() != 1 {
+        return Err("module-hold-file-owner-or-type-invalid".into());
+    }
+    if meta.mode() & 0o7777 != 0o644 {
+        file.set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(|e| format!("module-hold-file-mode-failed: {e}"))?;
+    }
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::WouldBlock {
+            return Ok(ModuleHoldAcquisition::Held);
+        }
+        return Err(format!("module-hold-flock-failed: {error}"));
+    }
+    Ok(ModuleHoldAcquisition::Acquired(ModuleHoldGuard { _file: file }))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn try_acquire_module_hold(_scope: &str) -> Result<ModuleHoldAcquisition, String> {
+    Err("module-hold-unsupported".into())
+}
+
 pub(crate) const ENGINE_RUN_LOCK_PATH: &str = "/var/lib/harmonia/engine-run.lock";
 pub(crate) const HOME_CONSOLE_UPDATE_LOCK_PATH: &str = "/run/harmonia/homeconsole-update.lock";
 pub(crate) const HOME_SERVER_UPDATE_LOCK_PATH: &str = "/run/harmonia/homeserver-update.lock";

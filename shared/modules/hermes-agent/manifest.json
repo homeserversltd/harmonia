@@ -4,6 +4,7 @@
   "title": "Assistant software",
   "summary": "Updates the Hermes agent software and restarts its gateway and dashboard services.",
   "mode": "developer",
+  "hold_scope": "hermes-gateway",
   "version": "1.0.0",
   "description": "Keep the Hermes agent current.",
   "optional": false,

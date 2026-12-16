@@ -281,11 +281,12 @@ fn run_stale_interactables_epilogue(
     halted_steps: &HaltedSteps,
     propose_result: Result<(), String>,
 ) -> Result<(), String> {
+    let is_held = |result: &ModuleExecution| result.placements.iter().any(|p| p.get("tool").and_then(serde_json::Value::as_str) == Some("hold-seat") && p.get("status").and_then(serde_json::Value::as_str) == Some("held"));
     let observed_modules = states.iter()
-        .filter(|(id, result)| result.ok && !halted_modules.contains(*id))
+        .filter(|(id, result)| result.ok && !is_held(result) && !halted_modules.contains(*id))
         .map(|(id, _)| id.clone()).collect();
     let eligible_modules = states.iter()
-        .filter(|(id, result)| propose_result.is_ok() && result.ok && result.operation_count > 0
+        .filter(|(id, result)| propose_result.is_ok() && result.ok && !is_held(result) && result.operation_count > 0
             && !halted_modules.contains(*id)
             && !disabled_modules.contains(*id)
             && !projection.authority_excluded.contains(*id)
@@ -696,6 +697,31 @@ pub(crate) fn run_profile_engine_with_projection(
                     walk_propose_result = Err(error);
                 } else {
                     for module_id in &active_profile.modules {
+                        let scope = if apply && !halted_modules.contains(module_id) {
+                            active_projection.modules.get(module_id).and_then(|module| {
+                                let crate::bands::stage_profile::projection::LoadedModule::Ladder(manifest) = &module.loaded;
+                                manifest.hold_scope.as_deref()
+                            })
+                        } else { None };
+                        let _hold_guard = if let Some(scope) = scope {
+                            match crate::atoms::r#do::transaction::convergence_lock::try_acquire_module_hold(scope) {
+                                Ok(crate::atoms::r#do::transaction::convergence_lock::ModuleHoldAcquisition::Held) => {
+                                    state.module_states.insert(module_id.clone(), ModuleExecution::held(module_id, scope));
+                                    state.operation_count += 1;
+                                    continue;
+                                }
+                                Ok(crate::atoms::r#do::transaction::convergence_lock::ModuleHoldAcquisition::Acquired(guard)) => Some(guard),
+                                Err(error) => {
+                                    state.ok = false;
+                                    if state.first_missing_signal == "none" { state.first_missing_signal = error.clone(); }
+                                    state.module_states.insert(module_id.clone(), ModuleExecution {
+                                        ok: false, changed: false, operation_count: 0,
+                                        first_missing_signal: Some(error), placements: Vec::new(), stamps: Vec::new(),
+                                    });
+                                    continue;
+                                }
+                            }
+                        } else { None };
                         let mut intent_profile = active_profile.clone();
                         intent_profile.modules = vec![module_id.clone()];
                         let result = walk_intent(|band| {

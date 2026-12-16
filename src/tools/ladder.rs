@@ -11,12 +11,20 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const SCHEMA: &str = "harmonia.module.ladder.v1";
 
+pub(crate) fn valid_hold_scope(scope: &str) -> bool {
+    let mut bytes = scope.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(crate) struct LadderManifest {
     pub schema: String,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_scope: Option<String>,
     pub version: String,
     #[serde(default)]
     pub description: String,
@@ -748,6 +756,12 @@ pub(crate) fn is_ladder_manifest(path: &Path) -> bool {
 pub(crate) fn validate_ladder(
     manifest: &LadderManifest,
 ) -> Result<Vec<ValidatedStep>, LadderValidationError> {
+    if manifest.hold_scope.as_deref().is_some_and(|scope| !valid_hold_scope(scope)) {
+        return Err(LadderValidationError {
+            step_id: "manifest".into(),
+            defect: "hold-scope-invalid".into(),
+        });
+    }
     let serialized = serde_json::to_value(manifest).map_err(|error| LadderValidationError {
         step_id: "manifest".into(),
         defect: format!("manifest-serialization-failed-{error}"),

@@ -4,6 +4,7 @@
   "title": "Assistant gateway",
   "summary": "Updates the Hermes messaging gateway user service unit.",
   "category": "interactable",
+  "hold_scope": "hermes-gateway",
   "version": "1.0.1",
   "description": "Compile the Ubuntu-only foreground Hermes gateway unit with the Hermes home and private Wayland runtime; birth owns linger activation and credentials.",
   "optional": false,
