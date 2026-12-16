@@ -505,7 +505,7 @@ fn observe_symlink(step: &ValidatedStep, manifest: &LadderManifest) -> Result<(b
     };
     let owner_only = matches!(class, crate::atoms::files::TargetClass::Config)
         || (step.permutation == "validated-symlink"
-            && crate::tools::files::validated_symlink_requires_owner(step, manifest)?);
+            && crate::bands::managed_files::validated_symlink_requires_owner(step, manifest)?);
     let mut config = BTreeSet::new();
     if owner_only && !equal {
         config.insert(path);
@@ -1171,9 +1171,9 @@ fn observe_managed_files(
     step: &ValidatedStep,
     manifest: &LadderManifest,
 ) -> Result<(bool, BTreeSet<PathBuf>), String> {
-    let files = crate::tools::files::materialize_managed_files(step, manifest)
+    let files = crate::bands::managed_files::materialize_managed_files(step, manifest)
         .map_err(|e| format!("update-check-managed-files-materialize-failed:{e}"))?;
-    let modes = crate::tools::files::parse_managed_file_modes(&step.args)
+    let modes = crate::bands::managed_files::parse_managed_file_modes(&step.args)
         .map_err(|e| format!("update-check-managed-files-mode-failed:{e}"))?;
     let software_diff = false;
     let mut config_diff = BTreeSet::new();

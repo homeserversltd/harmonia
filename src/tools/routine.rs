@@ -6,7 +6,7 @@ use crate::tools::ladder::{
     CommandPrecondition, LadderManifest, LadderStep, LadderValidationError, OnFailure,
 };
 
-use crate::tools::files::structural_file_blocker;
+use crate::bands::managed_files::structural_file_blocker;
 use crate::{tools, OperationOutcome};
 use serde_json::{json, Map};
 use std::collections::BTreeMap;
@@ -333,7 +333,7 @@ pub(crate) fn validate_tool_semantics(
                 }
             })
         }
-        ("files", "managed-files") => tools::files::parse_managed_file_modes(args)
+        ("files", "managed-files") => crate::bands::managed_files::parse_managed_file_modes(args)
             .map(|_| ())
             .map_err(|defect| LadderValidationError {
                 step_id: step_id.into(),
@@ -345,7 +345,7 @@ pub(crate) fn validate_tool_semantics(
                 step_id: step_id.into(),
                 defect,
             }),
-        ("files", "executable-present") => tools::files::validate_executable_present_args(args)
+        ("files", "executable-present") => crate::tools::files::validate_executable_present_args(args)
             .map_err(|defect| LadderValidationError {
                 step_id: step_id.into(),
                 defect,
@@ -356,7 +356,7 @@ pub(crate) fn validate_tool_semantics(
                 defect,
             })
         }
-        ("files", "symlink-converge") => tools::files::validate_symlink_converge_args(args)
+        ("files", "symlink-converge") => crate::tools::files::validate_symlink_converge_args(args)
             .map_err(|defect| LadderValidationError {
                 step_id: step_id.into(),
                 defect,
@@ -368,7 +368,7 @@ pub(crate) fn validate_tool_semantics(
             })
         }
         ("hermes-maintenance", "converge") => {
-            tools::hermes_maintenance::validate_args(args).map_err(|defect| {
+            crate::bands::hermes_maintenance::validate_args(args).map_err(|defect| {
                 LadderValidationError {
                     step_id: step_id.into(),
                     defect,
@@ -532,7 +532,7 @@ fn execute_routine_tool(
             on_failure: OnFailure::Stop,
         };
         // The declared category selects whether this routine child may apply.
-        let execution = match tools::files::managed_files_step_with_authorization(
+        let execution = match crate::bands::managed_files::managed_files_step_with_authorization(
             &step,
             manifest,
             receipt_dir,
@@ -571,7 +571,7 @@ fn execute_routine_tool(
             on_failure: OnFailure::Stop,
         };
         let outcome =
-            tools::files::compile_fragments_step(&step, manifest, receipt_dir, apply, invocation)?;
+            crate::bands::managed_files::compile_fragments_step(&step, manifest, receipt_dir, apply, invocation)?;
         return Ok((outcome, BTreeMap::new()));
     }
     match tool {
@@ -584,7 +584,7 @@ fn execute_routine_tool(
                 args: args.clone(),
                 on_failure: OnFailure::Stop,
             };
-            let (outcome, outputs) = tools::hermes_maintenance::execute_step_with_outputs(
+            let (outcome, outputs) = crate::bands::hermes_maintenance::execute_step_with_outputs(
                 &step,
                 receipt_dir,
                 software_authorization.filter(|_| authorized_apply),
@@ -775,7 +775,7 @@ pub(crate) fn execute_validated_step_with_source(
             software_apply,
             invocation,
         ),
-        ("files", _) => tools::files::execute_validated_step(
+        ("files", _) => crate::bands::managed_files::execute_validated_step(
             step,
             manifest,
             module_dir,
@@ -809,7 +809,7 @@ pub(crate) fn execute_validated_step_with_source(
             None,
             &step.step_id,
         ),
-        ("hermes-maintenance", "converge") => tools::hermes_maintenance::execute_step(
+        ("hermes-maintenance", "converge") => crate::bands::hermes_maintenance::execute_step(
             step,
             module_dir,
             software_authorization.filter(|_| software_apply),
@@ -1058,7 +1058,7 @@ pub(crate) fn execute_routine(
         crate::bands::propose_edits::ConfigSourceStepGuard::enter(&source.step_id);
     let mut projected = BTreeMap::new();
     projected.insert(step.step_id.clone(), projected_children.to_vec());
-    crate::tools::files::preflight_file_targets(
+    crate::bands::managed_files::preflight_file_targets(
         manifest,
         std::slice::from_ref(step),
         &projected,
@@ -1217,7 +1217,7 @@ pub(crate) fn execute_routine(
                 _ => Ok(()),
             };
             match target_gate.and_then(|_| {
-                crate::tools::files::structural_file_blocker(&child_step, manifest).map_or_else(
+                crate::bands::managed_files::structural_file_blocker(&child_step, manifest).map_or_else(
                     || {
                         tools::routine::execute_routine_tool(
                             &child.name,

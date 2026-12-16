@@ -25,7 +25,7 @@ pub(crate) fn execute_files(
 ) -> Result<ModuleExecution, String> {
     let band = crate::bands::Band::BackfillFiles;
     let steps = projected_steps.to_vec();
-    crate::tools::files::preflight_file_targets(manifest, &steps, projected_routines, Some(band))?;
+    crate::bands::managed_files::preflight_file_targets(manifest, &steps, projected_routines, Some(band))?;
     crate::atoms::attest::prepare_receipt_parent(module_dir)?;
     let mut result = ModuleExecution {
         ok: true,
@@ -664,7 +664,7 @@ pub(crate) fn execute_routine_child(
                 on_failure: crate::tools::ladder::OnFailure::Stop,
             };
             // Managed-file configuration remains proposal-only for routine children.
-            let out = match crate::tools::files::managed_files_step(
+            let out = match crate::bands::managed_files::managed_files_step(
                 &step,
                 manifest,
                 receipt_dir,
@@ -748,7 +748,7 @@ pub(crate) fn execute_routine_child(
                         receipt_dir,
                         None,
                         invocation,
-                        crate::tools::files::interactable_policy(manifest),
+                        crate::bands::managed_files::interactable_policy(manifest),
                     )?;
                 let config_state = proposal.config_state;
                 let exempt = config_state

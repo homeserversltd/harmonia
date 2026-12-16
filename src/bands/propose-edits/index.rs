@@ -624,7 +624,7 @@ fn declaration_owns_target(
                 }
                 Some(found)
             } else {
-                Some(crate::tools::files::materialize_managed_files(step, manifest)
+                Some(crate::bands::managed_files::materialize_managed_files(step, manifest)
                     .ok()?.iter().any(|file| Path::new(&file.path) == target))
             }
         }
@@ -654,7 +654,7 @@ fn declaration_owns_target(
             let Ok(relative) = target.strip_prefix(root) else { return Some(false); };
             crate::atoms::files::validate_relative_path(relative).ok()?;
             let source = step.args.get("source_root")?.as_str()?;
-            let source_root = crate::tools::files::resolve_ladder_path(manifest, source);
+            let source_root = crate::bands::managed_files::resolve_ladder_path(manifest, source);
             if !fs::metadata(&source_root).ok()?.is_dir() { return None; }
             match fs::symlink_metadata(source_root.join(relative)) {
                 Ok(metadata) => Some(!metadata.file_type().is_dir()),

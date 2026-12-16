@@ -259,7 +259,7 @@ pub(crate) fn load_profile_projection(
                 .as_deref()
                 .ok_or("validated-sudoers-files-root-missing")?;
             let source_root = manifest.base_dir.join(files_root);
-            let fragments = crate::tools::files::compile_sudoers_fragments(
+            let fragments = crate::bands::managed_files::compile_sudoers_fragments(
                 &source_root,
                 &sudoers_appliance,
             )?;

@@ -723,7 +723,7 @@ fn run_validated_symlink_proposal(
         let step = steps.iter().find(|step| step.step_id == target_step)
             .filter(|step| step.tool == "files" && step.permutation == "validated-symlink")
             .ok_or("validated-symlink-step-binding-stale")?;
-        if !crate::tools::files::validated_symlink_requires_owner(step, &bound.manifest)? {
+        if !crate::bands::managed_files::validated_symlink_requires_owner(step, &bound.manifest)? {
             return Err("validated-symlink-owner-disposition-stale".into());
         }
         let observed = crate::bands::propose_edits::validated_symlink_observation(step)?;
@@ -743,7 +743,7 @@ fn run_validated_symlink_proposal(
             return Err("validated-symlink-proposal-binding-stale".into());
         }
         let returned = std::cell::RefCell::new(None);
-        let execution = crate::tools::files::validated_symlink_step_with_receipt(
+        let execution = crate::bands::managed_files::validated_symlink_step_with_receipt(
             step, Path::new("."), true, Some(key), Some(&returned),
         );
         receipt = returned.into_inner().map(|mut native| {
@@ -1013,7 +1013,7 @@ fn config_step_owns_target(
     match step.permutation.as_str() {
         "json-key-proposal" => Ok(step.args.get("target").and_then(Value::as_str)
             .map(Path::new) == Some(target)),
-        "managed-files" => Ok(crate::tools::files::materialize_managed_files(step, manifest)?
+        "managed-files" => Ok(crate::bands::managed_files::materialize_managed_files(step, manifest)?
             .iter().any(|file| Path::new(&file.path) == target)),
         "compile-fragments" => Ok(step.args.get("target_path").or_else(|| step.args.get("output_path"))
             .and_then(Value::as_str).map(Path::new) == Some(target)),
@@ -1027,7 +1027,7 @@ fn config_step_owns_target(
             let Ok(relative) = target.strip_prefix(root) else { return Ok(false); };
             crate::atoms::files::validate_relative_path(relative)?;
             let Some(source) = step.args.get("source_root").and_then(Value::as_str) else { return Ok(false); };
-            Ok(crate::tools::files::resolve_ladder_path(manifest, source).join(relative).is_file())
+            Ok(crate::bands::managed_files::resolve_ladder_path(manifest, source).join(relative).is_file())
         }
         _ => Ok(false),
     }
@@ -1267,7 +1267,7 @@ fn accept_config_file_locked(
             .filter(|owner| item.group.is_none() && owner.parse::<u32>().is_err())
         {
             let (owner_uid, owner_gid) =
-                crate::tools::files::compile_fragments_owner_primary_ids(owner)?;
+                crate::bands::managed_files::compile_fragments_owner_primary_ids(owner)?;
             default_uid = owner_uid;
             default_gid = owner_gid;
         }

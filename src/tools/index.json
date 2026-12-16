@@ -61,7 +61,8 @@
               "name": "bearer",
               "kind": "string",
               "required": false
-            }
+            },
+            {"name": "xenia_entry", "kind": "string", "required": false}
           ],
           "placement": "PullSource",
           "touches": {"paths": [{"arg": "path", "tree": true}], "operations": [{"kind": "command", "fixed": "/usr/bin/git"}]}
@@ -199,7 +200,11 @@
               "name": "gid",
               "kind": "integer",
               "required": false
-            }
+            },
+            {"name": "no_follow", "kind": "bool", "required": false},
+            {"name": "collision_policy", "kind": "string", "required": false},
+            {"name": "rollback_policy", "kind": "string", "required": false},
+            {"name": "xattrs", "kind": "json", "required": false}
           ],
           "placement": "RatchetBinaries",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
@@ -232,7 +237,11 @@
               "name": "gid",
               "kind": "integer",
               "required": false
-            }
+            },
+            {"name": "no_follow", "kind": "bool", "required": false},
+            {"name": "collision_policy", "kind": "string", "required": false},
+            {"name": "rollback_policy", "kind": "string", "required": false},
+            {"name": "xattrs", "kind": "json", "required": false}
           ],
           "placement": "RestartServices",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
@@ -435,7 +444,9 @@
             { "name": "act", "kind": "json", "required": true },
             { "name": "converged", "kind": "json", "required": true },
             { "name": "timeout_secs", "kind": "integer", "required": false },
-            { "name": "lane", "kind": "string", "required": false }
+            { "name": "lane", "kind": "string", "required": false },
+            {"name": "observe_intent", "kind": "json", "required": false},
+            {"name": "act_intent", "kind": "json", "required": false}
           ],
           "placement": "ProposeEdits",
           "touches": {"paths": [], "operations": [{"kind": "command", "fixed": "/usr/bin/python3"}]}
@@ -485,7 +496,8 @@
               "name": "lane",
               "kind": "string",
               "required": false
-            }
+            },
+            {"name": "precondition", "kind": "json", "required": false}
           ],
           "placement": "ProposeEdits"
         },
@@ -1393,7 +1405,21 @@
               "name": "build_environment",
               "kind": "json",
               "required": false
-            }
+            },
+            {"name": "registry_base", "kind": "string", "required": false},
+            {"name": "release_repo", "kind": "string", "required": false},
+            {"name": "source_sha_file", "kind": "string", "required": false},
+            {"name": "xenia_entry", "kind": "json", "required": false},
+            {"name": "release_tag", "kind": "string", "required": false},
+            {"name": "api_root", "kind": "string", "required": false},
+            {"name": "asset_name", "kind": "string", "required": false},
+            {"name": "sidecar_name", "kind": "string", "required": false},
+            {"name": "identity", "kind": "string", "required": false},
+            {"name": "expected_unit_properties", "kind": "json", "required": false},
+            {"name": "user", "kind": "bool", "required": false},
+            {"name": "health_expected_contains", "kind": "string", "required": false},
+            {"name": "profile_axis", "kind": "string", "required": false},
+            {"name": "profile_source", "kind": "string", "required": false}
           ],
           "placement": null,
           "touches": {"paths": [{"arg": "source_dir", "tree": true}, {"arg": "install_bin"}, {"arg": "source_sha_file"}, {"list": "managed_files", "field": "path"}], "operations": [{"kind": "unit", "arg": "service"}]}
@@ -1786,12 +1812,12 @@
             {
               "name": "registry_base",
               "kind": "string",
-              "required": true
+              "required": false
             },
             {
               "name": "source_build_sha",
               "kind": "string",
-              "required": true
+              "required": false
             },
             {
               "name": "destination",
@@ -1806,13 +1832,31 @@
             {
               "name": "artifact_name",
               "kind": "string",
-              "required": true
+              "required": false
             },
             {
               "name": "pinned_release_sha",
               "kind": "string",
               "required": false
-            }
+            },
+            {"name": "release_repo", "kind": "string", "required": false},
+            {"name": "identity", "kind": "string", "required": false},
+            {"name": "source_policy", "kind": "string", "required": false},
+            {"name": "beam_refetch", "kind": "bool", "required": false},
+            {"name": "profile_axis", "kind": "string", "required": false},
+            {"name": "profile_source", "kind": "string", "required": false},
+            {"name": "asset_name", "kind": "json", "required": false},
+            {"name": "sidecar_name", "kind": "json", "required": false},
+            {"name": "source_dir", "kind": "string", "required": false},
+            {"name": "expected_digest", "kind": "string", "required": false},
+            {"name": "resolved_revision", "kind": "string", "required": false},
+            {"name": "resolved_commit", "kind": "string", "required": false},
+            {"name": "source_reference", "kind": "string", "required": false},
+            {"name": "release_tag", "kind": "string", "required": false},
+            {"name": "api_root", "kind": "string", "required": false},
+            {"name": "candidate_url", "kind": "string", "required": false},
+            {"name": "timeout_secs", "kind": "integer", "required": false},
+            {"name": "bearer", "kind": "string", "required": false}
           ],
           "placement": "RatchetBinaries",
           "touches": {"paths": [{"arg": "destination"}], "operations": [{"kind": "command", "fixed": "cargo"}, {"kind": "command", "fixed": "/usr/bin/curl"}]}

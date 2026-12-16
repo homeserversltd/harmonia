@@ -17,43 +17,39 @@ impl ActRung {
     }
 }
 
-const ACT_RUNG_INDEXES: &[(&str, &str)] = &[
-    ("backfill-file", include_str!("backfill-file/index.json")),
-    ("build-crate", include_str!("build-crate/index.json")),
-    ("build-venv", include_str!("build-venv/index.json")),
-    ("check-health", include_str!("check-health/index.json")),
-    ("fetch-artifact", include_str!("fetch-artifact/index.json")),
-    ("grub", include_str!("grub/index.json")),
+// Disk seats and registry contracts do not always share a name: build-venv
+// backs venv; ratchet-aur-package backs artifact-lock observation and AUR
+// operations; remove-file backs files/remove; set-clock backs household-time;
+// systemd/ backs systemd directly. Only map a seat's act metadata to a whole
+// registry entry when it describes that entry rather than just one permutation.
+// The other mappings remain unknown here rather than claiming a phantom act.
+const ACT_RUNG_INDEXES: &[(&str, &str, &str)] = &[
+    ("backfill-file", "backfill-file", include_str!("backfill-file/index.json")),
+    ("build-crate", "build-crate", include_str!("build-crate/index.json")),
+    ("venv", "build-venv", include_str!("build-venv/index.json")),
+    ("check-health", "check-health", include_str!("check-health/index.json")),
+    ("fetch-artifact", "fetch-artifact", include_str!("fetch-artifact/index.json")),
+    ("grub", "grub", include_str!("grub/index.json")),
     (
-        "hermes-maintenance",
-        include_str!("hermes-maintenance/index.json"),
-    ),
-    (
+        "hermes-appearance",
         "hermes-appearance",
         include_str!("hermes-appearance/index.json"),
     ),
-
-    ("make-symlink", include_str!("make-symlink/index.json")),
-    ("place-file", include_str!("place-file/index.json")),
-    ("pull-repo", include_str!("pull-repo/index.json")),
+    ("place-file", "place-file", include_str!("place-file/index.json")),
+    ("pull-repo", "pull-repo", include_str!("pull-repo/index.json")),
+    ("release-binary", "release-binary", include_str!("release-binary/index.json")),
     (
-        "ratchet-aur-package",
-        include_str!("ratchet-aur-package/index.json"),
-    ),
-    ("release-binary", include_str!("release-binary/index.json")),
-    ("remove-file", include_str!("remove-file/index.json")),
-    (
+        "service-runtime",
         "service-runtime",
         include_str!("service-runtime/index.json"),
     ),
-    ("set-clock", include_str!("set-clock/index.json")),
-    ("xenia", include_str!("xenia/index.json")),
+    ("xenia", "xenia", include_str!("xenia/index.json")),
 ];
 
 pub fn act_rung(name: &str) -> ActRung {
-    let Some((_, contents)) = ACT_RUNG_INDEXES
+    let Some((_, seat_name, contents)) = ACT_RUNG_INDEXES
         .iter()
-        .find(|(index_name, _)| *index_name == name)
+        .find(|(index_name, _, _)| *index_name == name)
     else {
         return ActRung::Unknown;
     };
@@ -63,7 +59,7 @@ pub fn act_rung(name: &str) -> ActRung {
     let Some(object) = value.as_object() else {
         return ActRung::Unknown;
     };
-    if object.get("name").and_then(serde_json::Value::as_str) != Some(name) {
+    if object.get("name").and_then(serde_json::Value::as_str) != Some(*seat_name) {
         return ActRung::Unknown;
     }
     if let Some(children) = object.get("children") {
@@ -263,8 +259,6 @@ pub use crate::atoms::package;
 pub(crate) mod ladder;
 pub(crate) mod routine;
 pub(crate) mod staff;
-#[path = "hermes-maintenance/index.rs"]
-pub(crate) mod hermes_maintenance;
 #[path = "hermes-appearance/index.rs"]
 pub(crate) mod hermes_appearance;
 

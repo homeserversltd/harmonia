@@ -805,7 +805,7 @@ pub(crate) fn snapshot(ts: &[Target]) -> Result<Snapshot, String> {
 }
 fn snapshot_with_sudoers_preimages(
     targets: &[Target],
-    preimages: &[crate::tools::files::SudoersSnapshotPreimage],
+    preimages: &[crate::bands::managed_files::SudoersSnapshotPreimage],
 ) -> Result<Snapshot, String> {
     let mut snapshot = snapshot(targets)?;
     for preimage in preimages {
@@ -1789,7 +1789,7 @@ pub(crate) fn seal_projection(
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let preimages = crate::tools::files::snapshot_unselected_sudoers_preimages(
+        let preimages = crate::bands::managed_files::snapshot_unselected_sudoers_preimages(
             Path::new("/etc/sudoers.d"),
             &selected_names,
         )?;

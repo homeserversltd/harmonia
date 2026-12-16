@@ -981,7 +981,7 @@ fn validate_routine(
                     defect,
                 }
             })?;
-            crate::tools::hermes_maintenance::validate_daily_window_args(&resolved).map_err(
+            crate::bands::hermes_maintenance::validate_daily_window_args(&resolved).map_err(
                 |defect| LadderValidationError {
                     step_id: step.step_id.clone(),
                     defect,
