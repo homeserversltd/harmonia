@@ -154,6 +154,16 @@ fn scratch_set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
 pub(crate) fn scratch_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     scratch_set_mode(path, mode)
 }
+pub(crate) fn scratch_chown(path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    scratch_check_path(path)?;
+    let before = fs::symlink_metadata(path)?;
+    if before.file_type().is_symlink() { return Err(std::io::Error::other(format!("projectio-owner-symlink-refused {}", path.display()))); }
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    if unsafe { libc::lchown(c.as_ptr(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
+    if !fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && (uid == !0 || m.uid() == uid) && (gid == !0 || m.gid() == gid)) { return Err(scratch_mismatch("owner", path)); }
+    Ok(())
+}
 pub(crate) fn scratch_write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     scratch_check_path(path)?;
     let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;

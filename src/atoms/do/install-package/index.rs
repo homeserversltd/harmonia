@@ -1013,20 +1013,19 @@ fn observe_apt_check(
     pins: &std::collections::BTreeMap<String, String>,
 ) -> UpdateObservation {
     let d = update_sandbox(r);
-    let witness = projectio::engine_state_witness();
     let mut created = false;
     let setup = (|| -> io::Result<Vec<String>> {
-        projectio::engine_make_dir(&witness, r)?;
-        projectio::act_scratch_make_dir_new(&witness, &d)?;
+        crate::atoms::attest::ensure_engine_dir(r)?;
+        crate::atoms::attest::scratch_make_dir_new(&d)?;
         created = true;
         let root = fs::canonicalize(&d)?;
         for relative in ["lists/partial", "cache/archives/partial", "state", "log"] {
-            projectio::act_scratch_make_dir(&witness, &root.join(relative))?;
+            crate::atoms::attest::scratch_make_dir(&root.join(relative))?;
         }
         // Host update hooks can mutate the live package state even when lists
         // are private. Keep their execution outside this read-only check.
         let config = root.join("apt.conf");
-        projectio::act_scratch_write_new(&witness, &config, concat!(
+        crate::atoms::attest::scratch_write_new(&config, concat!(
             "#clear APT::Update::Pre-Invoke;\n",
             "#clear APT::Update::Post-Invoke;\n",
             "#clear APT::Update::Post-Invoke-Success;\n",
@@ -1074,7 +1073,7 @@ fn observe_apt_check(
         }
     };
     let cleanup_failure = if created {
-        projectio::act_scratch_remove_tree(&witness, &d).err().map(|error| error.to_string())
+        crate::atoms::attest::scratch_remove_tree(&d).err().map(|error| error.to_string())
     } else {
         None
     };
@@ -1109,22 +1108,25 @@ fn observe_update(
     match b {
         PackageBackend::Pacman => {
             let d = update_sandbox(r);
-            let witness = projectio::engine_state_witness();
-            let setup = projectio::engine_make_dir(&witness, r).and_then(|_| projectio::act_scratch_make_dir(&witness, &d)).and_then(|_| {
+            let mut parent_ready = false;
+            let setup = crate::atoms::attest::ensure_engine_dir(r).and_then(|_| {
+                parent_ready = true;
+                crate::atoms::attest::scratch_make_dir(&d)
+            }).and_then(|_| {
                 if unsafe { libc::geteuid() } == 0 {
-                    projectio::act_scratch_mode(&witness, &d, 0o755)?;
+                    crate::atoms::attest::scratch_mode(&d, 0o755)?;
                     let name = CString::new("alpm").map_err(io::Error::other)?;
                     let passwd = unsafe { libc::getpwnam(name.as_ptr()) };
                     if passwd.is_null() {
                         return Err(io::Error::other("pacman sandbox alpm user lookup failed"));
                     }
-                    projectio::act_scratch_chown(
-                        &witness, &d,
+                    crate::atoms::attest::scratch_chown(
+                        &d,
                         unsafe { (*passwd).pw_uid } as u32,
                         unsafe { (*passwd).pw_gid } as u32,
                     )?;
                 }
-                projectio::act_scratch_symlink(&witness, Path::new("/var/lib/pacman/local"), &d.join("local"))
+                crate::atoms::attest::scratch_symlink(Path::new("/var/lib/pacman/local"), &d.join("local"))
             });
             let (refresh, q, mut p, ok, ignored_upgrades) = if let Err(e) = setup {
                 (
@@ -1164,7 +1166,9 @@ fn observe_update(
                     (refresh, q, p, ok, ignored)
                 }
             };
-            let cleanup = projectio::act_scratch_remove_tree(&witness, &d).err().map(|e| e.to_string());
+            let cleanup = if parent_ready {
+                crate::atoms::attest::scratch_remove_tree(&d).err().map(|e| e.to_string())
+            } else { None };
             let probe_ok = ok && cleanup.is_none();
             p.retain(|item| !pins.contains_key(&item.name));
             UpdateObservation {
@@ -1312,7 +1316,6 @@ pub(crate) fn run_apt_command(
     timeout_secs: u64,
     pins: &std::collections::BTreeMap<String, String>,
 ) -> CmdResult {
-    let witness = projectio::engine_state_witness();
     let pref = receipt_dir.join(format!(
         ".harmonia-apt-preferences-{name}-{}",
         UPDATE_SANDBOX_COUNTER.fetch_add(1, Ordering::Relaxed)
@@ -1323,12 +1326,12 @@ pub(crate) fn run_apt_command(
             Ok(bytes) => bytes,
             Err(error) => return synthetic(&format!("apt preferences generation failed: {error}")),
         };
-        if let Err(error) = projectio::act_scratch_remove(&witness, &pref) {
+        if let Err(error) = crate::atoms::attest::scratch_remove(&pref) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 return synthetic(&format!("apt preferences write failed: {error}"));
             }
         }
-        if let Err(error) = projectio::act_scratch_write_new(&witness, &pref, &bytes, 0o644) {
+        if let Err(error) = crate::atoms::attest::scratch_write_new(&pref, &bytes, 0o644) {
             return synthetic(&format!("apt preferences write failed: {error}"));
         }
         created = true;
@@ -1345,7 +1348,7 @@ pub(crate) fn run_apt_command(
     let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
     let result = command::capture_with_timeout(program, &refs, timeout_secs);
     if created {
-        if let Err(error) = projectio::act_scratch_remove(&witness, &pref) {
+        if let Err(error) = crate::atoms::attest::scratch_remove(&pref) {
             return synthetic(&format!(
                 "apt preferences cleanup failed: {error}; apt result: ok={} code={}",
                 result.ok, result.code
