@@ -269,35 +269,28 @@ pub(crate) fn owner_acceptance(
     OwnerAcceptance(())
 }
 
-/// Capability for the engine's private non-declaration state file.
-/// It is distinct from operator-facing projection acceptance.
-#[derive(Debug)]
-pub(crate) struct EngineStateWitness(());
+/// Capability confined to safe-mode shadow construction and cleanup.
+pub(super) struct ShadowWitness(());
 
-pub(crate) fn engine_state_witness() -> EngineStateWitness {
-    EngineStateWitness(())
+pub(super) fn shadow_witness() -> ShadowWitness {
+    ShadowWitness(())
 }
 
 struct KnownGoodWitness<'a>(&'a crate::atoms::comparison::ActionAuthorization);
 enum ProjectionWitness<'a> {
     Owner(OwnerAcceptance),
-    Engine(EngineStateWitness),
     KnownGood(KnownGoodWitness<'a>),
 }
 impl ProjectionWitness<'_> {
     fn lane(&self) -> &'static str {
         match self {
             Self::Owner(_) => "interactable",
-            Self::Engine(_) => "self",
             Self::KnownGood(witness) => { let _ = witness.0; "known-good" },
         }
     }
 }
 impl<'a> From<OwnerAcceptance> for ProjectionWitness<'a> {
     fn from(witness: OwnerAcceptance) -> Self { Self::Owner(witness) }
-}
-impl<'a> From<EngineStateWitness> for ProjectionWitness<'a> {
-    fn from(witness: EngineStateWitness) -> Self { Self::Engine(witness) }
 }
 impl<'a> From<KnownGoodWitness<'a>> for ProjectionWitness<'a> {
     fn from(witness: KnownGoodWitness<'a>) -> Self { Self::KnownGood(witness) }
@@ -1214,7 +1207,7 @@ pub(crate) fn rollback_witness(
 #[derive(Clone, Copy)]
 pub(crate) enum ScratchWitness<'a> {
     KnownGood(&'a crate::atoms::comparison::ActionAuthorization),
-    Engine(&'a EngineStateWitness),
+    Shadow(&'a ShadowWitness),
     Rollback(&'a RollbackWitness),
 }
 impl<'a> From<&'a RollbackWitness> for ScratchWitness<'a> {
@@ -1223,18 +1216,18 @@ impl<'a> From<&'a RollbackWitness> for ScratchWitness<'a> {
 impl<'a> From<&'a crate::atoms::comparison::ActionAuthorization> for ScratchWitness<'a> {
     fn from(w: &'a crate::atoms::comparison::ActionAuthorization) -> Self { Self::KnownGood(w) }
 }
-impl<'a> From<&'a EngineStateWitness> for ScratchWitness<'a> {
-    fn from(w: &'a EngineStateWitness) -> Self { Self::Engine(w) }
+impl<'a> From<&'a ShadowWitness> for ScratchWitness<'a> {
+    fn from(w: &'a ShadowWitness) -> Self { Self::Shadow(w) }
 }
 impl ScratchWitness<'_> {
-    fn hold(self) { match self { Self::KnownGood(w) => { let _ = w; }, Self::Engine(w) => { let _ = w; }, Self::Rollback(w) => { let _ = w; } } }
+    fn hold(self) { match self { Self::KnownGood(w) => { let _ = w; }, Self::Shadow(w) => { let _ = w; }, Self::Rollback(w) => { let _ = w; } } }
 }
 
 /// A caller's authority accompanies held-descriptor mutations.
 #[derive(Clone, Copy)]
 pub(crate) enum PenWitness<'a> {
     Owner(&'a OwnerAcceptance),
-    Engine(&'a EngineStateWitness),
+    Shadow(&'a ShadowWitness),
     KnownGood(&'a crate::atoms::comparison::ActionAuthorization),
     Rollback(&'a RollbackWitness),
 }
@@ -1244,8 +1237,8 @@ impl<'a> From<&'a RollbackWitness> for PenWitness<'a> {
 impl<'a> From<&'a OwnerAcceptance> for PenWitness<'a> {
     fn from(w: &'a OwnerAcceptance) -> Self { Self::Owner(w) }
 }
-impl<'a> From<&'a EngineStateWitness> for PenWitness<'a> {
-    fn from(w: &'a EngineStateWitness) -> Self { Self::Engine(w) }
+impl<'a> From<&'a ShadowWitness> for PenWitness<'a> {
+    fn from(w: &'a ShadowWitness) -> Self { Self::Shadow(w) }
 }
 impl<'a> From<&'a crate::atoms::comparison::ActionAuthorization> for PenWitness<'a> {
     fn from(w: &'a crate::atoms::comparison::ActionAuthorization) -> Self { Self::KnownGood(w) }
@@ -1254,7 +1247,7 @@ impl PenWitness<'_> {
     fn lane(self) -> &'static str {
         match self {
             Self::Owner(w) => { let _ = w; "interactable" },
-            Self::Engine(w) => { let _ = w; "self" },
+            Self::Shadow(w) => { let _ = w; "self" },
             Self::KnownGood(w) => { let _ = w; "known-good" },
             Self::Rollback(w) => { let _ = w; "known-good" },
         }
@@ -1696,67 +1689,6 @@ pub(crate) fn act_scratch_remove<'a>(w: impl Into<ScratchWitness<'a>>, path: &Pa
 pub(crate) fn act_scratch_remove_dir<'a>(w: impl Into<ScratchWitness<'a>>, path: &Path) -> std::io::Result<()> { w.into().hold(); remove_act(path, 1, false) }
 pub(crate) fn act_scratch_remove_tree<'a>(w: impl Into<ScratchWitness<'a>>, path: &Path) -> std::io::Result<()> { w.into().hold(); remove_act(path, 2, false) }
 
-pub(crate) fn engine_make_dir(_w: &EngineStateWitness, path: &Path) -> std::io::Result<()> { make_directories(path, true).map(|_| ()) }
-pub(crate) fn engine_mode(_w: &EngineStateWitness, path: &Path, mode: u32) -> std::io::Result<()> { set_act_mode(path, mode, true) }
-
-// Write and sync an unrecorded sibling, then make the fully formed inode visible.
-fn engine_write(target: &Path, bytes: &[u8], mode: u32, exclusive: bool) -> std::io::Result<()> {
-    check_act_path(target)?;
-    if !exclusive { cleanup_stale_temporaries_for_target(target).map_err(std::io::Error::other)?; }
-    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("target");
-    let (mut temp, temp_path) = create_temp(parent, name).map_err(std::io::Error::other)?;
-    let result = (|| {
-        temp.write_all(bytes)?;
-        temp.set_permissions(fs::Permissions::from_mode(mode))?;
-        temp.sync_all()?;
-        if exclusive { renameat2_raw(&temp_path, target, libc::RENAME_NOREPLACE)?; }
-        else { fs::rename(&temp_path, target)?; }
-        crate::atoms::touch::record_lane(target, "self");
-        File::open(parent)?.sync_all()?;
-        if !file_readback(target, bytes, mode) { return Err(act_mismatch("write", target)); }
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::remove_file(&temp_path); }
-    result
-}
-pub(crate) fn engine_create_new(_w: &EngineStateWitness, target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> { engine_write(target, bytes, mode, true) }
-pub(crate) fn engine_put(_w: &EngineStateWitness, target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> { engine_write(target, bytes, mode, false) }
-pub(crate) fn engine_put_owned(_w: &EngineStateWitness, target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
-    check_act_path(target)?;
-    cleanup_stale_temporaries_for_target(target).map_err(std::io::Error::other)?;
-    put_file(target, bytes, mode, Some(uid), Some(gid), false, Some("self"))
-}
-pub(crate) fn engine_open_lock(_w: &EngineStateWitness, path: &Path) -> std::io::Result<File> {
-    check_act_path(path)?;
-    let (file, created) = match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(f) => (f, true),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (OpenOptions::new().write(true).custom_flags(libc::O_NOFOLLOW).open(path)?, false),
-        Err(e) => return Err(e),
-    };
-    if created { crate::atoms::touch::record_lane(path, "self"); }
-    let opened = file.metadata()?;
-    if !opened.is_file() || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && file_identity(&m) == file_identity(&opened)) { return Err(act_mismatch("lock", path)); }
-    Ok(file)
-}
-pub(crate) fn engine_rename(_w: &EngineStateWitness, from: &Path, to: &Path, scratch_from: bool, scratch_to: bool) -> std::io::Result<()> {
-    check_act_path(from)?; check_act_path(to)?;
-    let before = fs::symlink_metadata(from)?;
-    // POSIX rename is a no-op if both names already identify the same inode.
-    if fs::symlink_metadata(to).is_ok_and(|m| file_identity(&m) == file_identity(&before)) {
-        return Ok(());
-    }
-    fs::rename(from, to)?;
-    if !scratch_to { crate::atoms::touch::record_lane(to, "self"); }
-    if !scratch_from { crate::atoms::touch::record_lane(from, "self"); }
-    if !fs::symlink_metadata(to).is_ok_and(|m| file_identity(&m) == file_identity(&before)) || !matches!(fs::symlink_metadata(from), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Err(act_mismatch("rename", to)); }
-    Ok(())
-}
-pub(crate) fn engine_remove(_w: &EngineStateWitness, path: &Path, scratch: bool) -> std::io::Result<()> { remove_act(path, 0, !scratch) }
-pub(crate) fn engine_remove_if(_w: &EngineStateWitness, path: &Path, expected: &[u8], scratch: bool) -> std::io::Result<()> {
-    remove_if_claimed(path, expected, scratch, "self")
-}
-
 fn remove_if_claimed(path: &Path, expected: &[u8], scratch: bool, lane: &'static str) -> std::io::Result<()> {
     check_act_path(path)?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
@@ -2016,92 +1948,4 @@ pub(crate) fn act_sync<'a>(w: impl Into<ScratchWitness<'a>>, path: &Path) -> std
     file.sync_all()?;
     if !fs::symlink_metadata(path).is_ok_and(|m| file_identity(&m) == file_identity(&before)) { return Err(act_mismatch("sync", path)); }
     Ok(())
-}
-
-/// Replace engine-maintained state through the Projectio membrane.
-pub(crate) fn write_engine_state(
-    target: &Path,
-    desired_bytes: &[u8],
-    witness: EngineStateWitness,
-) -> Result<Receipt, String> {
-    check_act_path(target).map_err(|e| e.to_string())?;
-    if let Some(parent) = target.parent() {
-        engine_make_dir(&witness, parent).map_err(|e| io_error("state-directory", parent, e))?;
-    }
-    cleanup_stale_temporaries_for_target(target)?;
-
-    let mut target_was_created = false;
-    let metadata = match fs::symlink_metadata(target) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match OpenOptions::new().write(true).create_new(true).open(target) {
-                Ok(file) => {
-                    crate::atoms::touch::record_lane(target, "self");
-                    drop(file);
-                    target_was_created = true;
-                    fs::symlink_metadata(target).map_err(|e| io_error("state-stat", target, e))?
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    fs::symlink_metadata(target).map_err(|e| io_error("state-stat", target, e))?
-                }
-                Err(error) => return Err(io_error("state-create", target, error)),
-            }
-        }
-        Err(error) => return Err(io_error("state-stat", target, error)),
-    };
-    if !metadata.file_type().is_file() {
-        return Err(format!("projectio-target-not-regular-file {}", target.display()));
-    }
-    let original_identity = file_identity(&metadata);
-    let original_bytes = if target_was_created {
-        Vec::new()
-    } else {
-        read_engine_state_target(target)?
-    };
-    let observed = fs::symlink_metadata(target).map_err(|e| io_error("state-stat-recheck", target, e))?;
-    if !observed.file_type().is_file() || file_identity(&observed) != original_identity {
-        return Err(format!("projectio-state-target-changed {}", target.display()));
-    }
-
-    let backup = engine_state_backup_path(target);
-    let attempt = strike_with_tracking(Request {
-        target,
-        desired_bytes,
-        mode: metadata.mode() as u32 & 0o7777,
-        uid: metadata.uid(),
-        gid: metadata.gid(),
-        backup_path: &backup,
-        witness,
-    }, Some(original_identity), None);
-    match attempt.result {
-        Ok(receipt) => {
-            remove_engine_state_backup(&backup)?;
-            Ok(receipt)
-        }
-        Err(error) if target_was_created => {
-            match restore_created_engine_state(
-                target,
-                &backup,
-                attempt.target_identity,
-                attempt.backup_created,
-            ) {
-                Ok(()) => Err(error),
-                Err(restore_error) => Err(format!("{error}; {restore_error}")),
-            }
-        }
-        Err(error) => {
-            match restore_existing_engine_state(
-                target,
-                &backup,
-                &original_bytes,
-                &metadata,
-                attempt.target_identity,
-                attempt.backup_created,
-                attempt.target_replaced,
-            ) {
-                Ok(()) => Err(error),
-                Err(restore_error) => Err(format!("{error}; {restore_error}")),
-            }
-        }
-    }
 }

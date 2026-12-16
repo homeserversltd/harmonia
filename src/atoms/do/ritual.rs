@@ -169,7 +169,7 @@ fn hard_link_nofollow(root: &Path, source: &Path, destination: &Path) -> Result<
 
     let st = stat_at(&src_parent, &src_name).map_err(|e| e.to_string())?;
     if st.st_mode & libc::S_IFMT != libc::S_IFREG { return Err("source is not a regular file".into()); }
-    let witness = crate::atoms::projectio::engine_state_witness();
+    let witness = super::projectio::shadow_witness();
     let src_file = fs::File::from(src_parent);
     let dst_file = fs::File::from(dst_parent);
     crate::atoms::projectio::act_at_link(&witness, &src_file, source.file_name().unwrap(), &dst_file, destination.file_name().unwrap(), None).map_err(|e| e.to_string())?;
@@ -210,7 +210,7 @@ fn build_shadows(
     selected: &[&Target],
     made: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<(), String> {
-    let witness = crate::atoms::projectio::engine_state_witness();
+    let witness = super::projectio::shadow_witness();
     for root in selected {
         let building = shadow_name(&root.path, true)?;
         let final_path = shadow_name(&root.path, false)?;
@@ -271,7 +271,7 @@ fn build_shadows(
 }
 
 fn remove_made_shadows(made: &[(PathBuf, PathBuf)], error: &mut String) -> bool {
-    let witness = crate::atoms::projectio::engine_state_witness();
+    let witness = super::projectio::shadow_witness();
     let mut clean = true;
     for (root, path) in made.iter().rev() {
         if let Err(cleanup) = rm(root, path, (&witness).into(), true) {
@@ -413,7 +413,7 @@ pub(crate) fn mark_shadow_closing() -> Result<(), String> {
 }
 
 pub(crate) fn remove_shadow_roots(roots: &[PathBuf]) -> Result<(), String> {
-    let witness = crate::atoms::projectio::engine_state_witness();
+    let witness = super::projectio::shadow_witness();
     let mut errors = Vec::new();
     for root in roots {
         for building in [false, true] {

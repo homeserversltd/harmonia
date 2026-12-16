@@ -1,6 +1,7 @@
 //! Authorized mutation atom index.
 #![allow(dead_code, unused_imports)]
 
+pub(crate) mod projectio;
 
 #[path = "backfill_file.rs"]
 pub(crate) mod backfill_file;

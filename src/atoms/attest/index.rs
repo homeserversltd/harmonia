@@ -2,14 +2,78 @@
 #[path = "ruyi.rs"]
 pub(crate) mod ruyi;
 
-/// Persist exact engine-state bytes with existing metadata and rollback semantics.
-pub(crate) fn write_state_bytes_atomic(
-    path: &std::path::Path,
-    bytes: &[u8],
-) -> Result<crate::atoms::projectio::Receipt, String> {
-    crate::atoms::projectio::write_engine_state(
-        path, bytes, crate::atoms::projectio::engine_state_witness(),
-    )
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct StateReceipt {
+    pub struck_bytes: Vec<u8>,
+    pub struck_sha256: String,
+    pub before_sha256: String,
+    pub target_sha256: String,
+    pub readback_sha256: String,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// Persist engine-private state atomically and receipt its readback.
+pub(crate) fn write_state_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<StateReceipt, String> {
+    use std::io::Read;
+
+    fn read_state(path: &Path) -> Result<(Vec<u8>, fs::Metadata), String> {
+        let mut file = OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path).map_err(|e| format!("state-read {}: {e}", path.display()))?;
+        let metadata = file.metadata().map_err(|e| format!("state-stat {}: {e}", path.display()))?;
+        if !metadata.is_file() {
+            return Err(format!("projectio-target-not-regular-file {}", path.display()));
+        }
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents).map_err(|e| format!("state-read {}: {e}", path.display()))?;
+        Ok((contents, metadata))
+    }
+
+    engine_check_path(path, false).map_err(|e| e.to_string())?;
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    ensure_engine_dir(parent).map_err(|e| format!("state-directory {}: {e}", parent.display()))?;
+    let before = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            let (contents, opened) = read_state(path)?;
+            if file_identity(&metadata) != file_identity(&opened) {
+                return Err(format!("state-target-changed {}", path.display()));
+            }
+            Some((contents, opened))
+        }
+        Ok(_) => return Err(format!("projectio-target-not-regular-file {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("state-stat {}: {error}", path.display())),
+    };
+    match &before {
+        Some((_, metadata)) => put_engine_file_owned(path, bytes, metadata.mode() & 0o7777, metadata.uid(), metadata.gid()),
+        None => put_engine_file(path, bytes, 0o644),
+    }.map_err(|e| format!("state-write {}: {e}", path.display()))?;
+    engine_check_path(path, false).map_err(|e| e.to_string())?;
+    let (readback, metadata) = read_state(path)?;
+    if readback != bytes {
+        return Err(format!("state-readback-mismatch {}", path.display()));
+    }
+    if let Some((_, original)) = &before {
+        if metadata.mode() & 0o7777 != original.mode() & 0o7777
+            || metadata.uid() != original.uid() || metadata.gid() != original.gid() {
+            return Err(format!("state-readback-metadata-mismatch {}", path.display()));
+        }
+    } else if metadata.mode() & 0o7777 != 0o644 {
+        return Err(format!("state-readback-metadata-mismatch {}", path.display()));
+    }
+    let readback_sha256 = super::file_sha256(&readback);
+    Ok(StateReceipt {
+        struck_bytes: bytes.to_vec(),
+        struck_sha256: super::file_sha256(bytes),
+        before_sha256: before.as_ref().map(|(contents, _)| super::file_sha256(contents)).unwrap_or_default(),
+        target_sha256: readback_sha256.clone(),
+        readback_sha256,
+        mode: metadata.mode() & 0o7777,
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+    })
 }
 
 #[path = "change_unit.rs"]

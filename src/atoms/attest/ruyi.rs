@@ -7,8 +7,8 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Persist one validated local row through Projectio's private engine-state membrane.
-pub(crate) fn write_row(row: &RuyiRow) -> Result<crate::atoms::projectio::Receipt, String> {
+/// Persist one validated local row through the attestation engine.
+pub(crate) fn write_row(row: &RuyiRow) -> Result<super::StateReceipt, String> {
     let bytes = serialize_row(row)?;
     super::write_state_bytes_atomic(&ruyi_path(), &bytes)
 }
@@ -20,7 +20,7 @@ pub(crate) fn write_committed_state(
     receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
     mint: &crate::atoms::attest::SyzygyMint,
     identity: &LocalIdentity,
-) -> Result<crate::atoms::projectio::Receipt, String> {
+) -> Result<super::StateReceipt, String> {
     if receipt.state != crate::atoms::r#do::transaction::TransactionState::Committed {
         return Err("ruyi-transaction-not-committed".into());
     }
