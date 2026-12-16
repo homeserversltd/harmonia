@@ -1259,7 +1259,6 @@ fn restore_launcher(
     directory: &LauncherDirectorySnapshot,
     owner_uid: u32,
 ) -> Result<Vec<u8>, String> {
-    let witness = projectio::engine_state_witness();
     verify_launcher_directory(directory, owner_uid)?;
     let original_target = restorable_launcher_identity(&snapshot.path, owner_uid)?;
     let basename = snapshot
@@ -1276,34 +1275,34 @@ fn restore_launcher(
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&directory.path)
         .map_err(|error| format!("rollback-launcher-temp-create-failed: {error}"))?;
-    let file = projectio::act_at_create_new(&witness, &parent, temp.file_name().ok_or("rollback-launcher-basename-missing")?, snapshot.mode, None)
+    let file = attest::engine_at_create_new(&parent, temp.file_name().ok_or("rollback-launcher-basename-missing")?, snapshot.mode, None)
         .map_err(|error| format!("rollback-launcher-temp-create-failed: {error}"))?;
     let write_result = (|| -> Result<(), String> {
-        projectio::act_fd_write(&witness, &file, &snapshot.bytes, None)
+        attest::engine_fd_write(&file, &snapshot.bytes, None)
             .map_err(|error| error.to_string())?;
         let metadata = file.metadata().map_err(|error| error.to_string())?;
         if (metadata.uid(), metadata.gid()) != (snapshot.uid, snapshot.gid) {
-            projectio::act_fd_owner(&witness, &file, snapshot.uid, snapshot.gid, None)
+            attest::engine_fd_owner(&file, snapshot.uid, snapshot.gid, None)
                 .map_err(|error| format!("rollback-launcher-owner-restore-failed: {error}"))?;
         }
-        projectio::act_fd_mode(&witness, &file, snapshot.mode, None)
+        attest::engine_fd_mode(&file, snapshot.mode, None)
             .map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         Ok(())
     })();
     if let Err(error) = write_result {
         drop(file);
-        let _ = projectio::act_scratch_remove(&witness, &temp);
+        let _ = attest::scratch_remove(&temp);
         return Err(error);
     }
     drop(file);
     verify_launcher_directory(directory, owner_uid)?;
     if restorable_launcher_identity(&snapshot.path, owner_uid)? != original_target {
-        let _ = projectio::act_scratch_remove(&witness, &temp);
+        let _ = attest::scratch_remove(&temp);
         return Err("rollback-launcher-target-changed-before-promote".into());
     }
     projectio::act_rename(authorization, &temp, &snapshot.path, true, false).map_err(|error| {
-        let _ = projectio::act_scratch_remove(&witness, &temp);
+        let _ = attest::scratch_remove(&temp);
         format!("rollback-launcher-atomic-rename-failed: {error}")
     })?;
     verify_launcher_directory(directory, owner_uid)?;
@@ -1430,10 +1429,9 @@ fn prove_launch_isolated(owner: &OwnerContext, launcher: &Path, source_root: &Pa
         &cache_home,
         &tmp_dir,
     ] {
-        projectio::act_scratch_make_dir_new(&temp.witness, path)
+        attest::scratch_make_dir_new(path)
             .map_err(|error| format!("isolated-profile-directory-create-failed: {error}"))?;
         own_path(
-            &temp.witness,
             path,
             owner.uid,
             owner.gid,
@@ -1444,7 +1442,7 @@ fn prove_launch_isolated(owner: &OwnerContext, launcher: &Path, source_root: &Pa
     // Both the native launcher and the born venv fallback can enter Hermes's
     // dependency manager. Preserve its committed selection when one exists;
     // a legacy installation with no selection still gets the isolated probe.
-    stage_isolated_native_dependency_selection(source_root, &hermes_home, &owner, &temp.witness)?;
+    stage_isolated_native_dependency_selection(source_root, &hermes_home, &owner)?;
     let output = run_owner_command(owner,
         &launcher.to_string_lossy(),
         &["--version"],
@@ -1491,7 +1489,6 @@ fn stage_isolated_native_dependency_selection(
     source_root: &Path,
     isolated_hermes_home: &Path,
     owner: &OwnerContext,
-    witness: &EngineStateWitness,
 ) -> Result<(), String> {
     let canonical_root = source_root
         .canonicalize()
@@ -1547,26 +1544,25 @@ fn stage_isolated_native_dependency_selection(
     }
 
     let isolated_installs = isolated_hermes_home.join("installs");
-    projectio::act_scratch_make_dir_new(witness, &isolated_installs)
+    attest::scratch_make_dir_new(&isolated_installs)
         .map_err(|error| format!("isolated-native-installs-create-failed: {error}"))?;
-    own_path(witness, &isolated_installs, owner.uid, owner.gid, 0o700, false)?;
+    own_path(&isolated_installs, owner.uid, owner.gid, 0o700, false)?;
     let isolated_install = isolated_installs.join(install_key);
-    projectio::act_scratch_make_dir_new(witness, &isolated_install)
+    attest::scratch_make_dir_new(&isolated_install)
         .map_err(|error| format!("isolated-native-install-create-failed: {error}"))?;
-    own_path(witness, &isolated_install, owner.uid, owner.gid, 0o700, false)?;
+    own_path(&isolated_install, owner.uid, owner.gid, 0o700, false)?;
     // Upstream resolves the selected venv and requires it below the active install state's
     // environments directory. Keep its facts bytes unchanged and expose only that path in the
     // temporary home; the dependency generation itself remains in the owner's store.
-    projectio::act_scratch_symlink(witness,
+    attest::scratch_symlink(
         &canonical_generations,
         &isolated_install.join("environments"),
     )
     .map_err(|error| format!("isolated-native-environments-link-failed: {error}"))?;
-    write_isolated_owner_file(witness, &isolated_install.join("facts.json"), &facts, owner)
+    write_isolated_owner_file(&isolated_install.join("facts.json"), &facts, owner)
 }
 
 fn write_isolated_owner_file(
-    witness: &EngineStateWitness,
     path: &Path,
     bytes: &[u8],
     owner: &OwnerContext,
@@ -1576,9 +1572,9 @@ fn write_isolated_owner_file(
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(parent)
         .map_err(|error| format!("isolated-native-facts-create-failed: {error}"))?;
-    let file = projectio::act_at_create_new(witness, &directory, path.file_name().ok_or("isolated-native-facts-name-missing")?, 0o600, None)
+    let file = attest::engine_at_create_new(&directory, path.file_name().ok_or("isolated-native-facts-name-missing")?, 0o600, None)
         .map_err(|error| format!("isolated-native-facts-create-failed: {error}"))?;
-    projectio::act_fd_write(witness, &file, bytes, None)
+    attest::engine_fd_write(&file, bytes, None)
         .map_err(|error| format!("isolated-native-facts-write-failed: {error}"))?;
     file.sync_all()
         .map_err(|error| format!("isolated-native-facts-sync-failed: {error}"))?;
@@ -1586,32 +1582,30 @@ fn write_isolated_owner_file(
         .metadata()
         .map_err(|error| format!("isolated-native-facts-stat-failed: {error}"))?;
     if (metadata.uid(), metadata.gid()) != (owner.uid, owner.gid) {
-        projectio::act_fd_owner(witness, &file, owner.uid, owner.gid, None)
+        attest::engine_fd_owner(&file, owner.uid, owner.gid, None)
             .map_err(|error| format!("isolated-native-facts-owner-assignment-failed: {error}"))?;
     }
-    projectio::act_fd_mode(witness, &file, 0o600, None)
+    attest::engine_fd_mode(&file, 0o600, None)
         .map_err(|error| format!("isolated-native-facts-mode-set-failed: {error}"))
 }
 
 struct ScopedTempDir {
     path: PathBuf,
     created_parents: Vec<PathBuf>,
-    witness: EngineStateWitness,
 }
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 impl Drop for ScopedTempDir {
     fn drop(&mut self) {
-        let _ = projectio::act_scratch_remove_tree(&self.witness, &self.path);
+        let _ = attest::scratch_remove_tree(&self.path);
         for parent in self.created_parents.iter().rev() {
-            let _ = projectio::act_scratch_remove_dir(&self.witness, parent);
+            let _ = attest::scratch_remove_dir(parent);
         }
     }
 }
 fn isolated_tempdir(owner: &OwnerContext) -> Result<ScopedTempDir, String> {
-    let witness = projectio::engine_state_witness();
     let base = owner.home.join(".cache/hermes-maintenance/tmp");
     let created_parents =
-        create_owned_directory_tree_track(&witness, &base, &owner.home, owner.uid, owner.gid)?;
+        create_owned_directory_tree_track(&base, &owner.home, owner.uid, owner.gid)?;
     for _ in 0..128 {
         let path = base.join(format!(
             "hermes-maintenance-{}-{}-{}",
@@ -1619,13 +1613,12 @@ fn isolated_tempdir(owner: &OwnerContext) -> Result<ScopedTempDir, String> {
             now_nanos()?,
             TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        match projectio::act_scratch_make_dir_new(&witness, &path) {
+        match attest::scratch_make_dir_new(&path) {
             Ok(()) => {
-                own_path(&witness, &path, owner.uid, owner.gid, 0o700, false)?;
+                own_path(&path, owner.uid, owner.gid, 0o700, false)?;
                 return Ok(ScopedTempDir {
                     path,
                     created_parents,
-                    witness,
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1635,7 +1628,6 @@ fn isolated_tempdir(owner: &OwnerContext) -> Result<ScopedTempDir, String> {
     Err("isolated-temporary-directory-name-collision-limit".into())
 }
 fn create_owned_directory_tree_track(
-    witness: &EngineStateWitness,
     path: &Path,
     owner_home: &Path,
     uid: u32,
@@ -1661,9 +1653,9 @@ fn create_owned_directory_tree_track(
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                projectio::act_scratch_make_dir_new(witness, &current)
+                attest::scratch_make_dir_new(&current)
                     .map_err(|error| format!("temporary-parent-create-failed: {error}"))?;
-                own_path(witness, &current, uid, gid, 0o700, false)?;
+                own_path(&current, uid, gid, 0o700, false)?;
                 created.push(current.clone());
             }
             Err(error) => return Err(format!("temporary-parent-observe-failed: {error}")),

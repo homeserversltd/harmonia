@@ -5,7 +5,7 @@ mod source_catalog;
 mod observe_native;
 mod transact_update;
 use crate::atoms::comparison::ActionAuthorization;
-use crate::atoms::projectio::{self, EngineStateWitness};
+use crate::atoms::{attest, projectio};
 use crate::atoms::r#do::InvocationKey;
 use crate::{OperationOutcome, SoftwareApplyAuthorization};
 use serde::Serialize;
@@ -999,7 +999,6 @@ fn validate_receipt_file_shape(
 }
 
 fn prepare_receipt_directory(path: &Path, custody: ReceiptCustody) -> Result<(), String> {
-    let witness = projectio::engine_state_witness();
     if !path.is_absolute() {
         return Err("managed-directory-must-be-absolute".into());
     }
@@ -1015,9 +1014,9 @@ fn prepare_receipt_directory(path: &Path, custody: ReceiptCustody) -> Result<(),
                 ))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                projectio::engine_make_dir(&witness, &current)
+                attest::ensure_engine_dir(&current)
                     .map_err(|error| format!("receipt-directory-create-failed: {error}"))?;
-                own_path(&witness, &current, custody.uid, custody.gid, 0o700, true)?;
+                own_path(&current, custody.uid, custody.gid, 0o700, true)?;
             }
             Err(error) => return Err(format!("receipt-directory-observe-failed: {error}")),
         }
@@ -1033,16 +1032,16 @@ fn prepare_receipt_directory(path: &Path, custody: ReceiptCustody) -> Result<(),
     Ok(())
 }
 
-fn own_path(witness: &EngineStateWitness, path: &Path, uid: u32, gid: u32, mode: u32, record: bool) -> Result<(), String> {
+fn own_path(path: &Path, uid: u32, gid: u32, mode: u32, record: bool) -> Result<(), String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
         .map_err(|error| error.to_string())?;
     let recorded = record.then_some(path);
-    projectio::act_fd_owner(witness, &file, uid, gid, recorded)
+    attest::engine_fd_owner(&file, uid, gid, recorded)
         .map_err(|error| format!("managed-path-owner-assignment-failed: {error}"))?;
-    projectio::act_fd_mode(witness, &file, mode, recorded)
+    attest::engine_fd_mode(&file, mode, recorded)
         .map_err(|error| error.to_string())
 }
 
@@ -1053,7 +1052,6 @@ fn atomic_write_owned(
     gid: u32,
     mode: u32,
 ) -> Result<(), String> {
-    let witness = projectio::engine_state_witness();
     match fs::symlink_metadata(path) {
         Ok(metadata)
             if metadata.is_file()
@@ -1075,28 +1073,30 @@ fn atomic_write_owned(
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(parent)
         .map_err(|error| format!("native-receipt-temp-create-failed: {error}"))?;
-    let file = projectio::act_at_create_new(&witness, &parent_fd, temp.file_name().ok_or("native-receipt-temp-name-missing")?, mode, None)
+    let temp_name = temp.file_name().ok_or("native-receipt-temp-name-missing")?;
+    let file = attest::engine_at_create_new(&parent_fd, temp_name, mode, None)
         .map_err(|error| format!("native-receipt-temp-create-failed: {error}"))?;
     let result = (|| -> Result<(), String> {
-        projectio::act_fd_write(&witness, &file, bytes, None).map_err(|error| error.to_string())?;
+        attest::engine_fd_write(&file, bytes, None).map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
         let metadata = file.metadata().map_err(|error| error.to_string())?;
         if (metadata.uid(), metadata.gid()) != (uid, gid) {
-            projectio::act_fd_owner(&witness, &file, uid, gid, None)
+            attest::engine_fd_owner(&file, uid, gid, None)
                 .map_err(|error| format!("native-receipt-temp-owner-assignment-failed: {error}"))?;
         }
-        projectio::act_fd_mode(&witness, &file, mode, None)
+        attest::engine_fd_mode(&file, mode, None)
             .map_err(|error| error.to_string())?;
         Ok(())
     })();
     if let Err(error) = result {
         drop(file);
-        let _ = projectio::act_scratch_remove(&witness, &temp);
+        let _ = attest::scratch_remove(&temp);
         return Err(error);
     }
     drop(file);
-    projectio::engine_rename(&witness, &temp, path, true, false).map_err(|error| {
-        let _ = projectio::act_scratch_remove(&witness, &temp);
+    attest::engine_rename(&temp, path, true, false).map_err(|error| {
+        // Anchor cleanup to the open parent if an ancestor was rejected.
+        let _ = attest::engine_at_unlink(&parent_fd, temp_name, false, None);
         format!("native-receipt-atomic-promote-failed: {error}")
     })?;
     File::open(parent)

@@ -1,7 +1,7 @@
 //! Optional local-time admission and durable once-per-local-day proof for
 //! Hermes maintenance. The date is read through GNU `date` with an explicit
 //! `TZ=:/etc/localtime`; the inherited TZ environment never selects the zone.
-use crate::atoms::projectio::{self, LinkPromotion};
+use crate::atoms::attest::{self, EngineLinkPromotion};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -444,11 +444,10 @@ impl SafeDirectories {
 
     fn write_record(&mut self, record_path: &str, bytes: &[u8]) -> Result<(), String> {
         // Daily-window records are Harmonia's own bookkeeping, not the update itself.
-        let witness = projectio::engine_state_witness();
         if self.days.is_none() {
             let directory_path = Path::new(RECORD_BASE).join(RECORD_DIRECTORY);
-            let (directory, created) = match projectio::act_at_make_dir(
-                &witness, &self.base, OsStr::new(RECORD_DIRECTORY), 0o700, Some(&directory_path),
+            let (directory, created) = match attest::engine_at_make_dir(
+                &self.base, OsStr::new(RECORD_DIRECTORY), 0o700, Some(&directory_path),
             ) {
                 Ok(directory) => (directory, true),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
@@ -486,7 +485,7 @@ impl SafeDirectories {
                 ".hermes-maintenance-day-{}-{sequence}.tmp",
                 std::process::id()
             );
-            match projectio::act_at_create_new(&witness, days, OsStr::new(&temp_name), 0o600, None) {
+            match attest::engine_at_create_new(days, OsStr::new(&temp_name), 0o600, None) {
                 Ok(file) => { temp_file = Some(file); break; }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(format!(
@@ -496,10 +495,10 @@ impl SafeDirectories {
         }
         let file = temp_file.ok_or("hermes-maintenance-daily-window-record-temp-collision")?;
         let write_result = (|| -> Result<(), String> {
-            projectio::act_fd_write(&witness, &file, bytes, None).map_err(|error| {
+            attest::engine_fd_write(&file, bytes, None).map_err(|error| {
                 format!("hermes-maintenance-daily-window-record-write-failed: {error}")
             })?;
-            projectio::act_fd_mode(&witness, &file, 0o600, None)
+            attest::engine_fd_mode(&file, 0o600, None)
                 .map_err(|error| {
                     format!("hermes-maintenance-daily-window-record-mode-failed: {error}")
                 })?;
@@ -519,15 +518,15 @@ impl SafeDirectories {
         })();
         if let Err(error) = write_result {
             drop(file);
-            let _ = projectio::act_at_unlink(&witness, days, OsStr::new(&temp_name), false, None);
+            let _ = attest::engine_at_unlink(days, OsStr::new(&temp_name), false, None);
             return Err(error);
         }
         drop(file);
-        if let Err(error) = projectio::act_at_rename(
-            &witness, days, OsStr::new(&temp_name), days, OsStr::new(file_name),
-            LinkPromotion::Rename, Some(Path::new(record_path)), None,
+        if let Err(error) = attest::engine_at_rename(
+            days, OsStr::new(&temp_name), days, OsStr::new(file_name),
+            EngineLinkPromotion::Rename, Some(Path::new(record_path)), None,
         ) {
-            let _ = projectio::act_at_unlink(&witness, days, OsStr::new(&temp_name), false, None);
+            let _ = attest::engine_at_unlink(days, OsStr::new(&temp_name), false, None);
             return Err(format!(
                 "hermes-maintenance-daily-window-record-promote-failed: {error}"
             ));
