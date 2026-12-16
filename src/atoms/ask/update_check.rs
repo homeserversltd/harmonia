@@ -625,20 +625,18 @@ impl PacmanScratch {
         if parent != Path::new("/tmp") && parent != Path::new("/var/tmp") {
             return Err("update-check-index-refresh-failed".into());
         }
-        let witness = crate::atoms::projectio::engine_state_witness();
-        let scratch = Self(crate::atoms::projectio::act_scratch_temp_dir(
-            &witness, &parent, std::ffi::OsStr::new("harmonia-check-"),
+        let scratch = Self(crate::atoms::attest::scratch_temp_dir(
+            &parent, std::ffi::OsStr::new("harmonia-check-"),
         ).map_err(|_| "update-check-index-refresh-failed")?);
-        crate::atoms::projectio::act_scratch_mode(&witness, &scratch.0, 0o755)
+        crate::atoms::attest::scratch_mode(&scratch.0, 0o755)
             .map_err(|_| "update-check-index-refresh-failed")?;
-        crate::atoms::projectio::act_scratch_symlink(&witness, &db.join("local"), &scratch.0.join("local"))
+        crate::atoms::attest::scratch_symlink(&db.join("local"), &scratch.0.join("local"))
             .map_err(|_| "update-check-index-refresh-failed")?;
         Ok(scratch)
     }
 
     fn remove(&mut self) -> std::io::Result<()> {
-        let witness = crate::atoms::projectio::engine_state_witness();
-        crate::atoms::projectio::act_scratch_remove_tree(&witness, &self.0)?;
+        crate::atoms::attest::scratch_remove_tree(&self.0)?;
         self.0.clear();
         Ok(())
     }
@@ -647,8 +645,7 @@ impl PacmanScratch {
 impl Drop for PacmanScratch {
     fn drop(&mut self) {
         if !self.0.as_os_str().is_empty() {
-            let witness = crate::atoms::projectio::engine_state_witness();
-            let _ = crate::atoms::projectio::act_scratch_remove_tree(&witness, &self.0);
+            let _ = crate::atoms::attest::scratch_remove_tree(&self.0);
         }
     }
 }
