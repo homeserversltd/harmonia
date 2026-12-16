@@ -3,9 +3,6 @@
 
 pub(crate) mod projectio;
 
-#[path = "backfill_file.rs"]
-pub(crate) mod backfill_file;
-
 #[path = "place_file.rs"]
 pub(crate) mod place_file;
 #[path = "build-aur-pinned/index.rs"]

@@ -3,7 +3,7 @@ use crate::atoms::ask::backfill_file::{BackupPolicy, DeclaredOwnership};
 use crate::atoms::ask::change_unit;
 use crate::atoms::comparison;
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
-use crate::atoms::r#do::{backfill_file, change_unit::UnitVerb, InvocationKey};
+use crate::atoms::r#do::{change_unit::UnitVerb, InvocationKey};
 use crate::OperationOutcome;
 use serde::Serialize;
 use serde_json::Value;
@@ -290,7 +290,7 @@ pub(crate) fn execute(
     let mut template_moved = false;
     if let Some(template) = &plan.template {
         if template.changed {
-            let file = backfill_file::execute(backfill_file::BackfillFileRequest {
+            let file = crate::backfill_file::execute(crate::backfill_file::BackfillFileRequest {
                 path: Path::new(TARGET),
                 declared_bytes: &template.bytes,
                 mode: Some(0o644),
