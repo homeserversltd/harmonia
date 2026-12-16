@@ -238,7 +238,7 @@ fn timer_payload(envelope: &Value, installing: bool) -> Result<Value, String> {
     result.map(|output| output.payload).map_err(|failure| failure.signal)
 }
 
-fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(), String>), String> {
+fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> Result<(Value, Result<(), String>), String> {
     for room in ["target", "flags"] {
         if envelope.get(room).is_some_and(|value| !value.is_null() && !value.is_object()) {
             return Err(format!("update-{room}-invalid"));
@@ -265,8 +265,17 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
     if command == "update-module" && profile.is_none() {
         return Err("update-module-profile-index-missing".into());
     }
-    let asserted = flag(envelope, "asserted_profile", "--asserted-profile").and_then(Value::as_str);
-    let manifest = flag(envelope, "module_manifest_path", "--module-manifest-path").and_then(Value::as_str);
+    let asserted = match cli_face {
+        Some("homeserver-update") => Some("homeserver"),
+        Some("homeconsole-update") => Some("homeconsole"),
+        Some("tv-update") => Some("hometv"),
+        _ => None,
+    };
+    let manifest = if cli_face == Some("homeconsole-sync") {
+        Some(flag(envelope, "module", "--module").and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .ok_or("homeconsole-sync-module-missing")?)
+    } else { None };
     if (asserted.is_some() || manifest.is_some()) && profile.is_none() {
         return Err("update-profile-index-missing".into());
     }
@@ -330,8 +339,8 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
     Ok(crate::bands::report_home::finish_cli_run_receipt_value(&receipt_dir, apply, result))
 }
 
-fn dispatch_update(envelope: Value, command: &str) -> i32 {
-    let (payload, result) = match update_envelope(&envelope, command) {
+fn dispatch_update(envelope: Value, command: &str, cli_face: Option<&str>) -> i32 {
+    let (payload, result) = match update_envelope(&envelope, command, cli_face) {
         Ok(outcome) => outcome,
         Err(error) => return print_receipt(envelope, Err(error), false),
     };
@@ -498,7 +507,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
     }
 }
 
-fn dispatch(envelope: Value, named_cli: bool) -> i32 {
+fn dispatch(envelope: Value, cli_face: Option<&str>) -> i32 {
     if !crate::schema::accepts("harmonia.command.v1", &envelope) {
         return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
     }
@@ -509,7 +518,7 @@ fn dispatch(envelope: Value, named_cli: bool) -> i32 {
     });
     let _kernel = crate::receipts::KernelGuard::enter(Some(projected_kernel));
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
-    if named_cli && matches!(transition.as_str(), "update" | "renew-self")
+    if cli_face.is_some() && matches!(transition.as_str(), "update" | "renew-self")
         && flag(&envelope, "help", "--help").and_then(Value::as_bool) == Some(true) {
         let usage = if transition == "update" {
             "usage: harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]"
@@ -519,7 +528,7 @@ fn dispatch(envelope: Value, named_cli: bool) -> i32 {
         return print_receipt(envelope, Ok(json!({"usage": usage})), false);
     }
     if matches!(transition.as_str(), "update" | "update-module") {
-        return dispatch_update(envelope, &transition);
+        return dispatch_update(envelope, &transition, cli_face);
     }
     let read_only = matches!(transition.as_str(), "version" | "ruyi" | "toolbelt" | "explain" | "touch/check"
         | "interactable/list" | "interactable/inspect" | "update-check"
@@ -573,7 +582,7 @@ fn dispatch(envelope: Value, named_cli: bool) -> i32 {
             return print_receipt(envelope, Err(format!("command-envelope-unwired:{transition}")), false),
         _ => return print_receipt(envelope, Err(format!("command-unknown:{transition}")), false),
     };
-    let current_check = named_cli && transition == "update-check"
+    let current_check = cli_face.is_some() && transition == "update-check"
         && result.as_ref().ok().and_then(|value| value.get("pending")).and_then(Value::as_bool) == Some(false);
     if let Some(payload) = failure_payload {
         let (mut answer, code) = receipt(envelope, result, true);
@@ -674,7 +683,8 @@ fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), String> {
         let (key, value_field, boolean) = match (route, arg) {
             ("update" | "update-module" | "capsule/install" | "renew-self", "--apply") => ("apply", false, true),
             ("update" | "update-module" | "plan-run" | "renew-self" | "molt", "--receipt-dir") => ("receipt_dir", false, false),
-            ("update" | "validate-ladder" | "plan-run", "--require-categories") => ("require_categories", false, true),
+            ("update", "--require-categories") if first == "run-profile" => ("require_categories", false, true),
+            ("validate-ladder" | "plan-run", "--require-categories") => ("require_categories", false, true),
             ("update-module" | "ledger", "--module") => ("module", false, false),
             ("interactable/list", "--silenced") => ("silenced", false, true),
             ("rollback-dismiss", "--run-id") => ("run_id", false, false),
@@ -709,15 +719,8 @@ fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), String> {
         && !(first == "tv-update" && flags.get("help") == Some(&json!(true))) {
         return Err(format!("{first}-profile-index-missing"));
     }
-    match first {
-        "homeserver-update" => { flags.insert("asserted_profile".into(), json!("homeserver")); },
-        "homeconsole-update" => { flags.insert("asserted_profile".into(), json!("homeconsole")); },
-        "tv-update" => { flags.insert("asserted_profile".into(), json!("hometv")); },
-        "homeconsole-sync" => {
-            if let Some(value) = flags.remove("module") { flags.insert("module_manifest_path".into(), value); }
-            else { return Err("homeconsole-sync-module-missing".into()); }
-        },
-        _ => {},
+    if first == "homeconsole-sync" && !flags.contains_key("module") {
+        return Err("homeconsole-sync-module-missing".into());
     }
     Ok((Value::Object(target), Value::Object(flags)))
 }
@@ -729,7 +732,7 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
             Some(arg) => match read_envelope(arg) {
                 Ok((envelope, stdin_text)) => {
                     let _stdin = StdinEnvelopeGuard::enter(stdin_text);
-                    dispatch(envelope, false)
+                    dispatch(envelope, None)
                 },
                 Err(error) => print_receipt(json!({}), Err(error), false),
             },
@@ -768,5 +771,5 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     };
     let mut envelope = build_cli_envelope(route, target, flags);
     if let Some(id) = intent { envelope["intent_id"] = json!(id); }
-    Some(dispatch(envelope, true))
+    Some(dispatch(envelope, clean.first().map(String::as_str)))
 }
