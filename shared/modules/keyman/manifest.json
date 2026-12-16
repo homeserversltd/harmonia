@@ -2,22 +2,12 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "keyman",
   "title": "Key custody",
-  "summary": "Syncs Keyman source and updates the Keyman binary for household key-vault tooling.",
+  "summary": "Updates the Keyman binary for household key-vault tooling.",
   "category": "known-good",
   "version": "3.8.0",
-  "description": "Synchronize compatibility source and update the Keyman binary by following its digest-verified release flag; birth and key custody remain outside Harmonia.",
+  "description": "Update the Keyman binary by following its digest-verified release flag; birth and key custody remain outside Harmonia.",
   "constants": {},
   "ladder": [
-    {
-      "step_id": "keyman-source",
-      "tool": "git-artifact",
-      "permutation": "sync",
-      "args": {
-        "component": "keyman",
-        "bearer": "owner",
-        "path": "/opt/keyman/source"
-      }
-    },
     {
       "step_id": "keyman-rust-release",
       "tool": "release-binary",

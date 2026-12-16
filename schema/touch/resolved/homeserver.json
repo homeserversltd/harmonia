@@ -266,18 +266,6 @@
       "tool": "files.converge"
     },
     {
-      "module": "keyman",
-      "path": "/opt/keyman/source",
-      "step": "keyman-source",
-      "tool": "git-artifact.sync"
-    },
-    {
-      "module": "keyman",
-      "path": "/opt/keyman/source/**",
-      "step": "keyman-source",
-      "tool": "git-artifact.sync"
-    },
-    {
       "module": "sbin",
       "path": "/opt/sbin/source",
       "step": "sbin-source-sync",
@@ -868,12 +856,6 @@
       "tool": "files.managed-files"
     },
     {
-      "module": "transmission",
-      "path": "/etc/systemd/system/transmissionPIA.service",
-      "step": "transmission-product-config",
-      "tool": "files.converge"
-    },
-    {
       "module": "transmission-staff-units",
       "path": "/etc/systemd/system/transmissionVPN.service",
       "step": "transmission-staff-units-config",
@@ -1048,12 +1030,6 @@
       "match": "/usr/bin/git",
       "module": "harmonia",
       "step": "harmonia-source-sync"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/git",
-      "module": "keyman",
-      "step": "keyman-source"
     },
     {
       "kind": "command",

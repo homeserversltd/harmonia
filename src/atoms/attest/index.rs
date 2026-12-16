@@ -1098,8 +1098,7 @@ fn committed_sbin_source_sha(
     }
 }
 
-/// Read Keyman's worn source from the committed sync step in its censused
-/// module, whose id differs between HomeServer and the other profiles.
+/// Read Keyman's worn source from this run's committed step receipt.
 fn committed_keyman_source_sha(
     dir: &Path,
     receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
@@ -1109,6 +1108,8 @@ fn committed_keyman_source_sha(
         return None;
     }
     let module_dir = dir.join("modules").join(&modules[0]);
+    // A reused latest receipt directory may still contain prior runs' files.
+    let run_id = crate::receipts::active_run_id()?;
     let mut observed = BTreeSet::new();
     for step in ["keyman-source", "keyman-source-repository"] {
         let bytes = match fs::read(module_dir.join(format!("{step}.json"))) {
@@ -1117,11 +1118,15 @@ fn committed_keyman_source_sha(
             Err(_) => return None,
         };
         let source: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        if source.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str()) {
+            continue;
+        }
         let command: serde_json::Value = serde_json::from_slice(
             &fs::read(module_dir.join(format!("{step}.command.json"))).ok()?,
         )
         .ok()?;
-        if command.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+        if command.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str())
+            || command.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
             || command.get("code").and_then(serde_json::Value::as_i64) != Some(0)
         {
             return None;
@@ -1132,7 +1137,30 @@ fn committed_keyman_source_sha(
             .filter(|sha| valid_lower_hex(sha, 40))?;
         observed.insert(sha.to_owned());
     }
-    (observed.len() == 1).then(|| observed.into_iter().next()).flatten()
+    if !observed.is_empty() {
+        return (observed.len() == 1).then(|| observed.into_iter().next()).flatten();
+    }
+    let binary: serde_json::Value = serde_json::from_slice(
+        &fs::read(module_dir.join("keyman-rust-release.json")).ok()?,
+    ).ok()?;
+    if binary.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str())
+        || binary.get("tool").and_then(serde_json::Value::as_str) != Some("release-binary")
+        || binary.get("component").and_then(serde_json::Value::as_str) != Some("keyman")
+        || binary.get("committed").and_then(serde_json::Value::as_bool) != Some(true)
+        || binary.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+        || !(binary.get("skipped").and_then(serde_json::Value::as_bool) == Some(false)
+            || binary.get("verified_current").and_then(serde_json::Value::as_bool) == Some(true))
+    {
+        return None;
+    }
+    let sha = binary.get("source_sha").and_then(serde_json::Value::as_str)
+        .filter(|sha| valid_lower_hex(sha, 40))?;
+    if binary.get("selected_tag").and_then(serde_json::Value::as_str)
+        != Some(format!("sha-{sha}").as_str())
+    {
+        return None;
+    }
+    Some(sha.to_owned())
 }
 
 pub(crate) fn committed_syzygy_mint_with_sudoers(
@@ -1488,7 +1516,7 @@ pub(crate) fn committed_syzygy_mint_with_sudoers(
                 ),
                 "keyman" => (
                     committed_keyman_source_sha(dir, receipt),
-                    "keyman git-artifact sync.json+command.json",
+                    "keyman committed git-artifact or release-binary receipt",
                 ),
                 _ => (None, "unsupported-member"),
             };

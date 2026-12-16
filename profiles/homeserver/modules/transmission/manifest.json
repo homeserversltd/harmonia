@@ -2,10 +2,10 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "transmission",
   "title": "Private downloads",
-  "summary": "Updates Transmission download and VPN service configuration and website routing.",
+  "summary": "Updates Transmission UDP buffer policy and website routing.",
   "category": "interactable",
   "version": "1.0.4",
-  "description": "Quarry-lifted HOMESERVER Transmission configuration: assert the birth-provided daemon and VPN launcher, preserve the secret-bearing settings seed, converge product-owned sysctl and namespace unit bytes with backups, validate the unit.",
+  "description": "Maintain the product-owned Transmission sysctl and website routing configuration with backups, without changing the secret-bearing settings seed.",
   "files_root": "files_root",
   "ladder": [
     {
@@ -17,7 +17,6 @@
         "target_root": "/",
         "files": [
           "etc/sysctl.d/60-udpbuffer.conf",
-          "etc/systemd/system/transmissionPIA.service",
           "etc/nginx/conf.d/agathodaimon-transmission-home-arpa.conf"
         ],
         "backup_existing": true,

@@ -188,18 +188,6 @@
       "tool": "git-artifact.sync"
     },
     {
-      "module": "keyman",
-      "path": "/opt/keyman/source",
-      "step": "keyman-source",
-      "tool": "git-artifact.sync"
-    },
-    {
-      "module": "keyman",
-      "path": "/opt/keyman/source/**",
-      "step": "keyman-source",
-      "tool": "git-artifact.sync"
-    },
-    {
       "module": "sbin",
       "path": "/opt/sbin/source",
       "step": "sbin-source-sync",
@@ -886,12 +874,6 @@
       "match": "/usr/bin/git",
       "module": "documentation",
       "step": "documentation-source-sync"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/git",
-      "module": "keyman",
-      "step": "keyman-source"
     },
     {
       "kind": "command",

@@ -624,8 +624,25 @@ pub(crate) fn execute(
     routine_id: Option<&str>,
     step_id: &str,
 ) -> Result<crate::OperationOutcome, String> {
-    execute_with_outputs(args, receipt_dir, apply, invocation, module_id, routine_id, step_id)
-        .map(|(outcome, _)| outcome)
+    let (outcome, outputs) = execute_with_outputs(
+        args, receipt_dir, apply, invocation, module_id, routine_id, step_id,
+    )?;
+    let verified_current = outputs.get("verified_current").and_then(Value::as_bool) == Some(true);
+    let committed = apply && outcome.ok && (!outcome.skipped || verified_current);
+    let value = json!({
+        "tool": "release-binary",
+        "component": args.get("component"),
+        "step_id": step_id,
+        "ok": outcome.ok,
+        "skipped": outcome.skipped,
+        "verified_current": verified_current,
+        "changed": outcome.changed,
+        "committed": committed,
+        "source_sha": if committed { outputs.get("source_sha").cloned() } else { None },
+        "selected_tag": if committed { outputs.get("selected_tag").cloned() } else { None },
+    });
+    crate::write_json(&receipt_dir.join(format!("{step_id}.json")), &value)?;
+    Ok(outcome)
 }
 
 pub(crate) fn execute_with_outputs(
@@ -650,7 +667,9 @@ pub(crate) fn execute_with_outputs(
         ("installed_path".into(), receipt["path"].clone()),
         ("sha256".into(), receipt["installed_sha256"].clone()),
         ("flag_sha256".into(), receipt["flag_sha256"].clone()),
+        ("source_sha".into(), receipt["source_sha"].clone()),
         ("selected_tag".into(), receipt["selected_tag"].clone()),
+        ("verified_current".into(), Value::Bool(receipt["verified_current"].as_bool() == Some(true))),
         ("changed".into(), Value::Bool(outcome.changed)),
     ]);
     Ok((outcome, outputs))
@@ -730,6 +749,9 @@ fn execute_inner(
 
     // A missing birth parent is established before any schema or network door.
     let observed = stable_installed_observation(path)?;
+    if component == "keyman" && observed.sha256.is_none() {
+        return Err("release-binary-keyman-birth-target-absent".into());
+    }
     let service_user = match args.get("service_user") {
         None | Some(Value::Null) => None,
         Some(Value::String(user)) if !user.is_empty() => Some(user.as_str()),
@@ -885,6 +907,8 @@ fn execute_inner(
                 "attempt": "none-current",
                 "final": {"state": "current", "sha256": observed.sha256, "mode": observed.mode, "uid": observed.uid, "gid": observed.gid},
                 "state": "current",
+                "source_sha": source_sha,
+                "verified_current": true,
                 "changed": false,
                 "skipped": true,
                 "effect": null,
@@ -971,6 +995,7 @@ fn execute_inner(
             "repository": release_repo,
             "asset": asset,
             "path": path,
+            "source_sha": source_sha,
             "selected_tag": selected_tag,
             "flag_sha256": flag_sha256,
             "candidate_receipts": binary_observation.candidate_receipts.clone(),

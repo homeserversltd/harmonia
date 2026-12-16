@@ -463,7 +463,7 @@ fn projection_derive_plan_inner(
         let module_id = module_key.as_str();
         let steps = &projected.steps;
         if steps.iter().any(|step| {
-            step.tool == "git-artifact"
+            (step.tool == "git-artifact" || step.tool == "release-binary")
                 && step.args.get("component").and_then(Value::as_str) == Some("keyman")
         }) {
             record_module("keyman", module_id);
