@@ -442,6 +442,243 @@ fn engine_write_file(target: &Path, bytes: &[u8], mode: u32, exclusive: bool) ->
     result
 }
 
+// Engine receipt operations on already-open directory and file descriptors.
+use std::os::fd::{AsRawFd, FromRawFd};
+
+fn pen_name(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
+    scratch_component(name)
+}
+fn pen_check(record: Option<&Path>) -> std::io::Result<()> {
+    if let Some(path) = record { scratch_check_path(path)?; }
+    Ok(())
+}
+fn pen_record(record: Option<&Path>, lane: &'static str) {
+    if let Some(path) = record { crate::atoms::touch::record_lane(path, lane); }
+}
+fn pen_error(act: &str, record: Option<&Path>) -> std::io::Error {
+    scratch_mismatch(act, record.unwrap_or_else(|| Path::new("<fd>")))
+}
+fn file_identity(metadata: &fs::Metadata) -> (u64, u64) { (metadata.dev(), metadata.ino()) }
+fn stat_identity(stat: &libc::stat) -> (u64, u64) { (stat.st_dev as u64, stat.st_ino as u64) }
+fn stat_at_nofollow(directory: &File, name: &std::ffi::CString) -> Result<libc::stat, std::io::Error> {
+    let mut stat = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(stat)
+}
+
+#[allow(dead_code)]
+pub(crate) enum EngineLinkPromotion { Rename, Exchange, NoReplace }
+
+pub(crate) fn engine_fd_owner(file: &File, uid: libc::uid_t, gid: libc::gid_t, record: Option<&Path>) -> std::io::Result<()> {
+    pen_check(record)?;
+    let lane = "self";
+    let before = file.metadata()?;
+    let changed = (uid != !0 && before.uid() != uid) || (gid != !0 && before.gid() != gid);
+    if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
+    if changed { pen_record(record, lane); }
+    let after = file.metadata()?;
+    if (uid != !0 && after.uid() != uid) || (gid != !0 && after.gid() != gid) { return Err(pen_error("fd-owner", record)); }
+    Ok(())
+}
+pub(crate) fn engine_fd_mode(file: &File, mode: u32, record: Option<&Path>) -> std::io::Result<()> {
+    pen_check(record)?;
+    let lane = "self";
+    let changed = file.metadata()?.mode() & 0o7777 != mode & 0o7777;
+    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+    if changed { pen_record(record, lane); }
+    if file.metadata()?.mode() & 0o7777 != mode & 0o7777 { return Err(pen_error("fd-mode", record)); }
+    Ok(())
+}
+pub(crate) fn engine_fd_write(file: &File, bytes: &[u8], record: Option<&Path>) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    pen_check(record)?;
+    let lane = "self";
+    let length = libc::off_t::try_from(bytes.len()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "projectio-write-length-overflow"))?;
+    // Linux pwrite appends on an O_APPEND descriptor, ignoring its offset.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 { return Err(std::io::Error::last_os_error()); }
+    if flags & libc::O_APPEND != 0 { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "projectio-fd-write-append-refused")); }
+    let mut offset = 0;
+    while offset < bytes.len() {
+        match file.write_at(&bytes[offset..], offset as u64) {
+            Ok(0) => return Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "projectio-fd-write-zero")),
+            Ok(n) => offset += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if unsafe { libc::ftruncate(file.as_raw_fd(), length) } != 0 { return Err(std::io::Error::last_os_error()); }
+    file.sync_all()?;
+    pen_record(record, lane);
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64) { return Err(pen_error("fd-write", record)); }
+    let mut buffer = [0u8; 8192];
+    let mut offset = 0;
+    loop {
+        let want = (bytes.len() - offset).min(buffer.len()).max(1);
+        match file.read_at(&mut buffer[..want], offset as u64) {
+            Ok(0) if offset == bytes.len() => break,
+            Ok(0) => return Err(pen_error("fd-write", record)),
+            Ok(n) if offset + n <= bytes.len() && buffer[..n] == bytes[offset..offset + n] => offset += n,
+            Ok(_) => return Err(pen_error("fd-write", record)),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(pen_error("fd-write", record)),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn engine_at_open_write(dir: &File, name: &std::ffi::OsStr) -> std::io::Result<File> {
+    let name = pen_name(name)?;
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    let file = unsafe { File::from_raw_fd(fd) };
+    if !file.metadata()?.is_file() { return Err(pen_error("open-write-at", None)); }
+    Ok(file)
+}
+
+fn cleanup_created_at(dir: &File, name: &std::ffi::CString, file: &File, directory: bool) {
+    if let (Ok(opened), Ok(named)) = (file.metadata(), stat_at_nofollow(dir, name)) {
+        if file_identity(&opened) == stat_identity(&named) {
+            let _ = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), if directory { libc::AT_REMOVEDIR } else { 0 }) };
+        }
+    }
+}
+
+pub(crate) fn engine_at_make_dir(dir: &File, name: &std::ffi::OsStr, mode: u32, record: Option<&Path>) -> std::io::Result<File> {
+    pen_check(record)?; let name = pen_name(name)?; let lane = "self";
+    // Keep the new directory openable before applying a possibly restrictive final mode.
+    if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) } != 0 { return Err(std::io::Error::last_os_error()); }
+    if let Some(path) = record { crate::atoms::touch::record_made_directory(path, lane); }
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    let file = unsafe { File::from_raw_fd(fd) };
+    let result = (|| {
+        if file.metadata()?.uid() != unsafe { libc::geteuid() } {
+            return Err(std::io::Error::other(format!("projectio-made-directory-substituted {}", record.unwrap_or_else(|| Path::new("<fd>")).display())));
+        }
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+        let actual = file.metadata()?;
+        let named = stat_at_nofollow(dir, &name)?;
+        if !actual.is_dir() || actual.mode() & 0o7777 != mode & 0o7777 || file_identity(&actual) != stat_identity(&named) { return Err(pen_error("make-dir-at", record)); }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        cleanup_created_at(dir, &name, &file, true);
+        return Err(error);
+    }
+    Ok(file)
+}
+pub(crate) fn engine_at_create_new(dir: &File, name: &std::ffi::OsStr, mode: u32, record: Option<&Path>) -> std::io::Result<File> {
+    pen_check(record)?; let name = pen_name(name)?; let lane = "self";
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode as libc::mode_t) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    let file = unsafe { File::from_raw_fd(fd) };
+    pen_record(record, lane);
+    let result = (|| {
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+        let actual = file.metadata()?; let named = stat_at_nofollow(dir, &name)?;
+        if !actual.is_file() || actual.mode() & 0o7777 != mode & 0o7777 || file_identity(&actual) != stat_identity(&named) { return Err(pen_error("create-at", record)); }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        cleanup_created_at(dir, &name, &file, false);
+        return Err(error);
+    }
+    Ok(file)
+}
+#[allow(dead_code)]
+pub(crate) fn engine_at_unlink(dir: &File, name: &std::ffi::OsStr, directory: bool, record: Option<&Path>) -> std::io::Result<()> {
+    pen_check(record)?; let name = pen_name(name)?; let lane = "self";
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), if directory { libc::AT_REMOVEDIR } else { 0 }) } != 0 { return Err(std::io::Error::last_os_error()); }
+    pen_record(record, lane);
+    if !matches!(stat_at_nofollow(dir, &name), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Err(pen_error("unlink-at", record)); }
+    Ok(())
+}
+#[allow(dead_code)]
+pub(crate) fn engine_at_rename(from_dir: &File, from_name: &std::ffi::OsStr, to_dir: &File, to_name: &std::ffi::OsStr, how: EngineLinkPromotion, record_to: Option<&Path>, record_from: Option<&Path>) -> std::io::Result<()> {
+    pen_check(record_to)?; pen_check(record_from)?; let from_name = pen_name(from_name)?; let to_name = pen_name(to_name)?; let lane = "self";
+    let before = stat_at_nofollow(from_dir, &from_name)?;
+    let other = if matches!(how, EngineLinkPromotion::Exchange) { Some(stat_at_nofollow(to_dir, &to_name)?) } else { None };
+    // POSIX rename of two names for the same inode succeeds without a mutation.
+    if matches!(how, EngineLinkPromotion::Rename)
+        && stat_at_nofollow(to_dir, &to_name).is_ok_and(|s| stat_identity(&s) == stat_identity(&before)) {
+        return Ok(());
+    }
+    let flags = match how { EngineLinkPromotion::Rename => 0, EngineLinkPromotion::Exchange => libc::RENAME_EXCHANGE, EngineLinkPromotion::NoReplace => libc::RENAME_NOREPLACE };
+    if unsafe { libc::renameat2(from_dir.as_raw_fd(), from_name.as_ptr(), to_dir.as_raw_fd(), to_name.as_ptr(), flags) } != 0 { return Err(std::io::Error::last_os_error()); }
+    pen_record(record_to, lane); pen_record(record_from, lane);
+    let to_ok = stat_at_nofollow(to_dir, &to_name).is_ok_and(|s| stat_identity(&s) == stat_identity(&before));
+    let from_ok = match other { Some(s) => stat_at_nofollow(from_dir, &from_name).is_ok_and(|a| stat_identity(&a) == stat_identity(&s)), None => matches!(stat_at_nofollow(from_dir, &from_name), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) };
+    if !to_ok || !from_ok { return Err(pen_error("rename-at", record_to)); }
+    Ok(())
+}
+
+pub(crate) fn put_engine_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
+    use std::io::Read;
+    engine_check_path(target, false)?;
+    cleanup_engine_temporaries(target).map_err(std::io::Error::other)?;
+    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("target");
+    let mut temporary = None;
+    for sequence in 0..1000u32 {
+        let path = parent.join(format!(".projectio-{}-{sequence}-{name}", std::process::id()));
+        match OpenOptions::new().write(true).read(true).create_new(true).open(&path) {
+            Ok(file) => { temporary = Some((file, path)); break; }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(std::io::Error::other(format!("projectio-temp-create {}: {error}", path.display()))),
+        }
+    }
+    let (mut file, path) = temporary.ok_or_else(|| std::io::Error::other(format!("projectio-temp-create-exhausted {}", parent.display())))?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.sync_all()?;
+        let staged = file.metadata()?;
+        fs::rename(&path, target)?;
+        crate::atoms::touch::record_lane(target, "self");
+        File::open(parent)?.sync_all()?;
+        let mut actual_file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(target)?;
+        let metadata = actual_file.metadata()?;
+        if !metadata.is_file() { return Err(std::io::Error::other("projectio-source-not-regular")); }
+        let mut actual = Vec::new();
+        actual_file.read_to_end(&mut actual)?;
+        if actual != bytes || file_identity(&metadata) != file_identity(&staged)
+            || metadata.mode() & 0o7777 != mode & 0o7777 || metadata.uid() != uid || metadata.gid() != gid {
+            return Err(scratch_mismatch("put", target));
+        }
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&path); }
+    result
+}
+
+#[allow(dead_code)]
+pub(crate) fn engine_rename(from: &Path, to: &Path, scratch_from: bool, scratch_to: bool) -> std::io::Result<()> {
+    if scratch_from { scratch_check_path(from)?; } else { engine_check_path(from, true)?; }
+    if scratch_to { scratch_check_path(to)?; } else { engine_check_path(to, true)?; }
+    let before = fs::symlink_metadata(from)?;
+    if fs::symlink_metadata(to).is_ok_and(|m| file_identity(&m) == file_identity(&before)) { return Ok(()); }
+    fs::rename(from, to)?;
+    if !scratch_to { crate::atoms::touch::record_lane(to, "self"); }
+    if !scratch_from { crate::atoms::touch::record_lane(from, "self"); }
+    if !fs::symlink_metadata(to).is_ok_and(|m| file_identity(&m) == file_identity(&before))
+        || !matches!(fs::symlink_metadata(from), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return Err(scratch_mismatch("rename", to));
+    }
+    Ok(())
+}
+
 pub(crate) fn put_engine_file(target: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     engine_write_file(target, bytes, mode, false)
 }

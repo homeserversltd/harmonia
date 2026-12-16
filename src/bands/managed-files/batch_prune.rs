@@ -701,17 +701,16 @@ fn create_sudoers_prune_receipt_dir(
     if receipt_path.starts_with(target_root) || target_root.starts_with(&receipt_path) {
         return Err("validated-sudoers-prune-receipt-outside-target-refused".into());
     }
-    let witness = crate::atoms::projectio::engine_state_witness();
     let parent = open_sudoers_directory(module_dir)?;
     let name = receipt_path.file_name().ok_or_else(|| "validated-sudoers-prune-receipt-name-invalid".to_string())?;
-    let directory = crate::atoms::projectio::act_at_make_dir(&witness, &parent, name, 0o700, Some(&receipt_path)).map_err(|error| {
+    let directory = crate::atoms::attest::engine_at_make_dir(&parent, name, 0o700, Some(&receipt_path)).map_err(|error| {
         format!(
             "validated-sudoers-prune-receipt-dir-create-failed {}: {error}",
             receipt_path.display()
         )
     })?;
-    crate::atoms::projectio::act_fd_owner(&witness, &directory, 0, 0, Some(&receipt_path))
-        .and_then(|()| crate::atoms::projectio::act_fd_mode(&witness, &directory, 0o700, Some(&receipt_path)))
+    crate::atoms::attest::engine_fd_owner(&directory, 0, 0, Some(&receipt_path))
+        .and_then(|()| crate::atoms::attest::engine_fd_mode(&directory, 0o700, Some(&receipt_path)))
         .map_err(|error| format!("validated-sudoers-prune-receipt-dir-protect-failed {}: {error}", receipt_path.display()))?;
     let stat = fstat_fd(directory.as_raw_fd()).map_err(|error| {
         format!(
@@ -736,17 +735,16 @@ fn write_private_receipt_file(
     bytes: &[u8],
     create_new: bool,
 ) -> Result<(), String> {
-    let witness = crate::atoms::projectio::engine_state_witness();
     let record = receipt_path.join(name);
     let file = if create_new {
-        crate::atoms::projectio::act_at_create_new(&witness, directory, OsStr::new(name), 0o600, Some(&record))
+        crate::atoms::attest::engine_at_create_new(directory, OsStr::new(name), 0o600, Some(&record))
     } else {
-        crate::atoms::projectio::act_at_open_write(&witness, directory, OsStr::new(name))
+        crate::atoms::attest::engine_at_open_write(directory, OsStr::new(name))
     }.map_err(|error| format!("openat {name}: {error}"))?;
-    crate::atoms::projectio::act_fd_write(&witness, &file, bytes, Some(&record))
+    crate::atoms::attest::engine_fd_write(&file, bytes, Some(&record))
         .map_err(|error| format!("write {name}: {error}"))?;
-    crate::atoms::projectio::act_fd_owner(&witness, &file, 0, 0, Some(&record))
-        .and_then(|()| crate::atoms::projectio::act_fd_mode(&witness, &file, 0o600, Some(&record)))
+    crate::atoms::attest::engine_fd_owner(&file, 0, 0, Some(&record))
+        .and_then(|()| crate::atoms::attest::engine_fd_mode(&file, 0o600, Some(&record)))
         .map_err(|error| format!("protect {name}: {error}"))?;
     file.sync_all()
         .map_err(|error| format!("sync {name}: {error}"))

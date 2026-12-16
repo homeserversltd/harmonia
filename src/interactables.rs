@@ -670,16 +670,15 @@ fn interactable_run_args_value(
         }
     }
     let directory = Path::new("/var/lib/harmonia/receipts/interactable-latest");
-    let witness = crate::atoms::projectio::engine_state_witness();
-    if crate::atoms::projectio::engine_make_dir(&witness, directory).is_ok() {
+    if crate::atoms::attest::ensure_engine_dir(directory).is_ok() {
         if let Ok(bytes) = serde_json::to_vec_pretty(&receipt) {
             let target = directory.join("touch.json");
             let _ = match fs::symlink_metadata(&target) {
                 Ok(metadata) if metadata.file_type().is_file() =>
-                    crate::atoms::projectio::engine_put_owned(&witness, &target, &bytes, metadata.mode() & 0o7777, metadata.uid(), metadata.gid()),
+                    crate::atoms::attest::put_engine_file_owned(&target, &bytes, metadata.mode() & 0o7777, metadata.uid(), metadata.gid()),
                 Ok(_) => Err(std::io::Error::other(format!("touch-receipt-target-not-regular {}", target.display()))),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-                    crate::atoms::projectio::engine_put(&witness, &target, &bytes, 0o644),
+                    crate::atoms::attest::put_engine_file(&target, &bytes, 0o644),
                 Err(error) => Err(error),
             };
         }
@@ -2939,8 +2938,7 @@ fn run_toolchain_ratchet_action(
         return Err(error);
     }
     let receipt_dir = PathBuf::from("/var/lib/harmonia/receipts/toolchain-ratchet-latest");
-    let engine_witness = crate::atoms::projectio::engine_state_witness();
-    if let Err(error) = crate::atoms::projectio::engine_make_dir(&engine_witness, &receipt_dir) {
+    if let Err(error) = crate::atoms::attest::ensure_engine_dir(&receipt_dir) {
         let failure = format!("toolchain-ratchet-receipt-dir-failed: {error}");
         receipt["first_missing_signal"] = serde_json::json!(failure);
         return Err(failure);
@@ -3229,15 +3227,14 @@ fn run_dns_record(
         .unwrap_or_else(|| Path::new("."))
         .join("interactable-candidates")
         .join(format!("{}.conf", item.id));
-    let engine_witness = crate::atoms::projectio::engine_state_witness();
-    crate::atoms::projectio::engine_make_dir(&engine_witness, scratch.parent().unwrap())
+    crate::atoms::attest::ensure_engine_dir(scratch.parent().unwrap())
         .map_err(|e| e.to_string())?;
-    match crate::atoms::projectio::act_scratch_remove(&engine_witness, &scratch) {
+    match crate::atoms::attest::scratch_remove(&scratch) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(format!("dns-record-candidate-write-failed: {e}")),
     }
-    crate::atoms::projectio::act_scratch_write_new(&engine_witness, &scratch, &candidate, 0o644)
+    crate::atoms::attest::scratch_write_new(&scratch, &candidate, 0o644)
         .map_err(|e| format!("dns-record-candidate-write-failed: {e}"))?;
     #[cfg(any(test, feature = "test-facade"))]
     let check_program = env::var("HARMONIA_UNBOUND_CHECKCONF")
@@ -3249,7 +3246,7 @@ fn run_dns_record(
         &[scratch.to_string_lossy().into_owned()],
         Duration::from_secs(10),
     );
-    match crate::atoms::projectio::act_scratch_remove(&engine_witness, &scratch) {
+    match crate::atoms::attest::scratch_remove(&scratch) {
         Ok(()) => (),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
         Err(e) => return Err(format!("dns-record-candidate-write-failed: {e}")),
