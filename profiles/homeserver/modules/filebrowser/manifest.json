@@ -2,10 +2,10 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "filebrowser",
   "title": "File access",
-  "summary": "Updates the File Browser service unit and website routing.",
+  "summary": "Converges FileBrowser Quantum configuration, service unit, and website routing.",
   "category": "interactable",
   "version": "1.0.4",
-  "description": "Quarry-lifted HOMESERVER File Browser service configuration: assert the birth-provided binary, converge the product-owned unit with backup, preserve the instance database.",
+  "description": "Converge FileBrowser Quantum configuration, service unit and Nginx routing with backups while preserving /etc/filebrowser/filebrowser.sqlite and /mnt/nas.",
   "files_root": "files_root",
   "ladder": [
     {
@@ -17,6 +17,7 @@
         "target_root": "/",
         "files": [
           "etc/systemd/system/filebrowser.service",
+          "etc/filebrowser/config.yaml",
           "etc/nginx/conf.d/agathodaimon-files-home-arpa.conf"
         ],
         "backup_existing": true,

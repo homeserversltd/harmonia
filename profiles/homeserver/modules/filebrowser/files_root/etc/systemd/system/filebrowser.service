@@ -6,10 +6,10 @@ After=mnt-nas.mount
 
 [Service]
 Type=simple
-User=filebrowser
-Group=filebrowser
-ExecStart=/usr/local/bin/filebrowser -d /etc/filebrowser/filebrowser.db
-WorkingDirectory=/etc/filebrowser
+User=owner
+Group=owner
+ExecStart=/usr/local/bin/filebrowser -c /etc/filebrowser/config.yaml
+WorkingDirectory=/mnt/nas
 Restart=on-failure
 RestartSec=5
 StartLimitInterval=60s

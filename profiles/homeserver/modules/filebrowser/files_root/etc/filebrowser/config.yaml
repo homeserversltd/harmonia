@@ -1,0 +1,25 @@
+http:
+  port: 8081
+  listen: "127.0.0.1"
+  baseURL: "/"
+  trustProxyHeaders: true
+  trustedProxies:
+    - "127.0.0.1"
+    - "::1"
+server:
+  database:
+    path: "/etc/filebrowser/filebrowser.sqlite"
+  cacheDir: "/var/cache/filebrowser"
+  sources:
+    - path: "/mnt/nas"
+      name: "NAS"
+      config:
+        defaultEnabled: true
+auth:
+  methods:
+    password:
+      enabled: true
+      signup: false
+      adminUsername: "owner"
+frontend:
+  name: "HomeServer Files"

@@ -520,6 +520,12 @@
       "tool": "files.converge"
     },
     {
+      "module": "filebrowser",
+      "path": "/etc/filebrowser/config.yaml",
+      "step": "filebrowser-product-config",
+      "tool": "files.converge"
+    },
+    {
       "module": "synapse",
       "path": "/etc/logrotate.d/matrix-synapse",
       "step": "synapse-managed-files",
