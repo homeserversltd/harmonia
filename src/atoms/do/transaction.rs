@@ -50,12 +50,11 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::AsRawFd;
 
-    let witness = crate::atoms::projectio::engine_state_witness();
     let path = engine_run_lock_path();
     let parent = path.parent().ok_or_else(|| EngineRunLockFailure::Unavailable(
         format!("engine-run-lock-parent-missing {}", path.display())
     ))?;
-    crate::atoms::projectio::engine_make_dir(&witness, parent).map_err(|error| {
+    crate::atoms::attest::ensure_engine_dir(parent).map_err(|error| {
         EngineRunLockFailure::Unavailable(format!(
             "engine-run-lock-parent-create-failed {}: {error}", parent.display()
         ))
@@ -64,15 +63,15 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
         format!("engine-run-lock-{operation}-failed {}: {error}", path.display())
     );
 
-    // Projectio creates/checks the persistent inode. Its lock opener is write-only;
-    // reopen through the pen for readback by act_fd_write and verify the same inode.
-    let created = crate::atoms::projectio::engine_open_lock(&witness, &path)
+    // Attest creates/checks the persistent inode. Its lock opener is write-only;
+    // reopen through the pen for readback by engine_fd_write and verify the same inode.
+    let created = crate::atoms::attest::open_engine_lock(&path)
         .map_err(|error| failure("open", error))?;
     let directory = fs::File::open(parent).map_err(|error| failure("parent-open", error))?;
     let name = path.file_name().ok_or_else(|| EngineRunLockFailure::Unavailable(
         format!("engine-run-lock-name-missing {}", path.display())
     ))?;
-    let file = crate::atoms::projectio::act_at_open_write(&witness, &directory, name)
+    let file = crate::atoms::attest::engine_at_open_write(&directory, name)
         .map_err(|error| failure("open", error))?;
     let first = created.metadata().map_err(|error| failure("stat", error))?;
     let second = file.metadata().map_err(|error| failure("stat", error))?;
@@ -82,7 +81,7 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
         )));
     }
     let fd = file.as_raw_fd();
-    // act_at_open_write uses O_CLOEXEC: explicitly refuse a descriptor that would
+    // engine_at_open_write uses O_CLOEXEC: explicitly refuse a descriptor that would
     // survive renew-self's exec and keep its own successor from acquiring the lock.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {
@@ -101,7 +100,7 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
         return Err(failure("flock", error));
     }
     let contents = format!("pid={}\n", std::process::id());
-    crate::atoms::projectio::act_fd_write(&witness, &file, contents.as_bytes(), Some(&path))
+    crate::atoms::attest::engine_fd_write(&file, contents.as_bytes(), Some(&path))
         .map_err(|error| failure("write", error))?;
     Ok(EngineRunLockGuard { _file: file })
 }
@@ -123,12 +122,10 @@ pub(crate) fn try_acquire_homeconsole_update_lock(
     lock_path: &Path,
 ) -> Result<ConvergenceLockGuard, ConvergenceLockBusy> {
     use std::os::unix::io::AsRawFd;
-    let witness = crate::atoms::projectio::engine_state_witness();
-
     if let Some(parent) = lock_path.parent() {
-        crate::atoms::projectio::engine_make_dir(&witness, parent).map_err(|_| ConvergenceLockBusy)?;
+        crate::atoms::attest::ensure_engine_dir(parent).map_err(|_| ConvergenceLockBusy)?;
     }
-    let file = crate::atoms::projectio::engine_open_lock(&witness, lock_path)
+    let file = crate::atoms::attest::open_engine_lock(lock_path)
         .map_err(|_| ConvergenceLockBusy)?;
     let fd = file.as_raw_fd();
     let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };

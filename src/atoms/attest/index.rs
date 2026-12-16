@@ -296,6 +296,23 @@ pub(crate) fn ensure_engine_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn open_engine_lock(path: &Path) -> std::io::Result<File> {
+    engine_check_path(path, false)?;
+    let (file, created) = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => (file, true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
+            OpenOptions::new().write(true).custom_flags(libc::O_NOFOLLOW).open(path)?, false,
+        ),
+        Err(error) => return Err(error),
+    };
+    if created { crate::atoms::touch::record_lane(path, "self"); }
+    let opened = file.metadata()?;
+    if !opened.is_file() || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && file_identity(&m) == file_identity(&opened)) {
+        return Err(scratch_mismatch("lock", path));
+    }
+    Ok(file)
+}
+
 pub(crate) fn set_engine_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     // Preserve the original leaf-symlink refusal signal.
@@ -624,8 +641,16 @@ pub(crate) fn engine_at_rename(from_dir: &File, from_name: &std::ffi::OsStr, to_
 }
 
 pub(crate) fn put_engine_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
+    engine_put_file_owned(target, bytes, mode, uid, gid, false)
+}
+
+pub(crate) fn replace_engine_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
+    engine_put_file_owned(target, bytes, mode, uid, gid, true)
+}
+
+fn engine_put_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32, allow_leaf_symlink: bool) -> std::io::Result<()> {
     use std::io::Read;
-    engine_check_path(target, false)?;
+    engine_check_path(target, allow_leaf_symlink)?;
     cleanup_engine_temporaries(target).map_err(std::io::Error::other)?;
     let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("target");
@@ -1788,12 +1813,11 @@ fn make_receipt_tree_readable(path: &Path) -> Result<(), String> {
     let mut current = root.to_path_buf();
     #[cfg(unix)]
     {
-        let witness = crate::atoms::projectio::engine_state_witness();
-        crate::atoms::projectio::engine_mode(&witness, &current, 0o755)
+        set_engine_mode(&current, 0o755)
             .map_err(|e| format!("receipt-directory-mode-failed {}: {e}", current.display()))?;
         for component in relative.components() {
             current.push(component);
-            crate::atoms::projectio::engine_mode(&witness, &current, 0o755)
+            set_engine_mode(&current, 0o755)
                 .map_err(|e| format!("receipt-directory-mode-failed {}: {e}", current.display()))?;
         }
     }
@@ -1861,9 +1885,8 @@ pub(crate) fn write_receipt_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<bo
         .and_then(|name| name.to_str())
         .ok_or_else(|| format!("receipt-name-invalid {}", path.display()))?;
     prepare_receipt_parent(parent)?;
-    let witness = crate::atoms::projectio::engine_state_witness();
     let (uid, gid) = proposal_owner(ProposalOwnerPolicy::CurrentProcess);
-    crate::atoms::projectio::engine_put_owned(&witness, path, bytes, 0o644, uid, gid)
+    put_engine_file_owned(path, bytes, 0o644, uid, gid)
         .map_err(|error| format!("receipt-atomic-promote-failed: {error}"))?;
     Ok(true)
 }
@@ -1906,8 +1929,7 @@ fn verify_receipt_owner(path: &Path) -> Result<(), String> {
 
 pub(crate) fn prepare_receipt_parent(parent: &Path) -> Result<(), String> {
     convergence_receipts::migrate_latest_receipt_ancestor(parent)?;
-    let witness = crate::atoms::projectio::engine_state_witness();
-    crate::atoms::projectio::engine_make_dir(&witness, parent)
+    ensure_engine_dir(parent)
         .map_err(|error| format!("receipt-parent-create-failed {}: {error}", parent.display()))?;
     make_receipt_tree_readable(parent)
 }

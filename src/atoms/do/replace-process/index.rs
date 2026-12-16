@@ -124,7 +124,6 @@ pub(crate) fn replace_with_exec(
 }
 
 pub(crate) fn rollback_installed(p: &Plan) -> Result<(), String> {
-    let witness = crate::atoms::projectio::engine_state_witness();
     if let Some(bytes) = &p.rollback_bytes {
         p.successor.parent().ok_or("replace-process-rollback-parent")?;
         let (uid, gid) = match fs::symlink_metadata(&p.successor) {
@@ -132,12 +131,12 @@ pub(crate) fn rollback_installed(p: &Plan) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (unsafe { libc::geteuid() }, unsafe { libc::getegid() }),
             Err(e) => return Err(e.to_string()),
         };
-        crate::atoms::projectio::engine_put_owned(
-            &witness, &p.successor, bytes, p.rollback_mode.unwrap_or(0o644),
+        crate::atoms::attest::replace_engine_file_owned(
+            &p.successor, bytes, p.rollback_mode.unwrap_or(0o644),
             uid, gid,
         ).map_err(|e| e.to_string())
     } else {
-        match crate::atoms::projectio::engine_remove(&witness, &p.successor, false) {
+        match crate::atoms::attest::remove_engine_alias(&p.successor) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(format!("replace-process-rollback-remove-failed: {error}")),

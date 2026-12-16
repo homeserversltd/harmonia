@@ -722,11 +722,10 @@ fn remove_new_launcher_dirs(
 }
 
 fn sync_sweep_directory(path: &Path) -> Result<(), String> {
-    let witness = crate::atoms::projectio::engine_state_witness();
     let resolved = fs::canonicalize(path).map_err(|error| {
         format!("source-shelf-sweep-directory-sync-failed {}: {error}", path.display())
     })?;
-    crate::atoms::projectio::act_sync(&witness, &resolved).map_err(|error| {
+    crate::atoms::attest::sync_engine_dir(&resolved).map_err(|error| {
         format!("source-shelf-sweep-directory-sync-failed {}: {error}", path.display())
     })
 }
@@ -3214,7 +3213,7 @@ fn source_shelf_sweep_with_fault(
                     if target.exists() {
                         let backup = receipt_dir.join("backups").join(name);
                         if let Some(parent) = backup.parent() {
-                            crate::atoms::projectio::engine_make_dir(&crate::atoms::projectio::engine_state_witness(), parent).map(|_| ()).map_err(|error| error.to_string())
+                            crate::atoms::attest::ensure_engine_dir(parent).map_err(|error| error.to_string())
                             .map_err(|error| {
                                 format!(
                                     "source-shelf-sweep-launcher-backup-parent-failed {}: {error}",
@@ -3224,8 +3223,7 @@ fn source_shelf_sweep_with_fault(
                         }
                         {
                             let bytes = fs::read(&target).map_err(|error| format!("files-source-read-failed {}: {error}", target.display()))?;
-                            let witness = crate::atoms::projectio::engine_state_witness();
-                            crate::atoms::projectio::engine_put(&witness, &backup, &bytes, 0o644).map_err(|error| error.to_string())
+                            crate::atoms::attest::put_engine_file(&backup, &bytes, 0o644).map_err(|error| error.to_string())
                         }
                         .map_err(|error| {
                             format!(
