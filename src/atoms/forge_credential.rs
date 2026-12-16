@@ -1,8 +1,10 @@
 use std::fs;
+use std::io::{Read, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::{fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt}, io::AsRawFd};
 
 pub const ROOT_PLANE_FORGEJO_CREDENTIAL: &str = "/etc/default/forgejo";
 pub const ESTATE_FORGEJO_HOST: &str = "git.home.arpa";
@@ -32,8 +34,146 @@ pub(crate) fn resolve_for_url_at(url: &str, path: &Path, estate_host: &str) -> O
     if host != estate_host {
         return Outcome::Absent;
     }
+    if path == Path::new(ROOT_PLANE_FORGEJO_CREDENTIAL) {
+        match read_vault_credential("forgejo_token") {
+            Ok(Some(credential)) => return Outcome::Present {
+                username: credential.username,
+                token: credential.token,
+            },
+            Ok(None) => {},
+            Err(()) => return Outcome::Err("forgejo-vault-unavailable".into()),
+        }
+    }
     resolve_path(path)
 }
+
+#[cfg(unix)]
+struct SecretBytes(Vec<u8>);
+
+#[cfg(unix)]
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        for byte in &mut self.0 {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(unix)]
+fn quiet_command(program: &str, args: &[&str]) -> bool {
+    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null())
+        .stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+// Only entries inside the directory created by this invocation are touched.
+#[cfg(unix)]
+fn wipe_entries(dir: &Path) -> std::io::Result<()> {
+    let mut failed = false;
+    for entry in fs::read_dir(dir)? {
+        let entry = match entry { Ok(entry) => entry, Err(_) => { failed = true; continue; } };
+        let path = entry.path();
+        let kind = match entry.file_type() { Ok(kind) => kind, Err(_) => { failed = true; continue; } };
+        if kind.is_dir() {
+            if wipe_entries(&path).is_err() { failed = true; }
+            if fs::remove_dir(&path).is_err() { failed = true; }
+        } else {
+            if kind.is_file() {
+                let wiped = (|| -> std::io::Result<()> {
+                    let mut file = fs::OpenOptions::new().write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+                    let meta = file.metadata()?;
+                    if !meta.is_file() { return Err(std::io::ErrorKind::InvalidData.into()); }
+                    let mut remaining = meta.len();
+                    let zeros = [0u8; 8192];
+                    while remaining > 0 {
+                        let n = remaining.min(zeros.len() as u64) as usize;
+                        file.write_all(&zeros[..n])?;
+                        remaining -= n as u64;
+                    }
+                    file.flush()
+                })();
+                if wiped.is_err() { failed = true; }
+            }
+            if fs::remove_file(&path).is_err() { failed = true; }
+        }
+    }
+    if failed { Err(std::io::ErrorKind::Other.into()) } else { Ok(()) }
+}
+
+#[cfg(unix)]
+struct Exchange { mounted: bool, owned: bool }
+
+#[cfg(unix)]
+impl Exchange {
+    fn cleanup(&mut self) -> bool {
+        if !self.owned { return true; }
+        let path = Path::new("/mnt/keyexchange");
+        let wiped = wipe_entries(path).is_ok();
+        let unmounted = !self.mounted || quiet_command("umount", &["/mnt/keyexchange"]);
+        if unmounted { self.mounted = false; }
+        let removed = unmounted && fs::remove_dir(path).is_ok();
+        if removed { self.owned = false; }
+        wiped && unmounted && removed
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Exchange {
+    fn drop(&mut self) { let _ = self.cleanup(); }
+}
+
+#[cfg(unix)]
+fn read_vault_credential(service: &str) -> Result<Option<Credential>, ()> {
+    if service != "forgejo_token" { return Err(()); }
+    for path in ["/vault/.keys/forgejo_token.key", "/vault/keyman/keyman", "/root/key/skeleton.key"] {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Ok(meta) if meta.is_file() => {},
+            _ => return Err(()),
+        }
+    }
+    let lock = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open("/root/key/skeleton.key").map_err(|_| ())?;
+    if !lock.metadata().map_err(|_| ())?.is_file() { return Err(()); }
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 { return Err(()); }
+    fs::DirBuilder::new().mode(0o700).create("/mnt/keyexchange").map_err(|_| ())?;
+    let mut exchange = Exchange { mounted: false, owned: true };
+    let mut result = (|| {
+        if !quiet_command("mount", &["-t", "tmpfs", "-o", "size=1m,mode=0700", "tmpfs", "/mnt/keyexchange"]) { return Err(()); }
+        exchange.mounted = true;
+        if !quiet_command("/vault/keyman/keyman", &["export", "--scoped", service]) { return Err(()); }
+        let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open("/mnt/keyexchange/forgejo_token").map_err(|_| ())?;
+        if !file.metadata().map_err(|_| ())?.is_file() { return Err(()); }
+        let mut bytes = SecretBytes(Vec::with_capacity(1_048_577));
+        file.take(1_048_577).read_to_end(&mut bytes.0).map_err(|_| ())?;
+        if bytes.0.len() > 1_048_576 { return Err(()); }
+        let contents = std::str::from_utf8(&bytes.0).map_err(|_| ())?;
+        let field = |name: &str| contents.lines().find_map(|line| {
+            let value = line.trim().strip_prefix(name)?.trim();
+            let value = if value.starts_with('"') && value.ends_with('"') && value.len() >= 2 {
+                &value[1..value.len()-1]
+            } else if value.starts_with('"') || value.ends_with('"') { return None; } else { value };
+            (!value.is_empty()).then_some(value)
+        });
+        let token = field("password=").ok_or(())?.to_owned();
+        let username = field("username=").unwrap_or(DEFAULT_FORGEJO_USERNAME).to_owned();
+        Ok(Some(Credential { username, token }))
+    })();
+    if !exchange.cleanup() {
+        if let Ok(Some(credential)) = &mut result {
+            for byte in unsafe { credential.token.as_bytes_mut() } {
+                unsafe { std::ptr::write_volatile(byte, 0) };
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        return Err(());
+    }
+    result
+}
+
+#[cfg(not(unix))]
+fn read_vault_credential(_service: &str) -> Result<Option<Credential>, ()> { Ok(None) }
 
 pub(crate) fn resolve_path(path: &Path) -> Outcome {
     let metadata = match fs::metadata(path) {
