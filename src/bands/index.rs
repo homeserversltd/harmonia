@@ -23,8 +23,6 @@ pub(crate) mod report_home;
 pub(crate) mod restart_services;
 #[path = "stage-profile/index.rs"]
 pub(crate) mod stage_profile;
-#[path = "xenia/index.rs"]
-pub(crate) mod xenia;
 #[path = "hermes-maintenance/index.rs"]
 pub(crate) mod hermes_maintenance;
 

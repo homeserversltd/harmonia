@@ -875,10 +875,10 @@ pub(crate) fn execute_routine_child(
     let name = tool.to_string();
     match tool {
         "check-health" if manifest.id == "xenia" && args.get("xenia_health_read").and_then(Value::as_bool) == Some(true) => {
-            crate::bands::xenia::execute_health_read(args)
+            crate::tools::xenia::execute_health_read(args)
         }
         "check-health" if permutation.name == "status-door" => {
-            crate::bands::xenia::execute_status_door(args)
+            crate::tools::xenia::execute_status_door(args)
         }
         "check-health" => {
             let url = args

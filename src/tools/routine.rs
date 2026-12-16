@@ -660,7 +660,7 @@ fn execute_routine_tool(
                 invocation,
             )
         }
-        "xenia-runtime" => crate::bands::xenia::execute_routine_child(
+        "xenia-runtime" => crate::tools::xenia::execute_routine_child(
             requested_permutation.unwrap_or(""),
             args,
             apply,
@@ -738,7 +738,7 @@ pub(crate) fn execute_validated_step_with_source(
             command: None,
         }),
         ("xenia-runtime", "refusal") => {
-            crate::bands::xenia::execute_refusal(&step.args, software_apply)
+            crate::tools::xenia::execute_refusal(&step.args, software_apply)
         }
 
         ("ask", "path-exists") => tools::ask::execute_validated_step(step, module_dir),

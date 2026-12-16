@@ -672,7 +672,7 @@ pub(crate) fn validate_ladder_value(path: &str, require_categories: bool, profil
 
 pub(crate) fn xenia_plan_value(register: &Path, schema_base: Option<&str>) -> Result<crate::tools::ladder::LadderManifest, String> {
     std::env::set_var("HARMONIA_XENIA_REGISTER", register);
-    if let Some(base) = schema_base { crate::bands::xenia::set_debug_schema_base(base)?; }
+    if let Some(base) = schema_base { crate::tools::xenia::set_debug_schema_base(base)?; }
     load_ladder_manifest(&Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("profiles/homeserver/modules/xenia/manifest.json"))
 }

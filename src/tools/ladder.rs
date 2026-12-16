@@ -239,11 +239,11 @@ pub(crate) fn load_ladder_manifest_with_context(
                     &manifest.id,
                     &manifest.package_ceilings,
                 )?;
-                crate::bands::xenia::lower_xenia_steps(&mut manifest)
+                crate::tools::xenia::lower_xenia_steps(&mut manifest)
                     .map_err(|e| format!("ladder-manifest-lowering-failed {e}"))?;
                 lower_service_runtime_steps(&mut manifest)
                     .map_err(|e| format!("ladder-manifest-lowering-failed {e}"))?;
-                crate::bands::xenia::reshape_routines(&mut manifest)
+                crate::tools::xenia::reshape_routines(&mut manifest)
                     .map_err(|e| format!("ladder-manifest-lowering-failed {e}"))?;
                 manifest.base_dir = path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
                 Ok(manifest)

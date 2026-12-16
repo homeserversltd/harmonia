@@ -270,6 +270,8 @@ pub(crate) mod service_runtime;
 pub(crate) mod fetch_artifact;
 #[path = "systemd/index.rs"]
 pub(crate) mod systemd;
+#[path = "xenia/index.rs"]
+pub(crate) mod xenia;
 pub mod venv;
 
 #[derive(serde::Deserialize)]
