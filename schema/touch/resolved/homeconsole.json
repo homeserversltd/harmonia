@@ -746,20 +746,8 @@
     {
       "kind": "command",
       "match": "/usr/bin/systemctl",
-      "module": "hermes-cua-driver-service",
-      "step": "hermes-cua-driver-user-restart"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/systemctl",
       "module": "hermes-gateway-service",
       "step": "hermes-gateway-user-daemon-reload"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/systemctl",
-      "module": "hermes-gateway-service",
-      "step": "hermes-gateway-user-restart"
     },
     {
       "kind": "command",
@@ -771,19 +759,7 @@
       "kind": "command",
       "match": "/usr/bin/systemctl",
       "module": "hermes-sway-seat",
-      "step": "hermes-sway-user-restart"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/systemctl",
-      "module": "hermes-sway-seat",
       "step": "hermes-wayvnc-user-daemon-reload"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/systemctl",
-      "module": "hermes-sway-seat",
-      "step": "hermes-wayvnc-user-restart"
     },
     {
       "kind": "command",
@@ -847,6 +823,12 @@
     },
     {
       "kind": "unit",
+      "match": "cua-driver.service",
+      "module": "hermes-cua-driver-service",
+      "step": "hermes-cua-driver-user-restart"
+    },
+    {
+      "kind": "unit",
       "match": "harmonia-homeconsole.service",
       "module": "homeconsole-update-runtime",
       "step": "retire-harmonia-homeconsole-service"
@@ -889,9 +871,27 @@
     },
     {
       "kind": "unit",
+      "match": "hermes-gateway.service",
+      "module": "hermes-gateway-service",
+      "step": "hermes-gateway-user-restart"
+    },
+    {
+      "kind": "unit",
+      "match": "sway-seat.service",
+      "module": "hermes-sway-seat",
+      "step": "hermes-sway-user-restart"
+    },
+    {
+      "kind": "unit",
       "match": "systemd-timesyncd.service",
       "module": "household-time",
       "step": "household-time-enable-timesyncd"
+    },
+    {
+      "kind": "unit",
+      "match": "wayvnc-seat.service",
+      "module": "hermes-sway-seat",
+      "step": "hermes-wayvnc-user-restart"
     }
   ],
   "profile": "homeconsole",

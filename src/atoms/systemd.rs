@@ -167,7 +167,8 @@ fn decide_action(
     let different = match action {
         "unit-present" | "is-active-probe" => false,
         "daemon-reload" => service_material_changed,
-        "restart" => decide_restart_for_observation(observation, service_material_changed).execute,
+        "restart" | "reload" => decide_restart_for_observation(observation, service_material_changed).execute,
+        "try-restart" => service_material_changed && observation.active.as_deref() == Some("active"),
         "stop" => service_material_changed && !unit_absent,
         "enable" => observation.enabled.as_deref() != Some("enabled"),
         "enable-now" => {
@@ -833,7 +834,7 @@ fn run_action_with_material_gate(
 ) -> Result<OperationOutcome, String> {
     let service = service.unwrap_or("");
     // Edge-trigger actions are consumed only within this comparison run.
-    let edge_triggered = matches!(action, "daemon-reload" | "restart");
+    let edge_triggered = matches!(action, "daemon-reload" | "restart" | "reload" | "try-restart");
     let acted = Cell::new(false);
     let observe = || {
         if direct_account {
@@ -921,6 +922,8 @@ fn run_action_with_material_gate(
                     let verb = match action {
                         "daemon-reload" => crate::atoms::r#do::change_unit::UnitVerb::DaemonReload,
                         "restart" => crate::atoms::r#do::change_unit::UnitVerb::Restart,
+                        "reload" => crate::atoms::r#do::change_unit::UnitVerb::Reload,
+                        "try-restart" => crate::atoms::r#do::change_unit::UnitVerb::TryRestart,
                         "stop" => crate::atoms::r#do::change_unit::UnitVerb::Stop,
                         "enable" => crate::atoms::r#do::change_unit::UnitVerb::Enable,
                         other => return Err(format!("systemd-action-unsupported-{other}")),
@@ -958,8 +961,16 @@ fn run_action_with_material_gate(
                     stderr: String::new(),
                 })
             };
-            let result = result?;
+            let mut result = result?;
             let after = observe();
+            if apply && result.ok && matches!(action, "reload" | "try-restart")
+                && after.active.as_deref() != Some("active")
+            {
+                result.ok = false;
+                result.code = -1;
+                if !result.stderr.is_empty() { result.stderr.push('\n'); }
+                result.stderr.push_str("systemd-active-readback-not-active");
+            }
             let restart_decision = decide_restart_for_observation(&before, service_material_changed);
             let changed = apply
                 && result.ok
@@ -967,7 +978,7 @@ fn run_action_with_material_gate(
                     || before.active != after.active
                     || before.unit_file_state != after.unit_file_state
                     || before.unit_file_exists != after.unit_file_exists
-                    || (matches!(action, "daemon-reload" | "restart") && service_material_changed)
+                    || (edge_triggered && service_material_changed)
                     || (action == "restart"
                         && restart_decision.execute
                         && (service_material_changed
@@ -1189,7 +1200,7 @@ pub(crate) fn execute_after_config_acceptance(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<OperationOutcome, String> {
     if step.tool != "systemd" || !matches!(step.permutation.as_str(),
-        "daemon-reload" | "restart" | "user-daemon-reload" | "user-restart")
+        "daemon-reload" | "restart" | "reload" | "user-daemon-reload" | "user-restart" | "user-try-restart")
     {
         return Err("config-acceptance-systemd-step-binding-invalid".into());
     }

@@ -103,6 +103,8 @@ pub(crate) fn desired_state(action: &str, service_material_changed: bool) -> Val
         "disable-stop" => json!({"enabled": "disabled", "active": "inactive"}),
         "disable-stop-remove" => json!({"unit_file": "absent"}),
         "restart" => json!({"service_material_changed": service_material_changed}),
+        "reload" => json!({"active_when_executed": "active", "service_material_changed": service_material_changed}),
+        "try-restart" | "user-try-restart" => json!({"active_when_executed": "active", "service_material_changed": service_material_changed}),
         "stop" => {
             json!({"active": "inactive", "service_material_changed": service_material_changed})
         }
@@ -223,6 +225,9 @@ pub(crate) fn attest_change_unit(
             | "disable-stop-remove"
             | "daemon-reload"
             | "restart"
+            | "reload"
+            | "try-restart"
+            | "user-try-restart"
             | "stop"
             | "enable"
             | "mask"

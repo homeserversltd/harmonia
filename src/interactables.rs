@@ -920,7 +920,7 @@ fn prepare_config_act_continuation(
     }
     let continuation_steps: Vec<_> = after_target.into_iter().filter(|step| {
         (step.tool == "systemd" && matches!(step.permutation.as_str(),
-            "daemon-reload" | "restart" | "user-daemon-reload" | "user-restart"))
+            "daemon-reload" | "restart" | "reload" | "user-daemon-reload" | "user-restart" | "user-try-restart"))
         || (step.tool == "command"
             && step.permutation == "act"
             && step.args.get("observation").and_then(Value::as_object)

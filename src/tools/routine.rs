@@ -723,6 +723,7 @@ pub(crate) fn execute_validated_step_with_source(
                 | ("release-binary", "install")
                 | ("hermes-maintenance", "converge")
                 | ("household-time", "resolve")
+                | ("household-time", "set-timezone")
                 | ("household-time", "watch-and-set")
 
                 | ("xenia-runtime", "refusal")

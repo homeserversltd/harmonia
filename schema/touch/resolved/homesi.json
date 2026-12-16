@@ -1196,20 +1196,8 @@
     {
       "kind": "command",
       "match": "/usr/bin/systemctl",
-      "module": "hermes-dashboard-service",
-      "step": "hermes-dashboard-user-restart"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/systemctl",
       "module": "hermes-gateway-service",
       "step": "hermes-gateway-user-daemon-reload"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/systemctl",
-      "module": "hermes-gateway-service",
-      "step": "hermes-gateway-user-restart"
     },
     {
       "kind": "command",
@@ -1284,18 +1272,6 @@
       "step": "grub-branding-theme"
     },
     {
-      "kind": "command",
-      "match": "systemctl",
-      "module": "model-shelf",
-      "step": "model-shelf-nftables-reload"
-    },
-    {
-      "kind": "command",
-      "match": "systemctl",
-      "module": "model-shelf",
-      "step": "model-shelf-restart"
-    },
-    {
       "kind": "package-upgrade",
       "match": "*",
       "module": "system-packages",
@@ -1357,9 +1333,21 @@
     },
     {
       "kind": "unit",
+      "match": "hermes-dashboard.service",
+      "module": "hermes-dashboard-service",
+      "step": "hermes-dashboard-user-restart"
+    },
+    {
+      "kind": "unit",
       "match": "hermes-gateway.service",
       "module": "hermes-agent",
       "step": "hermes-agent-gateway-restart"
+    },
+    {
+      "kind": "unit",
+      "match": "hermes-gateway.service",
+      "module": "hermes-gateway-service",
+      "step": "hermes-gateway-user-restart"
     },
     {
       "kind": "unit",
@@ -1387,6 +1375,12 @@
     },
     {
       "kind": "unit",
+      "match": "nftables.service",
+      "module": "model-shelf",
+      "step": "model-shelf-nftables-reload"
+    },
+    {
+      "kind": "unit",
       "match": "nginx.service",
       "module": "web-front",
       "step": "web-front-nginx-restart"
@@ -1396,6 +1390,12 @@
       "match": "noesis.service",
       "module": "noesis",
       "step": "noesis-service-runtime"
+    },
+    {
+      "kind": "unit",
+      "match": "smbd.service",
+      "module": "model-shelf",
+      "step": "model-shelf-restart"
     },
     {
       "kind": "unit",

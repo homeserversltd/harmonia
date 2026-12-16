@@ -28,34 +28,20 @@
     },
     {
       "step_id": "model-shelf-nftables-reload",
-      "tool": "command",
-      "permutation": "act",
+      "tool": "systemd",
+      "permutation": "reload",
       "args": {
-        "program": "systemctl",
-        "args": [
-          "reload",
-          "nftables.service"
-        ],
-        "timeout_secs": 60,
-        "observation": {
-          "kind": "module_changed_before_step"
-        }
+        "service": "nftables.service",
+        "timeout_secs": 60
       }
     },
     {
       "step_id": "model-shelf-restart",
-      "tool": "command",
-      "permutation": "act",
+      "tool": "systemd",
+      "permutation": "restart",
       "args": {
-        "program": "systemctl",
-        "args": [
-          "restart",
-          "smbd.service"
-        ],
-        "timeout_secs": 60,
-        "observation": {
-          "kind": "module_changed_before_step"
-        }
+        "service": "smbd.service",
+        "timeout_secs": 60
       }
     }
   ]

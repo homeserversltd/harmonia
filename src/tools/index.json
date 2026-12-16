@@ -1590,6 +1590,17 @@
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
+          "name": "reload",
+          "description": "reload a system unit only when this module changed managed material",
+          "routine_summonable": true,
+          "args": [
+            {"name": "service", "kind": "string", "required": true},
+            {"name": "timeout_secs", "kind": "integer", "required": false}
+          ],
+          "placement": "RestartServices",
+          "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
+        },
+        {
           "name": "is-active-probe",
           "description": "probe active state for a system unit",
           "args": [
@@ -1683,6 +1694,18 @@
               "kind": "integer",
               "required": false
             }
+          ],
+          "placement": "RestartServices",
+          "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
+        },
+        {
+          "name": "user-try-restart",
+          "description": "try to restart an active user unit only when this module changed managed material",
+          "routine_summonable": true,
+          "args": [
+            {"name": "service", "kind": "string", "required": true},
+            {"name": "user", "kind": "string", "required": true},
+            {"name": "timeout_secs", "kind": "integer", "required": false}
           ],
           "placement": "RestartServices",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
