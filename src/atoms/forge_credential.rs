@@ -109,7 +109,11 @@ impl Exchange {
         if !self.owned { return true; }
         let path = Path::new("/mnt/keyexchange");
         let wiped = wipe_entries(path).is_ok();
-        let unmounted = !self.mounted || quiet_command("umount", &["/mnt/keyexchange"]);
+        let unmounted = !self.mounted
+            || quiet_command("/usr/bin/umount", &["/mnt/keyexchange"])
+            || fs::read_to_string("/proc/self/mountinfo").map(|info| {
+                !info.lines().any(|line| line.split_whitespace().nth(4) == Some("/mnt/keyexchange"))
+            }).unwrap_or(false);
         if unmounted { self.mounted = false; }
         let removed = unmounted && fs::remove_dir(path).is_ok();
         if removed { self.owned = false; }
@@ -139,8 +143,9 @@ fn read_vault_credential(service: &str) -> Result<Option<Credential>, ()> {
     fs::DirBuilder::new().mode(0o700).create("/mnt/keyexchange").map_err(|_| ())?;
     let mut exchange = Exchange { mounted: false, owned: true };
     let mut result = (|| {
-        if !quiet_command("mount", &["-t", "tmpfs", "-o", "size=1m,mode=0700", "tmpfs", "/mnt/keyexchange"]) { return Err(()); }
+        // A failed mount command may still have mounted; cleanup must attempt umount.
         exchange.mounted = true;
+        if !quiet_command("/usr/bin/mount", &["-t", "tmpfs", "-o", "size=1m,mode=0700", "tmpfs", "/mnt/keyexchange"]) { return Err(()); }
         if !quiet_command("/vault/keyman/keyman", &["export", "--scoped", service]) { return Err(()); }
         let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open("/mnt/keyexchange/forgejo_token").map_err(|_| ())?;
