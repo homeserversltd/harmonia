@@ -161,22 +161,18 @@ fn run_build_with_mode_and_component(
     let observe = || crate::atoms::ask::build_crate::build_identity_with_environment_and_component(
         source_build_sha, installed_build_sha, artifact, identity_mode, environment, component,
     );
-    let before = observe()?;
-    if !apply {
-        crate::atoms::attest::build_crate::attest(log, None, source_build_sha, installed_build_sha,
-            before.artifact_present, cwd, bearer, environment)?;
-        return Ok(None);
-    }
+    let declaration = crate::tools::declaration::get("build-crate")?.ok_or("unknown-declaration-build-crate")?;
+    let before = RefCell::new(None);
     let movement = RefCell::new(None);
     let mut envelope = AtomEnvelope::for_active_press("build-crate", serde_json::json!({"artifact": artifact}), apply);
-    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+    let stamp = crate::module_dispatch::execution_stamp(
         "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "build-crate", "build-crate", "",
-    ));
+    );
     let scratch = artifact.starts_with(cwd.join("target"))
         && !artifact.components().any(|part| matches!(part, std::path::Component::ParentDir));
-    let outcome = comparison::execute_envelope_once(
-        &mut envelope, invocation,
+    let outcome = declaration.execute_envelope_once(
+        &mut envelope, stamp, invocation,
         || {
             let current = if movement.borrow().is_some() && identity_mode == IdentityMode::RegularExecutable {
                 let name = artifact.file_name().and_then(|n| n.to_str()).unwrap_or("artifact");
@@ -184,7 +180,12 @@ fn run_build_with_mode_and_component(
                 std::fs::symlink_metadata(built)
                     .is_ok_and(|meta| meta.file_type().is_file() && meta.mode() & 0o111 != 0)
             } else {
-                observe()?.identity_matches()
+                let observed = observe()?;
+                let current = observed.identity_matches();
+                if before.borrow().is_none() {
+                    *before.borrow_mut() = Some(observed);
+                }
+                current
             };
             Ok(serde_json::json!({"current": current}))
         },
@@ -205,18 +206,21 @@ fn run_build_with_mode_and_component(
         |_, _, _| Ok(()),
     );
     let movement = movement.into_inner();
+    let before = before.into_inner();
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => {
             if let Some(ref movement) = movement {
+                let before = before.as_ref().ok_or("build-crate-before-missing")?;
                 let after = observe()?;
                 crate::atoms::attest::build_crate::attest(log, Some(movement), source_build_sha, installed_build_sha,
                     after.artifact_present, cwd, bearer, environment)?;
-                crate::atoms::r#do::build_crate::failure(log, artifact, source_build_sha, &before, &after, movement.ok)?;
+                crate::atoms::r#do::build_crate::failure(log, artifact, source_build_sha, before, &after, movement.ok)?;
             }
             return Err(error);
         }
     };
+    let before = before.ok_or("build-crate-before-missing")?;
     if outcome != CompareOutcome::Different {
         crate::atoms::attest::build_crate::attest(log, None, source_build_sha, installed_build_sha,
             before.artifact_present, cwd, bearer, environment)?;
