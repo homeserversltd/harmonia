@@ -379,7 +379,7 @@ fn run_interactable_value_inner(
     // touching any appearance target. A missing/empty config has no prior user bytes to back up.
     for plan in &mut plans {
         if plan.before.selected_skin != Some(SKIN_NAME.to_string()) {
-            match adapter(&runtime, "backup", &plan.home, None) {
+            match mutating_adapter(&runtime, "backup", &plan.home, None, invocation) {
                 Ok(reply) if reply.ok => plan.config_backup = reply.backup_path,
                 _ => return persist_preflight_failure(state_path, item, &evidence, seat, "hermes-appearance-config-backup-failed", &observed),
             }
@@ -423,7 +423,7 @@ fn run_interactable_value_inner(
                 continue;
             }
             plan.config_attempted = true;
-            match adapter(&runtime, "set", &plan.home, None) {
+            match mutating_adapter(&runtime, "set", &plan.home, None, invocation) {
                 Ok(reply) if reply.ok => {}
                 _ => {
                     failure = Some("hermes-appearance-native-config-write-failed");
@@ -715,6 +715,30 @@ fn adapter(runtime: &Runtime, action: &str, home: &Home, restore: Option<&Option
     helper(runtime, action, &home.path, restore)
 }
 
+fn mutating_adapter(
+    runtime: &Runtime, action: &str, home: &Home, restore: Option<&Option<String>>,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+) -> Result<AdapterReply, String> {
+    let python = runtime.python.to_str().ok_or("hermes-selected-python-non-utf8")?;
+    let source = runtime.source_root.to_str().ok_or("hermes-python-source-non-utf8")?;
+    let home_text = home.path.to_str().ok_or("hermes-home-path-non-utf8")?;
+    let mut args = vec!["-I", "-B", "-c", HERMES_ADAPTER, action, source, home_text]
+        .into_iter().map(str::to_owned).collect::<Vec<_>>();
+    if let Some(value) = restore {
+        args.push(serde_json::to_string(value).unwrap_or_else(|_| "null".into()));
+    }
+    let owner_home = runtime.owner_home.to_string_lossy();
+    let environment = [("HOME", owner_home.as_ref()), ("HERMES_HOME", home_text), ("PYTHONDONTWRITEBYTECODE", "1")];
+    let result = one_shot_atom("run-command", &home.path, invocation, |authorization, key| {
+        crate::atoms::command::authorized_capture_as_bearer_with_env(
+            authorization, *key, python, &args, Some(&runtime.source_root),
+            &runtime.owner_name, &environment, 20,
+        )
+    })?;
+    if !result.ok { return Err(format!("hermes-native-helper-failed action={action}")); }
+    serde_json::from_str(&result.stdout).map_err(|_| format!("hermes-native-helper-response-invalid action={action}"))
+}
+
 fn make_offer(source: &Path, homes: &[HomeEvidence]) -> Result<Interactable, String> {
     let evidence = json!({"skin_name": SKIN_NAME, "skin_sha256": SKIN_SHA256, "homes": homes});
     let id = offer_id(homes)?;
@@ -806,9 +830,39 @@ fn open_directory(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)
 }
 
-fn remove_skins_dir(witness: &OwnerAcceptance, home: &Home) -> std::io::Result<()> {
-    let parent = open_directory(&home.path)?;
-    projectio::act_at_unlink(witness, &parent, OsStr::new("skins"), true, Some(&home.skins))
+fn remove_skins_dir(witness: &OwnerAcceptance, home: &Home, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Result<(), String> {
+    let parent = open_directory(&home.path).map_err(|error| error.to_string())?;
+    one_shot_atom("remove-dir", &home.skins, invocation, |authorization, key| {
+        crate::atoms::r#do::remove_dir::owner_remove_empty_at(
+            authorization, *key, witness, &parent, OsStr::new("skins"), &home.skins,
+        )
+    })
+}
+
+// Each call is already gated by its caller's comparison or rollback decision.
+// The one-shot observation carries that decision, while the closed verb retains
+// its own native readback and error semantics.
+fn one_shot_atom<T>(
+    operation: &str, target: &Path, invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    act: impl FnOnce(crate::atoms::comparison::ActionAuthorization, &crate::atoms::r#do::InvocationKey) -> Result<T, String>,
+) -> Result<T, String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path": target}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "hermes-appearance", operation, "",
+    ));
+    let mut result = None;
+    let outcome = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, invocation, || Ok(json!(true)), |_| Ok(CompareOutcome::Different),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| { result = Some(act(authorization, key)?); Ok(Value::Null) },
+        |_, _, _| Ok(()),
+    )?;
+    match outcome {
+        CompareOutcome::Different => result.ok_or_else(|| format!("{operation}-not-executed")),
+        other => Err(format!("{operation}-unexpected-outcome:{other:?}")),
+    }
 }
 
 // The caller has already compared the exact target and owns the enclosing
@@ -963,7 +1017,7 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
         if plan.config_attempted {
             let current = observe_home(runtime, &plan.home).ok().and_then(|v| v.selected_skin);
             if current != plan.before.selected_skin {
-                let restored = adapter(runtime, "restore", &plan.home, Some(&plan.before.selected_skin)).is_ok_and(|reply| reply.ok);
+                let restored = mutating_adapter(runtime, "restore", &plan.home, Some(&plan.before.selected_skin), invocation).is_ok_and(|reply| reply.ok);
                 let readback = observe_home(runtime, &plan.home).ok().and_then(|v| v.selected_skin);
                 if !restored || readback != plan.before.selected_skin { failed = true; }
             }
@@ -975,10 +1029,12 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
                 let current = hash_file(&home.asset).ok();
                 let meta = fs::symlink_metadata(&home.asset).ok();
                 if current.as_deref() == Some(SKIN_SHA256) && meta.as_ref().is_some_and(|m| m.uid() == home.uid && m.gid() == home.gid) {
-                    if projectio::owner_remove_if_current(witness, &home.asset, source, false).is_err() { failed = true; }
+                    if one_shot_atom("remove-file", &home.asset, invocation, |authorization, key| {
+                        crate::atoms::r#do::remove_file::owner_remove_if_current(authorization, *key, witness, &home.asset, source, false)
+                    }).is_err() { failed = true; }
                 } else { failed = true; }
                 if let Some(plan) = plans.iter_mut().find(|plan| plan.home.path == home.path) {
-                    if plan.created_skins_dir && remove_skins_dir(witness, &home).is_err() { failed = true; }
+                    if plan.created_skins_dir && remove_skins_dir(witness, &home, invocation).is_err() { failed = true; }
                 }
             }
             AssetChange::Replaced { home, prior_bytes, mode, .. } => {

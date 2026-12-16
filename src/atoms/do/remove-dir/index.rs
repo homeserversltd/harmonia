@@ -10,6 +10,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static RESTORE_LINK_NONCE: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn owner_remove_empty_at(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    parent: &fs::File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+) -> Result<(), String> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_at_unlink(witness, parent, name, true, Some(path))
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Xattr {
     pub name: Vec<u8>,

@@ -91,6 +91,31 @@ pub(crate) fn command_with_timeout_attested(
     Ok(outcome)
 }
 
+pub(crate) fn command_with_timeout_as_bearer_env_attested(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    bearer: &str,
+    environment: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<CommandObservation, String> {
+    let cwd = cwd.map(|path| path.to_str().ok_or("run-command-cwd-non-utf8")).transpose()?;
+    let args_ref = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let env = environment.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())).collect();
+    let result = crate::atoms::command::capture_with_cwd_as_bearer_and_env_and_timeout(
+        program, &args_ref, cwd, bearer, env, timeout_secs,
+    );
+    let _ = (authorization, invocation);
+    let outcome = CommandObservation {
+        program: program.into(), args: args.to_vec(), ok: result.ok,
+        code: Some(result.code), stdout: result.stdout, stderr: result.stderr,
+    };
+    attest_command(&outcome, None)?;
+    Ok(outcome)
+}
+
 fn attest_command(outcome: &CommandObservation, attest_log: Option<&Path>) -> Result<(), String> {
     let receipt = Receipt {
         atom: "run-command".into(),

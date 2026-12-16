@@ -295,6 +295,21 @@ pub(crate) fn authorized_capture(
 }
 
 
+pub(crate) fn authorized_capture_as_bearer_with_env(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    bearer: &str,
+    environment: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<crate::atoms::CommandObservation, String> {
+    crate::atoms::r#do::run_command::command_with_timeout_as_bearer_env_attested(
+        authorization, invocation, program, args, cwd, bearer, environment, timeout_secs,
+    )
+}
+
 pub(crate) fn capture(program: &str, args: &[&str]) -> CmdResult {
     capture_with_options(program, args, CaptureOptions::new())
 }

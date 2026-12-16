@@ -4,6 +4,19 @@ use crate::atoms::comparison::ActionAuthorization;
 
 use std::path::Path;
 
+pub(crate) fn owner_remove_if_current(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    path: &Path,
+    expected: &[u8],
+    scratch: bool,
+) -> Result<(), String> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::owner_remove_if_current(witness, path, expected, scratch)
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RemovePolicy {
     pub no_follow: bool,
