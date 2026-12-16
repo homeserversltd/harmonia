@@ -1,0 +1,57 @@
+{
+  "schema": "harmonia.command.v1",
+  "schema_version": "1.0.0",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/commands/version.json"
+  },
+  "path": "version",
+  "command": "version",
+  "tier": 2,
+  "cli_tokens": [
+    "version"
+  ],
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
+  "mutation_allowed": false,
+  "target": {
+    "required": [],
+    "optional": [],
+    "fields": {}
+  },
+  "flags": {
+    "required": [],
+    "optional": ["--debug"],
+    "fields": {
+      "--debug": {
+        "type": "boolean",
+        "scope": "global",
+        "position": "any",
+        "repeatable": true,
+        "meaning": "Stripped before command dispatch by take_debug_flag."
+      }
+    }
+  },
+  "returns": {
+    "receipt_schema": "harmonia.receipt.v1",
+    "payload_schema": null,
+    "payload_fields": {
+      "binary": "The binary identity, harmonia.",
+      "component": "The component selected at build time.",
+      "source_sha": "The source revision embedded in the build, or unknown."
+    },
+    "stdout_format": "The legacy CLI emits a JSON identity object. The schema-first command is to return that identity in harmonia.receipt.v1; envelope and CLI dispatch wiring follows in Part 3."
+  },
+  "receipt_writes": [],
+  "six_lines": {
+    "declared": "Tier 2 read-only build identity command, version, with no target or command-specific flags.",
+    "admitted": "The version seat declares the CLI tokens and harmonia.command.v1 transition; it does not gate admission on a version value.",
+    "struck": "Read the compiled binary identity, component, and source SHA without mutation; envelope dispatch is to be wired in Part 3.",
+    "done": "Return binary, component, and source_sha as the command payload; the current legacy CLI prints those fields as JSON.",
+    "received": "The declared answer is harmonia.receipt.v1; the current version CLI prints the identity object without that envelope until Part 3 wires it.",
+    "home": "The caller receives the build identity on stdout; no persistent receipt is written."
+  },
+  "source": {
+    "revision": "5293c7ee7540190f88a9c92e441d96537270a4f4",
+    "references": ["src/lib.rs:906-910", "src/command_envelope.rs:609-640"]
+  }
+}

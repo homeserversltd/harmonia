@@ -197,6 +197,10 @@
       "file": "schema/commands/toolbelt.json",
       "schema_version": null
     },
+    "commands/version": {
+      "file": "schema/commands/version.json",
+      "schema_version": null
+    },
     "commands/validate-ladder": {
       "file": "schema/commands/validate-ladder.json",
       "schema_version": null

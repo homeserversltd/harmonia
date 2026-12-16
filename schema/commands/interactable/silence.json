@@ -7,6 +7,7 @@
     "interactable",
     "silence"
   ],
+  "aliases": [["config-proposal", "silence"]],
   "mutation_allowed": true,
   "target": {
     "required": [

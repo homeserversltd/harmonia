@@ -42,9 +42,10 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
+    "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
     "payload_schema": null,
-    "stdout_format": "Variant-dependent: show emits harmonia.ruyi-perspective.v1 JSON; announce emits a bounded JSON deed object without a schema field."
+    "stdout_format": "Envelope runs emit harmonia.receipt.v1 JSON; legacy CLI show emits harmonia.ruyi-perspective.v1 JSON and announce emits a bounded JSON deed object. Part 3 will route named CLI runs through the receipt."
   },
   "receipt_writes": [
     {
@@ -99,9 +100,10 @@
       },
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
-        "receipt_emitted": false,
+        "receipt_emitted": true,
+        "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
         "payload_schema": "harmonia.ruyi-perspective.v1",
-        "stdout_format": "Pretty JSON perspective; legacy caduceus.ruyi.v1 row is wrapped as self."
+        "stdout_format": "Envelope runs return harmonia.receipt.v1 with the perspective payload; legacy CLI prints the pretty JSON perspective, wrapping a legacy caduceus.ruyi.v1 row as self."
       },
       "receipt_writes": [],
       "state_writes": [],
@@ -137,9 +139,10 @@
       },
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
-        "receipt_emitted": false,
+        "receipt_emitted": true,
+        "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
         "payload_schema": null,
-        "stdout_format": "A filtered JSON object containing available event, state, first_missing_signal, detail, and staff_start_wait_ms values; no schema key is emitted."
+        "stdout_format": "Envelope runs return harmonia.receipt.v1 with the filtered event payload; legacy CLI prints the filtered JSON object without a schema key."
       },
       "receipt_writes": [
         {
@@ -167,10 +170,10 @@
   ],
   "six_lines": {
     "declared": "Tier 2 family with a pure local perspective read and a distinct staff-start announce event.",
-    "admitted": "No subcommand and explicit show both select show; announce is a separate exact variant; trailing arguments are rejected in both variants.",
+    "admitted": "Bare ruyi aliases ruyi/show; explicit show and announce select their respective variants. Legacy CLI rejects trailing arguments; parent envelope transition ruyi is currently unwired and its normalization is deferred to Part 3.",
     "struck": "show only reads perspective. announce probes local identity/staff readiness, may seed/update /etc/appliance/ruyi.json, exchanges with declared Caduceus, writes household-trust evidence, and conditionally amends an existing update-set receipt.",
-    "done": "show emits harmonia.ruyi-perspective.v1; announce emits filtered deed JSON, not the internal full register receipt.",
-    "received": "announce writes harmonia.ruyi-register.v1 plus untagged household-trust.json, and may amend an existing update-set.json; generic harmonia.receipt.v1 is future and not emitted.",
+    "done": "show returns a harmonia.ruyi-perspective.v1 payload; announce returns filtered deed JSON, not the internal full register receipt.",
+    "received": "Envelope runs emit harmonia.receipt.v1 on stdout; legacy named CLI runs emit native JSON until Part 3. announce also writes harmonia.ruyi-register.v1 plus untagged household-trust.json and may amend an existing update-set.json.",
     "home": "Ruyi state defaults to /etc/appliance/ruyi.json; receipt root defaults to /var/lib/harmonia/receipts/ruyi-staff-start, with HARMONIA_RUYI_PATH and HARMONIA_RECEIPTS_ROOT overrides in test/facade builds."
   },
   "source": {
