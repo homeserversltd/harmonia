@@ -412,10 +412,43 @@ pub(crate) fn mark_shadow_closing() -> Result<(), String> {
     Ok(())
 }
 
+fn sweep_restore_siblings(root: &Path, witness: &super::projectio::ShadowWitness) -> Result<(), String> {
+    let parent = root.parent().ok_or("root parent missing")?;
+    let name = root.file_name().ok_or("root name missing")?;
+    let mut prefix = vec![b'.'];
+    prefix.extend_from_slice(name.as_bytes());
+    prefix.extend_from_slice(b".harmonia-restore-");
+    let dir = open_dir_nofollow(root, parent)?;
+    let entries = fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|e| e.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if !name.as_bytes().starts_with(&prefix) { continue; }
+        let cname = std::ffi::CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
+        match stat_at(&dir, &cname) {
+            Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFREG => {},
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+        let dirfile = fs::File::from(dir.try_clone().map_err(|e| e.to_string())?);
+        match crate::atoms::projectio::act_at_unlink(witness, &dirfile, &name, false, None) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn remove_shadow_roots(roots: &[PathBuf]) -> Result<(), String> {
     let witness = super::projectio::shadow_witness();
     let mut errors = Vec::new();
     for root in roots {
+        if let Err(error) = sweep_restore_siblings(root, &witness) {
+            errors.push(format!("rollback-shadow-cleanup-failed {}: {error}", root.display()));
+            continue;
+        }
         for building in [false, true] {
             match shadow_name(root, building) {
                 Ok(path) => if let Err(error) = rm(root, &path, (&witness).into(), true) {
@@ -868,19 +901,6 @@ fn rm(root: &Path, p: &Path, witness: crate::atoms::projectio::PenWitness<'_>, s
         crate::atoms::projectio::act_at_unlink(witness, &dir, p.file_name().unwrap(), false, if scratch { None } else { Some(p) }).map_err(|e| e.to_string())
     }
 }
-fn restore_owner(witness: &crate::atoms::projectio::RollbackWitness, path: &Path, uid: u32, gid: u32) -> Result<(), String> {
-    let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if m.uid() == uid && m.gid() == gid {
-        return Ok(());
-    }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|e| format!("ownership-restore-open-failed {}: {e}", path.display()))?;
-    crate::atoms::projectio::act_fd_owner(witness, &file, uid, gid, Some(path)).map_err(|e| format!("ownership-restore-failed {}: {e}", path.display()))?;
-    Ok(())
-}
 fn root_matches_snapshot(root: &Path, expected: &[Node]) -> Result<bool, String> {
     let mut current = Vec::new();
     let mut capture_errors = Vec::new();
@@ -1247,10 +1267,32 @@ fn mutate_rollback_verification_root(s: &Snapshot) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+// Pin one leaf through its no-follow parent. O_PATH avoids opening special files.
+fn open_restore_at(dir: &fs::File, name: &std::ffi::OsStr, flags: i32) -> Result<fs::File, String> {
+    let name = std::ffi::CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    if fd < 0 { return Err(std::io::Error::last_os_error().to_string()); }
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
+}
+
+fn hash_pinned_regular(file: &fs::File) -> Result<[u8; 32], String> {
+    use std::io::Read;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() { return Err("not a regular file".into()); }
+    let mut file = fs::File::open(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
 fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witness: &crate::atoms::projectio::RollbackWitness, key: &InvocationKey) -> Result<(), String> {
     let shadow_root = shadow_name(root, false)?;
     let relative = node.path.strip_prefix(root).map_err(|e| e.to_string())?;
-    let shadow = if relative.as_os_str().is_empty() { shadow_root } else { shadow_root.join(relative) };
+    let shadow = if relative.as_os_str().is_empty() { shadow_root.clone() } else { shadow_root.join(relative) };
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "ritual-restore-write", serde_json::json!({"path": node.path}), true,
     );
@@ -1259,57 +1301,63 @@ fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witnes
     let result = crate::atoms::comparison::execute_envelope_once(
         &mut envelope, Some(key),
         || {
-            let metadata = match fs::symlink_metadata(&node.path) {
-                Ok(metadata) if metadata.file_type().is_file() => metadata,
-                _ => return Ok::<_, String>(serde_json::json!(false)),
-            };
-            Ok(serde_json::json!(metadata.mode() == node.mode && metadata.uid() == node.uid && metadata.gid() == node.gid
-                && hash_regular_nofollow(&node.path).ok().as_ref() == Some(hash)))
+            let parent = node.path.parent().ok_or("parent missing")?;
+            let dir = fs::File::from(open_dir_nofollow(root, parent)?);
+            let name = node.path.file_name().ok_or("name missing")?;
+            let current = open_restore_at(&dir, name, libc::O_PATH).ok();
+            let matches = current.as_ref().and_then(|file| {
+                let metadata = file.metadata().ok()?;
+                Some(metadata.is_file() && metadata.mode() == node.mode && metadata.uid() == node.uid && metadata.gid() == node.gid
+                    && hash_pinned_regular(file).ok().as_ref() == Some(hash))
+            }).unwrap_or(false);
+            Ok::<_, String>(serde_json::json!(matches))
         },
         |current| Ok(if current.as_bool() == Some(true) { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
         |_| Ok(serde_json::Value::Null),
         |_, _| Ok(None),
         |authorization, _, _, _, _| {
-            let pinned = fs::OpenOptions::new().read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                .open(&shadow).map_err(|e| format!("rollback-shadow-missing {}: {e}", node.path.display()))?;
-            let pinned_meta = pinned.metadata().map_err(|e| format!("rollback-shadow-missing {}: {e}", node.path.display()))?;
-            if !pinned_meta.file_type().is_file() { return Err(format!("rollback-shadow-missing {}", node.path.display())); }
-            let mut shadow_file = fs::File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
+            use std::os::unix::ffi::OsStringExt;
+            let shadow_dir = fs::File::from(open_dir_nofollow(&shadow_root, shadow.parent().ok_or("shadow parent missing")?)?);
+            let pinned = open_restore_at(&shadow_dir, shadow.file_name().ok_or("shadow name missing")?, libc::O_PATH)
                 .map_err(|e| format!("rollback-shadow-missing {}: {e}", node.path.display()))?;
-            let shadow_meta = shadow_file.metadata().map_err(|e| format!("rollback-shadow-missing {}: {e}", node.path.display()))?;
-            let mut hasher = Sha256::new();
-            let mut buffer = [0u8; 65536];
-            loop {
-                use std::io::Read;
-                let count = shadow_file.read(&mut buffer).map_err(|e| format!("rollback-shadow-missing {}: {e}", node.path.display()))?;
-                if count == 0 { break; }
-                hasher.update(&buffer[..count]);
-            }
-            let got: [u8; 32] = hasher.finalize().into();
-            if got != *hash { return Err(format!("rollback-shadow-altered {}", node.path.display())); }
-            let same = fs::symlink_metadata(&node.path).ok().is_some_and(|m| m.file_type().is_file() && m.dev() == shadow_meta.dev() && m.ino() == shadow_meta.ino());
+            let shadow_meta = pinned.metadata().map_err(|e| e.to_string())?;
+            if hash_pinned_regular(&pinned)? != *hash { return Err(format!("rollback-shadow-altered {}", node.path.display())); }
+            let shadow_file = fs::File::open(format!("/proc/self/fd/{}", pinned.as_raw_fd())).map_err(|e| e.to_string())?;
+            let parent = node.path.parent().ok_or("parent missing")?;
+            let destination = fs::File::from(open_dir_nofollow(root, parent)?);
+            let target_name = node.path.file_name().ok_or("name missing")?;
+            let current = open_restore_at(&destination, target_name, libc::O_PATH).ok().and_then(|f| f.metadata().ok());
+            let same = current.as_ref().is_some_and(|m| m.is_file() && m.dev() == shadow_meta.dev() && m.ino() == shadow_meta.ino());
             if !same {
-                if fs::symlink_metadata(&node.path).ok().is_some_and(|m| m.file_type().is_dir()) {
+                if current.as_ref().is_some_and(|m| m.is_dir()) {
                     remove_changed_kind(root, &node.path, witness).map_err(|e| format!("rollback-remove-failed {}: {e}", node.path.display()))?;
                 }
-                let parent = node.path.parent().ok_or_else(|| "parent missing".to_string())?;
-                let name = node.path.file_name().ok_or_else(|| "name missing".to_string())?.to_string_lossy();
-                let temp = parent.join(format!(".{name}.harmonia-restore-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
-                let destination = open_dir_nofollow(root, parent)?;
-                let destination = fs::File::from(destination);
-                crate::atoms::projectio::act_fd_link(&authorization, &shadow_file, &destination, temp.file_name().ok_or_else(|| "name missing".to_string())?, None).map_err(|e| e.to_string())?;
-                if let Err(error) = crate::atoms::projectio::act_rename(&authorization, &temp, &node.path, true, false) {
-                    if let Err(cleanup) = crate::atoms::projectio::act_scratch_remove(&authorization, &temp) {
-                        return Err(format!("{error}; rollback-restore-temp-cleanup-failed {}: {cleanup}", temp.display()));
-                    }
-                    return Err(error.to_string());
+                let mut temp = vec![b'.'];
+                temp.extend_from_slice(target_name.as_bytes());
+                temp.extend_from_slice(format!(".harmonia-restore-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()).as_bytes());
+                let temp_name = std::ffi::OsString::from_vec(temp);
+                crate::atoms::projectio::act_fd_link(&authorization, &shadow_file, &destination, &temp_name, None).map_err(|e| e.to_string())?;
+                let result = crate::atoms::projectio::act_at_rename(&authorization, &destination, &temp_name, &destination, target_name, crate::atoms::projectio::LinkPromotion::Rename, Some(&node.path), None);
+                // Rename of two names for one inode is a no-op; remove only our held inode.
+                let temp_path = PathBuf::from(format!("/proc/self/fd/{}", destination.as_raw_fd())).join(&temp_name);
+                match fs::symlink_metadata(&temp_path) {
+                    Ok(m) if m.is_file() && m.dev() == shadow_meta.dev() && m.ino() == shadow_meta.ino() => {
+                        if let Err(error) = crate::atoms::projectio::act_at_unlink(&authorization, &destination, &temp_name, false, None) {
+                            if error.kind() != std::io::ErrorKind::NotFound { return Err(format!("rollback-restore-temp-cleanup-failed {}: {error}", node.path.display())); }
+                        }
+                    },
+                    Ok(_) => return Err(format!("rollback-restore-temp-cleanup-failed {}: temp replaced", node.path.display())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(e) => return Err(format!("rollback-restore-temp-cleanup-failed {}: {e}", node.path.display())),
                 }
+                result.map_err(|e| e.to_string())?;
             }
-            restore_owner(witness, &node.path, node.uid, node.gid)?;
-            let m = fs::symlink_metadata(&node.path).map_err(|e| e.to_string())?;
-            if m.mode() & 0o7777 != node.mode & 0o7777 {
-                crate::atoms::projectio::act_mode(&authorization, &node.path, node.mode & 0o7777).map_err(|e| e.to_string())?;
+            crate::atoms::projectio::act_at_owner(&authorization, &destination, target_name, node.uid, node.gid, Some(&node.path)).map_err(|e| e.to_string())?;
+            let file = open_restore_at(&destination, target_name, libc::O_RDONLY)?;
+            let metadata = file.metadata().map_err(|e| e.to_string())?;
+            if !metadata.is_file() || metadata.dev() != shadow_meta.dev() || metadata.ino() != shadow_meta.ino() { return Err("restored file changed".into()); }
+            if metadata.mode() & 0o7777 != node.mode & 0o7777 {
+                crate::atoms::projectio::act_fd_mode(&authorization, &file, node.mode & 0o7777, Some(&node.path)).map_err(|e| e.to_string())?;
             }
             Ok(serde_json::Value::Null)
         },
@@ -1318,18 +1366,10 @@ fn comparison_authorized_write(node: &Node, root: &Path, hash: &[u8; 32], witnes
     result.map(|_| ())
 }
 
-// Reject a failed or replaced ancestor before any operation can follow it.
+// Resolve ancestors from the held root's parent without following links.
 fn restore_parent_is_safe(root: &Path, path: &Path) -> Result<(), String> {
-    if path == root { return Ok(()); }
     let parent = path.parent().ok_or_else(|| "parent missing".to_string())?;
-    let relative = parent.strip_prefix(root).map_err(|e| e.to_string())?;
-    let mut current = root.to_path_buf();
-    for part in std::iter::once(None).chain(relative.components().map(Some)) {
-        if let Some(part) = part { current.push(part.as_os_str()); }
-        let m = fs::symlink_metadata(&current).map_err(|e| format!("{}: {e}", current.display()))?;
-        if !m.file_type().is_dir() { return Err(format!("{}: not a directory", current.display())); }
-    }
-    Ok(())
+    open_dir_nofollow(root, parent).map(|_| ())
 }
 
 // A missing nested root is already restored if a non-link ancestor is absent.
@@ -1357,12 +1397,17 @@ fn remove_changed_kind(root: &Path, path: &Path, witness: &crate::atoms::project
     rm(root, path, witness.into(), false)
 }
 
-fn restore_link(node: &Node, target: &Path, witness: &crate::atoms::projectio::RollbackWitness) -> Result<(), String> {
-    if let Ok(m) = fs::symlink_metadata(&node.path) {
+fn restore_link(node: &Node, root: &Path, target: &Path, witness: &crate::atoms::projectio::RollbackWitness) -> Result<(), String> {
+    let parent = node.path.parent().ok_or("parent missing")?;
+    let dir = fs::File::from(open_dir_nofollow(root, parent)?);
+    let name = node.path.file_name().ok_or("name missing")?;
+    // /proc/self/fd names the pinned parent, not the original path.
+    let held_path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name);
+    if let Ok(m) = fs::symlink_metadata(&held_path) {
         if m.file_type().is_symlink() && m.uid() == node.uid && m.gid() == node.gid
-            && fs::read_link(&node.path).map_err(|e| e.to_string())? == target { return Ok(()); }
+            && fs::read_link(&held_path).map_err(|e| e.to_string())? == target { return Ok(()); }
     }
-    crate::atoms::projectio::rollback_symlink(witness, target, &node.path, node.uid, node.gid).map_err(|e| e.to_string())
+    crate::atoms::projectio::rollback_at_symlink(witness, &dir, name, target, node.uid, node.gid, &node.path).map_err(|e| e.to_string())
 }
 
 fn collect_extra_dir(dir: &OwnedFd, path: &Path, named: &BTreeSet<PathBuf>, extras: &mut Vec<PathBuf>, failures: &mut BTreeMap<PathBuf, String>) {
@@ -1454,12 +1499,6 @@ pub(crate) fn restore(
     });
     for root in changed.iter().rev() {
         let mut root_failed = false;
-        if let Some(parent) = root.parent() {
-            if let Err(error) = crate::atoms::projectio::rollback_make_dir(&witness, parent) {
-                root_failed = true;
-                errors.push(format!("rollback-restore-failed {}: {error}", parent.display()));
-            }
-        }
         let mut nodes = s.nodes.iter().filter(|n| n.path == *root || n.path.starts_with(root)).collect::<Vec<_>>();
         nodes.sort_by_key(|n| n.path.components().count());
         let named = nodes.iter().filter(|n| !matches!(n.kind, Kind::Missing)).map(|n| n.path.clone()).collect::<BTreeSet<_>>();
@@ -1468,9 +1507,12 @@ pub(crate) fn restore(
                 if matches!(n.kind, Kind::Missing) {
                     return restore_missing(root, &n.path, &witness).map_err(|e| format!("rollback-remove-failed {}: {e}", n.path.display()));
                 }
-                restore_parent_is_safe(root, &n.path)?;
-                let existing = match fs::symlink_metadata(&n.path) {
-                    Ok(m) => Some(m),
+                let parent = n.path.parent().ok_or("parent missing")?;
+                let dirfd = open_dir_nofollow(root, parent)?;
+                let name = n.path.file_name().ok_or("name missing")?;
+                let cname = std::ffi::CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
+                let existing = match stat_at(&dirfd, &cname) {
+                    Ok(_) => Some(open_restore_at(&fs::File::from(dirfd), name, libc::O_PATH)?.metadata().map_err(|e| e.to_string())?),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                     Err(e) => return Err(e.to_string()),
                 };
@@ -1489,15 +1531,19 @@ pub(crate) fn restore(
                 match &n.kind {
                     Kind::Missing => {},
                     Kind::Dir => {
-                        if fs::symlink_metadata(&n.path).is_err() { crate::atoms::projectio::rollback_make_dir(&witness, &n.path).map_err(|e| e.to_string())?; }
-                        let m = fs::symlink_metadata(&n.path).map_err(|e| e.to_string())?;
+                        let parent = n.path.parent().ok_or("parent missing")?;
+                        let dir = fs::File::from(open_dir_nofollow(root, parent)?);
+                        let name = n.path.file_name().ok_or("name missing")?;
+                        if !existing.as_ref().is_some_and(|m| m.is_dir()) { crate::atoms::projectio::rollback_at_make_dir(&witness, &dir, name, Some(&n.path)).map_err(|e| e.to_string())?; }
+                        let file = open_restore_at(&dir, name, libc::O_RDONLY | libc::O_DIRECTORY)?;
+                        let m = file.metadata().map_err(|e| e.to_string())?;
                         if m.mode() & 0o700 != 0o700 {
-                            crate::atoms::projectio::rollback_mode(&witness, &n.path, (m.mode() & 0o7777) | 0o700).map_err(|e| e.to_string())?;
+                            crate::atoms::projectio::act_fd_mode(&witness, &file, (m.mode() & 0o7777) | 0o700, Some(&n.path)).map_err(|e| e.to_string())?;
                         }
                     },
                     Kind::File(hash) => comparison_authorized_write(n, root, hash, &witness, key)?,
                     Kind::Special => return Err(format!("rollback-shadow-special-file {}", n.path.display())),
-                    Kind::Symlink(target) => restore_link(n, target, &witness)?,
+                    Kind::Symlink(target) => restore_link(n, root, target, &witness)?,
                 }
                 Ok(())
             })();
@@ -1525,12 +1571,16 @@ pub(crate) fn restore(
         }
         for n in nodes.iter().rev().filter(|n| matches!(n.kind, Kind::Dir)) {
             let result = restore_parent_is_safe(root, &n.path).and_then(|_| {
-                let m = fs::symlink_metadata(&n.path).map_err(|e| e.to_string())?;
-                if !m.file_type().is_dir() { return Err("not a directory".into()); }
-                restore_owner(&witness, &n.path, n.uid, n.gid)?;
-                let m = fs::symlink_metadata(&n.path).map_err(|e| e.to_string())?;
+                let parent = n.path.parent().ok_or("parent missing")?;
+                let dir = fs::File::from(open_dir_nofollow(root, parent)?);
+                let file = open_restore_at(&dir, n.path.file_name().ok_or("name missing")?, libc::O_RDONLY | libc::O_DIRECTORY)?;
+                let m = file.metadata().map_err(|e| e.to_string())?;
+                if m.uid() != n.uid || m.gid() != n.gid {
+                    crate::atoms::projectio::act_fd_owner(&witness, &file, n.uid, n.gid, Some(&n.path)).map_err(|e| e.to_string())?;
+                }
+                let m = file.metadata().map_err(|e| e.to_string())?;
                 if m.mode() & 0o7777 != n.mode & 0o7777 {
-                    crate::atoms::projectio::rollback_mode(&witness, &n.path, n.mode & 0o7777).map_err(|e| e.to_string())?;
+                    crate::atoms::projectio::act_fd_mode(&witness, &file, n.mode & 0o7777, Some(&n.path)).map_err(|e| e.to_string())?;
                 }
                 Ok(())
             });
@@ -1667,6 +1717,8 @@ pub(crate) struct TransactionReceipt {
     pub(crate) member_modules: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     pub(crate) held_root_members: BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) held_service_members: BTreeSet<String>,
     #[serde(skip)]
     pub(crate) rollback_ran: bool,
     pub children: Vec<ProjectionChild>,
@@ -1871,6 +1923,11 @@ fn receipt_for(t: &ProjectionTransaction) -> TransactionReceipt {
         syzygy_signal: "none".into(),
         member_modules: t.sealed.member_modules.clone(),
         held_root_members: t.sealed.snapshot.roots.iter().map(|root| root.member.clone()).collect(),
+        held_service_members: t.sealed.member_modules.iter()
+            .filter(|(_, modules)| modules.iter().any(|module| t.sealed.services.modules.contains(module)))
+            .map(|(member, _)| member.clone())
+            .chain(t.sealed.children.iter().filter(|child| t.sealed.services.modules.contains(&child.member)).map(|child| child.member.clone()))
+            .collect(),
         rollback_ran: matches!(t.state, TransactionState::RolledBack | TransactionState::RollbackIncomplete),
         children: t.sealed.children.clone(),
         target_count: t.sealed.snapshot.roots.len(),
@@ -1971,7 +2028,7 @@ pub(crate) fn project_update_set_v1(r: &TransactionReceipt) -> Value {
     json!({"schema":"harmonia.update-set.v1","set_name":"appliance-syzygy","profile_id":r.profile_id,"profile_identity":r.profile_identity,"source_head":r.source_head,"gui":r.gui,"gui_member":r.gui_member,"syzygy_sha":r.syzygy_sha,"syzygy_signal":r.syzygy_signal,"set_verdict":verdict,"members":r.children.iter().map(|c| {
         let status = if r.state == TransactionState::Committed {
             "standing"
-        } else if !r.held_root_members.contains(&c.member) || !r.rollback_ran {
+        } else if !(r.held_root_members.contains(&c.member) || r.held_service_members.contains(&c.member)) || !r.rollback_ran {
             "not-restored"
         } else if r.state == TransactionState::RollbackIncomplete {
             "rollback-incomplete"

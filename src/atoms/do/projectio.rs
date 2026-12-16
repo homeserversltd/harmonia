@@ -1486,6 +1486,49 @@ pub(crate) fn act_at_create_new_without_cleanup<'a>(w: impl Into<PenWitness<'a>>
     pen_record(record, lane);
     Ok(file)
 }
+pub(crate) fn rollback_at_make_dir(w: &RollbackWitness, dir: &File, name: &std::ffi::OsStr, record: Option<&Path>) -> std::io::Result<File> {
+    act_at_make_dir(w, dir, name, 0o700, record)
+}
+
+pub(crate) fn act_at_owner<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name: &std::ffi::OsStr, uid: u32, gid: u32, record: Option<&Path>) -> std::io::Result<()> {
+    pen_check(record)?;
+    let name = pen_name(name)?;
+    let lane = w.into().lane();
+    let before = stat_at_nofollow(dir, &name)?;
+    if before.st_uid == uid && before.st_gid == gid { return Ok(()); }
+    if unsafe { libc::fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) } != 0 { return Err(std::io::Error::last_os_error()); }
+    pen_record(record, lane);
+    let after = stat_at_nofollow(dir, &name)?;
+    if stat_identity(&before) != stat_identity(&after) || after.st_uid != uid || after.st_gid != gid { return Err(pen_error("owner-at", record)); }
+    Ok(())
+}
+
+pub(crate) fn rollback_at_symlink(w: &RollbackWitness, dir: &File, name: &std::ffi::OsStr, text: &Path, uid: u32, gid: u32, record: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let text = std::ffi::CString::new(text.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let temp = loop {
+        let sequence = ENGINE_STATE_BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp = std::ffi::OsString::from(format!(".projectio-link-{}-{sequence}", std::process::id()));
+        let ctemp = pen_name(&temp)?;
+        if unsafe { libc::symlinkat(text.as_ptr(), dir.as_raw_fd(), ctemp.as_ptr()) } == 0 { break temp; }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::AlreadyExists { return Err(error); }
+    };
+    let result = (|| {
+        act_at_owner(w, dir, &temp, uid, gid, None)?;
+        act_at_rename(w, dir, &temp, dir, name, LinkPromotion::Rename, Some(record), None)
+    })();
+    if let Err(error) = result {
+        match act_at_unlink(w, dir, &temp, false, None) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(std::io::Error::other(format!("{error}; symlink temp cleanup failed: {e}"))),
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub(crate) fn act_at_unlink<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name: &std::ffi::OsStr, directory: bool, record: Option<&Path>) -> std::io::Result<()> {
     pen_check(record)?; let name = pen_name(name)?; let lane = w.into().lane();
     if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), if directory { libc::AT_REMOVEDIR } else { 0 }) } != 0 { return Err(std::io::Error::last_os_error()); }
