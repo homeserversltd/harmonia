@@ -32,7 +32,7 @@ impl Observation {
             }
             IdentityMode::RegularExecutable => {
                 self.artifact_executable
-                    && crate::bands::compare::is_hex_sha(&self.source_build_sha)
+                    && crate::atoms::ask::is_hex_sha(&self.source_build_sha)
                     && self.artifact_build_sha.as_deref() == Some(self.source_build_sha.as_str())
                     && self.artifact_environment_sha.is_some()
             }
@@ -94,7 +94,7 @@ pub(crate) fn build_identity_with_environment_and_component(
     component: Option<&str>,
 ) -> Result<Observation, String> {
     let source_build_sha = source_build_sha.trim().to_string();
-    if !crate::bands::compare::is_hex_sha(&source_build_sha) {
+    if !crate::atoms::ask::is_hex_sha(&source_build_sha) {
         return Err("build-crate-source-build-sha-invalid".into());
     }
     let artifact_present = matches!(
@@ -135,7 +135,7 @@ pub(crate) fn build_identity_with_environment_and_component(
             })
             .and_then(|stamp| fs::read_to_string(stamp).ok())
             .map(|stamp| stamp.trim().to_string())
-            .filter(|stamp| crate::bands::compare::is_hex_sha(stamp)),
+            .filter(|stamp| crate::atoms::ask::is_hex_sha(stamp)),
     };
     let artifact_environment_sha = (identity_mode == IdentityMode::RegularExecutable)
         .then(|| {

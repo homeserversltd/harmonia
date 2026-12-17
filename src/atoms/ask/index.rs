@@ -76,6 +76,10 @@ const OUTPUT_LIMIT: usize = 16 * 1024;
 pub(crate) const DOOR_REPLY_LIMIT: usize = 4 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 
+pub(crate) fn is_hex_sha(s: &str) -> bool {
+    s.len() >= 7 && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 pub(crate) fn file(path: &Path) -> Result<FileObservation, String> {
     ask_file(path)
 }
