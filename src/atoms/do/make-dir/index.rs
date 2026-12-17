@@ -24,6 +24,11 @@ pub(crate) fn make_dir_raw(authorization: ActionAuthorization, invocation: Invoc
     crate::atoms::projectio::act_make_dir(&authorization, path)
 }
 
+pub(crate) fn make_scratch_dir_new(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::r#do::projectio::act_scratch_make_dir_new(&authorization, path)
+}
+
 #[allow(dead_code)]
 pub(crate) fn make_scratch_dir(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let _ = invocation;

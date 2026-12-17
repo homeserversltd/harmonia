@@ -19,6 +19,7 @@ mod fragments;
 mod config_plane;
 mod sudoers_step;
 pub(crate) mod batch_prune;
+pub(crate) mod grub_theme;
 
 pub(crate) use dispatch::*;
 pub(crate) use fragments::*;

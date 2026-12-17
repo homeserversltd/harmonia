@@ -762,7 +762,7 @@ pub(crate) fn execute_validated_step_with_source(
             )
         }
         ("health", "probe") => crate::check_health::execute_validated_step(step, module_dir, false),
-        ("grub", "apply-theme") => tools::grub::execute_validated_step(
+        ("grub", "apply-theme") => crate::bands::managed_files::grub_theme::execute_validated_step(
             step,
             manifest,
             module_dir,
