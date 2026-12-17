@@ -208,6 +208,8 @@ fn record_downstream_blocked_for_module(
     halt_origins: &BTreeMap<String, String>,
     halted_steps: &HaltedSteps,
     band: Band,
+    steps: &[crate::tools::ladder::ValidatedStep],
+    routines: &BTreeMap<String, Vec<crate::tools::ladder::ProjectedRoutineChild>>,
 ) {
     for module_id in halted_modules.iter().filter(|id| id.as_str() == current_module) {
         let Some(blocked_by) = halt_origins.get(module_id) else {
@@ -235,6 +237,14 @@ fn record_downstream_blocked_for_module(
             }));
     }
     for ((module_id, step_id), origin_band) in halted_steps.iter().filter(|((id, _), _)| id == current_module) {
+        let declared = steps.iter().find(|step| &step.step_id == step_id).is_some_and(|step| {
+            if step.tool == "routine" {
+                routines.get(step_id).is_some_and(|children| children.iter().any(|child| child.band == band))
+            } else {
+                crate::tools::routine::placement_for_step(step).is_ok_and(|placement| placement == band)
+            }
+        });
+        if !declared { continue; }
         state
             .module_states
             .entry(module_id.clone())

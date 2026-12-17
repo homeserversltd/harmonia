@@ -236,6 +236,9 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                     continue;
                 }
 
+                let Some(projected) = self.projection.modules.get(module_id).cloned() else {
+                    continue;
+                };
                 // This ledger describes only later stages that this module
                 // actually declared and this filtered walk actually reaches.
                 super::record_downstream_blocked_for_module(
@@ -245,6 +248,8 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                     self.halt_origins,
                     self.halted_steps,
                     band,
+                    &projected.steps,
+                    &projected.routines,
                 );
 
                 if self.disabled_modules.contains(module_id)
@@ -253,9 +258,6 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                 {
                     continue;
                 }
-                let Some(projected) = self.projection.modules.get(module_id).cloned() else {
-                    continue;
-                };
                 let LoadedModule::Ladder(manifest) = &projected.loaded;
                 self.state.module_count = self.profile.modules.len();
                 let module_dir = self.receipt_dir.join("modules").join(module_id);
@@ -310,11 +312,14 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                     Vec::new()
                 };
                 if let Err(error) = &band_result {
-                    let named = format!("band={band:?} failure={error}");
-                    self.state.ok = false;
-                    self.state.outside_module_failure = true;
-                    if self.state.first_missing_signal == "none" {
-                        self.state.first_missing_signal = named;
+                    if !self.projection.outside_set(module_id, self.mode.is_software_apply()) {
+                        let named = format!("band={band:?} failure={error}");
+                        self.state.ok = false;
+                        self.state.outside_module_failure = true;
+                        if self.state.first_missing_signal == "none" {
+                            self.state.first_missing_signal = named;
+                        }
+                        first_error.get_or_insert_with(|| error.clone());
                     }
                     self.state.band_failures.push(serde_json::json!({
                         "band": format!("{band:?}"),
@@ -322,7 +327,6 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                         "failure": error,
                         "module": module_id,
                     }));
-                    first_error.get_or_insert_with(|| error.clone());
                 }
                 self.merge_module_result(
                     module_id,
