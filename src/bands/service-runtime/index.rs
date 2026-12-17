@@ -1,3 +1,5 @@
+pub(crate) mod fetch_artifact;
+
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;

@@ -569,7 +569,7 @@ pub(crate) fn execute_routine_child_with_staging(
                 .map(Path::new);
             let prior_installed_sha = installed_binary
                 .and_then(|path| crate::known_good_ledger::sha256_file(path).ok());
-            let execution = crate::tools::fetch_artifact::execute_for_release_staging(
+            let execution = crate::bands::service_runtime::fetch_artifact::execute_for_release_staging(
                 args,
                 receipt_dir,
                 apply,
