@@ -2,8 +2,22 @@
 #[path = "ruyi.rs"]
 pub(crate) mod ruyi;
 
-pub(crate) fn sync_engine_dir(directory: &std::fs::File) -> std::io::Result<()> {
-    directory.sync_all()
+pub(crate) trait EngineDirectorySync {
+    fn sync_engine_directory(&self) -> std::io::Result<()>;
+}
+
+impl EngineDirectorySync for std::fs::File {
+    fn sync_engine_directory(&self) -> std::io::Result<()> { self.sync_all() }
+}
+impl EngineDirectorySync for std::path::Path {
+    fn sync_engine_directory(&self) -> std::io::Result<()> { sync_engine_path(self) }
+}
+impl EngineDirectorySync for std::path::PathBuf {
+    fn sync_engine_directory(&self) -> std::io::Result<()> { sync_engine_path(self.as_path()) }
+}
+
+pub(crate) fn sync_engine_dir<T: EngineDirectorySync + ?Sized>(directory: &T) -> std::io::Result<()> {
+    directory.sync_engine_directory()
 }
 
 pub(crate) fn sync_engine_file(file: &std::fs::File) -> std::io::Result<()> {
@@ -403,7 +417,7 @@ pub(crate) fn set_engine_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn sync_engine_dir(path: &Path) -> std::io::Result<()> {
+fn sync_engine_path(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     engine_check_path(path, false)?;
     let directory = OpenOptions::new().read(true)
