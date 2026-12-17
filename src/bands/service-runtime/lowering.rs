@@ -280,8 +280,10 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                             .cloned()
                             .unwrap_or_default();
                         environment.insert(build_sha_key, source_sha_ref.clone());
-                        if component == "coronatio" {
-                            environment.insert("CORONATIO_SOURCE_SHA".into(), source_sha_ref);
+                        if let Some(keys) = args.get("extra_source_sha_env").and_then(Value::as_array) {
+                            for key in keys.iter().filter_map(Value::as_str).filter(|key| !key.is_empty()) {
+                                environment.insert(key.to_owned(), source_sha_ref.clone());
+                            }
                         }
                         c.insert("environment".into(), Value::Object(environment));
                         c
@@ -373,12 +375,12 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                         let mut c = args.clone();
                         let url = args.get("url").and_then(Value::as_str).unwrap_or("");
                         let health_url =
-                            if args.get("component").and_then(Value::as_str) == Some("coronatio") {
+                            if let Some(suffix) = args.get("health_path_suffix").and_then(Value::as_str).filter(|suffix| !suffix.is_empty()) {
                                 let base = url.trim_end_matches('/');
-                                if base.ends_with("/health") {
+                                if base.ends_with(suffix) {
                                     base.to_string()
                                 } else {
-                                    format!("{base}/health")
+                                    format!("{base}{suffix}")
                                 }
                             } else {
                                 url.to_string()

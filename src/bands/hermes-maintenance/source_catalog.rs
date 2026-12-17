@@ -1,5 +1,5 @@
 //! Ordered declared source selection for the native Hermes updater.
-use super::{official_url, OwnerContext, OFFICIAL_URL};
+use super::OwnerContext;
 use super::transact_update::run_owner_command;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,6 +14,7 @@ pub(super) struct Candidate {
 
 #[derive(Clone, Debug)]
 pub(super) struct Catalog {
+    upstream_url: String,
     pub candidates: Vec<Candidate>,
     pub declared: bool,
 }
@@ -26,7 +27,7 @@ pub(super) struct Selection {
     pub catalog: Catalog,
 }
 
-fn safe_url(value: &str) -> bool {
+pub(super) fn safe_url(value: &str) -> bool {
     if value.is_empty() || value.starts_with('-') || value.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
         || value.contains('?') || value.contains('#') || value.contains('\\') {
         return false;
@@ -50,12 +51,34 @@ fn normalized(value: &str) -> &str {
     value.trim_end_matches('/').strip_suffix(".git").unwrap_or(value.trim_end_matches('/'))
 }
 
+fn same_repo_url(a: &str, b: &str) -> bool {
+    fn host_path(value: &str) -> Option<(&str, &str)> {
+        if !safe_url(value) {
+            return None;
+        }
+        let (host, path) = if let Some(rest) = value.strip_prefix("https://") {
+            rest.split_once('/')?
+        } else if let Some(rest) = value.strip_prefix("ssh://") {
+            let (authority, path) = rest.split_once('/')?;
+            (authority.strip_prefix("git@").unwrap_or(authority), path)
+        } else {
+            value.strip_prefix("git@")?.split_once(':')?
+        };
+        let path = normalized(path);
+        (!host.is_empty() && !path.is_empty()).then_some((host, path))
+    }
+    match (host_path(a), host_path(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 impl Catalog {
-    pub fn load() -> Result<Self, String> {
+    pub fn load(component: &str, upstream_url: &str) -> Result<Self, String> {
         let path = crate::bands::source_authority::appliance_config_path();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::fallback()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::fallback(upstream_url)),
             Err(_) => return Err("source-declaration-unreadable".into()),
         };
         let config: Value = serde_json::from_slice(&bytes).map_err(|_| "source-declaration-invalid")?;
@@ -63,12 +86,12 @@ impl Catalog {
             return Err("source-declaration-invalid".into());
         }
         let sources = match config.get("sources") {
-            None | Some(Value::Null) => return Ok(Self::fallback()),
+            None | Some(Value::Null) => return Ok(Self::fallback(upstream_url)),
             Some(Value::Object(sources)) => sources,
             _ => return Err("source-declaration-invalid".into()),
         };
-        let Some(declaration) = sources.get("hermes-agent") else {
-            return Ok(Self::fallback());
+        let Some(declaration) = sources.get(component) else {
+            return Ok(Self::fallback(upstream_url));
         };
         match declaration.get("ref") {
             None | Some(Value::Null) => {}
@@ -91,15 +114,15 @@ impl Catalog {
                 refused,
             });
         }
-        Ok(Self { candidates, declared: true })
+        Ok(Self { upstream_url: upstream_url.to_owned(), candidates, declared: true })
     }
 
-    fn fallback() -> Self {
-        Self { candidates: vec![Candidate { url: OFFICIAL_URL.into(), selector: None, refused: false }], declared: false }
+    fn fallback(upstream_url: &str) -> Self {
+        Self { upstream_url: upstream_url.to_owned(), candidates: vec![Candidate { url: upstream_url.to_owned(), selector: None, refused: false }], declared: false }
     }
 
     pub fn allows(&self, url: &str) -> bool {
-        official_url(url) || self.candidates.iter().any(|candidate| !candidate.refused && normalized(&candidate.url) == normalized(url))
+        same_repo_url(&self.upstream_url, url) || self.candidates.iter().any(|candidate| !candidate.refused && normalized(&candidate.url) == normalized(url))
     }
 
     pub fn select(&self, owner: &OwnerContext, skipped: &mut Vec<String>) -> Result<Selection, String> {

@@ -11,6 +11,8 @@
       "tool": "hermes-maintenance",
       "permutation": "converge",
       "args": {
+        "component": "hermes-agent",
+        "upstream_url": "https://github.com/NousResearch/hermes-agent.git",
         "owner": "hermes",
         "source_root": "/opt/hermes/hermes-agent",
         "launcher": "/home/hermes/.local/bin/hermes"

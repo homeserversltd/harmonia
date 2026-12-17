@@ -22,12 +22,6 @@ use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-const OFFICIAL_URL: &str = "https://github.com/NousResearch/hermes-agent.git";
-const OFFICIAL_URL_NO_GIT: &str = "https://github.com/NousResearch/hermes-agent";
-const OFFICIAL_SSH_SCP: &str = "git@github.com:NousResearch/hermes-agent.git";
-const OFFICIAL_SSH_SCP_NO_GIT: &str = "git@github.com:NousResearch/hermes-agent";
-const OFFICIAL_SSH: &str = "ssh://git@github.com/NousResearch/hermes-agent.git";
-const OFFICIAL_SSH_NO_GIT: &str = "ssh://git@github.com/NousResearch/hermes-agent";
 const OWNER_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const UPDATER_TIMEOUT_SECS: u64 = 3600;
 const COMMAND_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
@@ -139,6 +133,7 @@ fn validate_caller_identity(owner: &OwnerContext) -> Result<(), String> {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Request {
+    pub(super) component: String,
     owner: String,
     source_root: PathBuf,
     launcher: PathBuf,
@@ -218,14 +213,11 @@ impl Request {
                 .ok_or_else(|| format!("hermes-maintenance-argument-{key}-missing"))
         };
         Ok(Self {
+            component: text("component")?,
             owner: text("owner")?,
             source_root: PathBuf::from(text("source_root")?),
             launcher: PathBuf::from(text("launcher")?),
-            upstream_url: args
-                .get("upstream_url")
-                .and_then(Value::as_str)
-                .unwrap_or(OFFICIAL_URL)
-                .to_owned(),
+            upstream_url: text("upstream_url")?,
             branch: args
                 .get("branch")
                 .and_then(Value::as_str)
@@ -625,6 +617,16 @@ pub(crate) fn validate_daily_window_args(args: &BTreeMap<String, Value>) -> Resu
 
 pub(crate) fn validate_args(args: &BTreeMap<String, Value>) -> Result<(), String> {
     validate_daily_window_args(args)?;
+    let component = args.get("component").and_then(Value::as_str).ok_or("component-required")?;
+    if component.is_empty() || component.len() > 64
+        || !component.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("component-invalid".into());
+    }
+    let upstream_url = args.get("upstream_url").and_then(Value::as_str).ok_or("upstream-url-required")?;
+    if !source_catalog::safe_url(upstream_url) {
+        return Err("upstream-url-invalid".into());
+    }
     let owner = args
         .get("owner")
         .and_then(Value::as_str)
@@ -657,13 +659,6 @@ pub(crate) fn validate_args(args: &BTreeMap<String, Value>) -> Result<(), String
             .ok_or("launcher-required")?,
     );
     validate_launcher_declaration(owner, source_root, launcher)?;
-    if args
-        .get("upstream_url")
-        .is_some_and(|value| value.as_str().is_none())
-    {
-        return Err("upstream-url-must-be-string".into());
-    }
-
     if args
         .get("branch")
         .is_some_and(|value| value.as_str().is_none())
@@ -699,18 +694,6 @@ fn validate_launcher_declaration(
             "hermes-maintenance-launcher-declaration-not-converging: {rejected}"
         ))
     }
-}
-
-fn official_url(url: &str) -> bool {
-    matches!(
-        url.trim_end_matches('/'),
-        OFFICIAL_URL
-            | OFFICIAL_URL_NO_GIT
-            | OFFICIAL_SSH_SCP
-            | OFFICIAL_SSH_SCP_NO_GIT
-            | OFFICIAL_SSH
-            | OFFICIAL_SSH_NO_GIT
-    )
 }
 
 fn receipt(owner: &OwnerContext,

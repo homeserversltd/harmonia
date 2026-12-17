@@ -27,6 +27,8 @@ pub(crate) struct Observation {
 #[derive(Debug, Clone)]
 pub(crate) struct ObservationBinding {
     owner: String,
+    component: String,
+    upstream_url: String,
     declared_source_root: PathBuf,
     declared_launcher: PathBuf,
     source_root: PathBuf,
@@ -54,7 +56,7 @@ pub(super) fn observe(owner: &OwnerContext,
     let catalog = if let Some(binding) = retained.as_ref() {
         binding.source_selection.catalog.clone()
     } else {
-        source_catalog::Catalog::load()?
+        source_catalog::Catalog::load(&request.component, &request.upstream_url)?
     };
     if !catalog.allows(&request.upstream_url) {
         return Err("upstream-url-not-declared".into());
@@ -65,6 +67,8 @@ pub(super) fn observe(owner: &OwnerContext,
     }
     let selection = if let Some(binding) = retained.as_ref() {
         if binding.owner != request.owner
+            || binding.component != request.component
+            || binding.upstream_url != request.upstream_url
             || binding.declared_source_root != request.source_root
             || binding.declared_launcher != request.launcher
             || binding.source_root != root
@@ -148,6 +152,8 @@ pub(super) fn observe(owner: &OwnerContext,
     if first {
         *retained = Some(ObservationBinding {
             owner: request.owner.clone(),
+            component: request.component.clone(),
+            upstream_url: request.upstream_url.clone(),
             declared_source_root: request.source_root.clone(),
             declared_launcher: request.launcher.clone(),
             source_root: root,
@@ -578,36 +584,6 @@ fn find_on_fixed_path(command: &str) -> Option<PathBuf> {
         .split(':')
         .map(|directory| Path::new(directory).join(command))
         .find(|path| path.is_file())
-}
-
-fn resolve_remote_main(owner: &OwnerContext, url: &str) -> Result<String, String> {
-    let output = run_owner_command(owner,
-        "git",
-        &["ls-remote", url, "refs/heads/main"],
-        None,
-        BTreeMap::from([
-            ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
-            ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-        ]),
-        900,
-    )
-    .map_err(|error| format!("upstream-main-resolution-failed: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "upstream-main-resolution-failed-exit-{:?}",
-            output.status.code()
-        ));
-    }
-    let text =
-        std::str::from_utf8(&output.stdout).map_err(|_| "upstream-main-response-not-utf8")?;
-    let mut fields = text.split_whitespace();
-    let sha = fields.next().ok_or("upstream-main-absent")?;
-    let reference = fields.next().ok_or("upstream-main-ref-absent")?;
-    if reference != "refs/heads/main" {
-        return Err("upstream-main-resolution-malformed".into());
-    }
-    validate_sha(sha, "upstream-main")?;
-    Ok(sha.to_ascii_lowercase())
 }
 
 pub(super) fn validate_origin(owner: &OwnerContext, root: &Path, catalog: &source_catalog::Catalog) -> Result<String, String> {
