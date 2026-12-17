@@ -17,7 +17,9 @@
         "component": "sbin",
         "path": "/opt/sbin/source",
         "source_dir": "/opt/sbin/source",
-        "bearer": "owner"
+        "bearer": "owner",
+        "require_existing_checkout_signal": "sbin-source-checkout-required",
+        "require_birth_prerequisites": true
       }
     },
     {

@@ -1164,6 +1164,16 @@
               "name": "bearer",
               "kind": "string",
               "required": false
+            },
+            {
+              "name": "require_existing_checkout_signal",
+              "kind": "string",
+              "required": false
+            },
+            {
+              "name": "require_birth_prerequisites",
+              "kind": "bool",
+              "required": false
             }
           ],
           "placement": "PullSource",

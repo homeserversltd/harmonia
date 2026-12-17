@@ -372,7 +372,8 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                 continue;
             };
             let LoadedModule::Ladder(manifest) = &projected.loaded;
-            if manifest.id != "sbin" {
+            if !crate::bands::service_runtime::source_steps::has_birth_prerequisites(&projected.steps)
+            {
                 continue;
             }
             let module_dir = self.receipt_dir.join("modules").join(module_id);
@@ -380,7 +381,6 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
             let preflight = (|| -> Result<ModuleExecution, String> {
                 crate::atoms::attest::prepare_receipt_parent(&module_dir)?;
                 let refusals = crate::bands::service_runtime::source_steps::sbin_prerequisite_refusals(
-                    manifest,
                     &projected.steps,
                 );
                 let mut result = empty_execution();

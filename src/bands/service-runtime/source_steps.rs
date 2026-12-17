@@ -13,18 +13,20 @@ fn optional_string_arg<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> Opt
     args.get(name).and_then(Value::as_str)
 }
 
-fn is_sbin_source_sync(step: &ValidatedStep, manifest: &LadderManifest) -> bool {
-    manifest.id == "sbin"
-        && step.step_id == "sbin-source-sync"
-        && string_arg(&step.args, "component") == "sbin"
+fn birth_prerequisite_source(steps: &[ValidatedStep]) -> Option<&ValidatedStep> {
+    steps.iter().find(|step| {
+        step.tool == "git-artifact"
+            && step.permutation == "sync"
+            && step
+                .args
+                .get("require_birth_prerequisites")
+                .and_then(Value::as_bool)
+                == Some(true)
+    })
 }
 
-fn is_documentation_source_sync(step: &ValidatedStep, manifest: &LadderManifest) -> bool {
-    manifest.id == "documentation"
-        && step.step_id == "documentation-source-sync"
-        && step.tool == "git-artifact"
-        && step.permutation == "sync"
-        && string_arg(&step.args, "component") == "documentation"
+pub(crate) fn has_birth_prerequisites(steps: &[ValidatedStep]) -> bool {
+    birth_prerequisite_source(steps).is_some()
 }
 
 fn path_is_git_checkout(destination_path: &Path, bearer: &str) -> bool {
@@ -60,44 +62,38 @@ fn destination_is_git_checkout(plan: &tools::git_artifact::SourcePlan) -> bool {
     path_is_git_checkout(&plan.destination, &plan.bearer)
 }
 
-pub(crate) fn sbin_prerequisite_refusals(
-    manifest: &LadderManifest,
-    projected_steps: &[ValidatedStep],
-) -> Vec<(String, String)> {
-    if manifest.id != "sbin" {
+pub(crate) fn sbin_prerequisite_refusals(projected_steps: &[ValidatedStep]) -> Vec<(String, String)> {
+    let Some(source_step) = birth_prerequisite_source(projected_steps) else {
         return Vec::new();
-    }
-    let source_step = projected_steps
-        .iter()
-        .find(|step| is_sbin_source_sync(step, manifest));
+    };
     let mut refusals = Vec::new();
 
-    if let Some(source_step) = source_step {
-        let source_path = optional_string_arg(&source_step.args, "path")
-            .or_else(|| optional_string_arg(&source_step.args, "source_dir"))
-            .filter(|value| !value.trim().is_empty())
-            .map(PathBuf::from);
-        match source_path {
-            Some(path) if path_is_git_checkout(&path, "owner") => {}
-            Some(path) => refusals.push((
-                source_step.step_id.clone(),
-                format!("sbin-source-checkout-required {}", path.display()),
-            )),
-            None => refusals.push((
-                source_step.step_id.clone(),
-                "sbin-source-checkout-required path-missing".into(),
-            )),
-        }
-    } else {
-        refusals.push((
-            "sbin-source-sync".into(),
-            "sbin-source-checkout-required step-missing".into(),
-        ));
+    let source_path = optional_string_arg(&source_step.args, "path")
+        .or_else(|| optional_string_arg(&source_step.args, "source_dir"))
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from);
+    let bearer = optional_string_arg(&source_step.args, "bearer").unwrap_or("owner");
+    let signal = optional_string_arg(&source_step.args, "require_existing_checkout_signal")
+        .filter(|value| !value.is_empty())
+        .unwrap_or("source-checkout-required");
+    match source_path {
+        Some(path) if path_is_git_checkout(&path, bearer) => {}
+        Some(path) => refusals.push((
+            source_step.step_id.clone(),
+            format!("{signal} {}", path.display()),
+        )),
+        None => refusals.push((
+            source_step.step_id.clone(),
+            format!("{signal} path-missing"),
+        )),
     }
 
     let venv_step = projected_steps
         .iter()
-        .find(|step| step.step_id == "caduceus-venv-converge" && step.tool == "venv");
+        .find(|step| step.tool == "venv");
+    let venv_step_id = venv_step
+        .map(|step| step.step_id.as_str())
+        .unwrap_or("venv");
     let venv_path = venv_step
         .and_then(|step| optional_string_arg(&step.args, "venv"))
         .filter(|value| !value.trim().is_empty())
@@ -105,20 +101,21 @@ pub(crate) fn sbin_prerequisite_refusals(
     match venv_path {
         Some(path) => {
             if let Err(refusal) = crate::atoms::ask::build_venv::validate_installed_venv(&path) {
-                refusals.push(("caduceus-venv-converge".into(), refusal));
+                refusals.push((venv_step_id.into(), refusal));
             }
         }
         None => refusals.push((
-            "caduceus-venv-converge".into(),
+            venv_step_id.into(),
             "sbin-venv-absent-or-invalid path-missing".into(),
         )),
     }
 
     let shelf_step = projected_steps.iter().find(|step| {
-        step.step_id == "sbin-source-shelf-sweep"
-            && step.tool == "files"
-            && step.permutation == "source-shelf-sweep"
+        step.tool == "files" && step.permutation == "source-shelf-sweep"
     });
+    let shelf_step_id = shelf_step
+        .map(|step| step.step_id.as_str())
+        .unwrap_or("source-shelf-sweep");
     let shelf_path = shelf_step
         .and_then(|step| optional_string_arg(&step.args, "target_shelf"))
         .filter(|value| !value.trim().is_empty())
@@ -128,11 +125,11 @@ pub(crate) fn sbin_prerequisite_refusals(
             if let Err(refusal) =
                 crate::atoms::r#do::write_file::source_shelf::validate_sbin_installed_target_shelf(&path)
             {
-                refusals.push(("sbin-source-shelf-sweep".into(), refusal));
+                refusals.push((shelf_step_id.into(), refusal));
             }
         }
         None => refusals.push((
-            "sbin-source-shelf-sweep".into(),
+            shelf_step_id.into(),
             "sbin-source-shelf-birth-install-required path-missing".into(),
         )),
     }
@@ -148,13 +145,8 @@ pub(crate) fn execute_git_artifact_step(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<OperationOutcome, String> {
     let source_plan = routine_source_plan(step, manifest)?;
-    let checkout_signal = if is_sbin_source_sync(step, manifest) {
-        Some("sbin-source-checkout-required")
-    } else if is_documentation_source_sync(step, manifest) {
-        Some("documentation-source-checkout-required")
-    } else {
-        None
-    };
+    let checkout_signal = optional_string_arg(&step.args, "require_existing_checkout_signal")
+        .filter(|signal| !signal.is_empty());
     let missing_checkout =
         checkout_signal.filter(|_| !destination_is_git_checkout(&source_plan));
     let outcome = if let Some(signal) = missing_checkout {

@@ -15,7 +15,8 @@
       "args": {
         "component": "documentation",
         "path": "/opt/docs/source",
-        "bearer": "owner"
+        "bearer": "owner",
+        "require_existing_checkout_signal": "documentation-source-checkout-required"
       },
       "on_failure": "stop"
     },
