@@ -25,6 +25,8 @@ pub(crate) mod module_artifact_debt;
 pub(crate) mod report_home;
 #[path = "restart-services/index.rs"]
 pub(crate) mod restart_services;
+#[path = "service-runtime/index.rs"]
+pub(crate) mod service_runtime;
 #[path = "stage-profile/index.rs"]
 pub(crate) mod stage_profile;
 #[path = "hermes-maintenance/index.rs"]

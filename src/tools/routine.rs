@@ -614,7 +614,7 @@ fn execute_routine_tool(
         ),
         "release-binary" => {
             let authorized_apply = apply && software_authorization.is_some();
-            crate::tools::release_binary::execute_with_outputs(
+            crate::bands::service_runtime::execute_release_binary_with_outputs(
                 args,
                 receipt_dir,
                 authorized_apply,
@@ -800,7 +800,7 @@ pub(crate) fn execute_validated_step_with_source(
             software_apply,
             invocation,
         ),
-        ("release-binary", "install") => crate::tools::release_binary::execute(
+        ("release-binary", "install") => crate::bands::service_runtime::execute_release_binary(
             &step.args,
             module_dir,
             software_apply,
