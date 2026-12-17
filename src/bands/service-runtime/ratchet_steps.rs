@@ -56,6 +56,7 @@ pub(crate) fn execute_routine_child_with_staging(
                 invocation,
                 &manifest.id,
                 staging,
+                args.get("guest_runtime").and_then(Value::as_bool) == Some(true),
             )?;
             let outcome = execution.outcome;
             let module_release_debt = outcome

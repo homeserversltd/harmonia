@@ -69,7 +69,7 @@ pub(crate) fn execute_routine_child(
     crate::atoms::attest::prepare_receipt_parent(receipt_dir)?;
     let name = tool.to_string();
     match tool {
-        "check-health" if manifest.id == "xenia" && args.get("xenia_health_read").and_then(Value::as_bool) == Some(true) => {
+        "check-health" if args.get("xenia_health_read").and_then(Value::as_bool) == Some(true) => {
             crate::tools::xenia::execute_health_read(args)
         }
         "check-health" if permutation.name == "status-door" => {
@@ -142,7 +142,7 @@ pub(crate) fn execute_routine_child(
                 .unwrap_or(false);
             let xenia_running_sha_changed = permutation.name == "restart"
                 && xenia_source_sha_changed(args);
-            if manifest.id == "xenia" && permutation.name == "restart" && !binary_changed && !xenia_running_sha_changed {
+            if args.contains_key("xenia_id") && permutation.name == "restart" && !binary_changed && !xenia_running_sha_changed {
                 return Ok((OperationOutcome {
                     ok: true, changed: false, skipped: true,
                     message: "xenia-binary-current".into(), command: None,
@@ -181,13 +181,13 @@ pub(crate) fn execute_routine_child(
                 invocation,
             )?;
 
-            if manifest.id == "xenia" && permutation.name == "restart" && apply
+            if args.contains_key("xenia_id") && permutation.name == "restart" && apply
                 && (binary_changed || xenia_running_sha_changed) && (!o.ok || !o.changed) {
                 return Err("xenia-restart-not-performed".into());
             }
 
             let mut outputs = BTreeMap::from([("service".into(), serde_json::json!(service.unwrap_or("")))]);
-            if manifest.id == "xenia" && permutation.name == "restart" {
+            if args.contains_key("xenia_id") && permutation.name == "restart" {
                 outputs.insert("changed".into(), Value::Bool(o.changed));
             }
             Ok((o, outputs))

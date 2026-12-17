@@ -33,7 +33,7 @@ pub(crate) fn execute_with_provenance(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<FetchArtifactExecution, String> {
-    execute_with_module_provenance(args, receipt_dir, apply, invocation, None, None)
+    execute_with_module_provenance(args, receipt_dir, apply, invocation, None, None, false)
 }
 
 pub(crate) fn execute_with_provenance_for_module(
@@ -43,7 +43,7 @@ pub(crate) fn execute_with_provenance_for_module(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     module_id: &str,
 ) -> Result<FetchArtifactExecution, String> {
-    execute_with_module_provenance(args, receipt_dir, apply, invocation, Some(module_id), None)
+    execute_with_module_provenance(args, receipt_dir, apply, invocation, Some(module_id), None, false)
 }
 
 pub(crate) fn execute_for_release_staging(
@@ -53,8 +53,9 @@ pub(crate) fn execute_for_release_staging(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     module_id: &str,
     staging: Option<&ReleaseStagingRoot>,
+    guest_artifact: bool,
 ) -> Result<FetchArtifactExecution, String> {
-    execute_with_module_provenance(args, receipt_dir, apply, invocation, Some(module_id), staging)
+    execute_with_module_provenance(args, receipt_dir, apply, invocation, Some(module_id), staging, guest_artifact)
 }
 
 fn execute_with_module_provenance(
@@ -64,6 +65,7 @@ fn execute_with_module_provenance(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     module_id: Option<&str>,
     release_staging: Option<&ReleaseStagingRoot>,
+    guest_artifact: bool,
 ) -> Result<FetchArtifactExecution, String> {
     let required = |name: &str| {
         args.get(name)
@@ -97,7 +99,7 @@ fn execute_with_module_provenance(
     if !matches!(source_policy, "artifact" | "developer" | "source") {
         return Err(format!("fetch-artifact-source-policy-invalid policy={source_policy}"));
     }
-    let xenia_artifact = source_policy == "artifact" && module_id == Some("xenia");
+    let xenia_artifact = source_policy == "artifact" && guest_artifact;
     let source_sha = args
         .get("source_build_sha")
         .and_then(Value::as_str)

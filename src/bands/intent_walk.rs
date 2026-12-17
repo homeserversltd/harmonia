@@ -1439,8 +1439,7 @@ fn execute_restart_services_band(
                 && !outcome.changed
                 && outcome.skipped
                 && outcome.message == "systemd-unit-condition-unmet";
-            let own_service_skip = manifest.id == "xenia"
-                && step.tool == "xenia-runtime"
+            let own_service_skip = step.tool == "xenia-runtime"
                 && step.permutation == "skip"
                 && outcome.ok
                 && outcome.skipped;
@@ -1463,8 +1462,7 @@ fn execute_restart_services_band(
                         .unwrap_or(&outcome.message)
                 );
             }
-            if manifest.id == "xenia"
-                && step.tool == "xenia-runtime"
+            if step.tool == "xenia-runtime"
                 && step.permutation == "refusal"
             {
                 placement["ok"] = Value::Bool(false);

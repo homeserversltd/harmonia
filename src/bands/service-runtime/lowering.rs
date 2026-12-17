@@ -43,13 +43,13 @@ pub(crate) fn binary_content_matches(built: &Path, installed: &Path) -> Result<b
 }
 
 pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest) {
-    // Xenia reshapes this routine and still consumes its post-restart proof.
-    let preserve_xenia_probes = manifest.id == "xenia";
     for step in &mut manifest.ladder {
         if step.tool != "service-runtime" || step.permutation != "converge" {
             continue;
         }
         let args = step.args.clone();
+        // The guest adapter reshapes this routine and consumes its probes.
+        let preserve_xenia_probes = args.contains_key("xenia_entry");
         let mut pull = BTreeMap::new();
         if let Some(v) = args.get("component") {
             pull.insert("component".into(), v.clone());
@@ -145,7 +145,7 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                         let binary_name = args
                             .get("binary_name")
                             .cloned()
-                            .unwrap_or_else(|| Value::String("caduceus".into()));
+                            .unwrap_or_else(|| component.clone());
                         let destination_root = if native_release {
                             "target/harmonia-release"
                         } else {
@@ -154,7 +154,7 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                         let destination = Value::String(
                             Path::new(source_dir)
                                 .join(destination_root)
-                                .join(binary_name.as_str().unwrap_or("caduceus"))
+                                .join(binary_name.as_str().or_else(|| component.as_str()).unwrap_or(""))
                                 .to_string_lossy()
                                 .into_owned(),
                         );
@@ -395,6 +395,11 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                         c
                     }
                 };
+                if preserve_xenia_probes
+                    && matches!(name, "build" | "binary-install" | "service-restart")
+                {
+                    child_args.insert("guest_runtime".into(), Value::Bool(true));
+                }
                 if name == "build"
                     && tool == "fetch-artifact"
                     && args.contains_key("profile_axis")

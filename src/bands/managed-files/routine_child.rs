@@ -80,7 +80,9 @@ pub(crate) fn execute_routine_child(
             let path_buf = args.get("path").and_then(Value::as_str).map(PathBuf::from);
             let path = path_buf.as_deref().ok_or("place-file-path-missing")?;
             let source = args.get("source_path").and_then(Value::as_str);
-            let _xenia_stage = if manifest.id == "xenia" && permutation.name == "binary-promotion" {
+            let guest_promotion = args.get("guest_runtime").and_then(Value::as_bool) == Some(true)
+                && permutation.name == "binary-promotion";
+            let _xenia_stage = if guest_promotion {
                 source.filter(|value| Path::new(value) != path)
                     .and_then(|value| crate::tools::fetch_artifact::XeniaStage::from_artifact(Path::new(value)))
             } else { None };
@@ -94,7 +96,7 @@ pub(crate) fn execute_routine_child(
                 declared.unwrap().as_bytes().to_vec()
             };
             let target_class = crate::atoms::files::classify_target(path);
-            if manifest.id == "xenia" && permutation.name == "binary-promotion"
+            if guest_promotion
                 && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
                 return Err("xenia-guest-not-installed".into());
             }
@@ -261,7 +263,7 @@ pub(crate) fn execute_routine_child(
                     uid: desired_uid,
                     gid: desired_gid,
                 },
-                backup: if manifest.id == "xenia" && permutation.name == "binary-promotion" {
+                backup: if guest_promotion {
                     crate::place_file::BackupPolicy::None
                 } else { args
                     .get("backup_path")
@@ -272,7 +274,7 @@ pub(crate) fn execute_routine_child(
                 invocation: invocation,
                 pre_write_validator: None,
             };
-            let placed = if manifest.id == "xenia" && permutation.name == "binary-promotion" {
+            let placed = if guest_promotion {
                 crate::place_file::update_existing_xenia(request)?
             } else {
                 crate::place_file::execute(request)?
