@@ -1471,6 +1471,33 @@
       "routine_summonable": true,
       "permutations": [
         {
+          "name": "disable",
+          "description": "disable one system unit",
+          "routine_summonable": false,
+          "internal": true,
+          "args": [{"name": "unit", "kind": "string", "required": true}, {"name": "timeout_secs", "kind": "integer", "required": false}],
+          "placement": "RestartServices",
+          "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "unit"}]}
+        },
+        {
+          "name": "start",
+          "description": "start one system unit",
+          "routine_summonable": false,
+          "internal": true,
+          "args": [{"name": "unit", "kind": "string", "required": true}, {"name": "timeout_secs", "kind": "integer", "required": false}],
+          "placement": "RestartServices",
+          "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "unit"}]}
+        },
+        {
+          "name": "stop",
+          "description": "stop one system unit",
+          "routine_summonable": false,
+          "internal": true,
+          "args": [{"name": "unit", "kind": "string", "required": true}, {"name": "timeout_secs", "kind": "integer", "required": false}],
+          "placement": "RestartServices",
+          "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "unit"}]}
+        },
+        {
           "name": "model-slots",
           "description": "converge the one model-slot template and brain/embed/ear/rerank instances from the read-only local_ai declaration",
           "args": [

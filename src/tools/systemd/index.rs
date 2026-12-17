@@ -1,4 +1,9 @@
 use crate::{CmdResult, OperationOutcome};
+use crate::atoms::ask::change_unit;
+use crate::atoms::comparison;
+use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+use crate::atoms::r#do::{change_unit::UnitVerb, InvocationKey};
+use serde::Serialize;
 use crate::atoms::ask::change_unit::show_properties;
 use crate::atoms::attest::change_unit::write_show_assert_receipt;
 use serde_json::Value;
@@ -8,6 +13,147 @@ use std::path::Path;
 pub(crate) use crate::atoms::systemd::{
     execute_validated_step, run_action, run_release_account_restart, run_permutation_with_material_gate, validate_candidate_units,
 };
+
+#[derive(Clone, Serialize)]
+pub(crate) struct UnitState {
+    pub(crate) enabled: bool,
+    pub(crate) active: bool,
+}
+
+pub(crate) fn observe_unit(unit: &str) -> Result<UnitState, String> {
+    let expected = BTreeMap::from([
+        ("LoadState".into(), Value::Null),
+        ("ActiveState".into(), Value::Null),
+        ("UnitFileState".into(), Value::Null),
+    ]);
+    let (command, properties) = change_unit::show_properties(unit, &expected);
+    let load = properties.get("LoadState").map(String::as_str);
+    if load == Some("not-found") {
+        return Ok(UnitState {
+            enabled: false,
+            active: false,
+        });
+    }
+    if !command.ok || load != Some("loaded") {
+        return Err(format!("model-slots-unit-observation-failed:{unit}"));
+    }
+    let active = properties.get("ActiveState").map(String::as_str);
+    let enabled = properties.get("UnitFileState").map(String::as_str);
+    if !matches!(active, Some("active" | "inactive" | "failed"))
+        || !matches!(enabled, Some("enabled" | "disabled"))
+    {
+        return Err(format!("model-slots-unit-state-unsettled:{unit}"));
+    }
+    Ok(UnitState {
+        enabled: enabled == Some("enabled"),
+        active: active == Some("active"),
+    })
+}
+
+pub(crate) fn run_unit_action_enveloped(invocation: &InvocationKey, unit: &str, action: &str, timeout_secs: u64) -> Result<(bool, Option<Value>), String> {
+    let mut envelope = AtomEnvelope::for_active_press("model-slot-unit", serde_json::json!({"unit": unit, "action": action}), true);
+    let after_state: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slot-unit", ""));
+    let moved = comparison::execute_envelope_once(
+        &mut envelope, Some(invocation),
+        || {
+            if let Some(value) = after_state.borrow().as_ref() { return Ok(value.clone()); }
+            serde_json::to_value(observe_unit(unit)?).map_err(|error| error.to_string())
+        },
+        |state| {
+            let different = match action {
+                "enable" => state["enabled"].as_bool() == Some(false),
+                "disable" => state["enabled"].as_bool() == Some(true),
+                "start" => state["active"].as_bool() == Some(false),
+                "stop" | "restart" => state["active"].as_bool() == Some(true),
+                _ => false,
+            };
+            Ok(if different {
+                CompareOutcome::Different
+            } else {
+                CompareOutcome::Current
+            })
+        },
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let verb = match action {
+                "enable" => UnitVerb::Enable,
+                "disable" => UnitVerb::Disable,
+                "start" => UnitVerb::Start,
+                "stop" => UnitVerb::Stop,
+                "restart" => UnitVerb::Restart,
+                _ => return Err("model-slots-action-invalid".to_string()),
+            };
+            let result = crate::atoms::r#do::change_unit::unit_change_scoped(
+                authorization,
+                *key,
+                unit,
+                verb,
+                false,
+                None,
+                timeout_secs,
+            )?;
+            if !result.ok {
+                return Err(format!("model-slots-{action}-failed:{unit}"));
+            }
+            let after = observe_unit(unit)?;
+            let current = match action {
+                "enable" => after.enabled,
+                "disable" => !after.enabled,
+                "start" | "restart" => after.active,
+                "stop" => !after.active,
+                _ => false,
+            };
+            if !current {
+                return Err(format!("model-slots-{action}-readback-failed:{unit}"));
+            }
+            *after_state.borrow_mut() = Some(serde_json::to_value(after).map_err(|error| error.to_string())?);
+            Ok(serde_json::json!(true))
+        },
+        |_, _, _| Ok(()),
+    );
+    let changed = moved? == CompareOutcome::Different;
+    Ok((changed, after_state.into_inner()))
+}
+
+pub(crate) fn run_daemon_reload_enveloped(invocation: &InvocationKey, timeout_secs: u64) -> Result<(), String> {
+    let reloaded = std::cell::Cell::new(false);
+    let mut envelope = AtomEnvelope::for_active_press("model-slots-daemon-reload", serde_json::json!({"unit": ""}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "model-slots-daemon-reload", ""));
+    let result = comparison::execute_envelope_once(
+        &mut envelope, Some(invocation),
+        || Ok(serde_json::json!(!reloaded.get())),
+        |moved| {
+            Ok(if moved.as_bool() == Some(true) {
+                CompareOutcome::Different
+            } else {
+                CompareOutcome::Current
+            })
+        },
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let result = crate::atoms::r#do::change_unit::unit_change_scoped(
+                authorization,
+                *key,
+                "",
+                UnitVerb::DaemonReload,
+                false,
+                None,
+                timeout_secs,
+            )?;
+            if result.ok {
+                reloaded.set(true);
+                Ok(Value::Null)
+            } else {
+                Err("model-slots-daemon-reload-failed".into())
+            }
+        }, |_, _, _| Ok(()),
+    );
+    result?;
+    Ok(())
+}
 
 /// Observe systemd unit properties and assert exact key/value equality.
 /// This permutation never mutates systemd, even during apply runs.
