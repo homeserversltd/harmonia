@@ -4,8 +4,7 @@ mod gateway_hold;
 mod source_catalog;
 mod observe_native;
 mod transact_update;
-use crate::atoms::comparison::ActionAuthorization;
-use crate::atoms::{attest, projectio};
+use crate::atoms::attest;
 use crate::atoms::r#do::InvocationKey;
 use crate::{OperationOutcome, SoftwareApplyAuthorization};
 use serde::Serialize;
@@ -365,7 +364,7 @@ pub(crate) fn execute_step_with_outputs(
             })
         },
         |_| Ok(Value::Null), |_, _| Ok(None),
-        |authorization, _, _, _, _| {
+        |_, _, _, _, _| {
             let software = software
                 .ok_or_else(|| "hermes-maintenance-software-authorization-missing".to_string())?;
             let key = invocation
@@ -373,7 +372,6 @@ pub(crate) fn execute_step_with_outputs(
             let initial = initial_slot.borrow();
             let observation = initial.as_ref().ok_or("hermes-maintenance-initial-observation-missing")?;
             let movement = transact_update::apply(&owner,
-                &authorization,
                 key,
                 software,
                 &request,
@@ -395,7 +393,7 @@ pub(crate) fn execute_step_with_outputs(
                 if movement.ok {
                     let rollback = movement.snapshot.clone()
                         .ok_or_else(|| "rollback-snapshot-missing".to_string())
-                        .and_then(|snapshot| restore_snapshot(&owner, &authorization, &snapshot, &mut movement));
+                        .and_then(|snapshot| restore_snapshot(&owner, key, &snapshot, &mut movement));
                     match rollback {
                         Ok(()) => {
                             movement.ok = false;

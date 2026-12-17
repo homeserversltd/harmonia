@@ -397,36 +397,7 @@ fn molt_from_source_kind_inner(
             .join("modules")
             .join(module);
         if shared {
-            let shadow_compared = std::cell::Cell::new(false);
-            let prune = super::capsule::envelope_run(
-                "molt-shared-module-shadow-prune", key, true,
-                || {
-                    if !shadow_compared.get() {
-                        return Ok(match fs::metadata(&shadow) {
-                            Ok(_) => ShadowObservation { detected: true, probe: "metadata-following-links", metadata_error: None },
-                            Err(error) => ShadowObservation { detected: false, probe: "metadata-following-links", metadata_error: Some(error.to_string()) },
-                        });
-                    }
-                    match fs::symlink_metadata(&shadow) {
-                        Ok(_) => Ok(ShadowObservation { detected: true, probe: "symlink-metadata", metadata_error: None }),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ShadowObservation { detected: false, probe: "symlink-metadata", metadata_error: Some(error.to_string()) }),
-                        Err(error) => Err(error.to_string()),
-                    }
-                },
-                |observation| {
-                    shadow_compared.set(true);
-                    if observation.detected { crate::atoms::comparison::DiffDecision::Different } else { crate::atoms::comparison::DiffDecision::Empty }
-                },
-                |authorization, _| {
-                    let metadata = fs::symlink_metadata(&shadow).map_err(|e| format!("molt-shared-module-shadow-prune-failed {}: {e}", shadow.display()))?;
-                    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                        return Err(format!("molt-shared-module-shadow-prune-failed {}: not a directory", shadow.display()));
-                    }
-                    crate::atoms::projectio::act_remove_tree(&authorization, &shadow, crate::atoms::projectio::RemoveTree::Tree, false)
-                        .map_err(|e| format!("molt-shared-module-shadow-prune-failed {}: {e}", shadow.display()))
-                },
-            )?;
-            if matches!(prune, crate::atoms::comparison::ComparisonRun::Moved { .. }) {
+            if crate::tools::files::remove_tree(key, &shadow)? {
                 pruned_paths.push(shadow.display().to_string());
             }
         }
@@ -809,18 +780,6 @@ struct MetadataTail {
     uid: u32,
     gid: u32,
     no_follow: bool,
-}
-
-struct ShadowObservation {
-    detected: bool,
-    probe: &'static str,
-    metadata_error: Option<String>,
-}
-
-impl super::capsule::StageObservation for ShadowObservation {
-    fn stage_observation(&self) -> serde_json::Value {
-        serde_json::json!({"detected": self.detected, "probe": self.probe, "metadata_error": self.metadata_error})
-    }
 }
 
 impl super::capsule::StageObservation for Option<(bool, MetadataTail)> {
@@ -1684,29 +1643,9 @@ fn replace_export_directory_entry(
                     &output_observed,
                 )?;
                 verify_absent(&output_observed)?;
-                crate::atoms::projectio::act_make_dir_new(&authorization, &output_observed).map_err(|error| {
-                    format!(
-                        "molt-export-directory-create-failed {}: {error}",
-                        output_observed.display()
-                    )
+                crate::tools::files::make_dir_new(key, &output_observed, |dev, ino| {
+                    link_rollback_journal[journal_index].postimage = ExportPostimage::Directory { dev, ino };
                 })?;
-                let metadata = fs::symlink_metadata(&output_observed).map_err(|error| {
-                    format!(
-                        "molt-export-directory-postimage-observe-failed {}: {error}",
-                        output_observed.display()
-                    )
-                })?;
-                if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                    return Err(format!(
-                        "molt-export-directory-postimage-kind-mismatch {}",
-                        output_observed.display()
-                    ));
-                }
-                let postimage = ExportPostimage::Directory {
-                    dev: metadata.dev(),
-                    ino: metadata.ino(),
-                };
-                link_rollback_journal[journal_index].postimage = postimage;
                 apply_dir_tail(&authorization, key, &output_observed, desired)?;
                 verify_dir_tail(&output_observed, desired)
             })();

@@ -834,6 +834,12 @@ pub(crate) fn validate_ladder(
                 defect: format!("undeclared-permutation-{}", step.permutation),
             });
         };
+        if permutation.internal {
+            return Err(LadderValidationError {
+                step_id: step.step_id.clone(),
+                defect: format!("internal-permutation-forbidden-{}.{}", step.tool, step.permutation),
+            });
+        }
         let mut resolved = resolve_args(&step.args, &manifest.constants).map_err(|defect| {
             LadderValidationError {
                 step_id: step.step_id.clone(),

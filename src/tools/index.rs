@@ -165,6 +165,7 @@ pub struct ToolPermutation {
     pub description: &'static str,
     pub args: &'static [ToolArg],
     pub placement: Option<Placement>,
+    pub internal: bool,
 }
 
 impl ToolPermutation {
@@ -178,6 +179,7 @@ impl ToolPermutation {
             description,
             args,
             placement: None,
+            internal: false,
         }
     }
 
@@ -294,6 +296,8 @@ struct RawPermutation {
     args: Vec<RawArg>,
     placement: Option<String>,
     routine_summonable: Option<bool>,
+    #[serde(default)]
+    internal: bool,
 }
 #[derive(serde::Deserialize)]
 struct RawArg {
@@ -357,7 +361,7 @@ fn load() -> &'static Registry {
                     .into_iter()
                     .map(|permutation| {
                         let permutation_name = leak(permutation.name);
-                        if permutation.routine_summonable.unwrap_or(is_routine_summonable) {
+                        if !permutation.internal && permutation.routine_summonable.unwrap_or(is_routine_summonable) {
                             routine_summonable.insert((name, permutation_name));
                         }
                         let args: Vec<ToolArg> = permutation
@@ -374,6 +378,7 @@ fn load() -> &'static Registry {
                             description: leak(permutation.description),
                             args: Box::leak(args.into_boxed_slice()),
                             placement: placement(permutation.placement),
+                            internal: permutation.internal,
                         }
                     })
                     .collect();

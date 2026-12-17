@@ -4,6 +4,11 @@ use std::fs;
 
 use std::path::{Path, PathBuf};
 
+pub(crate) fn make_dir_new(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_make_dir_new(&authorization, path)
+}
+
 #[allow(dead_code)]
 pub(crate) fn owner_make_dir_at(
     authorization: ActionAuthorization,

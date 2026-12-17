@@ -71,6 +71,14 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub(crate) fn list_fd_xattrs(file: &File) -> std::io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    crate::atoms::projectio::list_fd_xattrs(file)
+}
+
+pub(crate) fn check_at_identity(dir: &File, name: &std::ffi::OsStr, file: &File, path: &Path) -> std::io::Result<()> {
+    crate::atoms::projectio::check_at_identity(dir, name, file, path)
+}
+
 const OUTPUT_LIMIT: usize = 16 * 1024;
 /// Bounds a door's honest reply.
 pub(crate) const DOOR_REPLY_LIMIT: usize = 4 * 1024 * 1024;

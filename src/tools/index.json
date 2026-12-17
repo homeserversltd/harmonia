@@ -612,6 +612,33 @@
           "touches": {"paths": [{"arg": "target"}, {"fixed": "/var/lib/harmonia/harmonia.sqlite3"}], "operations": []}
         },
         {
+          "name": "make-dir-new",
+          "description": "Create one new directory for an internal transaction.",
+          "routine_summonable": false,
+          "internal": true,
+          "args": [{"name": "path", "kind": "string", "required": true}],
+          "placement": "StageProfile",
+          "touches": {"paths": [{"arg": "path"}], "operations": []}
+        },
+        {
+          "name": "remove-tree",
+          "description": "Remove one directory tree for an internal transaction.",
+          "routine_summonable": false,
+          "internal": true,
+          "args": [{"name": "path", "kind": "string", "required": true}],
+          "placement": "StageProfile",
+          "touches": {"paths": [{"arg": "path", "tree": true}], "operations": []}
+        },
+        {
+          "name": "rename-lanes",
+          "description": "Rename one path across declared transactional lanes.",
+          "routine_summonable": false,
+          "internal": true,
+          "args": [{"name": "from", "kind": "string", "required": true}, {"name": "to", "kind": "string", "required": true}, {"name": "scratch_from", "kind": "bool", "required": false}, {"name": "scratch_to", "kind": "bool", "required": false}],
+          "placement": "BackfillFiles",
+          "touches": {"paths": [{"arg": "from"}, {"arg": "to"}], "operations": []}
+        },
+        {
           "name": "managed-files",
           "description": "converge managed file declarations from typed JSON",
           "routine_summonable": true,

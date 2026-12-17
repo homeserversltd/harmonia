@@ -293,8 +293,7 @@ pub(crate) struct Movement {
 }
 
 pub(super) fn apply(owner: &OwnerContext,
-    authorization: &ActionAuthorization,
-    _invocation: &InvocationKey,
+    invocation: &InvocationKey,
     _software: &SoftwareApplyAuthorization,
     request: &Request,
     observed: &Observation,
@@ -649,7 +648,7 @@ pub(super) fn apply(owner: &OwnerContext,
             return Ok(movement);
         }
         movement.movement = "rolled-back-after-native-update-failure".into();
-        let rollback_result = restore_snapshot(owner, authorization, &snapshot, &mut movement);
+        let rollback_result = restore_snapshot(owner, invocation, &snapshot, &mut movement);
         movement.post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).ok();
         movement.config_sha256_after = hash_optional_file(&owner.hermes_home.join("config.yaml"))
             .ok()
@@ -1103,7 +1102,7 @@ fn preserve_post_update_worktree(
 }
 
 pub(super) fn restore_snapshot(owner: &OwnerContext,
-    authorization: &ActionAuthorization,
+    key: &InvocationKey,
     snapshot: &RollbackSnapshot,
     movement: &mut Movement,
 ) -> Result<(), String> {
@@ -1232,7 +1231,7 @@ pub(super) fn restore_snapshot(owner: &OwnerContext,
         if updater_is_live(&snapshot.source_root, &owner)? {
             return Err("native-updater-live-retry".into());
         }
-        let restored = restore_launcher(authorization, launcher, &directory, owner.uid)?;
+        let restored = restore_launcher(key, launcher, &directory, owner.uid)?;
         if restored != launcher.bytes {
             return Err(format!(
                 "rollback-launcher-byte-readback-mismatch-{}",
@@ -1254,7 +1253,7 @@ pub(super) fn restore_snapshot(owner: &OwnerContext,
 }
 
 fn restore_launcher(
-    authorization: &ActionAuthorization,
+    key: &InvocationKey,
     snapshot: &LauncherSnapshot,
     directory: &LauncherDirectorySnapshot,
     owner_uid: u32,
@@ -1301,7 +1300,7 @@ fn restore_launcher(
         let _ = attest::scratch_remove(&temp);
         return Err("rollback-launcher-target-changed-before-promote".into());
     }
-    projectio::act_rename(authorization, &temp, &snapshot.path, true, false).map_err(|error| {
+    crate::tools::files::rename_lanes(key, &temp, &snapshot.path, true, false).map_err(|error| {
         let _ = attest::scratch_remove(&temp);
         format!("rollback-launcher-atomic-rename-failed: {error}")
     })?;

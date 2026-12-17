@@ -639,7 +639,7 @@ fn scan_sudoers_prune_candidates(
             file.read_to_end(&mut bytes).map_err(|error| {
                 format!("validated-sudoers-prune-file-read-failed {path_display}: {error}")
             })?;
-            let xattrs = crate::atoms::projectio::list_fd_xattrs(&file).map_err(|error| {
+            let xattrs = crate::atoms::ask::list_fd_xattrs(&file).map_err(|error| {
                 format!("validated-sudoers-prune-xattrs-read-failed {path_display}: {error}")
             })?;
             let after_read = fstat_fd(file.as_raw_fd()).map_err(|error| {
@@ -864,10 +864,7 @@ fn bytes_hex(bytes: &[u8]) -> String {
 
 #[cfg(target_os = "linux")]
 fn sync_directory(directory: &fs::File) -> Result<(), String> {
-    if unsafe { libc::fsync(directory.as_raw_fd()) } != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
+    crate::atoms::attest::sync_engine_dir(directory).map_err(|error| error.to_string())
 }
 
 #[cfg(target_os = "linux")]
@@ -929,7 +926,7 @@ fn verify_sudoers_candidate_unchanged(
     })?;
     if bytes != candidate.bytes
         || sha256_hex(&bytes) != candidate.sha256
-        || crate::atoms::projectio::list_fd_xattrs(opened).map_err(|error| error.to_string())? != candidate.xattrs
+        || crate::atoms::ask::list_fd_xattrs(opened).map_err(|error| error.to_string())? != candidate.xattrs
         || !same_candidate_stat(&after_read, candidate)
     {
         return Err(format!(
@@ -1059,7 +1056,7 @@ fn restore_sudoers_candidate(
             Ok(_) => {
                 let borrowed = created.borrow();
                 let file = borrowed.as_ref().ok_or("restore-foreign-image-refused")?;
-                crate::atoms::projectio::check_at_identity(directory, &candidate.name, file, &record).map_err(|e| e.to_string())?;
+                crate::atoms::ask::check_at_identity(directory, &candidate.name, file, &record).map_err(|e| e.to_string())?;
                 let mut reader = file.try_clone().map_err(|e| e.to_string())?;
                 reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 let mut bytes = Vec::new();
@@ -1067,7 +1064,7 @@ fn restore_sudoers_candidate(
                 let stat = fstat_fd(file.as_raw_fd()).map_err(|e| e.to_string())?;
                 let exact = bytes == candidate.bytes && (stat.st_mode as u32) & 0o7777 == candidate.mode
                     && stat.st_uid as u32 == candidate.uid && stat.st_gid as u32 == candidate.gid
-                    && crate::atoms::projectio::list_fd_xattrs(file).map_err(|e| e.to_string())? == candidate.xattrs;
+                    && crate::atoms::ask::list_fd_xattrs(file).map_err(|e| e.to_string())? == candidate.xattrs;
                 Ok(json!({"restored":exact}))
             },
         },
@@ -1120,20 +1117,20 @@ fn cleanup_partial_restore(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"present":false})),
             Err(e) => Err(e.to_string()),
             Ok(_) => {
-                crate::atoms::projectio::check_at_identity(directory, name, opened, record).map_err(|e| e.to_string())?;
+                crate::atoms::ask::check_at_identity(directory, name, opened, record).map_err(|e| e.to_string())?;
                 Ok(json!({"present":true}))
             },
         },
         |v| Ok(if v["present"] == false { CompareOutcome::Current } else { CompareOutcome::Different }),
         |_| Ok(serde_json::Value::Null),
         |_, _| {
-            crate::atoms::projectio::check_at_identity(directory, name, opened, record).map_err(|e| e.to_string())?;
+            crate::atoms::ask::check_at_identity(directory, name, opened, record).map_err(|e| e.to_string())?;
             let stat = fstat_fd(opened.as_raw_fd()).map_err(|e| e.to_string())?;
             let mut reader = opened.try_clone().map_err(|e| e.to_string())?;
             reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            let xattrs = crate::atoms::projectio::list_fd_xattrs(opened).map_err(|e| e.to_string())?;
+            let xattrs = crate::atoms::ask::list_fd_xattrs(opened).map_err(|e| e.to_string())?;
             Ok(Some(json!({"bytes":bytes,"mode":stat.st_mode,"uid":stat.st_uid,"gid":stat.st_gid,"xattrs":xattrs,"device":stat.st_dev,"inode":stat.st_ino})))
         },
         |authorization, key, _, _, _| {
