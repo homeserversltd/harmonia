@@ -123,22 +123,45 @@ pub(crate) fn execute_profile_module(
                 }
             } else { None }
         } else { None };
-        let mut routine_states = BTreeMap::new();
-        let mut halted_steps = crate::bands::HaltedSteps::new();
-        crate::bands::propose_edits::execute_manifest_band(
-            &manifest,
-            &module_dir,
-            &source_module_dir,
-            software_authorization,
+        let profile = Profile {
+            id: String::new(),
+            identity: String::new(),
+            dotfile_pool: None,
+            dotfile_overlay_pools: None,
+            package_authority: None,
+            modules: vec![module.id.clone()],
+            hotfixes: Vec::new(),
+            syzygy_declaration: None,
+        };
+        let projection = ProfileProjection {
+            modules: BTreeMap::from([(
+                module.id.clone(),
+                crate::bands::stage_profile::projection::ProjectedModule {
+                    loaded: LoadedModule::Ladder(manifest),
+                    steps: plan.steps,
+                    routines: plan.projected,
+                },
+            )]),
+            errors: BTreeMap::new(),
+            hermes_outside_set: false,
+            authority_excluded: Default::default(),
+            beam_finalization: None,
+        };
+        let mode = match software_authorization {
+            Some(authorization) => UpdateMode::ApplySoftware(*authorization, invocation),
+            None => UpdateMode::Observe,
+        };
+        crate::bands::run_single_intent_breath(
+            &profile,
+            module_root,
+            receipt_dir,
+            &mode,
+            &projection,
+            &Default::default(),
             None,
-            invocation,
-            software_authorization.is_some(),
-            &mut routine_states,
-            &plan.steps,
-            &plan.projected,
-            &mut halted_steps,
+            None,
             active_lane,
-            false,
+            &[crate::bands::Band::ProposeEdits],
         )
     } else {
         Err(format!("module-unregistered-{}", module.id))

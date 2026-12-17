@@ -1,100 +1,22 @@
 {
   "schema": "harmonia.band-spine.v1",
   "movement": "A",
-  "bands": [
-    {
-      "id": "renew-self",
-      "charter_order": 1,
-      "deed": "Keep the engine plane current through its owning source, build, health, and promotion tools.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "migrations",
-      "charter_order": 2,
-      "deed": "Apply scoped profile migrations through the additive hotfix declaration and per-body ledger.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "stage-profile",
-      "charter_order": 3,
-      "deed": "Materialize the profile and refresh its projection at the update prelude.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "pull-source",
-      "charter_order": 4,
-      "deed": "Execute routine source children through their owning tools; rolling-update source acquisition occurs in the prelude.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "compare",
-      "charter_order": 5,
-      "deed": "Compare the projected profile and modules before execution.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "install-packages",
-      "charter_order": 6,
-      "deed": "Execute the owning package, binary, service, file, and proposal tools in module order.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "ratchet-binaries",
-      "charter_order": 7,
-      "deed": "Execute binary builds and promotion through the owning build-crate and place-file tools.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "backfill-files",
-      "charter_order": 8,
-      "deed": "Execute managed-file work through the owning file and symlink tools.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "restart-services",
-      "charter_order": 9,
-      "deed": "Execute service transitions through the owning service and health tools.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "propose-edits",
-      "charter_order": 10,
-      "deed": "Use the owning file tools and proposal projection for proposal work.",
-      "movement_status": "fronted"
-    },
-    {
-      "id": "report-home",
-      "charter_order": 11,
-      "deed": "Report the run receipt, stdout, and result.",
-      "movement_status": "fronted"
-    }
+  "engine_breath": [
+    { "id": "renew-self", "order": 1, "deed": "Keep the engine current and re-execute on change." },
+    { "id": "stage-profile", "order": 2, "deed": "Stage the active profile, seal its projection, and arm rollback shadow; migrations run as a bounded gate." },
+    { "id": "walk-intents", "order": 3, "deed": "Walk enabled intents in profile order through their declared bands." },
+    { "id": "report-home", "order": 4, "deed": "Settle and report the run receipt, deeds, and execution stamps." }
   ],
-  "effective_order": {
-    "rolling_update": [
-      "renew-self engine preflight",
-      "migrations hotfix selection",
-      "stage-profile materialization",
-      "pull-source routine band (rolling-update source acquisition occurs in a prelude outside the band walk)",
-      "compare profile shape and module-group selection",
-      "install-packages package and virtual-environment tools",
-      "ratchet-binaries build and promotion tools",
-      "backfill-files managed-file and symlink tools",
-      "restart-services service and health tools",
-      "propose-edits file and proposal-projection tools",
-      "report-home receipt and stdout reporting"
-    ],
-    "direct_profile_run": [
-      "renew-self engine preflight",
-      "migrations hotfix selection",
-      "stage-profile materialization",
-      "pull-source routine band",
-      "compare profile shape and module-group selection",
-      "install-packages package and virtual-environment tools",
-      "ratchet-binaries build and promotion tools",
-      "backfill-files managed-file and symlink tools",
-      "restart-services service and health tools",
-      "propose-edits file and proposal-projection tools",
-      "report-home receipt and stdout reporting"
-    ]
-  }
+  "bands": [
+    { "id": "managed-files", "deed": "Converge managed files, fragments, sudoers, and config-plane partitions." },
+    { "id": "service-runtime", "deed": "Acquire, place, restart, and check service artifacts." },
+    { "id": "package-set", "deed": "Converge packages and ceilings." },
+    { "id": "aur-ratchet", "deed": "Build and update pinned AUR packages." },
+    { "id": "dot-files", "deed": "Converge operator rc files and login shell." },
+    { "id": "config-propose", "deed": "Project config-plane interactables under the recognition wall." },
+    { "id": "systemd-units", "deed": "Place, reload, and activate units." },
+    { "id": "hermes-maintenance", "deed": "Manage agent runtime maintenance and convergence." },
+    { "id": "renew-self", "deed": "Update the engine and hand off by re-execution." },
+    { "id": "migrations", "deed": "Apply scoped hotfix migrations with a per-body ledger." }
+  ]
 }

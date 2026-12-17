@@ -1,24 +1,12 @@
 #[path = "managed-files/index.rs"]
 pub(crate) mod managed_files;
-#[path = "backfill-files/index.rs"]
-pub(crate) mod backfill_files;
-#[path = "compare/index.rs"]
-pub(crate) mod compare;
 pub(crate) mod beam;
 #[path = "config-propose/index.rs"]
 pub(crate) mod config_propose;
 #[path = "aur-ratchet/index.rs"]
 pub(crate) mod aur_ratchet;
-#[path = "install-packages/index.rs"]
-pub(crate) mod install_packages;
 #[path = "package-set/index.rs"]
 pub(crate) mod package_set;
-#[path = "propose-edits/index.rs"]
-pub(crate) mod propose_edits;
-#[path = "pull-source/index.rs"]
-pub(crate) mod pull_source;
-#[path = "ratchet-binaries/index.rs"]
-pub(crate) mod ratchet_binaries;
 #[path = "renew-self/index.rs"]
 pub(crate) mod renew_self;
 #[path = "migrations/index.rs"]
@@ -30,8 +18,6 @@ pub(crate) mod intent_walk;
 pub(crate) use intent_walk::run_single_intent_breath;
 #[path = "report-home/index.rs"]
 pub(crate) mod report_home;
-#[path = "restart-services/index.rs"]
-pub(crate) mod restart_services;
 #[path = "service-runtime/index.rs"]
 pub(crate) mod service_runtime;
 #[path = "stage-profile/index.rs"]
@@ -694,6 +680,8 @@ pub(crate) fn run_profile_engine_with_projection(
                             projection: &active_projection,
                             disabled_modules: &device_module_policy.disabled_modules,
                             context,
+                            active_lane: None,
+                            stop_on_stage_error: false,
                             carrier,
                             state: &mut state,
                             halted_modules: &mut halted_modules,

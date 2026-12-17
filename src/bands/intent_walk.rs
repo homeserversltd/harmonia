@@ -72,6 +72,8 @@ pub(crate) struct IntentWalk<'a, 'mode> {
     pub(crate) projection: &'a ProfileProjection,
     pub(crate) disabled_modules: &'a BTreeSet<String>,
     pub(crate) context: Option<&'a crate::RunContext>,
+    pub(crate) active_lane: Option<&'a str>,
+    pub(crate) stop_on_stage_error: bool,
     pub(crate) carrier: Option<&'a crate::atoms::r#do::transaction::RunCarrierRef>,
     pub(crate) state: &'a mut RunState,
     pub(crate) halted_modules: &'a mut BTreeSet<String>,
@@ -95,7 +97,7 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
         let mut _hold_guards = Vec::new();
 
         // Keep the module hold across its entire declared-band walk.
-        if self.mode.is_software_apply() {
+        if self.mode.is_software_apply() && !self.stop_on_stage_error {
             for module_id in &module_ids {
                 if self.halted_modules.contains(module_id) {
                     continue;
@@ -225,7 +227,7 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
 
         for band in selected_bands {
             for module_id in &module_ids {
-                if !declared_by_module
+                if !self.stop_on_stage_error && !declared_by_module
                     .get(module_id)
                     .is_some_and(|bands| bands.contains(&band))
                 {
@@ -241,16 +243,18 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                 };
                 // This ledger describes only later stages that this module
                 // actually declared and this filtered walk actually reaches.
-                super::record_downstream_blocked_for_module(
-                    self.state,
-                    module_id,
-                    self.halted_modules,
-                    self.halt_origins,
-                    self.halted_steps,
-                    band,
-                    &projected.steps,
-                    &projected.routines,
-                );
+                if !self.stop_on_stage_error {
+                    super::record_downstream_blocked_for_module(
+                        self.state,
+                        module_id,
+                        self.halted_modules,
+                        self.halt_origins,
+                        self.halted_steps,
+                        band,
+                        &projected.steps,
+                        &projected.routines,
+                    );
+                }
 
                 if self.disabled_modules.contains(module_id)
                     || self.halted_modules.contains(module_id)
@@ -274,8 +278,8 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                     .unwrap_or_default();
 
                 let band_result = {
-                    let _shadow_module =
-                        crate::atoms::r#do::ritual::scope_shadow_module(&manifest.id);
+                    let _shadow_module = (!self.stop_on_stage_error)
+                        .then(|| crate::atoms::r#do::ritual::scope_shadow_module(&manifest.id));
                     self.execute_module_band(
                         band,
                         module_id,
@@ -328,12 +332,20 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                         "module": module_id,
                     }));
                 }
+                let immediate_error = if self.stop_on_stage_error {
+                    band_result.as_ref().err().cloned()
+                } else {
+                    None
+                };
                 self.merge_module_result(
                     module_id,
                     manifest.isolation.as_deref() == Some("per-step"),
                     band_result,
                     error_placements,
                 );
+                if let Some(error) = immediate_error {
+                    return Err(error);
+                }
             }
             super::remember_halt_origins(self.halted_modules, self.halt_origins, band);
         }
@@ -637,7 +649,7 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                     &projected.steps,
                     &projected.routines,
                     self.halted_steps,
-                    self.context.map(|context| context.face.as_str()),
+                    self.active_lane.or_else(|| self.context.map(|context| context.face.as_str())),
                     module_changed_before_band,
                 )
             }
@@ -1524,6 +1536,7 @@ pub(crate) fn run_single_intent_breath(
     disabled_modules: &BTreeSet<String>,
     context: Option<&crate::RunContext>,
     carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    active_lane: Option<&str>,
     stages: &[Band],
 ) -> Result<ModuleExecution, String> {
     if profile.modules.len() != 1 {
@@ -1568,6 +1581,8 @@ pub(crate) fn run_single_intent_breath(
                 projection,
                 disabled_modules,
                 context,
+                active_lane,
+                stop_on_stage_error: true,
                 carrier,
                 state: &mut state,
                 halted_modules: &mut halted_modules,

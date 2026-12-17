@@ -1585,79 +1585,32 @@ pub(crate) fn update_module_typed(
         println!("status=authority-excluded");
         return Ok(());
     }
-    let projected = projection
-        .modules
-        .get(&parsed.module_id)
-        .ok_or_else(|| {
-            projection
-                .errors
-                .get(&parsed.module_id)
-                .cloned()
-                .unwrap_or_else(|| format!("module-not-in-projection-{}", parsed.module_id))
-        })?;
-    let module_dir =
-        crate::bands::stage_profile::resolve_module_dir(&module_root, &parsed.module_id)?;
+    projection.modules.get(&parsed.module_id).ok_or_else(|| {
+        projection
+            .errors
+            .get(&parsed.module_id)
+            .cloned()
+            .unwrap_or_else(|| format!("module-not-in-projection-{}", parsed.module_id))
+    })?;
+    crate::bands::stage_profile::resolve_module_dir(&module_root, &parsed.module_id)?;
     let mode = UpdateMode::from_apply_flag_with_invocation(parsed.apply, invocation);
     if mode.is_software_apply() {
         crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
     }
-    let execution = match &projected.loaded {
-        LoadedModule::Ladder(manifest) => {
-            let module_receipt_dir = receipt_dir.join("modules").join(&parsed.module_id);
-            let mut routine_states = std::collections::BTreeMap::new();
-            let mut halted_steps = crate::bands::HaltedSteps::new();
-            let files = crate::bands::backfill_files::execute_files(
-                manifest,
-                &module_receipt_dir,
-                mode.software_authorization(),
-                profile.package_authority.as_ref(),
-                mode.invocation(),
-                mode.is_software_apply(),
-                false,
-                &mut routine_states,
-                &projected.steps,
-                &projected.routines,
-                &mut halted_steps,
-            )?;
-            let continue_to_proposals =
-                files.ok || manifest.isolation.as_deref() == Some("per-step");
-            let files_changed = files.changed;
-            let mut execution = ModuleExecution {
-                ok: files.ok,
-                changed: files.changed,
-                operation_count: files.operation_count,
-                first_missing_signal: files.first_missing_signal,
-                placements: files.placements,
-                stamps: files.stamps,
-            };
-            if continue_to_proposals {
-                let proposals = crate::bands::propose_edits::execute_manifest_band(
-                    manifest,
-                    &module_receipt_dir,
-                    &module_dir,
-                    mode.software_authorization(),
-                    profile.package_authority.as_ref(),
-                    mode.invocation(),
-                    mode.is_software_apply(),
-                    &mut routine_states,
-                    &projected.steps,
-                    &projected.routines,
-                    &mut halted_steps,
-                    None,
-                    files_changed,
-                )?;
-                execution.ok &= proposals.ok;
-                execution.changed |= proposals.changed;
-                execution.operation_count += proposals.operation_count;
-                if execution.first_missing_signal.is_none() {
-                    execution.first_missing_signal = proposals.first_missing_signal;
-                }
-                execution.placements.extend(proposals.placements);
-                execution.stamps.extend(proposals.stamps);
-            }
-            Ok::<_, String>(execution)
-        }
-    }?;
+    let mut intent_profile = profile.clone();
+    intent_profile.modules = vec![parsed.module_id.clone()];
+    let execution = crate::bands::run_single_intent_breath(
+        &intent_profile,
+        &module_root,
+        receipt_dir,
+        &mode,
+        &projection,
+        &policy.disabled_modules,
+        None,
+        None,
+        None,
+        &[crate::bands::Band::BackfillFiles, crate::bands::Band::ProposeEdits],
+    )?;
     let first_missing_signal = execution.first_missing_signal.as_deref().unwrap_or("none");
     let mut receipt = json!({
         "schema": "harmonia.update_module.v1",

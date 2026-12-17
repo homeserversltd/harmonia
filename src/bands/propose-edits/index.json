@@ -1,9 +1,0 @@
-{
-  "schema": "harmonia.band-face.v1",
-  "id": "propose-edits",
-  "charter_order": 9,
-  "deed": "Use the owning file tools and proposal projection for proposal and hotfix work.",
-  "movement_status": "fronted",
-  "behavior_owner": "the current band execution path",
-  "movement_a_rule": "Execution work routes through owning tools; the face preserves event, receipt, key, and ordering contracts."
-}
