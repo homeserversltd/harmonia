@@ -102,7 +102,7 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
 }
 
 pub(crate) fn source(step: &ValidatedStep, manifest: &LadderManifest, surface: &str, releases_newer: &mut Vec<Value>) -> Result<bool, String> {
-    let plan = crate::bands::pull_source::routine_source_plan(step, manifest)?;
+    let plan = crate::bands::service_runtime::source_steps::routine_source_plan(step, manifest)?;
     if !plan.destination.join(".git").exists() { return Err("update-check-checkout-unavailable".into()); }
     let candidate = plan.candidates.iter().find(|c| c.kind == crate::atoms::git_artifact::SourceCandidateKind::Git).ok_or("update-check-source-remote-unavailable")?;
     let request = crate::atoms::git_artifact::scoped_request(&plan, candidate, plan.destination.clone());

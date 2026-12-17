@@ -103,7 +103,7 @@ fn execute_routine_tool(
             Ok((outcome, outputs))
         }
 
-        "pull-repo" => crate::bands::pull_source::execute_routine_child(
+        "pull-repo" => crate::bands::service_runtime::source_steps::execute_routine_child(
             "pull-repo",
             requested_permutation,
             args,
@@ -112,7 +112,7 @@ fn execute_routine_tool(
             apply,
             invocation,
         ),
-        "fetch-artifact" => crate::bands::ratchet_binaries::execute_routine_child_with_staging(
+        "fetch-artifact" => crate::bands::service_runtime::ratchet_steps::execute_routine_child_with_staging(
             "fetch-artifact",
             requested_permutation,
             args,
@@ -134,7 +134,7 @@ fn execute_routine_tool(
                 step_id,
             )
         }
-        "build-crate" => crate::bands::ratchet_binaries::execute_routine_child(
+        "build-crate" => crate::bands::service_runtime::ratchet_steps::execute_routine_child(
             "build-crate",
             requested_permutation,
             args,
@@ -143,7 +143,7 @@ fn execute_routine_tool(
             apply,
             invocation,
         ),
-        "place-file" | "backfill-file" => crate::bands::backfill_files::execute_routine_child(
+        "place-file" | "backfill-file" => crate::bands::managed_files::routine_child::execute_routine_child(
             step_id,
             tool,
             requested_permutation,
@@ -160,7 +160,7 @@ fn execute_routine_tool(
                     dispatch_args.insert("target_user".into(), Value::String(user.into()));
                 }
             }
-            crate::bands::restart_services::execute_routine_child(
+            crate::bands::service_runtime::service_steps::execute_routine_child(
                 tool,
                 requested_permutation,
                 &dispatch_args,
@@ -251,6 +251,12 @@ pub(crate) fn execute_validated_step_with_source(
             crate::tools::xenia::execute_refusal(&step.args, software_apply)
         }
 
+        ("package", _) | ("venv", "converge") => crate::bands::package_set::execute_step(
+            step, manifest, module_dir, software_authorization, package_authority, invocation,
+        ),
+        ("aur", _) => crate::bands::aur_ratchet::execute_step(
+            step, manifest, module_dir, software_authorization, invocation,
+        ),
         ("ask", "path-exists") => tools::ask::execute_validated_step(step, module_dir),
         ("staff", "ask") => tools::staff::execute_validated_step(step, software_apply, active_lane, invocation),
         ("command", "capture") | ("command", "act") | ("command", "propose") => {
@@ -303,7 +309,7 @@ pub(crate) fn execute_validated_step_with_source(
             module_changed_before_step,
             invocation,
         ),
-        ("git-artifact", "sync") => crate::bands::pull_source::execute_git_artifact_step(
+        ("git-artifact", "sync") => crate::bands::service_runtime::source_steps::execute_git_artifact_step(
             step,
             manifest,
             module_dir,

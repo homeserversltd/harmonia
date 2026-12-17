@@ -258,7 +258,7 @@ pub(super) fn observe_or_acquire_content_seat(
 ) -> Result<ContentSeatObservation, String> {
     let plan = exact_source_fallback_plan(resolution, expected_head);
     capture_content_prior_head(&plan, preflight_dir)?;
-    let outcome = crate::bands::pull_source::execute_source(&plan, apply, invocation);
+    let outcome = crate::bands::service_runtime::source_steps::execute_source(&plan, apply, invocation);
     write_content_seat_observation(&plan, expected_head, apply, &outcome, preflight_dir)
 }
 
@@ -570,7 +570,7 @@ pub(crate) fn run_engine_preflight(
                 resolved_sha = Some(source_sha.clone());
                 let pinned_plan = source_fallback_plan(&developer_resolution, &source_sha);
                 capture_content_prior_head(&pinned_plan, &preflight_dir)?;
-                let source = crate::bands::pull_source::execute_source(
+                let source = crate::bands::service_runtime::source_steps::execute_source(
                     &pinned_plan,
                     apply,
                     invocation,
