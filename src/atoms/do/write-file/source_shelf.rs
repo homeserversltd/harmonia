@@ -3387,7 +3387,7 @@ fn source_shelf_sweep_with_fault(
             if let Err(blocker) = transaction {
                 let mut rollback_errors = Vec::new();
                 for target in new_launchers.iter().rev() {
-                    if let Err(error) = crate::atoms::r#do::source_shelf::remove_file(
+                    if let Err(error) = remove_file(
                         authorization,
                         invocation,
                         target,
@@ -3406,7 +3406,7 @@ fn source_shelf_sweep_with_fault(
                     }
                 }
                 for (target, backup) in launcher_backups.iter().rev() {
-                    let _ = crate::atoms::r#do::source_shelf::remove_file(
+                    let _ = remove_file(
                         authorization,
                         invocation,
                         target,

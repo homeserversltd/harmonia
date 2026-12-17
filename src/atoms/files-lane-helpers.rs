@@ -1106,7 +1106,7 @@ pub(crate) fn write_convergence_projection(
 #[cfg(test)]
 mod source_shelf_sweep_tests {
     use super::*;
-    use crate::atoms::r#do::source_shelf::{SourceShelfSweepRequest, source_shelf_sweep};
+    use crate::atoms::r#do::write_file::source_shelf::{SourceShelfSweepRequest, source_shelf_sweep};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -1,4 +1,5 @@
 pub(crate) mod place;
+pub(crate) mod source_shelf;
 
 use crate::atoms::comparison::ActionAuthorization;
 use crate::atoms::projectio;

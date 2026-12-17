@@ -1600,7 +1600,7 @@ fn sbin_prerequisite_refusals(
     match shelf_path {
         Some(path) => {
             if let Err(refusal) =
-                crate::atoms::r#do::source_shelf::validate_sbin_installed_target_shelf(&path)
+                crate::atoms::r#do::write_file::source_shelf::validate_sbin_installed_target_shelf(&path)
             {
                 refusals.push(("sbin-source-shelf-sweep".into(), refusal));
             }
