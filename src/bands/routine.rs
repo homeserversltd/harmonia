@@ -408,7 +408,7 @@ fn is_managed_child_name(name: &str) -> bool {
 fn routine_hyalos_intent(
     args: &BTreeMap<String, Value>,
     context: &BTreeMap<String, Value>,
-) -> Option<(String, String)> {
+) -> Option<(String, String, bool)> {
     let kind = args
         .get("hyalos_kind")
         .and_then(|value| resolve_routine_value(value, context).ok())
@@ -417,7 +417,11 @@ fn routine_hyalos_intent(
         .get("hyalos_correlation_id")
         .and_then(|value| resolve_routine_value(value, context).ok())
         .and_then(|value| value.as_str().map(str::to_owned))?;
-    Some((kind, correlation_id))
+    let suppress_blocked = args
+        .get("hyalos_suppress_blocked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some((kind, correlation_id, suppress_blocked))
 }
 
 fn routine_child_failure_signal(detail: &Value, routine_signal: Option<&str>) -> String {
@@ -465,7 +469,7 @@ fn routine_child_failure_signal(detail: &Value, routine_signal: Option<&str>) ->
 }
 
 fn emit_routine_child_outcome(
-    intent: Option<&(String, String)>,
+    intent: Option<&(String, String, bool)>,
     child: &ProjectedRoutineChild,
     status: &str,
     ok: bool,
@@ -474,13 +478,13 @@ fn emit_routine_child_outcome(
     routine_signal: Option<&str>,
     apply: bool,
 ) {
-    let Some((kind, correlation_id)) = intent else {
+    let Some((kind, correlation_id, suppress_blocked)) = intent else {
         return;
     };
     if !apply {
         return;
     }
-    if kind.as_str() == "xenia" && status == "blocked" {
+    if *suppress_blocked && status == "blocked" {
         return;
     }
     if ok && !changed {
@@ -702,6 +706,7 @@ pub(crate) fn execute_routine(
         } else {
             args.remove("hyalos_kind");
             args.remove("hyalos_correlation_id");
+            args.remove("hyalos_suppress_blocked");
             let child_step = ValidatedStep {
                 step_id: child.name.clone(),
                 tool: child.tool.clone(),

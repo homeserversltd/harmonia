@@ -375,6 +375,7 @@ pub(crate) fn reshape_routines(manifest: &mut LadderManifest) -> Result<(), Stri
                 child.args.insert("digest_supplier".into(), json!("release"));
             }
             child.args.insert("hyalos_kind".into(), json!("xenia"));
+            child.args.insert("hyalos_suppress_blocked".into(), json!(true));
             child.args.insert("hyalos_correlation_id".into(), json!(id));
         }
         let pull = step.steps.iter().position(|c| c.name == "pull-repo").ok_or("xenia-pull-repo-missing")?;

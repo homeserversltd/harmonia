@@ -10,6 +10,17 @@ pub(crate) const SET_INTERACTABLE_ID: &str = "household-zone-set";
 const MODULE_ID: &str = "household-time";
 const MARKER: &str = "household_zone_role";
 
+pub(crate) fn proposal_eligible_for_certificate() -> bool {
+    crate::device_profile::certificate_product().as_deref() == Ok("homeserver")
+}
+
+pub(crate) fn set_proposal_eligible_for_certificate() -> bool {
+    matches!(
+        crate::device_profile::certificate_product().as_deref(),
+        Ok("hometv" | "homesi" | "homeconsole")
+    )
+}
+
 #[derive(Clone)]
 enum Fact {
     Fresh,

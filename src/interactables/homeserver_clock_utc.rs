@@ -15,6 +15,10 @@ const TIMEDATECTL_DEFAULT: &str = "/usr/bin/timedatectl";
 const OBSERVATION_LIMIT: usize = 512;
 const COMMAND_TIMEOUT_SECS: u64 = 15;
 
+pub(crate) fn proposal_eligible_for_profile(profile: &Profile) -> bool {
+    profile.id == "homeserver" && profile.identity == "homeserver"
+}
+
 /// Keep clock-specific evidence in this additive marker. The generic `evidence`
 /// slot stays null because its canonical receipt one-of does not admit a clock variant.
 /// Unknown marker fields survive a read/refresh cycle.
