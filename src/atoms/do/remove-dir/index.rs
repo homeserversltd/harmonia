@@ -8,6 +8,30 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[allow(dead_code)]
+pub(crate) fn remove_tree(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_remove_tree(&authorization, path, crate::atoms::projectio::RemoveTree::Tree, false)
+}
+
+#[allow(dead_code)]
+pub(crate) fn remove_empty(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_remove_tree(&authorization, path, crate::atoms::projectio::RemoveTree::Empty, false)
+}
+
+#[allow(dead_code)]
+pub(crate) fn remove_scratch_tree(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_scratch_remove_tree(&authorization, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn remove_scratch_dir(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_scratch_remove_dir(&authorization, path)
+}
+
 static RESTORE_LINK_NONCE: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn owner_remove_empty_at(

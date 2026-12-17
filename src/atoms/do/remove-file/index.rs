@@ -4,6 +4,25 @@ use crate::atoms::comparison::ActionAuthorization;
 
 use std::path::Path;
 
+#[allow(dead_code)]
+pub(crate) fn owner_unlink_at(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    path: Option<&Path>,
+) -> std::io::Result<()> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_at_unlink(witness, dir, name, false, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn remove_scratch_raw(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_scratch_remove(&authorization, path)
+}
+
 pub(crate) fn owner_remove_if_current(
     authorization: ActionAuthorization,
     invocation: InvocationKey,

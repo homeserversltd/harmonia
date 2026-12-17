@@ -4,6 +4,32 @@ use std::fs;
 
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)]
+pub(crate) fn owner_make_dir_at(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+    mode: u32,
+    path: Option<&Path>,
+) -> std::io::Result<std::fs::File> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_at_make_dir(witness, parent, name, mode, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn make_dir_raw(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_make_dir(&authorization, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn make_scratch_dir(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let _ = invocation;
+    crate::atoms::projectio::act_scratch_make_dir(&authorization, path)
+}
+
 pub(crate) fn create_dir_all(
     authorization: &ActionAuthorization,
     invocation: InvocationKey,

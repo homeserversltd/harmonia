@@ -244,3 +244,63 @@ pub(crate) fn atomic_write_bytes_with_ownership(
     put(authorization, target, bytes, mode, uid, gid)
         .map_err(|error| format!("files-atomic-promote-failed {}: {error}", target.display()))
 }
+#[allow(dead_code)]
+pub(crate) fn owner_create_new_at(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    mode: u32,
+    path: Option<&std::path::Path>,
+) -> std::io::Result<std::fs::File> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_at_create_new(witness, dir, name, mode, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn owner_fd_write(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    bytes: &[u8],
+    path: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_fd_write(witness, fd, bytes, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn owner_strike(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    request: crate::atoms::projectio::Request<'_>,
+) -> Result<crate::atoms::projectio::Receipt, String> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::strike(request)
+}
+
+#[allow(dead_code)]
+pub(crate) fn put_with_metadata(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    target: &std::path::Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    uid: Option<u32>,
+    gid: Option<u32>,
+) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_put(&authorization, target, bytes, mode, uid, gid)
+}
+
+#[allow(dead_code)]
+pub(crate) fn sync_path(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_sync(&authorization, path)
+}

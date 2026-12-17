@@ -6,6 +6,26 @@ use serde_json::{json, Value};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+
+#[allow(dead_code)]
+pub(crate) fn owner_fd_chown(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    path: Option<&Path>,
+) -> std::io::Result<()> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_fd_owner(witness, fd, uid, gid, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn scratch_chown(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_scratch_chown(&authorization, path, uid, gid)
+}
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
     pub path: PathBuf,

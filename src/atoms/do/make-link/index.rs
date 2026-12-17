@@ -190,3 +190,16 @@ pub(crate) fn symlink(
 ) -> Result<(), String> {
     Err("make-link-unsupported".into())
 }
+#[allow(dead_code)]
+pub(crate) fn owner_fd_link_at(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    path: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_fd_link(witness, fd, dir, name, path)
+}

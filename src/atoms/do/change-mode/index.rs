@@ -6,6 +6,25 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use std::path::{Path, PathBuf};
+
+#[allow(dead_code)]
+pub(crate) fn owner_fd_chmod(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    mode: u32,
+    path: Option<&Path>,
+) -> std::io::Result<()> {
+    let _ = (authorization, invocation);
+    crate::atoms::projectio::act_fd_mode(witness, fd, mode, path)
+}
+
+#[allow(dead_code)]
+pub(crate) fn scratch_mode(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path, mode: u32) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_scratch_mode(&authorization, path, mode)
+}
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
     pub path: PathBuf,

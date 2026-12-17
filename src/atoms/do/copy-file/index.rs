@@ -6,6 +6,12 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+#[allow(dead_code)]
+pub(crate) fn scratch_copy(authorization: ActionAuthorization, invocation: InvocationKey, source: &Path, target: &Path, mode: Option<u32>) -> std::io::Result<()> {
+    let _ = invocation;
+    crate::atoms::projectio::act_scratch_copy(&authorization, source, target, mode)
+}
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
     pub source: PathBuf,
