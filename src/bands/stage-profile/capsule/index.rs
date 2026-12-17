@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use crate::atoms::ask::git_head_sha;
 
 const CAPSULE_SCHEMA: &str = "harmonia.capsule.v1";
 
@@ -1564,22 +1564,6 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8], key: &InvocationKey) -> Result<
         },
     )?;
     Ok(())
-}
-
-fn git_head_sha(root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if sha.len() != 40 || !sha.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(sha)
 }
 
 fn rel_slash(path: &Path) -> String {

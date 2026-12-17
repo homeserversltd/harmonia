@@ -142,14 +142,7 @@ fn config_history_path(manifest: &LadderManifest, source: &Path, target: &Path, 
     Some((root, relative))
 }
 
-fn history_command(root: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new("git");
-    command.arg("--no-optional-locks").arg("-c").arg(format!("safe.directory={}", root.display())).arg("-C").arg(root)
-        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0")
-        .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_OBJECT_DIRECTORY").env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-    command
-}
+use crate::atoms::ask::{git_oid, history_blob_at, history_git};
 
 fn config_reference_changed_at(
     manifest: &LadderManifest,
@@ -164,51 +157,7 @@ fn config_reference_changed_at(
         crate::atoms::files::validate_relative_path(&relative).ok()?;
         Some((root, relative))
     })?;
-    let output = history_command(&root)
-        .args(["log", "-1", "--format=%cI", "--"])
-        .arg(relative)
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let mut lines = std::str::from_utf8(&output.stdout).ok()?.lines();
-    let date = lines.next()?.trim();
-    (!date.is_empty() && !date.contains('\r') && lines.next().is_none()).then(|| date.to_owned())
-}
-
-fn history_git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut command = history_command(root);
-    command.args(args)
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = command.spawn().map_err(|error| format!("config-history-git-start: {error}"))?;
-    if let Some(bytes) = input {
-        child.stdin.take().ok_or("config-history-stdin-missing")?.write_all(bytes)
-            .map_err(|error| format!("config-history-stdin: {error}"))?;
-    }
-    let output = child.wait_with_output().map_err(|error| format!("config-history-git-wait: {error}"))?;
-    if !output.status.success() { return Err("config-history-git-failed".into()); }
-    Ok(output.stdout)
-}
-
-fn git_oid(bytes: &[u8]) -> Option<String> {
-    let oid = std::str::from_utf8(bytes).ok()?.trim();
-    if matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
-        Some(oid.to_owned())
-    } else { None }
-}
-
-fn history_blob_at(root: &Path, commit: &str, path: &Path) -> Option<(String, Vec<u8>)> {
-    if git_oid(commit.as_bytes()).is_none() { return None; }
-    let spec = format!("{}:{}", commit, path.to_str()?);
-    let oid = git_oid(&history_git(root, &["rev-parse", "--verify", &spec], None).ok()?)?;
-    let bytes = history_git(root, &["cat-file", "blob", &oid], None).ok()?;
-    Some((oid, bytes))
+    crate::atoms::ask::history_changed_at(&root, &relative)
 }
 
 fn resolve_config_ancestor(manifest: &LadderManifest, source: &Path, target: &Path, live: &[u8], reference: &[u8], prior: Option<&Interactable>, prior_head: Option<&str>) -> Result<ConfigAncestor, String> {
@@ -228,30 +177,7 @@ fn resolve_config_ancestor(manifest: &LadderManifest, source: &Path, target: &Pa
     };
     let live_oid = git_oid(&history_git(&root, &["hash-object", "--stdin"], Some(live))?)
         .ok_or("config-history-live-id-invalid")?;
-    let find = format!("--find-object={live_oid}");
-    let path_text = path.to_str().ok_or("config-history-path-not-utf8")?;
-    let mut child = history_command(&root).args(["log", "--format=%H", &find, "--", path_text])
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null()).spawn()
-        .map_err(|error| format!("config-history-log-start: {error}"))?;
-    let stdout = child.stdout.take().ok_or("config-history-log-output-missing")?;
-    let mut found = None;
-    let mut read_error = None;
-    use std::io::BufRead;
-    for line in std::io::BufReader::new(stdout).lines() {
-        match line {
-            Ok(line) if found.is_none() => {
-                if let Some((oid, bytes)) = history_blob_at(&root, &line, &path) {
-                    if oid == live_oid && bytes == live { found = Some((oid, bytes)); }
-                }
-            }
-            Ok(_) => {}
-            Err(error) => { read_error = Some(error); break; }
-        }
-    }
-    let status = child.wait().map_err(|error| format!("config-history-log-wait: {error}"))?;
-    if let Some(error) = read_error { return Err(format!("config-history-log-read: {error}")); }
-    if !status.success() { return Err("config-history-log-failed".into()); }
+    let found = crate::atoms::ask::history_find_blob(&root, &path, &live_oid, live)?;
     if let Some((oid, bytes)) = found { return Ok(ConfigAncestor::Named { oid, bytes }); }
     if let Some(head) = prior_head {
         if let Some((oid, bytes)) = history_blob_at(&root, head, &path) {

@@ -2,6 +2,14 @@
 #[path = "ruyi.rs"]
 pub(crate) mod ruyi;
 
+pub(crate) fn sync_engine_dir(directory: &std::fs::File) -> std::io::Result<()> {
+    directory.sync_all()
+}
+
+pub(crate) fn sync_engine_file(file: &std::fs::File) -> std::io::Result<()> {
+    file.sync_all()
+}
+
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct StateReceipt {
     pub struck_bytes: Vec<u8>,

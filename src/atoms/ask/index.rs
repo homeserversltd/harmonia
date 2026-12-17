@@ -76,6 +76,135 @@ const OUTPUT_LIMIT: usize = 16 * 1024;
 pub(crate) const DOOR_REPLY_LIMIT: usize = 4 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 
+/// The unlock failure is distinguishable from a failure to acquire the probe.
+#[derive(Debug)]
+pub(crate) struct FlockProbeReleaseError(std::io::Error);
+impl std::fmt::Display for FlockProbeReleaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { self.0.fmt(f) }
+}
+impl std::error::Error for FlockProbeReleaseError {}
+
+pub(crate) fn probe_exclusive_flock_free(file: &File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock { return Ok(false); }
+        return Err(error);
+    }
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } != 0 {
+        let error = std::io::Error::last_os_error();
+        return Err(std::io::Error::new(error.kind(), FlockProbeReleaseError(error)));
+    }
+    Ok(true)
+}
+
+pub(crate) fn local_datetime_for_unix_seconds(seconds: u64) -> Result<String, String> {
+    let instant = format!("@{seconds}");
+    let output = Command::new("/usr/bin/date")
+        .env_clear().env("TZ", ":/etc/localtime").env("LC_ALL", "C").env("LANG", "C")
+        .arg("--date").arg(instant).arg("+%F %T").output()
+        .map_err(|error| format!("hermes-maintenance-daily-window-clock-unavailable: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("hermes-maintenance-daily-window-clock-unavailable: exit_code={:?}", output.status.code()));
+    }
+    Ok(std::str::from_utf8(&output.stdout)
+        .map_err(|_| "hermes-maintenance-daily-window-clock-invalid")?
+        .trim_end_matches('\n').to_owned())
+}
+
+pub(crate) fn git_head_sha(root: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .ok()?;
+    if !out.status.success() { return None; }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.len() != 40 || !sha.chars().all(|ch| ch.is_ascii_hexdigit()) { return None; }
+    Some(sha)
+}
+
+fn history_command(root: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command.arg("--no-optional-locks").arg("-c").arg(format!("safe.directory={}", root.display())).arg("-C").arg(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY").env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+    command
+}
+
+pub(crate) fn history_changed_at(root: &Path, relative: &Path) -> Option<String> {
+    let output = history_command(root)
+        .args(["log", "-1", "--format=%cI", "--"])
+        .arg(relative)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .stderr(std::process::Stdio::null())
+        .output().ok()?;
+    if !output.status.success() { return None; }
+    let mut lines = std::str::from_utf8(&output.stdout).ok()?.lines();
+    let date = lines.next()?.trim();
+    (!date.is_empty() && !date.contains('\r') && lines.next().is_none()).then(|| date.to_owned())
+}
+
+pub(crate) fn history_git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut command = history_command(root);
+    command.args(args)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = command.spawn().map_err(|error| format!("config-history-git-start: {error}"))?;
+    if let Some(bytes) = input {
+        child.stdin.take().ok_or("config-history-stdin-missing")?.write_all(bytes)
+            .map_err(|error| format!("config-history-stdin: {error}"))?;
+    }
+    let output = child.wait_with_output().map_err(|error| format!("config-history-git-wait: {error}"))?;
+    if !output.status.success() { return Err("config-history-git-failed".into()); }
+    Ok(output.stdout)
+}
+
+pub(crate) fn git_oid(bytes: &[u8]) -> Option<String> {
+    let oid = std::str::from_utf8(bytes).ok()?.trim();
+    if matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        Some(oid.to_owned())
+    } else { None }
+}
+
+pub(crate) fn history_blob_at(root: &Path, commit: &str, path: &Path) -> Option<(String, Vec<u8>)> {
+    if git_oid(commit.as_bytes()).is_none() { return None; }
+    let spec = format!("{}:{}", commit, path.to_str()?);
+    let oid = git_oid(&history_git(root, &["rev-parse", "--verify", &spec], None).ok()?)?;
+    let bytes = history_git(root, &["cat-file", "blob", &oid], None).ok()?;
+    Some((oid, bytes))
+}
+
+pub(crate) fn history_find_blob(root: &Path, path: &Path, live_oid: &str, live: &[u8]) -> Result<Option<(String, Vec<u8>)>, String> {
+    let find = format!("--find-object={live_oid}");
+    let path_text = path.to_str().ok_or("config-history-path-not-utf8")?;
+    let mut child = history_command(root).args(["log", "--format=%H", &find, "--", path_text])
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null()).spawn()
+        .map_err(|error| format!("config-history-log-start: {error}"))?;
+    let stdout = child.stdout.take().ok_or("config-history-log-output-missing")?;
+    let mut found = None;
+    let mut read_error = None;
+    for line in std::io::BufReader::new(stdout).lines() {
+        match line {
+            Ok(line) if found.is_none() => {
+                if let Some((oid, bytes)) = history_blob_at(root, &line, path) {
+                    if oid == live_oid && bytes == live { found = Some((oid, bytes)); }
+                }
+            }
+            Ok(_) => {}
+            Err(error) => { read_error = Some(error); break; }
+        }
+    }
+    let status = child.wait().map_err(|error| format!("config-history-log-wait: {error}"))?;
+    if let Some(error) = read_error { return Err(format!("config-history-log-read: {error}")); }
+    if !status.success() { return Err("config-history-log-failed".into()); }
+    Ok(found)
+}
+
 pub(crate) fn is_hex_sha(s: &str) -> bool {
     s.len() >= 7 && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }

@@ -12,7 +12,6 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -137,26 +136,7 @@ pub(crate) fn local_clock() -> Result<LocalClock, String> {
     if seconds > i64::MAX as u64 {
         return Err("hermes-maintenance-daily-window-clock-out-of-range".into());
     }
-    let instant = format!("@{seconds}");
-    let output = Command::new("/usr/bin/date")
-        .env_clear()
-        .env("TZ", ":/etc/localtime")
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .arg("--date")
-        .arg(instant)
-        .arg("+%F %T")
-        .output()
-        .map_err(|error| format!("hermes-maintenance-daily-window-clock-unavailable: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "hermes-maintenance-daily-window-clock-unavailable: exit_code={:?}",
-            output.status.code()
-        ));
-    }
-    let rendered = std::str::from_utf8(&output.stdout)
-        .map_err(|_| "hermes-maintenance-daily-window-clock-invalid")?
-        .trim_end_matches('\n');
+    let rendered = crate::atoms::ask::local_datetime_for_unix_seconds(seconds)?;
     if rendered.len() != 19 || rendered.as_bytes()[10] != b' ' {
         return Err("hermes-maintenance-daily-window-clock-invalid".into());
     }
@@ -464,11 +444,10 @@ impl SafeDirectories {
                 validate_days_directory_owner(&directory)?;
             }
             validate_days_directory(&directory)?;
-            if created && unsafe { libc::fsync(self.base.as_raw_fd()) } != 0 {
-                return Err(format!(
-                    "hermes-maintenance-daily-window-record-base-sync-failed: {}",
-                    std::io::Error::last_os_error()
-                ));
+            if created {
+                attest::sync_engine_dir(&self.base).map_err(|error| format!(
+                    "hermes-maintenance-daily-window-record-base-sync-failed: {error}"
+                ))?;
             }
             self.days = Some(directory);
         }
@@ -502,7 +481,7 @@ impl SafeDirectories {
                 .map_err(|error| {
                     format!("hermes-maintenance-daily-window-record-mode-failed: {error}")
                 })?;
-            file.sync_all().map_err(|error| {
+            attest::sync_engine_file(&file).map_err(|error| {
                 format!("hermes-maintenance-daily-window-record-sync-failed: {error}")
             })?;
             let metadata = file.metadata().map_err(|error| {
@@ -531,12 +510,9 @@ impl SafeDirectories {
                 "hermes-maintenance-daily-window-record-promote-failed: {error}"
             ));
         }
-        if unsafe { libc::fsync(days.as_raw_fd()) } != 0 {
-            return Err(format!(
-                "hermes-maintenance-daily-window-record-directory-sync-failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
+        attest::sync_engine_dir(days).map_err(|error| format!(
+            "hermes-maintenance-daily-window-record-directory-sync-failed: {error}"
+        ))?;
         Ok(())
     }
 }

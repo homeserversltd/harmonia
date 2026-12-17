@@ -653,19 +653,17 @@ pub(super) fn updater_is_live(root: &Path, owner: &OwnerContext) -> Result<bool,
             if !metadata.is_file() || metadata.nlink() != 1 || metadata.uid() != owner.uid {
                 return Err("upstream-update-lock-not-owner-controlled".into());
             }
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
-                let error = std::io::Error::last_os_error();
-                if error.kind() == std::io::ErrorKind::WouldBlock {
-                    return Ok(true);
+            match crate::atoms::ask::probe_exclusive_flock_free(&file) {
+                Ok(false) => return Ok(true),
+                Ok(true) => {}
+                Err(error) => {
+                    let prefix = if error.get_ref().is_some_and(|inner| inner.is::<crate::atoms::ask::FlockProbeReleaseError>()) {
+                        "upstream-update-lock-probe-release-failed"
+                    } else {
+                        "upstream-update-lock-probe-failed"
+                    };
+                    return Err(format!("{prefix}: {error}"));
                 }
-                return Err(format!("upstream-update-lock-probe-failed: {error}"));
-            }
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) } != 0 {
-                return Err(format!(
-                    "upstream-update-lock-probe-release-failed: {}",
-                    std::io::Error::last_os_error()
-                ));
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
