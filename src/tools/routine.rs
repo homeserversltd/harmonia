@@ -816,7 +816,7 @@ pub(crate) fn execute_validated_step_with_source(
             invocation.filter(|_| software_apply),
         ),
         ("hermes-appearance", "offer") => {
-            tools::hermes_appearance::execute_validated_step(step, manifest, module_dir, source_module_dir)
+            crate::bands::config_propose::hermes_appearance::execute_validated_step(step, manifest, module_dir, source_module_dir)
         }
 
         _ => Err(format!(

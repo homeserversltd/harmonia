@@ -610,7 +610,7 @@ fn interactable_run_args_value(
         let path = crate::ledger::database_path();
         let Some(item) = crate::ledger::load_proposal(id)? else {
             let feed = make_feed(Vec::new());
-            if crate::tools::hermes_appearance::has_current_successful_completion(&feed, id)? {
+            if crate::bands::config_propose::hermes_appearance::has_current_successful_completion(&feed, id)? {
                 return Ok(ActionOutcome::no_output());
             }
             return Err(format!("interactable-unknown-id {id}"));
@@ -633,7 +633,7 @@ fn interactable_run_args_value(
         match item.kind.as_str() {
             "ruyi-bump" => return run_ruyi_bump(&path, &mut feed, position, &item),
             "household-trust-renew" => return run_household_trust_renew(&path, &item),
-            "hermes-appearance" => return Ok(crate::tools::hermes_appearance::run_interactable_value(&path, &item, invocation.and_then(crate::Invocation::key))),
+            "hermes-appearance" => return Ok(crate::bands::config_propose::hermes_appearance::run_interactable_value(&path, &item, invocation.and_then(crate::Invocation::key))),
             "toolchain-ratchet" => {
                 return run_toolchain_ratchet(&path, &mut feed, position, &item, invocation)
             }
@@ -782,7 +782,7 @@ fn run_file_config_proposal(
     let accepted = crate::ledger::with_proposal_transaction(|connection| {
         let Some(item) = crate::ledger::load_proposal_on(connection, proposal_id)? else {
             let feed = make_feed(Vec::new());
-            if crate::tools::hermes_appearance::has_current_successful_completion(
+            if crate::bands::config_propose::hermes_appearance::has_current_successful_completion(
                 &feed,
                 proposal_id,
             )? {

@@ -488,7 +488,7 @@ fn compose_feed(
         FeedPersistenceIntent::HermesAppearanceOffer { module_id, entry } => {
             let adopted = crate::ledger::adopted_homes_on(connection, module_id)?;
             let entry = entry.clone().and_then(|entry| {
-                crate::tools::hermes_appearance::constrain_offer_to_unadopted(entry, &adopted)
+                crate::bands::config_propose::hermes_appearance::constrain_offer_to_unadopted(entry, &adopted)
             });
             let keep_index = entry.as_ref().and_then(|candidate| {
                 feed.interactables.iter().position(|current| {

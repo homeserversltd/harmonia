@@ -4,6 +4,8 @@ pub(crate) mod managed_files;
 pub(crate) mod backfill_files;
 #[path = "compare/index.rs"]
 pub(crate) mod compare;
+#[path = "config-propose/index.rs"]
+pub(crate) mod config_propose;
 #[path = "aur-ratchet/index.rs"]
 pub(crate) mod aur_ratchet;
 #[path = "install-packages/index.rs"]
