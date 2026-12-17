@@ -523,7 +523,9 @@ pub(crate) fn execute_manifest_modules(
 }
 
 #[cfg(test)]
-use crate::bands::service_runtime::ratchet_steps::select_fetch_artifact_output;
+use crate::bands::service_runtime::ratchet_steps::{
+    execute_routine_child, select_fetch_artifact_output,
+};
 
 #[cfg(test)]
 mod tests {
