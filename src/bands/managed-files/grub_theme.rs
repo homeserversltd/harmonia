@@ -291,10 +291,14 @@ fn scratch_dir(path: &Path, invocation: Option<&Key>) -> Result<(), String> {
 }
 
 fn rename(from: &Path, to: &Path, sf: bool, st: bool, invocation: Option<&Key>) -> Result<(), String> {
-    if !from.exists() { return Err(format!("grub-rename-source-missing:{}", from.display())); }
+    let moved = std::cell::Cell::new(false);
     primitive("rename", json!({"from":from,"to":to}), invocation,
-        || Ok(!from.exists() && to.exists()),
-        |a, k| crate::atoms::r#do::rename::rename_lanes(a, k, from, to, sf, st).map_err(|e| e.to_string()))
+        || Ok(moved.get() && !from.exists() && to.exists()),
+        |a, k| {
+            crate::atoms::r#do::rename::rename_lanes(a, k, from, to, sf, st).map_err(|e| e.to_string())?;
+            moved.set(true);
+            Ok(())
+        })
 }
 
 fn remove_scratch(path: &Path, invocation: Option<&Key>) -> Result<(), String> {
