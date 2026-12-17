@@ -16,6 +16,7 @@ Environment=JELLYFIN_WEB_DIR=/usr/share/jellyfin/web
 ExecStart=/usr/bin/jellyfin
 CPUWeight=10000
 IOWeight=10000
+TimeoutStopSec=15s
 
 [Install]
 WantedBy=multi-user.target
