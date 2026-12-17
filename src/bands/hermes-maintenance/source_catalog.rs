@@ -44,7 +44,8 @@ pub(super) fn safe_url(value: &str) -> bool {
         let authority = rest.split('/').next().unwrap_or("");
         return !authority.is_empty() && (!authority.contains('@') || authority.strip_prefix("git@").is_some_and(|host| !host.is_empty() && !host.contains('@'))) && rest.contains('/');
     }
-    value.starts_with("git@") && value.contains(':') && value.contains('/')
+    value.strip_prefix("git@").and_then(|rest| rest.split_once(':'))
+        .is_some_and(|(host, path)| !host.is_empty() && !host.contains('@') && !path.is_empty())
 }
 
 fn normalized(value: &str) -> &str {
