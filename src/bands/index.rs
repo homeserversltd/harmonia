@@ -26,6 +26,8 @@ pub(crate) mod migrations;
 pub(crate) mod module_artifact_debt;
 pub(crate) mod routine;
 pub(crate) mod source_authority;
+pub(crate) mod intent_walk;
+pub(crate) use intent_walk::run_single_intent_breath;
 #[path = "report-home/index.rs"]
 pub(crate) mod report_home;
 #[path = "restart-services/index.rs"]
@@ -199,16 +201,6 @@ pub(crate) fn walk_breath(mut enter: impl FnMut(EngineBreath) -> Result<(), Stri
     first_error.map_or(Ok(()), Err)
 }
 
-fn walk_intent(mut enter: impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
-    pull_source::enter(&mut enter)?;
-    compare::enter(&mut enter)?;
-    install_packages::enter(&mut enter)?;
-    ratchet_binaries::enter(&mut enter)?;
-    backfill_files::enter(&mut enter)?;
-    restart_services::enter(&mut enter)?;
-    propose_edits::enter(&mut enter)
-}
-
 fn record_downstream_blocked_for_module(
     state: &mut crate::bands::report_home::RunState,
     current_module: &str,
@@ -284,43 +276,6 @@ use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
-
-fn run_stale_interactables_epilogue(
-    profile: &Profile,
-    projection: &ProfileProjection,
-    disabled_modules: &BTreeSet<String>,
-    states: &mut BTreeMap<String, ModuleExecution>,
-    halted_modules: &BTreeSet<String>,
-    halted_steps: &HaltedSteps,
-    propose_result: Result<(), String>,
-) -> Result<(), String> {
-    let is_held = |result: &ModuleExecution| result.placements.iter().any(|p| p.get("tool").and_then(serde_json::Value::as_str) == Some("hold-seat") && p.get("status").and_then(serde_json::Value::as_str) == Some("held"));
-    let observed_modules = states.iter()
-        .filter(|(id, result)| result.ok && !is_held(result) && !halted_modules.contains(*id))
-        .map(|(id, _)| id.clone()).collect();
-    let eligible_modules = states.iter()
-        .filter(|(id, result)| propose_result.is_ok() && result.ok && !is_held(result) && result.operation_count > 0
-            && !halted_modules.contains(*id)
-            && !disabled_modules.contains(*id)
-            && !projection.authority_excluded.contains(*id)
-            && projection.modules.contains_key(*id)
-            && !halted_steps.keys().any(|(module, _)| module == *id))
-        .map(|(id, _)| id.clone()).collect();
-    let prune_result = crate::bands::config_propose::prune_stale_interactables(
-        profile, &observed_modules, &eligible_modules, projection,
-    );
-    propose_result?;
-    for (module, id) in prune_result? {
-        if let Some(result) = states.get_mut(&module) {
-            result.placements.push(serde_json::json!({
-                "step_id":"prune-stale-interactables", "tool":"interactables",
-                "band":"ProposeEdits", "module":module, "id":id,
-                "status":"retired", "reason":"target-undeclared", "ok":true, "changed":true
-            }));
-        }
-    }
-    Ok(())
-}
 
 pub(crate) fn run_profile_engine(
     profile: &Profile,
@@ -698,7 +653,6 @@ pub(crate) fn run_profile_engine_with_projection(
                 stage_result?;
             }
             EngineBreath::WalkIntents => {
-                let mut walk_propose_result = Ok(());
                 if let Some(error) = compare_gate_error.take() {
                     let named = format!("band=Compare failure={error}");
                     state.ok = false;
@@ -707,210 +661,52 @@ pub(crate) fn run_profile_engine_with_projection(
                         state.first_missing_signal = named;
                     }
                     state.band_failures.push(serde_json::json!({"band":"Compare", "status":"failed", "failure":error}));
-                    walk_propose_result = Err(error);
+                    let _ = config_propose::run_stale_interactables_epilogue(
+                        &active_profile,
+                        &active_projection,
+                        &device_module_policy.disabled_modules,
+                        &mut state.module_states,
+                        &halted_modules,
+                        &halted_steps,
+                        Err(error),
+                    );
+                    state.module_count = active_profile.modules.len();
                 } else {
+                    let mut walk_propose_result = Ok(());
                     for module_id in &active_profile.modules {
-                        let scope = if apply && !halted_modules.contains(module_id) {
-                            active_projection.modules.get(module_id).and_then(|module| {
-                                let crate::bands::stage_profile::projection::LoadedModule::Ladder(manifest) = &module.loaded;
-                                manifest.hold_scope.as_deref()
-                            })
-                        } else { None };
-                        let _hold_guard = if let Some(scope) = scope {
-                            match crate::atoms::r#do::transaction::convergence_lock::try_acquire_module_hold(scope) {
-                                Ok(crate::atoms::r#do::transaction::convergence_lock::ModuleHoldAcquisition::Held) => {
-                                    state.module_states.insert(module_id.clone(), ModuleExecution::held(module_id, scope));
-                                    state.operation_count += 1;
-                                    continue;
-                                }
-                                Ok(crate::atoms::r#do::transaction::convergence_lock::ModuleHoldAcquisition::Acquired(guard)) => Some(guard),
-                                Err(error) => {
-                                    state.ok = false;
-                                    if state.first_missing_signal == "none" { state.first_missing_signal = error.clone(); }
-                                    state.module_states.insert(module_id.clone(), ModuleExecution {
-                                        ok: false, changed: false, operation_count: 0,
-                                        first_missing_signal: Some(error), placements: Vec::new(), stamps: Vec::new(),
-                                    });
-                                    continue;
-                                }
-                            }
-                        } else { None };
                         let mut intent_profile = active_profile.clone();
                         intent_profile.modules = vec![module_id.clone()];
-                        let result = walk_intent(|band| {
-                            record_downstream_blocked_for_module(&mut state, module_id, &halted_modules, &halt_origins, &halted_steps, band);
-                            let band_result = (|| -> Result<(), String> {
-                                match band {
-                                    crate::bands::Band::PullSource => {
-                                        // Primitive rolling-update acquisition already ran; routine children still visit this band.
-                                        crate::bands::pull_source::execute_manifest_modules(
-                                            &intent_profile,
-                                            receipt_dir,
-                                            mode,
-                                            apply,
-                                            &device_module_policy.disabled_modules,
-                                            &active_projection,
-                                            &mut state.module_states,
-                                            &mut routine_states,
-                                            &mut halted_modules,
-                                            &mut halted_steps,
-                                            &mut state.module_count,
-                                            &mut state.operation_count,
-                                            &mut state.changed,
-                                            &mut state.ok,
-                                            &mut state.first_missing_signal,
-                                        )?;
-                                    }
-                                    crate::bands::Band::Compare => {
-                                        crate::bands::compare::execute_manifest_modules(
-                                            &intent_profile,
-                                            receipt_dir,
-                                            mode,
-                                            apply,
-                                            &device_module_policy.disabled_modules,
-                                            &active_projection,
-                                            &mut state.module_states,
-                                            &mut routine_states,
-                                            &mut halted_modules,
-                                            &mut halted_steps,
-                                            &mut state.module_count,
-                                            &mut state.operation_count,
-                                            &mut state.changed,
-                                            &mut state.ok,
-                                            &mut state.first_missing_signal,
-                                        )?;
-                                    }
-                                    crate::bands::Band::InstallPackages => {
-                                        crate::bands::install_packages::execute_manifest_modules(
-                                            &intent_profile,
-                                            receipt_dir,
-                                            mode,
-                                            apply,
-                                            &device_module_policy.disabled_modules,
-                                            &active_projection,
-                                            &mut state.module_states,
-                                            &mut routine_states,
-                                            &mut halted_modules,
-                                            &mut halted_steps,
-                                            &mut state.module_count,
-                                            &mut state.operation_count,
-                                            &mut state.changed,
-                                            &mut state.ok,
-                                            &mut state.first_missing_signal,
-                                        )?;
-                                    }
-                                    crate::bands::Band::RestartServices => {
-                                        crate::bands::restart_services::execute_manifest_modules(
-                                            &intent_profile,
-                                            receipt_dir,
-                                            mode,
-                                            apply,
-                                            &device_module_policy.disabled_modules,
-                                            &active_projection,
-                                            &mut state.module_states,
-                                            &mut routine_states,
-                                            &mut halted_modules,
-                                            &mut halted_steps,
-                                            &mut state.module_count,
-                                            &mut state.operation_count,
-                                            &mut state.changed,
-                                            &mut state.ok,
-                                            &mut state.first_missing_signal,
-                                        )?;
-                                    }
-                                    crate::bands::Band::RatchetBinaries => {
-                                        crate::bands::ratchet_binaries::execute_manifest_modules(
-                                            &intent_profile,
-                                            receipt_dir,
-                                            mode,
-                                            apply,
-                                            &device_module_policy.disabled_modules,
-                                            &active_projection,
-                                            &mut state.module_states,
-                                            &mut routine_states,
-                                            &mut halted_modules,
-                                            &mut halted_steps,
-                                            &mut state.module_count,
-                                            &mut state.operation_count,
-                                            &mut state.changed,
-                                            &mut state.ok,
-                                            &mut state.first_missing_signal,
-                                            carrier.or_else(|| context.map(|value| &value.carrier)),
-                                        )?;
-                                    }
-                                    crate::bands::Band::BackfillFiles => {
-                                        crate::bands::backfill_files::execute_manifest_modules(
-                                            &intent_profile,
-                                            receipt_dir,
-                                            mode,
-                                            apply,
-                                            &device_module_policy.disabled_modules,
-                                            &active_projection,
-                                            &mut state.module_states,
-                                            &mut routine_states,
-                                            &mut halted_modules,
-                                            &mut halted_steps,
-                                            &mut state.module_count,
-                                            &mut state.operation_count,
-                                            &mut state.changed,
-                                            &mut state.ok,
-                                            &mut state.first_missing_signal,
-                                        )?;
-                                    }
-                                    crate::bands::Band::ProposeEdits => {
-                                            crate::bands::propose_edits::execute_manifest_modules(
-                                                &intent_profile,
-                                                module_root,
-                                                receipt_dir,
-                                                mode,
-                                                apply,
-                                                &device_module_policy.disabled_modules,
-                                                &active_projection,
-                                                &mut state.module_states,
-                                                &mut routine_states,
-                                                &mut halted_modules,
-                                                &mut halted_steps,
-                                                &mut state.module_count,
-                                                &mut state.operation_count,
-                                                &mut state.changed,
-                                                &mut state.ok,
-                                                &mut state.first_missing_signal,
-                                                context.map(|value| value.face.as_str()),
-                                            )?;
-                                    }
-                                    _ => unreachable!("only intent bands are walked"),
-                                }
-                                Ok(())
-                            })();
-                            remember_halt_origins(&halted_modules, &mut halt_origins, band);
-                            if let Err(error) = &band_result {
-                                let named = format!("band={band:?} failure={error}");
-                                state.ok = false;
-                                state.outside_module_failure = true;
-                                if state.first_missing_signal == "none" {
-                                    state.first_missing_signal = named;
-                                }
-                                state.band_failures.push(serde_json::json!({"band":format!("{band:?}"), "status":"failed", "failure":error}));
-                            }
-                            band_result
-                        });
-                        if let Err(error) = result {
+                        let mut intent_walk = crate::bands::intent_walk::IntentWalk {
+                            profile: &intent_profile,
+                            module_root,
+                            receipt_dir,
+                            mode,
+                            projection: &active_projection,
+                            disabled_modules: &device_module_policy.disabled_modules,
+                            context,
+                            carrier,
+                            state: &mut state,
+                            halted_modules: &mut halted_modules,
+                            halted_steps: &mut halted_steps,
+                            halt_origins: &mut halt_origins,
+                            routine_states: &mut routine_states,
+                            pending_error_placements: BTreeMap::new(),
+                        };
+                        if let Err(error) = intent_walk.execute_intent(None, true) {
                             if walk_propose_result.is_ok() {
                                 walk_propose_result = Err(error);
                             }
                         }
                     }
-                }
-                state.module_count = active_profile.modules.len();
-                // The first walk error was already recorded at its originating
-                // band; the epilogue still observes it but must not record it twice.
-                let walk_failed = walk_propose_result.is_err();
-                let epilogue_result = run_stale_interactables_epilogue(
-                    &active_profile, &active_projection, &device_module_policy.disabled_modules,
-                    &mut state.module_states, &halted_modules, &halted_steps, walk_propose_result,
-                );
-                if !walk_failed {
-                    epilogue_result?;
+                    state.module_count = active_profile.modules.len();
+                    let walk_failed = walk_propose_result.is_err();
+                    let epilogue_result = config_propose::run_stale_interactables_epilogue(
+                        &active_profile, &active_projection, &device_module_policy.disabled_modules,
+                        &mut state.module_states, &halted_modules, &halted_steps, walk_propose_result,
+                    );
+                    if !walk_failed {
+                        epilogue_result?;
+                    }
                 }
             }
             EngineBreath::ReportHome => {

@@ -1,6 +1,8 @@
 use crate::interactables::{self, DriftSummary, Interactable};
 use crate::tools::files::{FileConvergenceOutcome, FileConvergenceRequest};
 use crate::tools::ladder::{LadderManifest, ValidatedStep};
+use crate::bands::HaltedSteps;
+use crate::module_dispatch::ModuleExecution;
 use crate::{LoadedModule, Profile, ProfileProjection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -10,6 +12,43 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) fn run_stale_interactables_epilogue(
+    profile: &Profile,
+    projection: &ProfileProjection,
+    disabled_modules: &BTreeSet<String>,
+    states: &mut BTreeMap<String, ModuleExecution>,
+    halted_modules: &BTreeSet<String>,
+    halted_steps: &HaltedSteps,
+    propose_result: Result<(), String>,
+) -> Result<(), String> {
+    let is_held = |result: &ModuleExecution| result.placements.iter().any(|p| p.get("tool").and_then(serde_json::Value::as_str) == Some("hold-seat") && p.get("status").and_then(serde_json::Value::as_str) == Some("held"));
+    let observed_modules = states.iter()
+        .filter(|(id, result)| result.ok && !is_held(result) && !halted_modules.contains(*id))
+        .map(|(id, _)| id.clone()).collect();
+    let eligible_modules = states.iter()
+        .filter(|(id, result)| propose_result.is_ok() && result.ok && !is_held(result) && result.operation_count > 0
+            && !halted_modules.contains(*id)
+            && !disabled_modules.contains(*id)
+            && !projection.authority_excluded.contains(*id)
+            && projection.modules.contains_key(*id)
+            && !halted_steps.keys().any(|(module, _)| module == *id))
+        .map(|(id, _)| id.clone()).collect();
+    let prune_result = crate::bands::config_propose::prune_stale_interactables(
+        profile, &observed_modules, &eligible_modules, projection,
+    );
+    propose_result?;
+    for (module, id) in prune_result? {
+        if let Some(result) = states.get_mut(&module) {
+            result.placements.push(serde_json::json!({
+                "step_id":"prune-stale-interactables", "tool":"interactables",
+                "band":"ProposeEdits", "module":module, "id":id,
+                "status":"retired", "reason":"target-undeclared", "ok":true, "changed":true
+            }));
+        }
+    }
+    Ok(())
+}
 
 pub(crate) struct ConfigActiveLaneGuard { _guard: crate::receipts::ConfigActiveLaneGuard }
 
