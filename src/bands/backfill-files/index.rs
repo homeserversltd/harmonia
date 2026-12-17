@@ -89,7 +89,7 @@ pub(crate) fn execute_files(
         }
         result.operation_count += 1;
         let outcome = if step.tool == "routine" {
-            crate::tools::routine::execute_routine(
+            crate::bands::routine::execute_routine(
                 &step,
                 manifest,
                 module_dir,
@@ -105,7 +105,7 @@ pub(crate) fn execute_files(
                     .unwrap_or(&[]),
             )?
         } else {
-            crate::tools::routine::execute_validated_step(
+            crate::bands::routine::execute_validated_step(
                 &step,
                 manifest,
                 module_dir,

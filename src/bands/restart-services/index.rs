@@ -573,7 +573,7 @@ fn execute_manifest_band_with_prior(
         } else { None };
         let material = upgraded.as_ref().map_or(module_changed_before_band, |items| !items.is_empty());
         let outcome = if step.tool == "routine" {
-            crate::tools::routine::execute_routine(
+            crate::bands::routine::execute_routine(
                 step,
                 manifest,
                 module_dir,
@@ -589,7 +589,7 @@ fn execute_manifest_band_with_prior(
                     .unwrap_or(&[]),
             )?
         } else {
-            crate::tools::routine::execute_validated_step_with_source(
+            crate::bands::routine::execute_validated_step_with_source(
                 step,
                 manifest,
                 module_dir,

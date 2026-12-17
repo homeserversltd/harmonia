@@ -1534,7 +1534,7 @@ pub(crate) fn execute_manifest_band(
         }
         result.operation_count += 1;
         let outcome = if step.tool == "routine" {
-            crate::tools::routine::execute_routine(
+            crate::bands::routine::execute_routine(
                 step,
                 manifest,
                 module_dir,
@@ -1550,7 +1550,7 @@ pub(crate) fn execute_manifest_band(
                     .unwrap_or(&[]),
             )?
         } else {
-            crate::tools::routine::execute_validated_step_with_source(
+            crate::bands::routine::execute_validated_step_with_source(
                 step,
                 manifest,
                 module_dir,
