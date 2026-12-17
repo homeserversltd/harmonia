@@ -306,7 +306,7 @@ fn run_stale_interactables_epilogue(
             && projection.modules.contains_key(*id)
             && !halted_steps.keys().any(|(module, _)| module == *id))
         .map(|(id, _)| id.clone()).collect();
-    let prune_result = crate::bands::propose_edits::prune_stale_interactables(
+    let prune_result = crate::bands::config_propose::prune_stale_interactables(
         profile, &observed_modules, &eligible_modules, projection,
     );
     propose_result?;
@@ -409,7 +409,7 @@ pub(crate) fn run_profile_engine_with_projection(
         None
     };
     let _observation_guard = crate::deeds::ObservationGuard::enter(!mode.is_software_apply());
-    let _config_lane = propose_edits::ConfigActiveLaneGuard::enter(
+    let _config_lane = config_propose::ConfigActiveLaneGuard::enter(
         context.map(|value| value.face.as_str()),
     );
     crate::receipts::clear_config_state_receipts(receipt_dir)?;
@@ -677,7 +677,7 @@ pub(crate) fn run_profile_engine_with_projection(
                 // A renew-self re-exec starts a new press; earlier writes are not
                 // present in this process's collector. Load only after staging.
                 crate::atoms::touch::attach(crate::atoms::touch::load(&touch_root, &active_profile.id));
-                let beam_result = crate::bands::compare::evaluate_global_beam_gate(
+                let beam_result = crate::bands::beam::evaluate_global_beam_gate(
                     &active_profile,
                     receipt_dir,
                     apply,

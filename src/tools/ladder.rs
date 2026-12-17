@@ -515,9 +515,7 @@ pub(crate) fn validate_package_ceiling_module(
 }
 
 fn lower_service_runtime_steps(manifest: &mut LadderManifest) -> Result<(), String> {
-    crate::bands::restart_services::lower_service_runtime_steps(manifest);
-    crate::bands::backfill_files::lower_service_runtime_steps(manifest)?;
-    Ok(())
+    crate::bands::service_runtime::lower_service_runtime_steps(manifest)
 }
 
 pub(crate) fn is_lowered_service_runtime_converge(step: &LadderStep) -> bool {

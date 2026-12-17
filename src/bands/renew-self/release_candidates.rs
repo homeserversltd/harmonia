@@ -744,7 +744,7 @@ pub(super) fn probe_engine_release_candidates(
         && stamp_target.is_none()
         && pinned_release_sha.is_none()
     {
-        let signal = crate::bands::pull_source::safe_member_pin_blocker(&stamp, component);
+        let signal = crate::bands::source_authority::safe_member_pin_blocker(&stamp, component);
         return ReleaseCandidateProbe {
             download: None,
             selected_flag: None,
@@ -1159,11 +1159,11 @@ pub(crate) struct MemberReleaseProbe {
 
 pub(crate) fn probe_member_release_candidates(
     component: &str,
-    resolution: &crate::bands::pull_source::SourceResolution,
+    resolution: &crate::bands::source_authority::SourceResolution,
     asset: Option<&str>,
     seat: &crate::atoms::ask::mint_seats::Seat,
 ) -> MemberReleaseProbe {
-    let source_plan = crate::bands::pull_source::bridge_acquisition_plan(
+    let source_plan = crate::bands::source_authority::bridge_acquisition_plan(
         resolution,
         engine_source_root(),
         None,
@@ -1201,7 +1201,7 @@ pub(crate) fn probe_member_release_candidates(
 
 pub(crate) fn download_module_release_candidates(
     component: &str,
-    resolution: &crate::bands::pull_source::SourceResolution,
+    resolution: &crate::bands::source_authority::SourceResolution,
     asset_name: &str,
     sidecar_name: &str,
     profile: Option<&str>,
@@ -1213,7 +1213,7 @@ pub(crate) fn download_module_release_candidates(
     Vec<Value>,
     Option<(String, String)>,
 ) {
-    let source_plan = crate::bands::pull_source::bridge_acquisition_plan(
+    let source_plan = crate::bands::source_authority::bridge_acquisition_plan(
         resolution,
         engine_source_root(),
         None,

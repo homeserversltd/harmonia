@@ -95,7 +95,7 @@ fn config_plane_witness(
     file: &crate::ManagedFileManifest,
     module_id: &str,
     observed: &crate::atoms::files::FileConvergenceOutcome,
-    recognitions: &[crate::bands::propose_edits::ConfigRecognition],
+    recognitions: &[crate::bands::config_propose::ConfigRecognition],
     interactable_exempt: bool,
     absent_offer_persisted: bool,
 ) -> Result<Option<crate::atoms::attest::ConfigPlaneWitness>, String> {
@@ -363,7 +363,7 @@ pub(crate) fn managed_files_step_with_authorization(
         )?;
         let target_exists_before = target.exists();
         let missing_signal = format!("managed-file-target-absent:{}", target.display());
-        let recognitions = crate::bands::propose_edits::refresh_interactables_for_convergence_at_step(
+        let recognitions = crate::bands::config_propose::refresh_interactables_for_convergence_at_step(
             manifest, &request, &observed, &step.step_id,
         )?;
         let target_exists_after = target.exists();

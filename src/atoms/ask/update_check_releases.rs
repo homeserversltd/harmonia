@@ -116,7 +116,7 @@ pub(crate) fn source(step: &ValidatedStep, manifest: &LadderManifest, surface: &
     // The acquisition plan may replace the declared branch with a stamped
     // commit.  A stamp is not a remote ref and cannot answer its current tip.
     let component = step.args.get("component").and_then(Value::as_str).ok_or("update-check-source-component-missing")?;
-    let config: Value = serde_json::from_slice(&std::fs::read(crate::bands::pull_source::appliance_config_path())
+    let config: Value = serde_json::from_slice(&std::fs::read(crate::bands::source_authority::appliance_config_path())
         .map_err(|_| "update-check-source-config-unavailable")?)
         .map_err(|_| "update-check-source-config-invalid")?;
     let configured = config.get("sources").and_then(|v| v.get(component))

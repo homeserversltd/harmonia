@@ -1403,11 +1403,11 @@ fn beam_command(args: &[String]) -> Result<(), String> {
     result
 }
 
-pub(crate) fn beam_value(lock_path: Option<&Path>, door_url: Option<&str>) -> Result<(bands::compare::BeamCompareReceipt, Result<(), String>), String> {
+pub(crate) fn beam_value(lock_path: Option<&Path>, door_url: Option<&str>) -> Result<(bands::beam::BeamCompareReceipt, Result<(), String>), String> {
     let door_url = door_url.map(str::to_owned).or_else(|| crate::atoms::ask::beam::door_url().ok());
     let receipt = match door_url.as_deref() {
-        Some(url) => bands::compare::beam_receipt(lock_path, url)?,
-        None => bands::compare::beam_bind_undeclared_receipt(),
+        Some(url) => bands::beam::beam_receipt(lock_path, url)?,
+        None => bands::beam::beam_bind_undeclared_receipt(),
     };
     let result = match receipt.first_missing_signal {
         "beam-door-unreachable" | "beam-lock-absent" => Ok(()),
@@ -1686,7 +1686,7 @@ pub(crate) fn update_module_typed(
         let mut stamps = serde_json::to_value(&execution.stamps)
             .map_err(|error| format!("update-module-stamps-serialize-failed: {error}"))?
             .as_array().cloned().unwrap_or_default();
-        stamps.push(json!({"by":"harmonia", "at":crate::bands::propose_edits::iso8601_now()}));
+        stamps.push(json!({"by":"harmonia", "at":crate::bands::config_propose::iso8601_now()}));
         receipt["final_receipt"] = json!({
             "ok": execution.ok, "converged": null, "stamps": stamps,
         });

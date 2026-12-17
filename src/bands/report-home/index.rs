@@ -466,7 +466,7 @@ pub(crate) fn emit_run_profile_deed(mut deed: RunProfileDeed) {
         &deed.run_id,
         &deed.profile,
         outcome,
-        &crate::bands::propose_edits::iso8601_now(),
+        &crate::bands::config_propose::iso8601_now(),
         deed.duration_ms,
         deed.module_count,
         deed.updated_count,

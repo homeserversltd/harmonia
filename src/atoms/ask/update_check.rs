@@ -1152,7 +1152,7 @@ fn observe_converge(
                 let equal = observation.current();
                 match class {
                     crate::atoms::files::TargetClass::Config if !equal && target_exists => {
-                        if crate::bands::propose_edits::config_offer_eligible(
+                        if crate::bands::config_propose::config_offer_eligible(
                             manifest, &source, &target,
                         )? {
                             config_diff.insert(target.clone());
@@ -1215,7 +1215,7 @@ fn observe_managed_files(
                 .and_then(|root| target.strip_prefix("/").ok().map(|relative| manifest.base_dir.join(root).join(relative)))
                 .filter(|path| std::fs::read(path).ok().as_deref() == Some(file.content.as_bytes()))
                 .unwrap_or_default();
-            if crate::bands::propose_edits::config_offer_eligible_bytes(
+            if crate::bands::config_propose::config_offer_eligible_bytes(
                 manifest, &source, &target, file.content.as_bytes(),
             )? {
                 config_diff.insert(target.clone());

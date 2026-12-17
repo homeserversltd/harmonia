@@ -304,10 +304,10 @@ fn execute_with_module_provenance(
         download.identity = identity.to_owned();
         native_download = Some(download);
     } else if source_policy == "artifact" {
-        let config_path = crate::bands::pull_source::appliance_config_path();
+        let config_path = crate::bands::source_authority::appliance_config_path();
         let certificate_path = crate::device_profile::device_profile_certificate_path();
-        let source_receipt = crate::bands::pull_source::resolve_source(
-            crate::bands::pull_source::SourceAuthority::ApplianceConfig {
+        let source_receipt = crate::bands::source_authority::resolve_source(
+            crate::bands::source_authority::SourceAuthority::ApplianceConfig {
                 config_path: &config_path,
                 profile_path: &certificate_path,
             },

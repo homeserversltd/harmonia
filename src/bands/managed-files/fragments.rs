@@ -381,7 +381,7 @@ fn compile_fragments_declared_owner_group(
 
 pub(super) fn absent_config_offer_persisted(
     target: &Path,
-    recognition: &crate::bands::propose_edits::ConfigRecognition,
+    recognition: &crate::bands::config_propose::ConfigRecognition,
 ) -> Result<bool, String> {
     if recognition.config_state != "interactable"
         || !recognition.target_absent
@@ -412,7 +412,7 @@ pub(super) fn absent_config_offer_persisted(
             .as_deref()
             .map_or(true, |reference_sha| reference_sha == recognition.reference_sha.as_str())
         && item.extra.get("compiled_target_absent").and_then(Value::as_bool) == Some(true)
-        && crate::bands::propose_edits::compiled_absent_proposal_id(
+        && crate::bands::config_propose::compiled_absent_proposal_id(
             target,
             &recognition.reference_sha,
         ) == item.id)
@@ -551,7 +551,7 @@ pub(crate) fn compile_fragments_step(
             interactable_policy(manifest),
         )?;
         let recognitions =
-            crate::bands::propose_edits::refresh_interactables_for_compiled_convergence_at_step(
+            crate::bands::config_propose::refresh_interactables_for_compiled_convergence_at_step(
                 manifest, &request, &outcome, &step.step_id,
             )?;
         let target_exists_after = compile_fragments_target_exists(&target)?;

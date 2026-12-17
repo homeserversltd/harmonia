@@ -89,12 +89,12 @@ fn reconcile(fact: Option<&Fact>) -> Result<(), String> {
     let ids = matching.iter().map(|item| item.id.clone()).collect::<BTreeSet<_>>();
     let Some(Fact::Stale { zone, observed_at, valid_until }) = fact else {
         if !ids.is_empty() {
-            crate::bands::propose_edits::persist_feed_with_intent(&path,
-                crate::bands::propose_edits::FeedPersistenceIntent::Remove { ids, receipts: Vec::new() })?;
+            crate::bands::config_propose::persist_feed_with_intent(&path,
+                crate::bands::config_propose::FeedPersistenceIntent::Remove { ids, receipts: Vec::new() })?;
         }
         return Ok(());
     };
-    let now = crate::bands::propose_edits::iso8601_now();
+    let now = crate::bands::config_propose::iso8601_now();
     let mut item = matching.first().map(|item| (*item).clone()).unwrap_or_else(|| Interactable {
         id: INTERACTABLE_ID.into(), module_id: MODULE_ID.into(),
         name: "Refresh the household timezone".into(),
@@ -117,8 +117,8 @@ fn reconcile(fact: Option<&Fact>) -> Result<(), String> {
         return Ok(());
     }
     if !matching.is_empty() { item.refreshed_at = now; }
-    crate::bands::propose_edits::persist_feed_with_intent(&path,
-        crate::bands::propose_edits::FeedPersistenceIntent::Upsert {
+    crate::bands::config_propose::persist_feed_with_intent(&path,
+        crate::bands::config_propose::FeedPersistenceIntent::Upsert {
             entries: vec![item], remove_ids: ids, sort_by_id: true,
         })?;
     Ok(())
@@ -251,12 +251,12 @@ fn reconcile_set(fact: Option<&FaceFact>) -> Result<(), String> {
     let ids = matching.iter().map(|item| item.id.clone()).collect::<BTreeSet<_>>();
     let Some(fact) = fact.filter(|fact| fact.zone != fact.face_zone) else {
         if !ids.is_empty() {
-            crate::bands::propose_edits::persist_feed_with_intent(&path,
-                crate::bands::propose_edits::FeedPersistenceIntent::Remove { ids, receipts: Vec::new() })?;
+            crate::bands::config_propose::persist_feed_with_intent(&path,
+                crate::bands::config_propose::FeedPersistenceIntent::Remove { ids, receipts: Vec::new() })?;
         }
         return Ok(());
     };
-    let now = crate::bands::propose_edits::iso8601_now();
+    let now = crate::bands::config_propose::iso8601_now();
     let mut item = matching.first().map(|item| (*item).clone()).unwrap_or_else(|| Interactable {
         id: SET_INTERACTABLE_ID.into(), module_id: MODULE_ID.into(), name: "Use the household timezone".into(),
         description: "Set this device's timezone from the HomeServer.".into(), kind: "household-zone".into(),
@@ -276,8 +276,8 @@ fn reconcile_set(fact: Option<&FaceFact>) -> Result<(), String> {
     item.extra.insert(MARKER.into(), json!("set"));
     if matching.len() == 1 && serde_json::to_value(matching[0]).ok() == serde_json::to_value(&item).ok() { return Ok(()); }
     if !matching.is_empty() { item.refreshed_at = now; }
-    crate::bands::propose_edits::persist_feed_with_intent(&path,
-        crate::bands::propose_edits::FeedPersistenceIntent::Upsert { entries: vec![item], remove_ids: ids, sort_by_id: true })?;
+    crate::bands::config_propose::persist_feed_with_intent(&path,
+        crate::bands::config_propose::FeedPersistenceIntent::Upsert { entries: vec![item], remove_ids: ids, sort_by_id: true })?;
     Ok(())
 }
 

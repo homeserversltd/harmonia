@@ -1,6 +1,6 @@
 //! One-key ConfigPlane proposals. Values stay in the declaration, not the feed.
 use super::{DriftSummary, Interactable};
-use crate::bands::propose_edits::{persist_feed_with_config, FeedPersistenceIntent};
+use crate::bands::config_propose::{persist_feed_with_config, FeedPersistenceIntent};
 use crate::tools::ladder::LadderManifest;
 use crate::tools::routine::ValidatedStep;
 use serde::{Deserialize, Serialize};
@@ -364,7 +364,7 @@ pub(crate) fn propose(
     let after = KeyState::of(step.args.get("value"));
     let current = document.object.get(key) == step.args.get("value");
     let id = proposal_id(target, key);
-    crate::bands::propose_edits::remember_config_proposal(&id);
+    crate::bands::config_propose::remember_config_proposal(&id);
     if current {
         return Ok(crate::OperationOutcome {
             ok: true,
@@ -400,7 +400,7 @@ pub(crate) fn propose(
         fields.remove("after");
     }
     let marker_value = merge_marker(old_marker.as_ref(), &json!(marker));
-    let binding = crate::bands::propose_edits::config_act_binding(manifest, &step.step_id)?;
+    let binding = crate::bands::config_propose::config_act_binding(manifest, &step.step_id)?;
     let binding = merge_marker(extra.get("config_act_binding"), &binding);
     let unchanged = prior.is_some_and(|item| {
         item.reference_source_path.as_deref() == Some(manifest_path.as_path())
@@ -411,7 +411,7 @@ pub(crate) fn propose(
     extra.insert(MARKER.into(), marker_value);
     extra.insert("config_act_binding".into(), binding);
     if !unchanged {
-        let now = crate::bands::propose_edits::iso8601_now();
+        let now = crate::bands::config_propose::iso8601_now();
         let item = Interactable {
             id: id.clone(), module_id: manifest.id.clone(), name: format!("{}: JSON key proposal", manifest.id),
             description: "Only the owner's explicit run changes this top-level key; other keys are preserved.".into(),
@@ -612,7 +612,7 @@ pub(super) fn accept_locked(
         return Err("json-key-unowned-values-readback-mismatch".into());
     }
     let untouched_keys: Vec<_> = before_other.keys().cloned().collect();
-    crate::bands::propose_edits::resolve_config_proposal_locked(connection, &item.id, Vec::new())?;
+    crate::bands::config_propose::resolve_config_proposal_locked(connection, &item.id, Vec::new())?;
     // Receipts go home; no completed receipt or value is cached in the feed.
     Ok(json!({"schema":"harmonia.interactables.hard_stamp.receipt.v1",
         "ok":true,"id":item.id,"kind":"hard-stamp","config_state":"interactable",

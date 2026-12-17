@@ -147,8 +147,8 @@ impl BeamConvergenceAuthorization {
     pub(crate) fn refetch(&self) -> bool {
         self.refetch
     }
-    pub(crate) fn receipt_authorization(&self) -> crate::bands::compare::BeamAuthorizationReceipt {
-        crate::bands::compare::BeamAuthorizationReceipt::TripleLadder
+    pub(crate) fn receipt_authorization(&self) -> crate::bands::beam::BeamAuthorizationReceipt {
+        crate::bands::beam::BeamAuthorizationReceipt::TripleLadder
     }
 }
 

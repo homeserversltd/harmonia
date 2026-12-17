@@ -261,7 +261,7 @@ pub(crate) fn write_receipt(receipt_dir: &std::path::Path) -> Result<(), String>
 }
 
 fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObservation {
-    let config_path = crate::bands::pull_source::appliance_config_path();
+    let config_path = crate::bands::source_authority::appliance_config_path();
     let config_bytes = match std::fs::read(&config_path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

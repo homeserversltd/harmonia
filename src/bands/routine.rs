@@ -7,6 +7,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(crate) fn execute_command_precondition(step: &ValidatedStep, precondition: &crate::tools::ladder::CommandPrecondition, manifest: &LadderManifest, module_dir: &Path) -> Result<OperationOutcome, String> {
+    let argv: Vec<&str> = precondition.args.iter().map(String::as_str).collect();
+    let result = crate::tools::command::capture_with_options(&precondition.program, &argv, crate::tools::command::CaptureOptions::new().cwd(precondition.cwd.as_deref()).timeout_secs(precondition.timeout_secs.unwrap_or(crate::tools::command::DEFAULT_TIMEOUT_SECS)));
+    crate::write_json(&module_dir.join(format!("{}-precondition.json", step.step_id)), &serde_json::json!({"schema":"harmonia.command_precondition.v1","module":manifest.id,"step_id":step.step_id,"state":if result.ok {"satisfied"} else {"blocked"},"program":precondition.program,"args":precondition.args,"cwd":precondition.cwd,"timeout_secs":precondition.timeout_secs.unwrap_or(crate::tools::command::DEFAULT_TIMEOUT_SECS),"raw_command_ran":false,"probe":result,"probe_error":if result.ok {"none".to_string()} else {format!("exit_code={} stderr={}",result.code,result.stderr)},"first_missing_signal":if result.ok {"none"} else {"command-precondition-blocked"}}))?;
+    Ok(OperationOutcome { ok:result.ok, changed:false, skipped:false, message:format!("command precondition {}",precondition.program), command:Some(result) })
+}
+
 fn execute_routine_tool(
     step_id: &str,
     tool: &str,
@@ -558,7 +565,7 @@ pub(crate) fn execute_routine(
         .find(|s| s.step_id == step.step_id)
         .ok_or_else(|| format!("routine-step-missing-{}", step.step_id))?;
     let _config_source_step =
-        crate::bands::propose_edits::ConfigSourceStepGuard::enter(&source.step_id);
+        crate::bands::config_propose::ConfigSourceStepGuard::enter(&source.step_id);
     let mut projected = BTreeMap::new();
     projected.insert(step.step_id.clone(), projected_children.to_vec());
     crate::bands::managed_files::preflight_file_targets(
@@ -1012,13 +1019,13 @@ pub(crate) fn execute_routine(
             .get("pull-repo.blessed_ref")
             .and_then(Value::as_str);
         let selected_blessed_ref =
-            crate::bands::pull_source::select_blessed_ref(blessed_ref, observed_fallback_blessed);
+            crate::bands::source_authority::select_blessed_ref(blessed_ref, observed_fallback_blessed);
         let bearer = pull_child
             .args
             .get("bearer")
             .and_then(Value::as_str)
             .unwrap_or(crate::tools::service_runtime::DEFAULT_BEARER);
-        match crate::bands::pull_source::artifact_head_divergence_canary_with_bearer(
+        match crate::bands::source_authority::artifact_head_divergence_canary_with_bearer(
             &routine_dir,
             pull_child
                 .args

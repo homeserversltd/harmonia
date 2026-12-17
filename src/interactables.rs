@@ -226,9 +226,9 @@ pub(crate) fn retire_command_proposal(module_id: &str, step_id: &str) -> Result<
     if remove_ids.is_empty() {
         return Ok(());
     }
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         &path,
-        crate::bands::propose_edits::FeedPersistenceIntent::Upsert {
+        crate::bands::config_propose::FeedPersistenceIntent::Upsert {
             entries: Vec::new(),
             remove_ids,
             sort_by_id: true,
@@ -280,9 +280,9 @@ pub(crate) fn refresh_command_proposal(
         if matching_ids.is_empty() {
             return Ok(None);
         }
-        crate::bands::propose_edits::persist_feed_with_intent(
+        crate::bands::config_propose::persist_feed_with_intent(
             path,
-            crate::bands::propose_edits::FeedPersistenceIntent::Upsert {
+            crate::bands::config_propose::FeedPersistenceIntent::Upsert {
                 entries: Vec::new(),
                 remove_ids: matching_ids,
                 sort_by_id: true,
@@ -310,7 +310,7 @@ pub(crate) fn refresh_command_proposal(
     }) {
         return Ok(Some(id));
     }
-    let now = crate::bands::propose_edits::iso8601_now();
+    let now = crate::bands::config_propose::iso8601_now();
     let mut extra = prior
         .as_ref()
         .map(|item| item.extra.clone())
@@ -351,9 +351,9 @@ pub(crate) fn refresh_command_proposal(
         evidence: Value::Null,
         extra,
     };
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         path,
-        crate::bands::propose_edits::FeedPersistenceIntent::Upsert {
+        crate::bands::config_propose::FeedPersistenceIntent::Upsert {
             entries: vec![item],
             remove_ids: matching_ids
                 .into_iter()
@@ -502,7 +502,7 @@ pub(crate) fn silence_value(id: &str, silenced: bool) -> Result<Value, String> {
             .ok_or_else(|| format!("interactable-unknown-id {id}"))?;
         item.silenced = silenced;
         item.silenced_at = if silenced {
-            Some(crate::bands::propose_edits::iso8601_now())
+            Some(crate::bands::config_propose::iso8601_now())
         } else {
             None
         };
@@ -516,7 +516,7 @@ pub(crate) fn silence_value(id: &str, silenced: bool) -> Result<Value, String> {
         "id": item.id,
         "silenced": item.silenced,
         "silenced_at": item.silenced_at,
-        "stamps": [{"by": "harmonia", "at": crate::bands::propose_edits::iso8601_now()}],
+        "stamps": [{"by": "harmonia", "at": crate::bands::config_propose::iso8601_now()}],
     }))
 }
 
@@ -726,7 +726,7 @@ fn run_validated_symlink_proposal(
         if !crate::bands::managed_files::validated_symlink_requires_owner(step, &bound.manifest)? {
             return Err("validated-symlink-owner-disposition-stale".into());
         }
-        let observed = crate::bands::propose_edits::validated_symlink_observation(step)?;
+        let observed = crate::bands::config_propose::validated_symlink_observation(step)?;
         if ["source", "target", "source_sha256", "link_target"].iter()
             .any(|field| offered.get(*field) != observed.get(*field))
         {
@@ -736,7 +736,7 @@ fn run_validated_symlink_proposal(
         let source = observed["source"].as_str().ok_or("validated-symlink-source-unresolved")?;
         if item.target_path.as_deref() != Some(Path::new(target))
             || item.reference_source_path.as_deref() != Some(Path::new(source))
-            || crate::bands::propose_edits::validated_symlink_proposal_id(
+            || crate::bands::config_propose::validated_symlink_proposal_id(
                 &item.module_id, binding, &observed,
             )? != item.id
         {
@@ -757,7 +757,7 @@ fn run_validated_symlink_proposal(
         if !outcome.ok {
             return Err(format!("validated-symlink-owner-act-failed {}", outcome.message));
         }
-        crate::bands::propose_edits::resolve_config_proposal_locked(connection, proposal_id, Vec::new())?;
+        crate::bands::config_propose::resolve_config_proposal_locked(connection, proposal_id, Vec::new())?;
         Ok(())
     });
     if let Some(mut native) = receipt {
@@ -1216,7 +1216,7 @@ fn accept_config_file_locked(
         {
             return Err("compiled-absent-interactable-preimage-invalid".to_string());
         }
-        let expected_id = crate::bands::propose_edits::compiled_absent_proposal_id(
+        let expected_id = crate::bands::config_propose::compiled_absent_proposal_id(
             target_path,
             &reference_sha256,
         );
@@ -1400,7 +1400,7 @@ fn accept_config_file_locked(
             "actuator": receipt.clone(),
         })]
     };
-    if !crate::bands::propose_edits::resolve_config_proposal_locked(
+    if !crate::bands::config_propose::resolve_config_proposal_locked(
         connection,
         &item.id,
         receipts,
@@ -1584,9 +1584,9 @@ fn run_command_proposal(
             "command_exit_code": outcome.command.as_ref().map(|result| result.code)
         }
     });
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         path,
-        crate::bands::propose_edits::FeedPersistenceIntent::Remove {
+        crate::bands::config_propose::FeedPersistenceIntent::Remove {
             ids: [item.id.clone()].into_iter().collect(),
             receipts: Vec::new(),
         },
@@ -2118,9 +2118,9 @@ pub(crate) fn reconcile_ruyi_with_household_trust(
         .filter(|item| is_ruyi_born_kind(&item.kind))
         .cloned()
         .collect();
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         &path,
-        crate::bands::propose_edits::FeedPersistenceIntent::ReconcileRuyi {
+        crate::bands::config_propose::FeedPersistenceIntent::ReconcileRuyi {
             entries,
             remove_ids,
             observed,
@@ -2179,14 +2179,14 @@ fn persist_household_trust_renew_receipt(
         .join(format!("household-trust-renew-{stamp}.json"));
     crate::atoms::attest::write_json_atomic(&receipt_path, &receipt)?;
     let intent = if ok {
-        crate::bands::propose_edits::FeedPersistenceIntent::Remove {
+        crate::bands::config_propose::FeedPersistenceIntent::Remove {
             ids: [item.id.clone()].into_iter().collect(),
             receipts: vec![receipt.clone()],
         }
     } else {
-        crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
+        crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
     };
-    crate::bands::propose_edits::persist_feed_with_intent(path, intent)?;
+    crate::bands::config_propose::persist_feed_with_intent(path, intent)?;
     let error = (!ok).then(|| format!(
         "{}; item-retained",
         receipt["reason"]
@@ -2355,9 +2355,9 @@ fn run_ruyi_bump(
     if let Ok(seat) = &crate::atoms::ask::mint_seats::interactables_at_start().ruyi_bump_receipt {
         seat.validate(&receipt)?;
     }
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         path,
-        crate::bands::propose_edits::FeedPersistenceIntent::Remove {
+        crate::bands::config_propose::FeedPersistenceIntent::Remove {
             ids: [item.id.clone()].into_iter().collect(),
             receipts: vec![receipt.clone()],
         },
@@ -2404,9 +2404,9 @@ fn persist_toolchain_preflight_refusal(
         "ok": false,
         "first_missing_signal": reason
     });
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         path,
-        crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
+        crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
     )
     .map_err(|error| format!("toolchain-ratchet-refusal-receipt-persistence-failed: {error}"))?;
     let signal = receipt["first_missing_signal"].as_str().unwrap_or("toolchain-ratchet-preflight-refused").to_string();
@@ -2533,9 +2533,9 @@ fn run_toolchain_ratchet(
             "ok": false,
             "first_missing_signal": first_missing_signal
         });
-        crate::bands::propose_edits::persist_feed_with_intent(
+        crate::bands::config_propose::persist_feed_with_intent(
             path,
-            crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
+            crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
         )?;
         return ActionOutcome::receipt(
             receipt,
@@ -2836,13 +2836,13 @@ fn run_toolchain_ratchet(
         "final-state": {"release": after, "converged": receipt["ok"] == Value::Bool(true)},
     });
     let intent = if remove_item {
-        crate::bands::propose_edits::FeedPersistenceIntent::Remove {
+        crate::bands::config_propose::FeedPersistenceIntent::Remove {
             ids: [item.id.clone()].into_iter().collect(), receipts: vec![receipt.clone()],
         }
     } else {
-        crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
+        crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
     };
-    crate::bands::propose_edits::persist_feed_with_intent(path, intent)?;
+    crate::bands::config_propose::persist_feed_with_intent(path, intent)?;
     ActionOutcome::receipt(receipt, true, result.err())
 }
 
@@ -3185,9 +3185,9 @@ fn persist_dns_receipt(
     if let Ok(seat) = &crate::atoms::ask::mint_seats::interactables_at_start().dns_record_receipt {
         seat.validate(receipt)?;
     }
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         path,
-        crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
+        crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()]),
     )
     .map(|_| ())
 }
@@ -3330,14 +3330,14 @@ fn run_dns_record(
         seat.validate(&receipt)?;
     }
     let intent = if reload.ok {
-        crate::bands::propose_edits::FeedPersistenceIntent::Remove {
+        crate::bands::config_propose::FeedPersistenceIntent::Remove {
             ids: [item.id.clone()].into_iter().collect(),
             receipts: vec![receipt.clone()],
         }
     } else {
-        crate::bands::propose_edits::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
+        crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
     };
-    crate::bands::propose_edits::persist_feed_with_intent(path, intent)?;
+    crate::bands::config_propose::persist_feed_with_intent(path, intent)?;
     if !reload.ok {
         return Ok(ActionOutcome::value_failure(receipt, "dns-record-reload-failed"));
     }

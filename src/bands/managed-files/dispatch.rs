@@ -27,7 +27,7 @@ pub(crate) fn execute_validated_step(
         }),
         "metadata" => files_metadata_step(step, module_dir, software_authorization, invocation),
         "validated-symlink" if validated_symlink_requires_owner(step, manifest)? => {
-            let offered = crate::bands::propose_edits::refresh_validated_symlink(step, manifest)?;
+            let offered = crate::bands::config_propose::refresh_validated_symlink(step, manifest)?;
             Ok(crate::OperationOutcome {
                 ok: true,
                 changed: false,
@@ -531,7 +531,7 @@ pub(crate) fn files_converge_step(
         })
         .transpose()?;
     if let (Some(request), Some(outcome)) = (config_request.as_ref(), config_outcome.as_ref()) {
-        config_recognitions = crate::bands::propose_edits::refresh_interactables_for_convergence_at_step(
+        config_recognitions = crate::bands::config_propose::refresh_interactables_for_convergence_at_step(
             manifest, request, outcome, &step.step_id,
         )?;
     }

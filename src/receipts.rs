@@ -489,7 +489,7 @@ pub(crate) fn with_config_state_recognitions<R>(f: impl FnOnce(&mut BTreeMap<Str
 }
 
 pub(crate) fn clear_config_state_receipts(_receipt_dir: &Path) -> Result<(), String> {
-    crate::bands::propose_edits::reset_config_state_recognitions();
+    crate::bands::config_propose::reset_config_state_recognitions();
     if let Some(carrier) = active_receipt() { carrier.borrow_mut().config_witnesses.clear(); }
     Ok(())
 }
@@ -505,7 +505,7 @@ pub(crate) fn retain_config_witness(witness: &crate::atoms::attest::ConfigPlaneW
 
 fn collect_config_surfaces(_receipt_dir: &Path) -> Vec<serde_json::Value> {
     let state_path = crate::ledger::database_path();
-    let mut legacy = crate::bands::propose_edits::take_config_state_recognitions()
+    let mut legacy = crate::bands::config_propose::take_config_state_recognitions()
         .into_iter()
         .filter_map(|(id, current)| {
             // Look up only this invocation's recognized keys. A refusal or a
@@ -784,7 +784,7 @@ fn project_run_alkahest_with_stamps(
         .and_then(serde_json::Value::as_array).cloned()
         .unwrap_or_else(|| {
             let mut stamps = json!(execution_stamps).as_array().cloned().unwrap_or_default();
-            stamps.push(json!({"by":"harmonia","at":crate::bands::propose_edits::iso8601_now()}));
+            stamps.push(json!({"by":"harmonia","at":crate::bands::config_propose::iso8601_now()}));
             stamps
         });
     receipt["final_receipt"] = json!({"ok":ok && converged != Some(false) && pending.is_some(),

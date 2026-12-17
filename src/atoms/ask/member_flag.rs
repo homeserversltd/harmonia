@@ -147,10 +147,10 @@ fn resolve_configured_component(
     asset: Option<&str>,
     seat: &super::mint_seats::Seat,
 ) -> Observation {
-    let config_path = crate::bands::pull_source::appliance_config_path();
+    let config_path = crate::bands::source_authority::appliance_config_path();
     let profile_path = crate::device_profile::device_profile_certificate_path();
-    let resolution = crate::bands::pull_source::resolve_source(
-        crate::bands::pull_source::SourceAuthority::ApplianceConfig {
+    let resolution = crate::bands::source_authority::resolve_source(
+        crate::bands::source_authority::SourceAuthority::ApplianceConfig {
             config_path: &config_path,
             profile_path: &profile_path,
         },

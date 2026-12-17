@@ -1,4 +1,4 @@
-use crate::bands::propose_edits::{persist_feed_with_intent, FeedPersistenceIntent};
+use crate::bands::config_propose::{persist_feed_with_intent, FeedPersistenceIntent};
 use crate::interactables::{DriftSummary, Interactable, InteractablesFeed};
 use crate::tools::ladder::{LadderManifest, ValidatedStep};
 use crate::tools::hermes_appearance::*;

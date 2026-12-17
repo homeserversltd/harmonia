@@ -75,8 +75,8 @@ pub(super) fn write_bearer_command_receipt(
 pub(super) fn engine_source_gate_for_component(
     certificate_path: &Path,
     component: &str,
-) -> Result<(String, crate::bands::pull_source::SourceResolution), String> {
-    let config_path = crate::bands::pull_source::appliance_config_path();
+) -> Result<(String, crate::bands::source_authority::SourceResolution), String> {
+    let config_path = crate::bands::source_authority::appliance_config_path();
     engine_source_gate_for_component_at(&config_path, certificate_path, component)
 }
 
@@ -84,9 +84,9 @@ pub(super) fn engine_source_gate_for_component_at(
     config_path: &Path,
     certificate_path: &Path,
     component: &str,
-) -> Result<(String, crate::bands::pull_source::SourceResolution), String> {
-    let resolution_receipt = crate::bands::pull_source::resolve_source(
-        crate::bands::pull_source::SourceAuthority::ApplianceConfig {
+) -> Result<(String, crate::bands::source_authority::SourceResolution), String> {
+    let resolution_receipt = crate::bands::source_authority::resolve_source(
+        crate::bands::source_authority::SourceAuthority::ApplianceConfig {
             config_path,
             profile_path: certificate_path,
         },
@@ -112,15 +112,15 @@ pub(super) fn engine_source_gate_for_component_at(
 
 pub(super) fn engine_source_gate(
     certificate_path: &Path,
-) -> Result<(String, crate::bands::pull_source::SourceResolution), String> {
+) -> Result<(String, crate::bands::source_authority::SourceResolution), String> {
     engine_source_gate_for_component(certificate_path, crate::COMPILED_COMPONENT)
 }
 
 pub(super) fn source_fallback_plan(
-    resolution: &crate::bands::pull_source::SourceResolution,
+    resolution: &crate::bands::source_authority::SourceResolution,
     expected_commit: &str,
 ) -> crate::tools::git_artifact::SourcePlan {
-    crate::bands::pull_source::bridge_acquisition_plan(
+    crate::bands::source_authority::bridge_acquisition_plan(
         resolution,
         engine_source_root(),
         Some(expected_commit.to_owned()),
@@ -128,7 +128,7 @@ pub(super) fn source_fallback_plan(
 }
 
 pub(super) fn exact_source_fallback_plan(
-    resolution: &crate::bands::pull_source::SourceResolution,
+    resolution: &crate::bands::source_authority::SourceResolution,
     expected_commit: &str,
 ) -> crate::tools::git_artifact::SourcePlan {
     let mut pinned_resolution = resolution.clone();
@@ -250,7 +250,7 @@ pub(super) fn write_content_seat_observation(
 }
 
 pub(super) fn observe_or_acquire_content_seat(
-    resolution: &crate::bands::pull_source::SourceResolution,
+    resolution: &crate::bands::source_authority::SourceResolution,
     expected_head: &str,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
@@ -393,7 +393,7 @@ pub(crate) fn run_engine_preflight(
     match resolution.source_policy.as_str() {
         "artifact" => {
             lane = Some("artifact".into());
-            let source_plan = crate::bands::pull_source::bridge_acquisition_plan(
+            let source_plan = crate::bands::source_authority::bridge_acquisition_plan(
                 &resolution,
                 engine_source_root(),
                 None,
@@ -550,7 +550,7 @@ pub(crate) fn run_engine_preflight(
                 developer_resolution.requested_ref = "main".to_owned();
             }
             let expected_commit = safe.then(|| developer_resolution.requested_ref.clone());
-            let source_plan = crate::bands::pull_source::bridge_acquisition_plan(
+            let source_plan = crate::bands::source_authority::bridge_acquisition_plan(
                 &developer_resolution,
                 engine_source_root(),
                 expected_commit.clone(),

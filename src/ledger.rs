@@ -400,7 +400,7 @@ pub(crate) fn record(
             "profile_id": profile.id, "module_version": module_version,
             "ok": entry.ok, "changed": entry.changed, "operation_count": entry.operation_count,
             "first_missing_signal": first_missing_signal,
-            "recorded_at": crate::bands::propose_edits::iso8601_now(),
+            "recorded_at": crate::bands::config_propose::iso8601_now(),
             "receipt_ref": receipt_ref, "profile_identity": profile_identity,
             "step": failed_step, "error": error,
         });

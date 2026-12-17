@@ -52,7 +52,7 @@ fn normalized(value: &str) -> &str {
 
 impl Catalog {
     pub fn load() -> Result<Self, String> {
-        let path = crate::bands::pull_source::appliance_config_path();
+        let path = crate::bands::source_authority::appliance_config_path();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::fallback()),

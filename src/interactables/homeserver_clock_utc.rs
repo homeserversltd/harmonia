@@ -354,9 +354,9 @@ fn reconcile_observation(
     if is_utc_timezone(observed_timezone) {
         let changed = !matching.is_empty();
         if changed {
-            crate::bands::propose_edits::persist_feed_with_intent(
+            crate::bands::config_propose::persist_feed_with_intent(
                 &path,
-                crate::bands::propose_edits::FeedPersistenceIntent::Remove {
+                crate::bands::config_propose::FeedPersistenceIntent::Remove {
                     ids: matching_ids,
                     receipts: Vec::new(),
                 },
@@ -394,7 +394,7 @@ fn reconcile_observation(
     marker.observed_timezone = observed_timezone.to_string();
     marker.desired_timezone = DESIRED_TIMEZONE.to_string();
     let marker_value = serde_json::to_value(&marker).map_err(|error| error.to_string())?;
-    let now = crate::bands::propose_edits::iso8601_now();
+    let now = crate::bands::config_propose::iso8601_now();
     let mut item = match prior.take() {
         Some(item) => item,
         None => Interactable {
@@ -479,15 +479,15 @@ fn reconcile_observation(
         });
     }
     if !matching.is_empty() {
-        item.refreshed_at = crate::bands::propose_edits::iso8601_now();
+        item.refreshed_at = crate::bands::config_propose::iso8601_now();
     }
     let mut remove_ids = BTreeSet::new();
     if !matching.is_empty() {
         remove_ids.insert(INTERACTABLE_ID.to_string());
     }
-    crate::bands::propose_edits::persist_feed_with_intent(
+    crate::bands::config_propose::persist_feed_with_intent(
         &path,
-        crate::bands::propose_edits::FeedPersistenceIntent::Upsert {
+        crate::bands::config_propose::FeedPersistenceIntent::Upsert {
             entries: vec![item],
             remove_ids,
             sort_by_id: true,

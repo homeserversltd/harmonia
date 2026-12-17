@@ -645,12 +645,12 @@ mod release_transport_tests {
     #[test]
     fn source_fallback_keeps_configured_ref_and_pins_resolved_release_commit() {
         let resolved_release_tag = "0123456789abcdef0123456789abcdef01234567";
-        let resolution = crate::bands::pull_source::SourceResolution {
+        let resolution = crate::bands::source_authority::SourceResolution {
             schema: "harmonia.engine.source_resolution.v1",
             source_policy: "developer".into(),
             component: "harmonia".into(),
             requested_ref: "main".into(),
-            candidates: vec![crate::bands::pull_source::SourceCandidatePlan {
+            candidates: vec![crate::bands::source_authority::SourceCandidatePlan {
                 kind: "git".into(),
                 locator: "https://git.home.arpa/HOMESERVERSLTD/harmonia.git".into(),
                 credential_selector: None,

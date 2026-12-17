@@ -1,4 +1,12 @@
 pub(crate) mod fetch_artifact;
+pub(crate) mod lowering;
+
+pub(crate) use lowering::{
+    binary_content_matches, finalize_installed_state_proof, lower_service_runtime_steps,
+    service_runtime_material_gates, xenia_source_sha_changed,
+};
+#[cfg(test)]
+pub(crate) use lowering::{lower_service_runtime_converge_steps, lower_service_runtime_file_steps};
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -9,7 +17,7 @@ use crate::tools::release_binary::{capture_receipt, release_envelope, required_s
 /// Resolve a third-party archive only from the component's appliance source
 /// declaration. This lane does not change the Git or internal flag resolvers.
 fn external_archive(component: &str, asset: &str) -> Result<(String, String, Vec<u8>), String> {
-    let config_path = crate::bands::pull_source::appliance_config_path();
+    let config_path = crate::bands::source_authority::appliance_config_path();
     let config: Value = serde_json::from_slice(&fs::read(&config_path)
         .map_err(|_| "external-release-sources-unreadable".to_string())?)
         .map_err(|_| "external-release-sources-invalid".to_string())?;
@@ -46,7 +54,7 @@ struct PinnedArchive<'a> {
 }
 
 fn pinned_external_archive(component: &str, asset: &str, tag: &str, digest: &str) -> Result<(String, Vec<u8>), String> {
-    let config_path = crate::bands::pull_source::appliance_config_path();
+    let config_path = crate::bands::source_authority::appliance_config_path();
     let config: Value = serde_json::from_slice(&fs::read(&config_path)
         .map_err(|_| "external-release-sources-unreadable".to_string())?)
         .map_err(|_| "external-release-sources-invalid".to_string())?;
