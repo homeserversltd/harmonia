@@ -172,7 +172,7 @@ pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::Sour
     // mistake the acquired destination head for the pre-acquisition head.
     let previous = crate::receipts::receipt_run_id(&content_seat_path).and_then(|run_id| {
         crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::ContentSeat, &content_seat_path)
-            .or_else(|| fs::read_to_string(&content_seat_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()))
+            .or_else(|| crate::atoms::ask::raw_text(&content_seat_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()))
             .filter(|seat| seat.get("run_id").and_then(Value::as_str) == Some(run_id.as_str()))
     });
     let prior = if let Some(seat) = previous {
@@ -454,7 +454,7 @@ pub(crate) fn run_engine_preflight(
                                         let path = preflight_dir.join("run.json");
                                         let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
                                             Some(receipt) => receipt,
-                                            None => serde_json::from_str(&fs::read_to_string(&path)
+                                            None => serde_json::from_str(&crate::atoms::ask::raw_text(&path)
                                                 .map_err(|e| format!("engine-preflight-receipt-read-failed: {e}"))?)
                                                 .map_err(|e| format!("engine-preflight-receipt-parse-failed: {e}"))?,
                                         };

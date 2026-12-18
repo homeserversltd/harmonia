@@ -84,7 +84,7 @@ pub(super) fn write_self_update_reexec_handoff(
     let run_path = preflight_dir.join("run.json");
     let run: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &run_path) {
         Some(receipt) => receipt,
-        None => serde_json::from_slice(&fs::read(&run_path)
+        None => serde_json::from_str(&crate::atoms::ask::raw_text(&run_path)
             .map_err(|error| format!("engine-reexec-handoff-run-read-failed: {error}"))?)
             .map_err(|error| format!("engine-reexec-handoff-run-parse-failed: {error}"))?,
     };
@@ -324,7 +324,7 @@ pub(super) fn mark_reexec_failure(preflight_dir: &Path, signal: &str) -> Result<
     let path = preflight_dir.join("run.json");
     let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
         Some(receipt) => receipt,
-        None => serde_json::from_str(&fs::read_to_string(&path)
+        None => serde_json::from_str(&crate::atoms::ask::raw_text(&path)
             .map_err(|error| format!("engine-reexec-receipt-read-failed: {error}"))?)
             .map_err(|error| format!("engine-reexec-receipt-parse-failed: {error}"))?,
     };
@@ -346,7 +346,7 @@ pub(super) fn compose_self_update_reexec_receipt(
     let path = preflight_dir.join("run.json");
     let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
         Some(receipt) => receipt,
-        None => serde_json::from_slice(&fs::read(&path)
+        None => serde_json::from_str(&crate::atoms::ask::raw_text(&path)
             .map_err(|error| format!("engine-reexec-composed-receipt-read-failed: {error}"))?)
             .map_err(|error| format!("engine-reexec-composed-receipt-parse-failed: {error}"))?,
     };
@@ -404,7 +404,7 @@ pub(super) fn rollback_after_install(
     if !preserved {
         let path = preflight_dir.join("run.json");
         if let Some(mut receipt) = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path)
-            .or_else(|| fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())) {
+            .or_else(|| crate::atoms::ask::raw_text(&path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok())) {
             receipt["old_engine_preserved"] = json!(false);
             if let Err(error) = crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight) {
                 reported = format!("{reported}; engine-rollback-red-receipt-failed: {error}");

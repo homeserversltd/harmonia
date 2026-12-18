@@ -136,10 +136,10 @@ pub(super) fn emit_preflight_receipt(
 ) -> Result<(), String> {
     let content_path = preflight_dir.join("content-seat.json");
     let content_seat = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::ContentSeat, &content_path)
-        .or_else(|| fs::read_to_string(&content_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()));
+        .or_else(|| crate::atoms::ask::raw_text(&content_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()));
     let run_path = preflight_dir.join("run.json");
     let previous_preservation = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &run_path)
-        .or_else(|| fs::read_to_string(&run_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()))
+        .or_else(|| crate::atoms::ask::raw_text(&run_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()))
         .and_then(|receipt| receipt.get("old_engine_preserved").and_then(Value::as_bool))
         .unwrap_or(true);
     let rollback_failed = first_missing_signal.contains("engine-rollback-failed")
@@ -165,7 +165,7 @@ pub(super) fn emit_preflight_receipt(
     });
     // This observation is passed from post_stage_preflight only after the
     // current invocation's proof battery and successor promotion both succeed.
-    let promotion = fs::read_to_string(preflight_dir.join("promote-successor.json"))
+    let promotion = crate::atoms::ask::raw_text(&preflight_dir.join("promote-successor.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
     let promotion_observed = promotion.as_ref().is_some_and(|receipt| {
@@ -324,7 +324,7 @@ pub(super) fn update_engine_preflight_contract(
     let path = preflight_dir.join("run.json");
     let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
         Some(receipt) => receipt,
-        None => serde_json::from_str(&fs::read_to_string(&path)
+        None => serde_json::from_str(&crate::atoms::ask::raw_text(&path)
             .map_err(|error| format!("engine-preflight-receipt-read-failed: {error}"))?)
             .map_err(|error| format!("engine-preflight-receipt-parse-failed: {error}"))?,
     };
@@ -353,7 +353,7 @@ pub(super) fn update_engine_release_candidate_receipts(
     let path = preflight_dir.join("run.json");
     let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
         Some(receipt) => receipt,
-        None => serde_json::from_str(&fs::read_to_string(&path)
+        None => serde_json::from_str(&crate::atoms::ask::raw_text(&path)
             .map_err(|error| format!("engine-preflight-receipt-read-failed: {error}"))?)
             .map_err(|error| format!("engine-preflight-receipt-parse-failed: {error}"))?,
     };
