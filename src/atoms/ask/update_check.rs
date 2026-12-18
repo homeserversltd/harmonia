@@ -160,28 +160,38 @@ pub(crate) fn observe_value() -> Result<Value, String> {
             let backend = profile.package_authority.as_ref().ok_or("update-check-package-authority-missing")?.backend()?;
             index_refresh = "failed";
             freshness = "refresh-failed";
-            let mut scratch = match backend {
+            let mut pacman_scratch = match backend {
                 PackageBackend::Pacman => Some(PacmanScratch::create()?),
                 PackageBackend::Apt => None,
             };
+            let mut apt_scratch = match backend {
+                PackageBackend::Apt => Some(AptScratch::create()?),
+                PackageBackend::Pacman => None,
+            };
+            let scratch = match backend {
+                PackageBackend::Pacman => &pacman_scratch.as_ref().unwrap().0,
+                PackageBackend::Apt => &apt_scratch.as_ref().unwrap().0,
+            };
             let result = (|| {
-                refresh_indexes(backend, scratch.as_ref().map(|s| s.0.as_path()))?;
+                refresh_indexes(backend, Some(scratch))?;
                 index_refresh = match backend { PackageBackend::Apt => "apt-lists", PackageBackend::Pacman => "pacman-scratch-db" };
                 freshness = "refreshed-before-check";
-                cached_roots = ensure_cached_indexes(backend, scratch.as_ref().map(|s| s.0.as_path()))?;
+                cached_roots = ensure_cached_indexes(backend, Some(scratch))?;
                 let (entries, ignored) = match backend {
-                    PackageBackend::Pacman => (query_pacman(&scratch.as_ref().unwrap().0)?, query_pacman_ignored(&scratch.as_ref().unwrap().0)?),
-                    PackageBackend::Apt => (query_apt()?, BTreeSet::new()),
+                    PackageBackend::Pacman => (query_pacman(scratch)?, query_pacman_ignored(scratch)?),
+                    PackageBackend::Apt => (query_apt(scratch)?, BTreeSet::new()),
                 };
-                if backend == PackageBackend::Apt && package_updates.iter().any(|u| u.kernel_purge) { kernel_plan = query_kernel_purge()?; }
+                if backend == PackageBackend::Apt && package_updates.iter().any(|u| u.kernel_purge) { kernel_plan = query_kernel_purge(scratch)?; }
                 Ok((backend, entries, ignored))
             })();
-            if let Some(scratch) = scratch.as_mut() {
-                if scratch.remove().is_err() {
-                    index_refresh = "failed";
-                    freshness = "refresh-failed";
-                    return Err("update-check-index-refresh-failed".into());
-                }
+            let cleanup = match backend {
+                PackageBackend::Pacman => pacman_scratch.as_mut().unwrap().remove(),
+                PackageBackend::Apt => apt_scratch.as_mut().unwrap().remove(),
+            };
+            if cleanup.is_err() {
+                index_refresh = "failed";
+                freshness = "refresh-failed";
+                return Err("update-check-index-refresh-failed".into());
             }
             result
         })();
@@ -603,6 +613,52 @@ fn apt_config_shell_value(variable: &str, key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("update-check-apt-config-output-malformed-{key}"))
 }
 
+fn scratch_parent() -> Result<PathBuf, String> {
+    // An arbitrary TMPDIR can point inside a Harmonia state or profile root.
+    let candidate = std::fs::canonicalize(std::env::temp_dir()).map_err(|_| "update-check-index-refresh-failed")?;
+    let parent = if candidate == Path::new("/tmp") || candidate == Path::new("/var/tmp") {
+        candidate
+    } else {
+        std::fs::canonicalize("/tmp").map_err(|_| "update-check-index-refresh-failed")?
+    };
+    if parent != Path::new("/tmp") && parent != Path::new("/var/tmp") {
+        return Err("update-check-index-refresh-failed".into());
+    }
+    Ok(parent)
+}
+
+struct AptScratch(PathBuf);
+
+impl AptScratch {
+    fn create() -> Result<Self, String> {
+        let scratch = Self(crate::atoms::attest::scratch_temp_dir(
+            &scratch_parent()?, std::ffi::OsStr::new("harmonia-check-"),
+        ).map_err(|_| "update-check-index-refresh-failed")?);
+        crate::atoms::attest::scratch_mode(&scratch.0, 0o755)
+            .map_err(|_| "update-check-index-refresh-failed")?;
+        let partial = scratch.0.join("partial");
+        crate::atoms::attest::scratch_make_dir_new(&partial)
+            .map_err(|_| "update-check-index-refresh-failed")?;
+        crate::atoms::attest::scratch_mode(&partial, 0o755)
+            .map_err(|_| "update-check-index-refresh-failed")?;
+        Ok(scratch)
+    }
+
+    fn remove(&mut self) -> std::io::Result<()> {
+        crate::atoms::attest::scratch_remove_tree(&self.0)?;
+        self.0.clear();
+        Ok(())
+    }
+}
+
+impl Drop for AptScratch {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = crate::atoms::attest::scratch_remove_tree(&self.0);
+        }
+    }
+}
+
 // The scratch database never contains the system sync database.  Its sole
 // link points at the installed package database; remove_dir_all unlinks it.
 struct PacmanScratch(PathBuf);
@@ -615,18 +671,8 @@ impl PacmanScratch {
         if !result.ok || !db.is_absolute() || !db.join("local").is_dir() {
             return Err("update-check-index-refresh-failed".into());
         }
-        // An arbitrary TMPDIR can point inside a Harmonia state or profile root.
-        let candidate = std::fs::canonicalize(std::env::temp_dir()).map_err(|_| "update-check-index-refresh-failed")?;
-        let parent = if candidate == Path::new("/tmp") || candidate == Path::new("/var/tmp") {
-            candidate
-        } else {
-            std::fs::canonicalize("/tmp").map_err(|_| "update-check-index-refresh-failed")?
-        };
-        if parent != Path::new("/tmp") && parent != Path::new("/var/tmp") {
-            return Err("update-check-index-refresh-failed".into());
-        }
         let scratch = Self(crate::atoms::attest::scratch_temp_dir(
-            &parent, std::ffi::OsStr::new("harmonia-check-"),
+            &scratch_parent()?, std::ffi::OsStr::new("harmonia-check-"),
         ).map_err(|_| "update-check-index-refresh-failed")?);
         crate::atoms::attest::scratch_mode(&scratch.0, 0o755)
             .map_err(|_| "update-check-index-refresh-failed")?;
@@ -657,10 +703,12 @@ fn refresh_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Result<()
     let failure = || "update-check-index-refresh-failed".to_string();
     let mut command = match backend {
         PackageBackend::Apt => {
-            let lists = apt_config_shell_value("HARMONIA_LISTS", "Dir::State::lists/d").map_err(|_| failure())?;
-            if !matches!(lists.as_str(), "/var/lib/apt/lists" | "/var/lib/apt/lists/") { return Err(failure()); }
+            let lists = scratch.ok_or_else(failure)?;
             let mut command = Command::new("/usr/bin/apt-get");
-            command.args(["-c", "/dev/stdin", "-o", "APT::Update::Error-Mode=any", "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "-o", "Dir::Log::History=/dev/null", "-o", "Dir::Log::Terminal=/dev/null", "-o", "Dir::Log::Planner=", "update"]);
+            command.args(["-c", "/dev/stdin", "-o", "APT::Update::Error-Mode=any", "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "-o", "Dir::Log::History=/dev/null", "-o", "Dir::Log::Terminal=/dev/null", "-o", "Dir::Log::Planner=", "-o", "Debug::NoLocking=1"])
+                .arg("-o").arg(format!("Dir::State::lists={}", lists.display()))
+                .arg("-o").arg(format!("Dir::State::lists::partial={}", lists.join("partial").display()))
+                .arg("update");
             command.stdin(Stdio::piped());
             command
         }
@@ -699,15 +747,6 @@ fn refresh_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Result<()
 fn ensure_cached_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Result<Vec<String>, String> {
     match backend {
         PackageBackend::Apt => {
-            let lists_config = apt_config_shell_value("HARMONIA_LISTS", "Dir::State::lists/d")?;
-            if !matches!(
-                lists_config.as_str(),
-                "/var/lib/apt/lists" | "/var/lib/apt/lists/"
-            ) {
-                return Err(format!(
-                    "update-check-apt-custom-state-path-unsupported-Dir::State::lists-{lists_config}"
-                ));
-            }
             let status_config = apt_config_shell_value("HARMONIA_STATUS", "Dir::State::status/f")?;
             if status_config != "/var/lib/dpkg/status" {
                 return Err(format!(
@@ -721,7 +760,7 @@ fn ensure_cached_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Res
                     "update-check-dpkg-installed-state-unusable-{status_config}"
                 ));
             }
-            let root = Path::new(lists_config.trim_end_matches('/'));
+            let root = scratch.ok_or("update-check-apt-scratch-missing")?;
             let entries = std::fs::read_dir(root).map_err(|e| {
                 format!(
                     "update-check-apt-cached-index-root-unavailable-{}:{e}",
@@ -750,9 +789,7 @@ fn ensure_cached_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Res
                 }
             }
             if !usable {
-                return Err(
-                    "update-check-apt-cached-package-index-unavailable-/var/lib/apt/lists".into(),
-                );
+                return Err(format!("update-check-apt-cached-package-index-unavailable-{}", root.display()));
             }
             return Ok(vec![root.display().to_string(), status_config]);
         }
@@ -948,9 +985,10 @@ fn apt_candidate_within_ceiling(candidate: &str, ceiling: &str) -> Result<bool, 
     }
 }
 
-fn query_kernel_purge() -> Result<Vec<String>, String> {
-    let args = ["-s", "-o", "Debug::NoLocking=1", "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "-o", "Dir::Log::History=/dev/null", "-o", "Dir::Log::Terminal=/dev/null", "-o", "Dir::Log::Planner=", "autoremove"]
+fn query_kernel_purge(scratch: &Path) -> Result<Vec<String>, String> {
+    let mut args = ["-s", "-o", "Debug::NoLocking=1", "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "-o", "Dir::Log::History=/dev/null", "-o", "Dir::Log::Terminal=/dev/null", "-o", "Dir::Log::Planner=", "autoremove"]
         .iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    args.extend(["-o".into(), format!("Dir::State::lists={}", scratch.display())]);
     let result = crate::atoms::ask::read_only_command_with_timeout_and_limit(
         "/usr/bin/apt-get", &args, CHECK_TIMEOUT, PACKAGE_OUTPUT_LIMIT,
     );
@@ -960,11 +998,13 @@ fn query_kernel_purge() -> Result<Vec<String>, String> {
     Ok(crate::atoms::ask::kernel_purge::kernel_plan(&result.stdout))
 }
 
-fn query_apt() -> Result<Vec<(String, String, String)>, String> {
+fn query_apt(scratch: &Path) -> Result<Vec<(String, String, String)>, String> {
     let args = vec![
         "-s".into(),
         "-o".into(),
         "Debug::NoLocking=1".into(),
+        "-o".into(),
+        format!("Dir::State::lists={}", scratch.display()),
         "-o".into(),
         "Dir::Cache::pkgcache=".into(),
         "-o".into(),
@@ -977,7 +1017,7 @@ fn query_apt() -> Result<Vec<(String, String, String)>, String> {
         "-o".into(),
         "Dir::Log::Planner=".into(),
     ];
-    // Simulation parity with the apply full-upgrade: read current apt lists,
+    // Simulation parity with the apply full-upgrade: read refreshed scratch lists,
     // disable locking and both package caches, discard terminal output, and disable planner output.
     let result = crate::atoms::ask::read_only_command_with_timeout_and_limit(
         "/usr/bin/apt-get",
