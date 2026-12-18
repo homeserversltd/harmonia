@@ -52,6 +52,18 @@ pub(crate) fn command_with_timeout(
     command_with_timeout_in_dir_env(authorization, invocation, program, args, None, &[], timeout)
 }
 
+pub(crate) fn command_with_env_and_timeout(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    program: &str,
+    args: &[String],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<CommandObservation, String> {
+    let environment = envs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect::<Vec<_>>();
+    command_with_timeout_in_dir_env(authorization, invocation, program, args, None, &environment, timeout)
+}
+
 /// The public command ceremony's action entry seals its action to the run log.
 pub(crate) fn command_with_timeout_attested(
     authorization: &ActionAuthorization,

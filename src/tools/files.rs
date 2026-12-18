@@ -66,6 +66,9 @@ pub(crate) fn internal_rename_from_scratch(a: &ActionAuthorization, k: Invocatio
 pub(crate) fn internal_run_command(a: &ActionAuthorization, k: InvocationKey, p: &str, args: &[String], timeout: std::time::Duration) -> Result<crate::atoms::CommandObservation, String> {
     crate::atoms::r#do::run_command::command_with_timeout(a, k, p, args, timeout)
 }
+pub(crate) fn internal_run_command_env(a: &ActionAuthorization, k: InvocationKey, p: &str, args: &[String], envs: &[(&str, &str)], timeout: std::time::Duration) -> Result<crate::atoms::CommandObservation, String> {
+    crate::atoms::r#do::run_command::command_with_env_and_timeout(a, k, p, args, envs, timeout)
+}
 pub(crate) fn internal_make_dir_raw(a: ActionAuthorization, k: InvocationKey, p: &Path) -> std::io::Result<()> {
     crate::atoms::r#do::make_dir::make_dir_raw(a, k, p)
 }

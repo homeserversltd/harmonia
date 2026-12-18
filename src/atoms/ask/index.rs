@@ -415,8 +415,28 @@ pub(crate) fn read_only_command_with_timeout_and_limit(
     timeout: Duration,
     stdout_limit: usize,
 ) -> CommandObservation {
+    read_only_command_with_env_timeout_and_limit(program, args, &[], timeout, stdout_limit)
+}
+
+pub(crate) fn read_only_command_with_env_and_timeout(
+    program: &str,
+    args: &[String],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> CommandObservation {
+    read_only_command_with_env_timeout_and_limit(program, args, envs, timeout, OUTPUT_LIMIT)
+}
+
+fn read_only_command_with_env_timeout_and_limit(
+    program: &str,
+    args: &[String],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    stdout_limit: usize,
+) -> CommandObservation {
     let mut child = match Command::new(program)
         .args(args)
+        .envs(envs.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
