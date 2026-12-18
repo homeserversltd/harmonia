@@ -27,7 +27,7 @@ pub(crate) fn compile_sudoers_fragments(
     let mut selected = BTreeMap::<String, PathBuf>::new();
     for pool in ["all", appliance] {
         let directory = source_root.join(pool);
-        let metadata = match fs::symlink_metadata(&directory) {
+        let metadata = match crate::atoms::ask::nofollow_metadata(&directory) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
@@ -43,7 +43,7 @@ pub(crate) fn compile_sudoers_fragments(
                 directory.display()
             ));
         }
-        let mut entries = fs::read_dir(&directory)
+        let mut entries = crate::atoms::ask::read_dir(&directory)
             .map_err(|error| {
                 format!(
                     "validated-sudoers-pool-read-failed {}: {error}",
@@ -67,7 +67,7 @@ pub(crate) fn compile_sudoers_fragments(
                 )
             })?;
             let relative = Path::new(&name);
-            let metadata = fs::symlink_metadata(&path).map_err(|error| {
+            let metadata = crate::atoms::ask::nofollow_metadata(&path).map_err(|error| {
                 format!(
                     "validated-sudoers-declared-path-refused {}: {error}",
                     path.display()
@@ -194,7 +194,7 @@ fn profile_fragment_selectors_for_body(
 }
 
 fn fragment_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
-    let entries = match fs::read_dir(directory) {
+    let entries = match crate::atoms::ask::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
@@ -242,7 +242,7 @@ fn compile_fragments_with_overlays(
     let directory = source_root.join("all");
     for path in fragment_files(&directory)? {
         bytes.extend(
-            fs::read(&path)
+            crate::atoms::ask::bytes(&path)
                 .map_err(|error| format!("compile-fragments-read-{}: {error}", path.display()))?,
         );
     }
@@ -258,7 +258,7 @@ fn compile_fragments_with_overlays(
         }
         for path in selected.into_values() {
             bytes.extend(
-                fs::read(&path)
+                crate::atoms::ask::bytes(&path)
                     .map_err(|error| format!("compile-fragments-read-{}: {error}", path.display()))?,
             );
         }
@@ -266,7 +266,7 @@ fn compile_fragments_with_overlays(
         let directory = source_root.join("platform").join(platform);
         for path in fragment_files(&directory)? {
             bytes.extend(
-                fs::read(&path)
+                crate::atoms::ask::bytes(&path)
                     .map_err(|error| format!("compile-fragments-read-{}: {error}", path.display()))?,
             );
         }
@@ -274,14 +274,14 @@ fn compile_fragments_with_overlays(
     let directory = source_root.join(behavioral_pool);
     for path in fragment_files(&directory)? {
         bytes.extend(
-            fs::read(&path)
+            crate::atoms::ask::bytes(&path)
                 .map_err(|error| format!("compile-fragments-read-{}: {error}", path.display()))?,
         );
     }
     for pool in overlay_pools {
         for path in fragment_files(&source_root.join(pool))? {
             bytes.extend(
-                fs::read(&path)
+                crate::atoms::ask::bytes(&path)
                     .map_err(|error| format!("compile-fragments-read-{}: {error}", path.display()))?,
             );
         }
@@ -290,7 +290,7 @@ fn compile_fragments_with_overlays(
 }
 
 fn compile_fragments_target_exists(target: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(target) {
+    match crate::atoms::ask::nofollow_metadata(target) {
         Ok(metadata) if metadata.file_type().is_file() => Ok(true),
         Ok(_) => Err(format!("compile-fragments-target-nonregular-refused {}", target.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -441,7 +441,7 @@ pub(crate) fn compile_fragments_step(
             .join("index.json"),
     };
     let profile: serde_json::Value =
-        serde_json::from_slice(&fs::read(&profile_index).map_err(|error| {
+        serde_json::from_slice(&crate::atoms::ask::bytes(&profile_index).map_err(|error| {
             format!(
                 "compile-fragments-profile-index-read-failed {}: {error}",
                 profile_index.display()
@@ -500,7 +500,7 @@ pub(crate) fn compile_fragments_step(
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .ok_or("compile-fragments-target-parent-missing")?;
-            match fs::symlink_metadata(parent) {
+            match crate::atoms::ask::nofollow_metadata(parent) {
                 Ok(parent_metadata) => {
                     if parent_metadata.file_type().is_symlink() || !parent_metadata.file_type().is_dir() {
                         return Err(format!("compile-fragments-target-parent-not-directory {}", parent.display()));

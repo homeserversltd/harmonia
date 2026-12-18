@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -177,7 +177,7 @@ fn run_interactable_value_inner(
             first_missing.get_or_insert("hermes-appearance-unsafe-home-target");
             continue;
         }
-        let home_meta = match fs::symlink_metadata(&home.path) {
+        let home_meta = match crate::atoms::ask::nofollow_metadata(&home.path) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() && meta.uid() == runtime.uid => meta,
             _ => {
                 first_missing.get_or_insert("hermes-appearance-unsafe-home-target");
@@ -416,11 +416,11 @@ fn adopted_homes(_feed: &InteractablesFeed, module_id: &str) -> Result<BTreeSet<
 }
 
 fn read_source_asset(path: &Path) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "hermes-appearance-source-asset-missing")?;
+    let meta = crate::atoms::ask::nofollow_metadata(path).map_err(|_| "hermes-appearance-source-asset-missing")?;
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != 1867 {
         return Err("hermes-appearance-source-asset-identity-invalid".into());
     }
-    let bytes = fs::read(path).map_err(|_| "hermes-appearance-source-asset-unreadable")?;
+    let bytes = crate::atoms::ask::bytes(path).map_err(|_| "hermes-appearance-source-asset-unreadable")?;
     if format!("{:x}", Sha256::digest(&bytes)) != SKIN_SHA256 {
         return Err("hermes-appearance-source-asset-digest-mismatch".into());
     }
@@ -509,7 +509,7 @@ fn owner_atom<T>(operation: &str, target: &Path, invocation: Option<&crate::atom
 }
 
 fn create_skins_dir(witness: &OwnerAcceptance, home: &Home, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Result<bool, String> {
-    match fs::symlink_metadata(&home.skins) {
+    match crate::atoms::ask::nofollow_metadata(&home.skins) {
         Ok(_) => { preflight_home(home)?; Ok(false) },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_skins_dir_inner(witness, home, invocation),
         Err(_) => Err("hermes-skins-directory-stat-failed".into()),
@@ -537,12 +537,12 @@ fn create_skins_dir_inner(witness: &OwnerAcceptance, home: &Home, invocation: Op
 }
 
 fn install_asset(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], item: &Interactable, state_path: &Path, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Result<Option<AssetChange>, String> {
-    match fs::symlink_metadata(&home.asset) {
+    match crate::atoms::ask::nofollow_metadata(&home.asset) {
         Ok(meta) => {
             if !meta.is_file() || meta.file_type().is_symlink() || meta.uid() != home.uid || meta.gid() != home.gid {
                 return Err("hermes-skin-asset-unsafe".into());
             }
-            let prior_bytes = fs::read(&home.asset).map_err(|_| "hermes-skin-asset-backup-read-failed")?;
+            let prior_bytes = crate::atoms::ask::bytes(&home.asset).map_err(|_| "hermes-skin-asset-backup-read-failed")?;
             if prior_bytes.len() as u64 > MAX_SKIN_BYTES { return Err("hermes-skin-asset-too-large".into()); }
             if format!("{:x}", Sha256::digest(&prior_bytes)) == SKIN_SHA256 { return Ok(None); }
             let backup = create_asset_backup_path(state_path, &item.id, home);
@@ -561,7 +561,7 @@ fn install_asset(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], item: &In
             Ok(receipt.map(|receipt| AssetChange::Replaced { home: home.clone(), prior_bytes, mode: meta.mode() as u32 & 0o7777, backup: receipt.backup_path }))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match fs::symlink_metadata(&home.asset) {
+            match crate::atoms::ask::nofollow_metadata(&home.asset) {
                 Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() && meta.uid() == home.uid && meta.gid() == home.gid => {
                     if hash_file(&home.asset)? == SKIN_SHA256 { Ok(None) }
                     else { Err("hermes-skin-asset-stale".into()) }
@@ -609,7 +609,7 @@ fn create_asset_new(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], invoca
         one_shot_atom("make-link", &home.asset, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_link_at(a, *k, witness, &file, &dir, home.asset.file_name().ok_or("hermes-skin-target-create-raced-or-failed")?, Some(&home.asset)).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-target-create-raced-or-failed")?;
         one_shot_atom("remove-file", &temp_path, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_unlink_at(a, *k, witness, &dir, temp_path.file_name().ok_or("hermes-skin-temp-cleanup-failed")?, None).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-temp-cleanup-failed")?;
         dir.sync_all().map_err(|_| "hermes-skins-directory-sync-failed")?;
-        let meta = fs::symlink_metadata(&home.asset).map_err(|_| "hermes-skin-target-readback-failed")?;
+        let meta = crate::atoms::ask::nofollow_metadata(&home.asset).map_err(|_| "hermes-skin-target-readback-failed")?;
         if !meta.is_file() || meta.uid() != home.uid || meta.gid() != home.gid || hash_file(&home.asset)? != SKIN_SHA256 {
             return Err("hermes-skin-target-readback-mismatch".into());
         }
@@ -617,7 +617,7 @@ fn create_asset_new(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], invoca
     })();
     if result.is_err() {
         if let Some(name) = temp_path.file_name() { let _ = one_shot_atom("remove-file", &temp_path, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_unlink_at(a, *k, witness, &dir, name, None).map_err(|e| e.to_string())); }
-        if let (Some((dev, ino)), Ok(meta)) = (linked_identity, fs::symlink_metadata(&home.asset)) {
+        if let (Some((dev, ino)), Ok(meta)) = (linked_identity, crate::atoms::ask::nofollow_metadata(&home.asset)) {
             if meta.dev() == dev && meta.ino() == ino { let _ = one_shot_atom("remove-file", &home.asset, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_remove_if_current(a, *k, witness, &home.asset, bytes, false)); }
         }
     }
@@ -640,7 +640,7 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
         match change {
             AssetChange::Created { home } => {
                 let current = hash_file(&home.asset).ok();
-                let meta = fs::symlink_metadata(&home.asset).ok();
+                let meta = crate::atoms::ask::nofollow_metadata(&home.asset).ok();
                 if current.as_deref() == Some(SKIN_SHA256) && meta.as_ref().is_some_and(|m| m.uid() == home.uid && m.gid() == home.gid) {
                     if one_shot_atom("remove-file", &home.asset, invocation, |authorization, key| {
                         crate::tools::hermes_appearance::internal_owner_remove_if_current(authorization, *key, witness, &home.asset, source, false)
@@ -652,7 +652,7 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
                     failed = true;
                     continue;
                 }
-                let current_meta = match fs::symlink_metadata(&home.asset) { Ok(meta) => meta, Err(_) => { failed = true; continue; } };
+                let current_meta = match crate::atoms::ask::nofollow_metadata(&home.asset) { Ok(meta) => meta, Err(_) => { failed = true; continue; } };
                 let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
                 let rollback_path = state_path.parent().unwrap_or_else(|| Path::new(".")).join("interactables-backups").join(&item.id).join(format!("{stamp}-rollback-{}.yaml", home.name));
                 let prior_hash = format!("{:x}", Sha256::digest(&prior_bytes));
@@ -771,7 +771,7 @@ fn ensure_no_symlink_components(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
-        match fs::symlink_metadata(&current) {
+        match crate::atoms::ask::nofollow_metadata(&current) {
             Ok(meta) if meta.file_type().is_symlink() => return Err("hermes-appearance-backup-path-symlink".into()),
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,

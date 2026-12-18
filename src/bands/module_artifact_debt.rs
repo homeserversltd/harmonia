@@ -5,7 +5,7 @@ const EXHAUSTION_SCHEMA: &str = "harmonia.module_artifact_exhaustion.v1";
 
 pub(crate) fn read_exhaustion_receipt(directory: &Path) -> Result<Value, String> {
     let path = directory.join("module-artifact-exhaustion.json");
-    let bytes = std::fs::read(&path).map_err(|error| {
+    let bytes = crate::atoms::ask::bytes(&path).map_err(|error| {
         format!(
             "module-artifact-exhaustion-receipt-read-failed path={} error={error}",
             path.display()
@@ -31,7 +31,7 @@ pub(crate) fn collect_exhaustion_receipts(receipt_dir: &Path) -> Result<Vec<Valu
     let mut pending = vec![root];
     let mut receipts = Vec::new();
     while let Some(directory) = pending.pop() {
-        let mut entries = std::fs::read_dir(&directory)
+        let mut entries = crate::atoms::ask::read_dir(&directory)
             .map_err(|error| {
                 format!(
                     "module-artifact-exhaustion-tree-read-failed path={} error={error}",
@@ -47,7 +47,7 @@ pub(crate) fn collect_exhaustion_receipts(receipt_dir: &Path) -> Result<Vec<Valu
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries.into_iter().rev() {
             let path = entry.path();
-            let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
+            let metadata = crate::atoms::ask::nofollow_metadata(&path).map_err(|error| {
                 format!(
                     "module-artifact-exhaustion-tree-stat-failed path={} error={error}",
                     path.display()

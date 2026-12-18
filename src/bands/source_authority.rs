@@ -1,6 +1,5 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 // Engine-plane source authority resolution.
@@ -176,7 +175,7 @@ pub(crate) fn artifact_head_divergence_canary_with_bearer(
         match crate::atoms::attest::create_engine_file_exclusive(&lock_path, &contents, 0o644) {
             Ok(()) => {
                 let _lock = CanaryLock { path: lock_path.clone(), contents: contents.clone() };
-                let previous: CanaryState = fs::read(&state_path)
+                let previous: CanaryState = crate::atoms::ask::bytes(&state_path)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_default();
@@ -506,7 +505,7 @@ fn validate_receipt_against_seat(
 }
 
 fn parse_certificate(path: &Path) -> Result<Certificate, String> {
-    let text = fs::read_to_string(path)
+    let text = crate::atoms::ask::raw_text(path)
         .map_err(|err| format!("source-certificate-read-failed {}: {err}", path.display()))?;
     let certificate: Certificate = serde_json::from_str(&text)
         .map_err(|err| format!("source-certificate-parse-failed {}: {err}", path.display()))?;
@@ -520,7 +519,7 @@ fn parse_certificate(path: &Path) -> Result<Certificate, String> {
 }
 
 fn parse_appliance_config(path: &Path) -> Result<ApplianceConfig, String> {
-    let text = fs::read_to_string(path)
+    let text = crate::atoms::ask::raw_text(path)
         .map_err(|err| format!("appliance-config-read-failed {}: {err}", path.display()))?;
     serde_json::from_str(&text)
         .map_err(|err| format!("appliance-config-parse-failed {}: {err}", path.display()))

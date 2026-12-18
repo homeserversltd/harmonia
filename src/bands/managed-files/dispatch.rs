@@ -723,7 +723,7 @@ fn hotfix_file_backfill_step(
 fn files_under_root(root: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     fn walk(root: &Path, path: &Path, out: &mut Vec<String>) -> Result<(), String> {
-        for entry in fs::read_dir(path)
+        for entry in crate::atoms::ask::read_dir(path)
             .map_err(|e| format!("directory-sync-read-failed {}: {e}", path.display()))?
         {
             let entry = entry.map_err(|e| e.to_string())?;

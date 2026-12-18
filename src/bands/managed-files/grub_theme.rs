@@ -2,7 +2,6 @@ use crate::tools::ladder::{LadderManifest, ValidatedStep};
 use crate::tools::grub::{valid_theme_name, normalize_target_root, validate_theme_source, rewrite_defaults, tree_matches, ensure_safe_root, walk};
 use crate::{CmdResult, OperationOutcome};
 use serde_json::{json, Value};
-use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -128,7 +127,7 @@ fn apply_theme(
         .join(name)
         .join("theme.txt");
     let defaults_before = if defaults.is_file() {
-        fs::read_to_string(&defaults).map_err(|e| format!("grub-defaults-read-failed:{e}"))?
+        crate::atoms::ask::raw_text(&defaults).map_err(|e| format!("grub-defaults-read-failed:{e}"))?
     } else {
         String::new()
     };
@@ -187,7 +186,7 @@ fn apply_theme(
     }
 
     let theme_readback = tree_matches(source, &theme_dir)?;
-    let defaults_readback = fs::read(&defaults)
+    let defaults_readback = crate::atoms::ask::bytes(&defaults)
         .map_err(|e| format!("grub-defaults-readback-failed:{e}"))?
         == defaults_after.as_bytes();
     receipt["observed"]["theme_readback_matches"] = json!(theme_readback);
@@ -273,16 +272,16 @@ fn atomic_write(path: &Path, bytes: &[u8], invocation: Option<&Key>) -> Result<(
         |a, k| crate::tools::files::internal_make_dir_raw(a, k, parent).map_err(|e| format!("grub-target-parent-create-failed:{e}")))?;
     let (mode, uid, gid) = if path.exists() { (None, None, None) } else { (Some(0o644), Some(0), Some(0)) };
     primitive("write-file", json!({"path":path}), invocation,
-        || Ok(fs::read(path).is_ok_and(|actual| actual == bytes)),
+        || Ok(crate::atoms::ask::bytes(path).is_ok_and(|actual| actual == bytes)),
         |a, k| crate::tools::files::internal_put_with_metadata(a, k, path, bytes, mode, uid, gid).map_err(|e| format!("grub-defaults-atomic-write-failed:{e}")))
 }
 
 fn scratch_dir(path: &Path, invocation: Option<&Key>) -> Result<(), String> {
     // A freshly named scratch path must never be treated as a reusable directory.
-    if fs::symlink_metadata(path).is_ok() { return Err("grub-theme-staging-create-failed:path-exists".into()); }
+    if crate::atoms::ask::nofollow_metadata(path).is_ok() { return Err("grub-theme-staging-create-failed:path-exists".into()); }
     let made = std::cell::Cell::new(false);
     primitive("make-dir", json!({"path":path}), invocation,
-        || Ok(made.get() && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())),
+        || Ok(made.get() && crate::atoms::ask::nofollow_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())),
         |a, k| {
             crate::tools::files::internal_make_scratch_dir_new(a, k, path).map_err(|e| format!("grub-theme-staging-create-failed:{e}"))?;
             made.set(true);
@@ -314,7 +313,7 @@ fn atomic_copy_tree(source: &Path, target: &Path, name: &str, invocation: Option
         let entries = walk(source)?;
         let mut directories = vec![(source.to_path_buf(), staged_tree.clone())];
         for entry in entries {
-            let metadata = fs::symlink_metadata(&entry).map_err(|e| format!("grub-theme-source-stat-failed:{e}"))?;
+            let metadata = crate::atoms::ask::nofollow_metadata(&entry).map_err(|e| format!("grub-theme-source-stat-failed:{e}"))?;
             if metadata.file_type().is_symlink() { return Err("grub-theme-source-symlink-forbidden".into()); }
             let relative = entry.strip_prefix(source).map_err(|e| e.to_string())?;
             let dest = staged_tree.join(relative);
@@ -323,19 +322,19 @@ fn atomic_copy_tree(source: &Path, target: &Path, name: &str, invocation: Option
                 directories.push((entry, dest));
             } else if metadata.is_file() {
                 primitive("copy-file", json!({"source":entry,"path":dest}), invocation,
-                    || Ok(fs::symlink_metadata(&dest).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())),
+                    || Ok(crate::atoms::ask::nofollow_metadata(&dest).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())),
                     |a, k| crate::tools::files::internal_scratch_copy(a, k, &entry, &dest, None).map_err(|e| format!("grub-theme-copy-failed:{e}")))?;
             } else { return Err("grub-theme-source-special-file-forbidden".into()); }
         }
         // Restore source directory modes bottom-up after children have been created.
         for (src, dst) in directories.into_iter().rev() {
-            let mode = fs::symlink_metadata(src).map_err(|e| e.to_string())?.mode() & 0o7777;
+            let mode = crate::atoms::ask::nofollow_metadata(&src).map_err(|e| e.to_string())?.mode() & 0o7777;
             primitive("change-mode", json!({"path":dst,"mode":mode}), invocation,
-                || Ok(fs::symlink_metadata(&dst).is_ok_and(|m| !m.file_type().is_symlink() && m.mode() & 0o7777 == mode)),
+                || Ok(crate::atoms::ask::nofollow_metadata(&dst).is_ok_and(|m| !m.file_type().is_symlink() && m.mode() & 0o7777 == mode)),
                 |a, k| crate::tools::files::internal_scratch_mode(a, k, &dst, mode).map_err(|e| format!("grub-theme-copy-failed:{e}")))?;
         }
         for entry in walk(&staged_tree)? {
-            let metadata = fs::symlink_metadata(&entry).map_err(|e| e.to_string())?;
+            let metadata = crate::atoms::ask::nofollow_metadata(&entry).map_err(|e| e.to_string())?;
             if metadata.file_type().is_symlink() { return Err("grub-theme-source-symlink-forbidden".into()); }
             if !metadata.is_dir() && !metadata.is_file() { return Err("grub-theme-source-special-file-forbidden".into()); }
         }

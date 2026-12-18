@@ -255,7 +255,7 @@ pub(crate) fn managed_files_step_with_authorization(
         let path = Path::new(&file.path);
         crate::atoms::ask::backfill_file::validate_target(path)?;
         let target_exists = path.exists();
-        let actual = fs::read(path)
+        let actual = crate::atoms::ask::bytes(path)
             .ok()
             .map(|bytes| crate::atoms::file_sha256(&bytes));
         let expected = crate::atoms::file_sha256(file.content.as_bytes());
@@ -442,20 +442,20 @@ fn managed_files_from_files_root(
         out: &mut Vec<crate::ManagedFileManifest>,
         module_category: Option<&str>,
     ) -> Result<(), String> {
-        for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+        for entry in crate::atoms::ask::read_dir(path).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let p = entry.path();
             if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
                 walk(root, &p, out, module_category)?;
             } else {
                 let rel = p.strip_prefix(root).map_err(|e| e.to_string())?;
-                let content = fs::read_to_string(&p)
+                let content = crate::atoms::ask::raw_text(&p)
                     .map_err(|e| format!("managed-files-root-read-failed {}: {e}", p.display()))?;
                 #[cfg(unix)]
                 let mode = {
                     use std::os::unix::fs::PermissionsExt;
                     Some(
-                        fs::metadata(&p)
+                        crate::atoms::ask::metadata(&p)
                             .map_err(|e| e.to_string())?
                             .permissions()
                             .mode()

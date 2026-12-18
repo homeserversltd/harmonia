@@ -6,7 +6,6 @@
 use crate::atoms;
 use crate::{CmdResult, OperationOutcome};
 use serde_json::json;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 
@@ -413,7 +412,7 @@ pub(crate) fn execute(
             let mut receipt: serde_json::Value = if let Some(returned) = request.returned_receipt {
                 returned.borrow().clone().ok_or("validated-symlink-native-receipt-absent")?
             } else {
-                serde_json::from_str(&fs::read_to_string(&path).map_err(|e| e.to_string())?)
+                serde_json::from_str(&crate::atoms::ask::raw_text(&path).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?
             };
             let object = receipt

@@ -91,13 +91,13 @@ pub(crate) fn execute_routine_child(
                 return Err("place-file-requires-exactly-one-source".into());
             }
             let bytes = if let Some(source) = source {
-                std::fs::read(source).map_err(|e| format!("place-file-source-read:{e}"))?
+                crate::atoms::ask::bytes(Path::new(source)).map_err(|e| format!("place-file-source-read:{e}"))?
             } else {
                 declared.unwrap().as_bytes().to_vec()
             };
             let target_class = crate::atoms::files::classify_target(path);
             if guest_promotion
-                && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
+                && !crate::atoms::ask::nofollow_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
                 return Err("xenia-guest-not-installed".into());
             }
             if permutation.name == "binary-promotion" {

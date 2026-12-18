@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, Metadata, OpenOptions};
+use std::fs::Metadata;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -102,10 +102,7 @@ pub(crate) fn validate_args(args: &BTreeMap<String, Value>) -> Result<(), String
 }
 
 fn read_regular(path: &Path, prefix: &str) -> Result<(Vec<u8>, Metadata), String> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
+    let mut file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .map_err(|error| {
             format!(
                 "{prefix}-{}",
@@ -302,7 +299,7 @@ fn observe(target: &Path) -> Result<(Document, Metadata), String> {
     target_allowed(target)?;
     let (bytes, metadata) = read_regular(target, "json-key-target")?;
     // Refuse aliases into identity or credential custody, including parent symlinks.
-    let canonical = fs::canonicalize(target).map_err(|_| "json-key-target-resolve-failed")?;
+    let canonical = crate::atoms::ask::canonicalize_path(target).map_err(|_| "json-key-target-resolve-failed")?;
     if canonical != target {
         return Err("json-key-target-alias-refused".into());
     }

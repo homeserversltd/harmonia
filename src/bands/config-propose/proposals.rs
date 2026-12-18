@@ -7,9 +7,8 @@ use crate::{LoadedModule, Profile, ProfileProjection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -136,7 +135,7 @@ fn config_history_path(manifest: &LadderManifest, source: &Path, target: &Path, 
         crate::atoms::files::validate_relative_path(relative).ok()?;
         module.join(files_root).join(relative)
     };
-    if fs::read(&path).ok()?.as_slice() != reference { return None; }
+    if crate::atoms::ask::bytes(&path).ok()?.as_slice() != reference { return None; }
     let relative = path.strip_prefix(&root).ok()?.to_path_buf();
     crate::atoms::files::validate_relative_path(&relative).ok()?;
     Some((root, relative))
@@ -171,7 +170,7 @@ fn resolve_config_ancestor(manifest: &LadderManifest, source: &Path, target: &Pa
     let source_is_tracked_candidate = source.starts_with(&manifest.base_dir)
         || manifest.files_root.as_ref().and_then(|root| target.strip_prefix("/").ok()
             .map(|relative| manifest.base_dir.join(root).join(relative)))
-            .and_then(|path| fs::read(path).ok()).is_some_and(|bytes| bytes == reference);
+            .and_then(|path| crate::atoms::ask::bytes(&path).ok()).is_some_and(|bytes| bytes == reference);
     let Some((root, path)) = config_history_path(manifest, source, target, reference) else {
         return Ok(if source_is_tracked_candidate { ConfigAncestor::Unnamed } else { ConfigAncestor::Generated });
     };
@@ -279,12 +278,7 @@ fn is_prunable_config_proposal_id(entry: &interactables::Interactable) -> bool {
 }
 
 fn read_regular_file_no_follow(path: &Path, context: &str) -> Result<Vec<u8>, String> {
-    let mut options = fs::OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    let mut file = options
-        .open(path)
+    let mut file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .map_err(|error| format!("{context}-read-failed {}: {error}", path.display()))?;
     let metadata = file
         .metadata()
@@ -407,7 +401,7 @@ fn compose_feed(
                         return Err("config-proposal-target-changed-since-observation".into());
                     }
                 } else {
-                    match fs::symlink_metadata(target) {
+                    match crate::atoms::ask::nofollow_metadata(target) {
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
                         Ok(_) => return Err("config-proposal-target-changed-since-observation".into()),
                         Err(error) => return Err(format!("config-proposal-target-observe-failed: {error}")),
@@ -611,8 +605,8 @@ fn declaration_owns_target(
             crate::atoms::files::validate_relative_path(relative).ok()?;
             let source = step.args.get("source_root")?.as_str()?;
             let source_root = crate::bands::managed_files::resolve_ladder_path(manifest, source);
-            if !fs::metadata(&source_root).ok()?.is_dir() { return None; }
-            match fs::symlink_metadata(source_root.join(relative)) {
+            if !crate::atoms::ask::metadata(&source_root).ok()?.is_dir() { return None; }
+            match crate::atoms::ask::nofollow_metadata(&source_root.join(relative)) {
                 Ok(metadata) => Some(!metadata.file_type().is_dir()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
                 Err(_) => None,
@@ -861,20 +855,20 @@ fn refresh_interactables_at_path_with_policy_and_step(
         }
         crate::tools::files::validate_interactable_target(&entry.target)?;
         if target_absent {
-            match fs::symlink_metadata(&entry.target) {
+            match crate::atoms::ask::nofollow_metadata(&entry.target) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(_) => return Err(format!("compiled-target-appeared-before-proposal {}", entry.target.display())),
                 Err(error) => return Err(format!("compiled-target-observe-failed {}: {error}", entry.target.display())),
             }
         } else {
-            let metadata = fs::symlink_metadata(&entry.target).map_err(|error| {
+            let metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error| {
                 format!("config-interactable-target-observe-failed {}: {error}", entry.target.display())
             })?;
             if !metadata.file_type().is_file() {
                 return Err(format!("config-interactable-target-not-regular {}", entry.target.display()));
             }
         }
-        let reference_metadata = fs::symlink_metadata(&entry.source).map_err(|error| {
+        let reference_metadata = crate::atoms::ask::nofollow_metadata(&entry.source).map_err(|error| {
             format!("config-interactable-reference-observe-failed {}: {error}", entry.source.display())
         })?;
         if !reference_metadata.file_type().is_file() {
@@ -888,7 +882,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         let reference_bytes =
             read_regular_file_no_follow(&entry.source, "config-interactable-reference")?;
         if !target_absent {
-            let metadata = fs::symlink_metadata(&entry.target).map_err(|error|
+            let metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error|
                 format!("config-interactable-target-observe-failed {}: {error}", entry.target.display()))?;
             let current_equal = live_bytes == reference_bytes;
             let mode_equal = Some(metadata.mode() & 0o777) == entry.final_mode;
@@ -1179,9 +1173,9 @@ pub(crate) fn validated_symlink_observation(step: &ValidatedStep) -> Result<Valu
     let source = path_arg("source")?;
     let target = path_arg("target")?;
     let source_bytes = read_regular_file_no_follow(&source, "validated-symlink-source")?;
-    let link_target = match fs::symlink_metadata(&target) {
+    let link_target = match crate::atoms::ask::nofollow_metadata(&target) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            let link = fs::read_link(&target)
+            let link = crate::atoms::ask::read_link(&target)
                 .map_err(|error| format!("validated-symlink-link-read-failed: {error}"))?;
             Some(link.to_str().ok_or("validated-symlink-link-target-not-utf8")?.to_owned())
         }
@@ -1353,7 +1347,7 @@ pub(crate) fn config_act_binding(
     {
         return Err("config-act-manifest-binding-invalid".into());
     }
-    let metadata = fs::symlink_metadata(&manifest_path).map_err(|error| {
+    let metadata = crate::atoms::ask::nofollow_metadata(&manifest_path).map_err(|error| {
         format!("config-act-manifest-stat-failed {}: {error}", manifest_path.display())
     })?;
     if !metadata.file_type().is_file() || metadata.len() > 256 * 1024 {

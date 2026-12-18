@@ -1,5 +1,4 @@
 use crate::interactables::{operator_hand, ActionOutcome, Interactable, InteractablesFeed};
-use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -89,13 +88,13 @@ pub(crate) fn run_dns_record(
         .get("record")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "dns-record-evidence-invalid".to_string())?;
-    let metadata = fs::symlink_metadata(&target)
+    let metadata = crate::atoms::ask::nofollow_metadata(&target)
         .map_err(|error| format!("dns-record-target-stat-failed: {error}"))?;
     if !metadata.file_type().is_file() {
         return Err("dns-record-target-not-regular-file".into());
     }
     let original =
-        fs::read(&target).map_err(|error| format!("dns-record-target-read-failed: {error}"))?;
+        crate::atoms::ask::bytes(&target).map_err(|error| format!("dns-record-target-read-failed: {error}"))?;
     let candidate = insert_dns_record(&original, record)?;
     let scratch = path
         .parent()

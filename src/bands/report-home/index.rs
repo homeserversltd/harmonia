@@ -124,7 +124,7 @@ pub(crate) fn collect_package_pin_witnesses(
     let mut paths = Vec::new();
     let mut pending = vec![receipt_dir.join("modules")];
     while let Some(path) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&path) else {
+        let Ok(entries) = crate::atoms::ask::read_dir(&path) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -144,7 +144,7 @@ pub(crate) fn collect_package_pin_witnesses(
     let mut witnesses = Vec::new();
     let mut exclusions = BTreeSet::new();
     for path in paths {
-        let Ok(bytes) = std::fs::read(path) else {
+        let Ok(bytes) = crate::atoms::ask::bytes(&path) else {
             continue;
         };
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -188,7 +188,7 @@ pub(crate) fn closing_module_step(
                     .map(str::to_string);
                 let result = step_id.as_deref().and_then(|id| {
                     let path = receipt_dir.join("modules").join(module_id).join(format!("{id}.json"));
-                    std::fs::read(path)
+                    crate::atoms::ask::bytes(&path)
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                         .filter(|receipt| crate::receipts::is_current_run_receipt(receipt))

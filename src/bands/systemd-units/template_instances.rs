@@ -140,12 +140,12 @@ pub(crate) fn plan(module_dir: &Path, args: &BTreeMap<String, Value>) -> Result<
         desired.push((format!("{}@{slot}.{}", adapter.unit_prefix, adapter.unit_suffix), filled));
     }
     let source = module_dir.join(adapter.payload);
-    let metadata = std::fs::symlink_metadata(&source)
+    let metadata = crate::atoms::ask::nofollow_metadata(&source)
         .map_err(|error| format!("model-slots-template-read-failed: {error}"))?;
     if !metadata.file_type().is_file() {
         return Err("model-slots-template-not-regular".into());
     }
-    let bytes = std::fs::read(&source)
+    let bytes = crate::atoms::ask::bytes(&source)
         .map_err(|error| format!("model-slots-template-read-failed: {error}"))?;
     let observed = crate::atoms::ask::backfill_file::probe::file(
         Path::new(adapter.target),

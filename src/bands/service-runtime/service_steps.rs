@@ -7,7 +7,7 @@ use super::{service_runtime_material_gates, xenia_source_sha_changed};
 pub(crate) fn condition_skip_placement_evidence(module_dir: &Path, step_id: &str) -> Result<Value, String> {
     let path = module_dir.join(format!("{step_id}.json"));
     let receipt: Value = serde_json::from_slice(
-        &std::fs::read(&path)
+        &crate::atoms::ask::bytes(&path)
             .map_err(|error| format!("condition-skip-receipt-read-failed: {error}"))?,
     )
     .map_err(|error| format!("condition-skip-receipt-parse-failed: {error}"))?;

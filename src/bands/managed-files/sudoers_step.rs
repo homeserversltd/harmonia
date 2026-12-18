@@ -53,7 +53,7 @@ where
     if step.args.contains_key("files") {
         return Err("validated-sudoers-contract-refused".into());
     }
-    let source_metadata = fs::symlink_metadata(&source_root).map_err(|error| {
+    let source_metadata = crate::atoms::ask::nofollow_metadata(&source_root).map_err(|error| {
         format!(
             "validated-sudoers-pool-read-failed {}: {error}",
             source_root.display()
@@ -83,7 +83,7 @@ where
         {
             return Err(format!("validated-sudoers-declared-path-refused {name}"));
         }
-        let metadata = fs::symlink_metadata(&fragment.source_path).map_err(|error| {
+        let metadata = crate::atoms::ask::nofollow_metadata(&fragment.source_path).map_err(|error| {
             format!(
                 "validated-sudoers-declared-path-refused {}: {error}",
                 fragment.source_path.display()
@@ -116,7 +116,7 @@ where
     }
     let _staged_source = StagedSudoersSource(staged_root.clone());
     for fragment in &expected {
-        let bytes = fs::read(&fragment.source_path).map_err(|error| {
+        let bytes = crate::atoms::ask::bytes(&fragment.source_path).map_err(|error| {
             format!(
                 "validated-sudoers-source-read-failed {}: {error}",
                 fragment.source_path.display()

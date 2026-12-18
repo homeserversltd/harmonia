@@ -17,13 +17,13 @@ pub(crate) fn service_runtime_material_gates(
 }
 
 pub(crate) fn binary_content_matches(built: &Path, installed: &Path) -> Result<bool, String> {
-    let built_bytes = std::fs::read(built).map_err(|error| {
+    let built_bytes = crate::atoms::ask::bytes(built).map_err(|error| {
         format!(
             "binary-promotion-built-read-failed {}: {error}",
             built.display()
         )
     })?;
-    let installed_bytes = match std::fs::read(installed) {
+    let installed_bytes = match crate::atoms::ask::bytes(installed) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {

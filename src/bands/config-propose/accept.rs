@@ -3,9 +3,8 @@ use crate::bands::config_propose::json_key;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,13 +48,13 @@ pub(crate) fn refresh_command_proposal(
     observed_stdout: &str,
     desired_stdout: &str,
 ) -> Result<Option<String>, String> {
-    let manifest_metadata = fs::metadata(manifest_path).map_err(|error| {
+    let manifest_metadata = crate::atoms::ask::metadata(manifest_path).map_err(|error| {
         format!("command-proposal-manifest-stat-failed {}: {error}", manifest_path.display())
     })?;
     if manifest_metadata.len() > 256 * 1024 {
         return Err("command-proposal-manifest-too-large".to_string());
     }
-    let manifest_bytes = fs::read(manifest_path).map_err(|error| {
+    let manifest_bytes = crate::atoms::ask::bytes(manifest_path).map_err(|error| {
         format!("command-proposal-manifest-read-failed {}: {error}", manifest_path.display())
     })?;
     let manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
@@ -515,11 +514,7 @@ fn config_step_owns_target(
 }
 
 fn read_config_act_manifest(path: &Path) -> Result<Vec<u8>, String> {
-    let mut options = fs::OpenOptions::new();
-    options
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    let mut file = options.open(path).map_err(|error| {
+    let mut file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).map_err(|error| {
         format!("config-act-manifest-read-failed {}: {error}", path.display())
     })?;
     let metadata = file.metadata().map_err(|error| {
@@ -715,7 +710,7 @@ fn accept_config_file_locked(
         {
             return Err("compiled-absent-reference-snapshot-binding-invalid".to_string());
         }
-        match fs::symlink_metadata(target_path) {
+        match crate::atoms::ask::nofollow_metadata(target_path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Ok(_) => return Err(format!("compiled-absent-target-appeared {}", target_path.display())),
             Err(error) => {
@@ -729,7 +724,7 @@ fn accept_config_file_locked(
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let parent_metadata = fs::symlink_metadata(parent).map_err(|error| {
+        let parent_metadata = crate::atoms::ask::nofollow_metadata(parent).map_err(|error| {
             format!(
                 "compiled-absent-target-parent-observe-failed {}: {error}",
                 parent.display()
@@ -793,7 +788,7 @@ fn accept_config_file_locked(
             "changed": true,
         })
     } else {
-        let target_metadata = fs::symlink_metadata(target_path).map_err(|error| {
+        let target_metadata = crate::atoms::ask::nofollow_metadata(target_path).map_err(|error| {
             format!(
                 "interactable-target-stat-failed {}: {error}",
                 target_path.display()
@@ -834,9 +829,7 @@ fn accept_config_file_locked(
         ));
         // Bind acceptance to the owner's bytes the proposal was calculated from.
         // Projectio rechecks this same preimage after preparing the backup.
-        let mut target_file = fs::OpenOptions::new().read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(target_path)
+        let mut target_file = crate::atoms::ask::open_read_only_with_flags(target_path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
             .map_err(|error| format!("interactable-target-open-failed {}: {error}", target_path.display()))?;
         let preimage_metadata = target_file.metadata().map_err(|error| error.to_string())?;
         let mut preimage = Vec::new();
@@ -922,13 +915,13 @@ pub(crate) fn run_command_proposal(
     {
         return Err("command-proposal-manifest-binding-invalid".to_string());
     }
-    let metadata = fs::symlink_metadata(manifest_path).map_err(|error| {
+    let metadata = crate::atoms::ask::nofollow_metadata(manifest_path).map_err(|error| {
         format!("command-proposal-manifest-stat-failed {}: {error}", manifest_path.display())
     })?;
     if !metadata.file_type().is_file() || metadata.len() > 256 * 1024 {
         return Err("command-proposal-manifest-not-regular-or-too-large".to_string());
     }
-    let manifest_bytes = fs::read(manifest_path).map_err(|error| {
+    let manifest_bytes = crate::atoms::ask::bytes(manifest_path).map_err(|error| {
         format!("command-proposal-manifest-read-failed {}: {error}", manifest_path.display())
     })?;
     let manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
@@ -1020,7 +1013,7 @@ pub(crate) fn run_command_proposal(
         .map_err(|error| format!("command-proposal-act-invalid {}", error.defect))?;
     crate::tools::routine::validate_command_precondition(step_id, "command", "act", &args)
         .map_err(|error| format!("command-proposal-act-invalid {}", error.defect))?;
-    let current_bytes = fs::read(manifest_path).map_err(|error| {
+    let current_bytes = crate::atoms::ask::bytes(manifest_path).map_err(|error| {
         format!("command-proposal-manifest-reread-failed {}: {error}", manifest_path.display())
     })?;
     if format!("{:x}", Sha256::digest(&current_bytes)) != manifest_sha {

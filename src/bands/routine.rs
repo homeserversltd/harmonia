@@ -4,7 +4,6 @@ use crate::tools::routine::{ProjectedRoutineChild, ValidatedStep};
 use crate::{tools, OperationOutcome};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn execute_command_precondition(step: &ValidatedStep, precondition: &crate::tools::ladder::CommandPrecondition, manifest: &LadderManifest, module_dir: &Path) -> Result<OperationOutcome, String> {
@@ -380,7 +379,7 @@ fn is_optional_routine_reference(map: &Map<String, Value>) -> bool {
 }
 
 fn collect_routine_receipts(child_dir: &Path) -> Result<Vec<Value>, String> {
-    let mut paths = fs::read_dir(child_dir)
+    let mut paths = crate::atoms::ask::read_dir(child_dir)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -391,7 +390,7 @@ fn collect_routine_receipts(child_dir: &Path) -> Result<Vec<Value>, String> {
     paths
         .into_iter()
         .map(|p| {
-            serde_json::from_slice(&fs::read(&p).map_err(|e| e.to_string())?)
+            serde_json::from_slice(&crate::atoms::ask::bytes(&p).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("routine-receipt-parse-{}: {e}", p.display()))
         })
         .collect()
@@ -540,7 +539,7 @@ fn routine_failure_signal(
 fn condition_skip_receipt_evidence(child_dir: &Path) -> Result<Value, String> {
     let path = child_dir.join("systemd.json");
     let receipt: Value = serde_json::from_slice(
-        &fs::read(&path).map_err(|error| format!("condition-skip-receipt-read-failed: {error}"))?,
+        &crate::atoms::ask::bytes(&path).map_err(|error| format!("condition-skip-receipt-read-failed: {error}"))?,
     )
     .map_err(|error| format!("condition-skip-receipt-parse-failed: {error}"))?;
     if receipt.get("reason").and_then(Value::as_str) != Some("systemd-unit-condition-unmet")

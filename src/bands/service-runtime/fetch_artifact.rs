@@ -750,7 +750,7 @@ fn execute_with_module_provenance(
                 build.stderr
             ));
         }
-        let bytes = std::fs::read(&artifact)
+        let bytes = crate::atoms::ask::bytes(&artifact)
             .map_err(|error| format!("fetch-artifact-source-build-read-failed: {error}"))?;
         let manifest = crate::atoms::ask::fetch_artifact::Manifest {
             schema: crate::atoms::ask::fetch_artifact::MANIFEST_SCHEMA.into(),
@@ -841,7 +841,7 @@ fn execute_with_module_provenance(
 fn read_standing_artifact_snapshot(path: &Path) -> Result<Value, String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+    let metadata = crate::atoms::ask::nofollow_metadata(path).map_err(|error| {
         format!(
             "fetch-artifact-standing-artifact-unobservable path={} error={error}",
             path.display()
@@ -866,7 +866,7 @@ fn read_standing_artifact_snapshot(path: &Path) -> Result<Value, String> {
             path.display()
         ));
     }
-    let bytes = std::fs::read(path).map_err(|error| {
+    let bytes = crate::atoms::ask::bytes(path).map_err(|error| {
         format!(
             "fetch-artifact-standing-artifact-unreadable path={} error={error}",
             path.display()
