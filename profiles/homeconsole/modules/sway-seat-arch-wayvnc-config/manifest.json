@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sway-seat-arch-wayvnc-config",
+  "gui_face": "Sway",
+  "gui_member": "Sway",
   "title": "Legacy WayVNC configuration",
   "summary": "Preserves the Arch owner-seat WayVNC configuration.",
   "category": "interactable",

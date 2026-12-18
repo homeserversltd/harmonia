@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sbin",
+  "update_set_member": "sbin",
+  "source_shelf_member": "sbin",
   "title": "Maintenance staff",
   "summary": "Updates sbin Agathodaimon Python staff scripts, their virtual environment, and CLI tools.",
   "category": "known-good",

@@ -1,6 +1,9 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "noesis",
+  "update_set_member": "noesis",
+  "gui_face": "Noesis",
+  "gui_member": "noesis",
   "title": "HomeSI control portal",
   "summary": "Updates the Noesis web control portal binary and service on port 3015.",
   "category": "known-good",

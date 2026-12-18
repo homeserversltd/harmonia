@@ -23,6 +23,20 @@ pub(crate) struct LadderManifest {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<Value>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub beam_convergence: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_set_member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_shelf_member: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unique_member: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_face: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gui_member: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub require_mode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_scope: Option<String>,
     pub version: String,

@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sway-seat-arch-config",
+  "gui_face": "Sway",
+  "gui_member": "Sway",
   "title": "Legacy Sway configuration",
   "summary": "Preserves the Arch owner-seat Sway configuration.",
   "category": "interactable",

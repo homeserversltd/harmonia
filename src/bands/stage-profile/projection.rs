@@ -21,14 +21,14 @@ pub(crate) struct ProjectedModule {
 pub(crate) struct ProfileProjection {
     pub(crate) modules: BTreeMap<String, ProjectedModule>,
     pub(crate) errors: BTreeMap<String, String>,
-    pub(crate) hermes_outside_set: bool,
+    pub(crate) outside_set_modules: BTreeSet<String>,
     pub(crate) authority_excluded: BTreeSet<String>,
     pub(crate) beam_finalization: Option<crate::atoms::ask::beam::PendingBeamFinalization>,
 }
 
 impl ProfileProjection {
     pub(crate) fn outside_set(&self, module_id: &str, apply: bool) -> bool {
-        apply && module_id == "hermes-agent" && self.hermes_outside_set
+        apply && self.outside_set_modules.contains(module_id)
     }
 
     pub(crate) fn derive_update_plan(
@@ -53,30 +53,27 @@ impl ProfileProjection {
         receipt_dir: &Path,
         door_url: &str,
     ) -> Result<bool, &'static str> {
-        let is_component = |args: &BTreeMap<String, Value>| {
-            args.get("component").and_then(Value::as_str) == Some("caduceus")
-        };
         let mut fetch_count = 0;
         let mut health_count = 0;
         for module in self.modules.values() {
+            let LoadedModule::Ladder(manifest) = &module.loaded;
+            if !manifest.beam_convergence { continue; }
             for step in &module.steps {
-                if is_component(&step.args) && step.tool == "fetch-artifact" {
+                if step.tool == "fetch-artifact" {
                     fetch_count += 1;
                 }
-                if is_component(&step.args) && step.tool == "check-health" {
+                if step.tool == "check-health" {
                     health_count += 1;
                 }
             }
             for children in module.routines.values() {
                 for child in children {
-                    if is_component(&child.args)
-                        && child.name == "build"
+                    if child.name == "build"
                         && child.tool == "fetch-artifact"
                     {
                         fetch_count += 1;
                     }
-                    if is_component(&child.args)
-                        && child.name == "service-restart"
+                    if child.name == "service-restart"
                         && child.tool == "systemd"
                     {
                         health_count += 1;
@@ -93,8 +90,10 @@ impl ProfileProjection {
             return Err("beam-convergence-lane-ambiguous".into());
         }
         for module in self.modules.values_mut() {
+            let LoadedModule::Ladder(manifest) = &module.loaded;
+            if !manifest.beam_convergence { continue; }
             for step in &mut module.steps {
-                if is_component(&step.args) && step.tool == "fetch-artifact" {
+                if step.tool == "fetch-artifact" {
                     step.args.insert(
                         "source_build_sha".into(),
                         Value::String(authorization.caduceus_sha().to_owned()),
@@ -106,8 +105,7 @@ impl ProfileProjection {
             }
             for children in module.routines.values_mut() {
                 for child in children {
-                    if is_component(&child.args)
-                        && child.name == "build"
+                    if child.name == "build"
                         && child.tool == "fetch-artifact"
                     {
                         child.args.insert(
@@ -137,7 +135,7 @@ pub(crate) fn load_profile_projection(
 ) -> Result<ProfileProjection, String> {
     let mut modules = BTreeMap::new();
     let mut errors = BTreeMap::new();
-    let mut hermes_outside_set = false;
+    let mut outside_set_modules = BTreeSet::new();
     let mut authority_excluded = BTreeSet::new();
     for id in &profile.modules {
         if disabled.contains(id) {
@@ -188,16 +186,17 @@ pub(crate) fn load_profile_projection(
                 continue;
             }
         };
-        if id == "hermes-agent" {
+        let LoadedModule::Ladder(manifest) = &loaded;
+        if manifest.require_mode {
             let mode = match &loaded {
                 LoadedModule::Ladder(manifest) => manifest.mode.as_ref().and_then(Value::as_str),
             };
             match mode {
-                Some("developer") => hermes_outside_set = true,
+                Some("developer") => { outside_set_modules.insert(id.clone()); }
                 Some("safe") => {}
                 _ => {
-                    hermes_outside_set = true;
-                    errors.insert(id.clone(), "hermes-agent-mode-missing-or-invalid".into());
+                    outside_set_modules.insert(id.clone());
+                    errors.insert(id.clone(), format!("{id}-mode-missing-or-invalid"));
                     continue;
                 }
             }
@@ -278,23 +277,28 @@ pub(crate) fn load_profile_projection(
             );
         }
     }
-    let profile_pins = modules
-        .get("pins")
-        .and_then(|projected| match &projected.loaded {
-            LoadedModule::Ladder(manifest) => Some(manifest.package_pins.clone()),
-        });
-    if let Some(profile_pins) = profile_pins {
+    let mut profile_pins = BTreeMap::new();
+    let mut profile_ceilings = BTreeMap::new();
+    for projected in modules.values() {
+        let LoadedModule::Ladder(manifest) = &projected.loaded;
+        for (name, version) in &manifest.package_pins {
+            if profile_pins.insert(name.clone(), version.clone()).is_some_and(|prior| prior != *version) {
+                return Err(format!("package-pin-conflict-{name}"));
+            }
+        }
+        for (name, version) in &manifest.package_ceilings {
+            if profile_ceilings.insert(name.clone(), version.clone()).is_some_and(|prior| prior != *version) {
+                return Err(format!("package-ceiling-conflict-{name}"));
+            }
+        }
+    }
+    if !profile_pins.is_empty() {
         for projected in modules.values_mut() {
             let LoadedModule::Ladder(manifest) = &mut projected.loaded;
             manifest.package_pins = profile_pins.clone();
         }
     }
-    let profile_ceilings = modules
-        .get("pins")
-        .and_then(|projected| match &projected.loaded {
-            LoadedModule::Ladder(manifest) => Some(manifest.package_ceilings.clone()),
-        });
-    if let Some(profile_ceilings) = profile_ceilings {
+    if !profile_ceilings.is_empty() {
         for projected in modules.values_mut() {
             let LoadedModule::Ladder(manifest) = &mut projected.loaded;
             manifest.package_ceilings = profile_ceilings.clone();
@@ -303,7 +307,7 @@ pub(crate) fn load_profile_projection(
     Ok(ProfileProjection {
         modules,
         errors,
-        hermes_outside_set,
+        outside_set_modules,
         authority_excluded,
         beam_finalization: None,
     })
@@ -314,21 +318,6 @@ fn projection_text(v: &BTreeMap<String, Value>, k: &str) -> Option<String> {
 }
 fn projection_value_path(v: &Value, k: &str) -> Option<PathBuf> {
     v.get(k).and_then(Value::as_str).map(PathBuf::from)
-}
-fn projection_component_face(component: &str) -> Option<&'static str> {
-    match component {
-        "arcadia" => Some("Arcadia"),
-        "coronatio" => Some("Coronatio"),
-        "noesis" => Some("Noesis"),
-        _ => None,
-    }
-}
-fn projection_gui_member(face: &str) -> String {
-    if matches!(face, "Hyprland" | "Sway") {
-        face.to_owned()
-    } else {
-        face.to_ascii_lowercase()
-    }
 }
 fn projection_add_target(out: &mut Vec<Target>, path: PathBuf, member: &str, module: &str) -> Result<(), String> {
     // The validated sudoers lane is the sole sudoers.d configuration
@@ -406,23 +395,23 @@ fn projection_derive_plan_inner(
         .filter(|id| !self_.outside_set(id, true))
         .filter_map(|id| self_.modules.get_key_value(id))
         .collect();
-    let runtime_faces: Vec<String> = projected
-        .iter()
-        .flat_map(|(_, p)| {
-            let mut faces = Vec::new();
-            for args in projected_runtime_args(p) {
-                if let Some(face) = args
-                    .get("component")
-                    .and_then(Value::as_str)
-                    .and_then(projection_component_face)
-                {
-                    faces.push(face.to_owned());
-                }
+    let mut faces = BTreeSet::new();
+    let mut fallback_faces = BTreeSet::new();
+    let mut face_members = BTreeMap::new();
+    for (_, projected) in &projected {
+        let LoadedModule::Ladder(manifest) = &projected.loaded;
+        if let (Some(face), Some(member)) = (&manifest.gui_face, &manifest.gui_member) {
+            if face_members.insert(face.clone(), member.clone()).is_some_and(|prior| prior != *member) {
+                return Err(format!("gui-member-ambiguous face={face}"));
             }
-            faces
-        })
-        .collect();
-    let faces: BTreeSet<String> = runtime_faces.into_iter().collect();
+            if projected_runtime_args(projected).is_empty() {
+                fallback_faces.insert(face.clone());
+            } else {
+                faces.insert(face.clone());
+            }
+        }
+    }
+    if faces.is_empty() { faces = fallback_faces; }
     let (face, pinned_members) = if let Some(declaration) = &profile.syzygy_declaration {
         (
             declaration.gui_face.clone(),
@@ -432,24 +421,18 @@ fn projection_derive_plan_inner(
         let face = if faces.len() == 1 {
             Some(faces.iter().next().unwrap().clone())
         } else if faces.is_empty() {
-            if projected
-                .iter()
-                .any(|(_, p)| p.loaded.id().to_ascii_lowercase().contains("sway"))
-            {
-                Some("Sway".into())
-            } else {
-                None
-            }
+            None
         } else {
             return Err(format!("gui-selection-ambiguous count={}", faces.len()));
         };
         (face, None)
     };
-    let gui_member = face.as_deref().map(projection_gui_member);
+    let gui_member = face.as_ref().and_then(|face| face_members.get(face).cloned());
     let mut targets = Vec::new();
     let mut services = Vec::new();
     let mut caduceus_count = 0;
     let mut member_modules: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut unique_members = BTreeSet::new();
     let mut record_module = |member: &str, module_id: &str| {
         let modules = member_modules.entry(member.to_owned()).or_default();
         if !modules.iter().any(|id| id == module_id) {
@@ -457,25 +440,18 @@ fn projection_derive_plan_inner(
         }
     };
     for (module_key, projected) in &projected {
-        let constants = match &projected.loaded {
-            LoadedModule::Ladder(m) => Some(&m.constants),
-        };
+        let LoadedModule::Ladder(manifest) = &projected.loaded;
+        let constants = Some(&manifest.constants);
         let module_id = module_key.as_str();
         let steps = &projected.steps;
-        if steps.iter().any(|step| {
-            (step.tool == "git-artifact" || step.tool == "release-binary")
-                && step.args.get("component").and_then(Value::as_str) == Some("keyman")
-        }) {
-            record_module("keyman", module_id);
-        }
-        if module_id == "documentation"
-            && steps.iter().any(|step| {
-                step.tool == "git-artifact"
-                    && step.args.get("component").and_then(Value::as_str)
-                        == Some("documentation")
-            })
-        {
-            record_module("documentation", module_id);
+        if let Some(member) = manifest.update_set_member.as_deref() {
+            if manifest.unique_member { unique_members.insert(member.to_owned()); }
+            if steps.iter().any(|step| {
+                (step.tool == "git-artifact" || step.tool == "release-binary")
+                    && step.args.get("component").and_then(Value::as_str) == Some(member)
+            }) {
+                record_module(member, module_id);
+            }
         }
         // Census declarations independently of module placement: a sudoers
         // fragment is owned by the sudoers member, not by its declaring module.
@@ -505,12 +481,11 @@ fn projection_derive_plan_inner(
             .as_deref()
             .is_some_and(|face| projected_gui_module(projected, face));
         for args in projected_runtime_args(projected) {
-            let component = args.get("component").and_then(Value::as_str).unwrap_or("");
-            let member = if component == "caduceus" {
+            let member = if manifest.beam_convergence {
                 caduceus_count += 1;
-                "caduceus"
-            } else if face.as_deref() == projection_component_face(component) {
-                gui_member.as_deref().unwrap()
+                match manifest.update_set_member.as_deref() { Some(member) => member, None => continue }
+            } else if face.as_deref().is_some() && face == manifest.gui_face {
+                match manifest.gui_member.as_deref() { Some(member) => member, None => continue }
             } else {
                 continue;
             };
@@ -533,19 +508,9 @@ fn projection_derive_plan_inner(
             }
         }
         for s in steps {
-            if s.tool == "files"
-                && s.permutation == "source-shelf-sweep"
-                && (module_id == "sbin"
-                    || module_id == "documentation"
-                    || projected_runtime_args(projected).iter().any(|args| {
-                        args.get("component").and_then(Value::as_str) == Some("caduceus")
-                    }))
-            {
-                let staff_member = if module_id == "documentation" {
-                    "documentation"
-                } else {
-                    "sbin"
-                };
+            if let Some(staff_member) = manifest.source_shelf_member.as_deref().filter(|_| {
+                s.tool == "files" && s.permutation == "source-shelf-sweep"
+            }) {
                 if let Some(p) = projection_text(&s.args, "target_shelf") {
                     projection_add_census_target(
                         &mut targets,
@@ -676,14 +641,10 @@ fn projection_derive_plan_inner(
             "caduceus-selection-ambiguous count={caduceus_count}"
         ));
     }
-    if let Some(modules) = member_modules
-        .get("keyman")
-        .filter(|modules| modules.len() > 1)
-    {
-        return Err(format!(
-            "keyman-selection-ambiguous count={}",
-            modules.len()
-        ));
+    for member in unique_members {
+        if let Some(modules) = member_modules.get(&member).filter(|modules| modules.len() > 1) {
+            return Err(format!("{member}-selection-ambiguous count={}", modules.len()));
+        }
     }
     targets.sort_by(|a, b| a.path.cmp(&b.path));
     targets.dedup_by(|a, b| a.path == b.path);
@@ -745,25 +706,7 @@ fn projected_runtime_args(projected: &ProjectedModule) -> Vec<&BTreeMap<String, 
 }
 fn projected_gui_module(projected: &ProjectedModule, face: &str) -> bool {
     match &projected.loaded {
-        LoadedModule::Ladder(m) => {
-            if !matches!(face, "Hyprland" | "Sway") {
-                projected_runtime_args(projected).iter().any(|a| {
-                    a.get("component")
-                        .and_then(Value::as_str)
-                        .and_then(projection_component_face)
-                        == Some(face)
-                })
-            } else {
-                let mut h = m.id.to_ascii_lowercase();
-                if let Some(x) = m.constants.get("meaning").and_then(Value::as_str) {
-                    h.push_str(&x.to_ascii_lowercase());
-                }
-                let package_name = face.to_ascii_lowercase();
-                h.contains(package_name.as_str())
-                    || h.contains("desktop config")
-                    || h.contains("user session")
-            }
-        }
+        LoadedModule::Ladder(m) => m.gui_face.as_deref() == Some(face),
     }
 }
 

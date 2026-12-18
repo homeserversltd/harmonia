@@ -1,6 +1,9 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "arcadia-gui-runtime",
+  "update_set_member": "arcadia",
+  "gui_face": "Arcadia",
+  "gui_member": "arcadia",
   "title": "Console controls",
   "summary": "Keeps the console's on-device control screen available.",
   "category": "known-good",

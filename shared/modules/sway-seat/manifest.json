@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sway-seat",
+  "gui_face": "Sway",
+  "gui_member": "Sway",
   "title": "Owner desktop seat",
   "summary": "Keeps the selected owner desktop and support-screen definitions current.",
   "category": "known-good",

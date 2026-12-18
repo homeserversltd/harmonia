@@ -1370,16 +1370,14 @@ fn execute_restart_services_band(
                 }),
             )?;
         }
-        if step.tool == "routine"
+        if manifest.beam_convergence
+            && step.tool == "routine"
             && outcome.ok
             && projected_routines
                 .get(&step.step_id)
                 .is_some_and(|children| {
                     children.iter().any(|child| {
-                        child.name == "service-restart"
-                            && child.tool == "systemd"
-                            && child.args.get("component").and_then(Value::as_str)
-                                == Some("caduceus")
+                        child.name == "service-restart" && child.tool == "systemd"
                     })
                 })
         {

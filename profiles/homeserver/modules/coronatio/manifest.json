@@ -1,6 +1,9 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "coronatio",
+  "update_set_member": "coronatio",
+  "gui_face": "Coronatio",
+  "gui_member": "coronatio",
   "title": "HomeServer dashboard",
   "summary": "Updates the Coronatio web server binary, portal assets, and service.",
   "category": "known-good",

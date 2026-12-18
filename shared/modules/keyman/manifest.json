@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "keyman",
+  "update_set_member": "keyman",
+  "unique_member": true,
   "title": "Key custody",
   "summary": "Updates the Keyman binary for household key-vault tooling.",
   "category": "known-good",

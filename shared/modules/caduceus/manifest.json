@@ -1,6 +1,10 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "caduceus",
+  "beam_convergence": true,
+  "update_set_member": "caduceus",
+  "unique_member": true,
+  "source_shelf_member": "sbin",
   "title": "Appliance API",
   "summary": "Updates the Caduceus HTTP control service binary and its appliance configuration.",
   "category": "known-good",

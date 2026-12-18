@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-sway-seat",
+  "gui_face": "Sway",
+  "gui_member": "Sway",
   "title": "Hermes headless desktop services",
   "summary": "Offers private Hermes user services for Sway and loopback WayVNC.",
   "category": "interactable",

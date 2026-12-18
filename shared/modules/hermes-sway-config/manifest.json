@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-sway-config",
+  "gui_face": "Sway",
+  "gui_member": "Sway",
   "title": "Hermes Sway configuration",
   "summary": "Offers the headless Hermes Sway configuration.",
   "category": "interactable",

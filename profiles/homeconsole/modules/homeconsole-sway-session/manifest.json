@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "homeconsole-sway-session",
+  "gui_face": "Sway",
+  "gui_member": "Sway",
   "title": "Owner Sway session",
   "summary": "Provides an owner Sway session entry separate from the Hermes user services.",
   "category": "known-good",

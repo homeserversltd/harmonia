@@ -143,7 +143,7 @@ pub(crate) fn execute_profile_module(
                 },
             )]),
             errors: BTreeMap::new(),
-            hermes_outside_set: false,
+            outside_set_modules: Default::default(),
             authority_excluded: Default::default(),
             beam_finalization: None,
         };
@@ -177,10 +177,10 @@ fn plan_ladder_module(
     module_id: &str,
     manifest: &LadderManifest,
 ) -> Result<LadderModulePlan, String> {
-    if module_id == "hermes-agent"
+    if manifest.require_mode
         && !matches!(manifest.mode.as_ref().and_then(serde_json::Value::as_str), Some("developer" | "safe"))
     {
-        return Err("hermes-agent-mode-missing-or-invalid".into());
+        return Err(format!("{module_id}-mode-missing-or-invalid"));
     }
     crate::tools::ladder::validate_package_pin_module(
         module_id,

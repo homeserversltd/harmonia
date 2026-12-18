@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sway",
+  "gui_face": "Sway",
+  "gui_member": "Sway",
   "title": "Desktop layout",
   "summary": "Updates Sway desktop, window, menu, shortcut, and session configuration.",
   "category": "interactable",
