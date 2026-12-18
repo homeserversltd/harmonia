@@ -22,7 +22,8 @@
           "opt/hermes/household-skills/household-tabs-and-cicd/SKILL.md",
           "opt/hermes/household-skills/desktop-assistance/SKILL.md",
           "opt/hermes/household-skills/models-and-memory/SKILL.md",
-          "opt/hermes/household-skills/web-search/SKILL.md"
+          "opt/hermes/household-skills/web-search/SKILL.md",
+          "opt/hermes/household-skills/keyman/SKILL.md"
         ],
         "mode": 420,
         "owner": "root",

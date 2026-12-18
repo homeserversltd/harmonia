@@ -219,6 +219,12 @@
     },
     {
       "module": "hermes-household-skills",
+      "path": "/opt/hermes/household-skills/keyman/SKILL.md",
+      "step": "household-skills",
+      "tool": "files.converge"
+    },
+    {
+      "module": "hermes-household-skills",
       "path": "/opt/hermes/household-skills/models-and-memory/SKILL.md",
       "step": "household-skills",
       "tool": "files.converge"
