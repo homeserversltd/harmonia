@@ -1,4 +1,5 @@
 pub(crate) mod plan_receipts;
+pub(crate) mod refusal;
 
 use super::Band;
 use crate::bands::stage_profile::ProfileProjection;

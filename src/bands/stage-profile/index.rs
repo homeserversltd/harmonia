@@ -21,6 +21,53 @@ pub(crate) mod projection;
 pub(crate) use groups::*;
 pub(crate) use projection::*;
 
+use std::cell::Cell;
+
+thread_local! {
+    static RUN_IDENTITY_SOURCE: Cell<&'static str> = const { Cell::new("asserted-verb") };
+}
+
+pub(crate) fn run_identity_source() -> &'static str {
+    RUN_IDENTITY_SOURCE.with(Cell::get)
+}
+
+fn set_run_identity_source(source: &'static str) {
+    RUN_IDENTITY_SOURCE.with(|current| current.set(source));
+}
+
+pub(crate) fn verify_asserted_profile(asserted_profile: &str) -> Result<(), String> {
+    crate::atoms::ask::device_profile::observe_asserted_profile(asserted_profile)?;
+    set_run_identity_source("certificate");
+    Ok(())
+}
+
+pub(crate) fn resolve_certificate_profile() -> Result<(Profile, std::path::PathBuf), String> {
+    let (mut profile, profile_path) = crate::atoms::ask::device_profile::observe_certificate_profile()?;
+    profile.syzygy_declaration = groups::read_device_syzygy_declaration()?;
+    set_run_identity_source("certificate");
+    Ok((profile, profile_path))
+}
+
+pub(crate) fn lawful_module_manifest_exists(module_dir: &Path) -> bool {
+    module_dir.join("manifest.json").exists()
+}
+
+pub(crate) fn enforce_update_suite(
+    profile: &Profile,
+    module_root: &Path,
+) -> Result<Option<String>, String> {
+    for module_id in &profile.modules {
+        let module_dir = crate::bands::stage_profile::resolve_module_dir(module_root, module_id)?;
+        if !lawful_module_manifest_exists(&module_dir) {
+            return Ok(Some(format!(
+                "profile-module-manifest-missing module_root={} module_id={module_id}",
+                module_root.display(),
+            )));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn enter(enter: &mut impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
     enter(Band::StageProfile)
 }

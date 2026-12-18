@@ -1,5 +1,6 @@
 //! Typed, bounded, non-blocking observation atoms.
 #![allow(dead_code)]
+pub(crate) mod device_profile;
 pub(crate) mod update_check;
 pub(crate) mod update_check_releases;
 pub(crate) mod kernel_purge;
