@@ -1,3 +1,4 @@
+pub(crate) mod diagnostics;
 pub(crate) mod plan_receipts;
 pub(crate) mod refusal;
 

@@ -44,224 +44,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const COMPILED_COMPONENT: &str = env!("HARMONIA_COMPONENT");
 pub(crate) const SOURCE_ROOT: &str = "/opt/harmonia/source";
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct Profile {
-    id: String,
-    identity: String,
-    #[serde(default)]
-    dotfile_pool: Option<String>,
-    #[serde(default)]
-    dotfile_overlay_pools: Option<Vec<String>>,
-    #[serde(default)]
-    package_authority: Option<PackageAuthority>,
-    #[serde(default)]
-    modules: Vec<String>,
-    /// Raw declarations preserve future additive fields across engine hops.
-    #[serde(default)]
-    hotfixes: Vec<serde_json::Value>,
-    #[serde(skip)]
-    syzygy_declaration: Option<SyzygyDeclaration>,
-}
-
-impl Profile {
-    pub(crate) fn caduceus_module_id(&self) -> Option<&str> {
-        self.modules
-            .iter()
-            .find(|module| module.as_str() == "caduceus")
-            .or_else(|| {
-                self.modules
-                    .iter()
-                    .find(|module| module.contains("caduceus"))
-            })
-            .map(String::as_str)
-    }
-
-    pub(crate) fn dns_module_id(&self) -> Option<&str> {
-        self.modules
-            .iter()
-            .find(|module| matches!(module.as_str(), "dns" | "unbound" | "firewall"))
-            .map(String::as_str)
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct SyzygyDeclaration {
-    pub schema: String,
-    pub members: Vec<String>,
-    pub gui_face: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct PackageAuthority {
-    os_family: String,
-    package_manager: String,
-    #[serde(skip)]
-    selected_profile_index: Option<PathBuf>,
-}
-
-impl PackageAuthority {
-    fn backend(&self) -> Result<PackageBackend, String> {
-        match (self.os_family.as_str(), self.package_manager.as_str()) {
-            ("arch", "pacman") => Ok(PackageBackend::Pacman),
-            ("ubuntu", "apt") => Ok(PackageBackend::Apt),
-            ("debian", "apt") => Ok(PackageBackend::Apt),
-            (os_family, package_manager) => Err(format!(
-                "profile-package-authority-unsupported-os_family={os_family}-package_manager={package_manager}"
-            )),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PackageBackend {
-    Pacman,
-    Apt,
-}
-
-impl PackageBackend {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Pacman => "pacman",
-            Self::Apt => "apt",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct ManagedFileManifest {
-    path: String,
-    content: String,
-    #[serde(default)]
-    mode: Option<u32>,
-    #[serde(default)]
-    category: Option<String>,
-    #[serde(default)]
-    legacy_transition_note: Option<String>,
-}
-
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct TemplateFileManifest {
-    source: String,
-    target: String,
-    #[serde(default)]
-    mode: Option<u32>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct ModuleManifest {
-    id: String,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    command: Option<String>,
-    #[serde(default)]
-    args: Vec<String>,
-    #[serde(default)]
-    cwd: Option<String>,
-    #[serde(default)]
-    service: Option<String>,
-    #[serde(default)]
-    install_bin: Option<String>,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    expected_contains: Option<String>,
-    #[serde(default)]
-    repo: Option<String>,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    branch: Option<String>,
-    #[serde(default)]
-    remote: Option<String>,
-    #[serde(default)]
-    lock: Option<String>,
-    #[serde(default)]
-    source_dir: Option<String>,
-    #[serde(default)]
-    install_profile: Option<String>,
-    #[serde(default)]
-    target_dir: Option<String>,
-    #[serde(default)]
-    packages: Vec<String>,
-    #[serde(default)]
-    package_conflict_policy: Option<String>,
-    #[serde(default)]
-    package_conflict_paths: Vec<String>,
-    #[serde(default)]
-    expected_files: Vec<String>,
-    #[serde(default)]
-    binaries: Vec<String>,
-    #[serde(default)]
-    services: Vec<String>,
-    #[serde(default)]
-    user_services: Vec<String>,
-    #[serde(default)]
-    groups: Vec<String>,
-    #[serde(default)]
-    managed_files: Vec<ManagedFileManifest>,
-
-    #[serde(default)]
-    template_files: Vec<TemplateFileManifest>,
-    #[serde(default)]
-    variables: HashMap<String, String>,
-    #[serde(default)]
-    optional: bool,
-    #[serde(default)]
-    optional_warning: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CmdResult {
-    ok: bool,
-    code: i32,
-    stdout: String,
-    stderr: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct PinnedArtifactsLock {
-    schema: String,
-    profile: String,
-    artifacts: HashMap<String, PinnedArtifact>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct PinnedArtifact {
-    version: String,
-    path: String,
-    sha256: String,
-    #[serde(default = "known_good_policy")]
-    policy: String,
-    #[serde(default)]
-    source: Option<String>,
-}
-
-fn known_good_policy() -> String {
-    "known-good".to_string()
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct PinnedArtifactStatus {
-    name: String,
-    version: String,
-    path: String,
-    expected_sha256: String,
-    actual_sha256: Option<String>,
-    exists: bool,
-    ok: bool,
-    policy: String,
-}
-
-#[derive(Debug, Clone)]
-struct OperationOutcome {
-    ok: bool,
-    changed: bool,
-    skipped: bool,
-    message: String,
-    command: Option<CmdResult>,
-}
+pub(crate) mod model;
+pub use model::CmdResult;
+pub(crate) use model::{Profile, SyzygyDeclaration, PackageAuthority, PackageBackend,
+    ManagedFileManifest, TemplateFileManifest, ModuleManifest, PinnedArtifactsLock,
+    PinnedArtifact, PinnedArtifactStatus, OperationOutcome};
 
 #[path = "bands/index.rs"]
 mod bands;
@@ -408,9 +195,6 @@ pub fn invoke_with_exit_code(mut args: Vec<String>) -> i32 {
     if let Some(code) = command_envelope::invoke(&args) {
         return code;
     }
-    if let Some(code) = crate::atoms::ask::update_check::invoke_check(&args) {
-        return code;
-    }
 
     match fallback(&args) {
         Ok(()) => 0,
@@ -425,9 +209,6 @@ pub fn invoke(mut args: Vec<String>) -> Result<(), String> {
     let _debug = take_debug_flag(&mut args);
     if let Some(code) = command_envelope::invoke(&args) {
         return if matches!(code, 0 | 7) { Ok(()) } else { Err(format!("command-envelope-exit-{code}")) };
-    }
-    if let Some(code) = crate::atoms::ask::update_check::invoke_check(&args) {
-        return if matches!(code, 0 | 7) { Ok(()) } else { Err("update-check-failed".into()) };
     }
     fallback(&args)
 }
@@ -454,46 +235,15 @@ pub fn validate_update_target(
     }
 }
 
-fn diagnostic_value(lines: Vec<String>) -> serde_json::Value {
-    let mut object = serde_json::Map::new();
-    for line in &lines {
-        if let Some((key, value)) = line.split_once('=') {
-            let value = match key {
-                "ok" | "mutation" => value.parse::<bool>().map(|v| json!(v)).unwrap_or_else(|_| json!(value)),
-                "module_count" | "union_module_count" | "step_count" => value.parse::<u64>().map(|v| json!(v)).unwrap_or_else(|_| json!(value)),
-                _ => json!(value),
-            };
-            object.insert(key.to_owned(), value);
-        }
-    }
-    object.insert("legacy_lines".into(), json!(lines));
-    serde_json::Value::Object(object)
-}
-
-pub(crate) fn validate_ladder_value(path: &str, require_categories: bool, profile_index: Option<&Path>) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
-    let manifest = load_ladder_manifest_with_context(Path::new(path), require_categories, profile_index)
-        .map_err(|error| (error, None))?;
-    let mut lines = vec!["schema=harmonia.ladder.validate.v1".to_owned()];
-    match validate_ladder(&manifest) {
-        Ok(steps) => {
-            lines.extend(["ok=true".into(), format!("module_id={}", manifest.id),
-                format!("version={}", manifest.version), format!("step_count={}", steps.len()),
-                "first_missing_signal=none".into()]);
-            Ok(diagnostic_value(lines))
-        }
-        Err(err) => {
-            let signal = err.first_missing_signal();
-            lines.extend(["ok=false".into(), format!("module_id={}", manifest.id),
-                format!("version={}", manifest.version), format!("first_missing_signal={signal}")]);
-            Err((format!("module-invalid {signal}"), Some(diagnostic_value(lines))))
-        }
-    }
-}
+pub(crate) use bands::report_home::diagnostics::{
+    diagnostic_value, validate_ladder_value, version_payload, ruyi_show_value,
+    ruyi_announce_value, beam_value,
+};
 
 pub(crate) fn xenia_plan_value(register: &Path, schema_base: Option<&str>) -> Result<crate::tools::ladder::LadderManifest, String> {
-    std::env::set_var("HARMONIA_XENIA_REGISTER", register);
+    env::set_var("HARMONIA_XENIA_REGISTER", register);
     if let Some(base) = schema_base { crate::tools::xenia::set_debug_schema_base(base)?; }
-    load_ladder_manifest(&Path::new(env!("CARGO_MANIFEST_DIR"))
+    bands::report_home::diagnostics::plan_manifest_value(&Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("profiles/homeserver/modules/xenia/manifest.json"))
 }
 
@@ -505,53 +255,7 @@ pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, 
         .map(|(profile, _)| profile.id)
         .unwrap_or_else(|_| "rollback-dismiss".to_owned());
     let count = crate::atoms::r#do::ritual::dismiss_dead_shadow(run_id, &profile_id)?;
-    Ok(json!({
-        "ok": true,
-        "run_id": run_id,
-        "dismissed": true,
-        "removed_shadows": count,
-        "firstMissingSignal": "none",
-    }))
-}
-
-pub(crate) fn version_payload() -> serde_json::Value {
-    let marker = std::hint::black_box(env!("HARMONIA_LIVENESS_MARKER"));
-    let sha = marker.strip_prefix("harmonia.liveness.v1").unwrap_or("unknown");
-    json!({"binary": "harmonia", "component": COMPILED_COMPONENT, "source_sha": sha})
-}
-
-pub(crate) fn ruyi_show_value() -> Result<serde_json::Value, String> {
-    crate::atoms::ask::ruyi::read_perspective()
-}
-
-pub(crate) fn ruyi_announce_value() -> Result<serde_json::Value, String> {
-    let row = crate::atoms::attest::ruyi::announce()?;
-    let mut deed = serde_json::Map::new();
-    // Encoded string budgets leave room for keys, a u64 wait, and the newline.
-    for (key, budget) in [("event", 64), ("state", 64), ("first_missing_signal", 256), ("detail", 512)] {
-        if let Some(text) = row.get(key).and_then(serde_json::Value::as_str) {
-            deed.insert(key.into(), json!(hyalos::bounded_json_string(text, budget)));
-        }
-    }
-    if let Some(wait_ms) = row["staff_start_wait_ms"].as_u64() {
-        deed.insert("staff_start_wait_ms".into(), json!(wait_ms));
-    }
-    Ok(serde_json::Value::Object(deed))
-}
-
-pub(crate) fn beam_value(lock_path: Option<&Path>, door_url: Option<&str>) -> Result<(bands::beam::BeamCompareReceipt, Result<(), String>), String> {
-    let door_url = door_url.map(str::to_owned).or_else(|| crate::atoms::ask::beam::door_url().ok());
-    let receipt = match door_url.as_deref() {
-        Some(url) => bands::beam::beam_receipt(lock_path, url)?,
-        None => bands::beam::beam_bind_undeclared_receipt(),
-    };
-    let result = match receipt.first_missing_signal {
-        "beam-door-unreachable" | "beam-lock-absent" => Ok(()),
-        "beam-lock-malformed" | "beam-door-malformed" => Err(receipt.first_missing_signal.to_string()),
-        _ if receipt.first_divergent_member.is_some() => Err(receipt.first_divergent_member.unwrap_or("beam-divergent").to_string()),
-        _ => Ok(()),
-    };
-    Ok((receipt, result))
+    Ok(bands::report_home::diagnostics::rollback_dismiss_payload(run_id, count))
 }
 
 pub(crate) fn usage() -> Result<(), String> {
