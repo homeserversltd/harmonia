@@ -49,7 +49,7 @@ pub(crate) fn resolve_certificate_profile() -> Result<(Profile, std::path::PathB
 }
 
 pub(crate) fn lawful_module_manifest_exists(module_dir: &Path) -> bool {
-    module_dir.join("manifest.json").exists()
+    crate::atoms::ask::exists(&module_dir.join("manifest.json"))
 }
 
 pub(crate) fn enforce_update_suite(
@@ -114,7 +114,7 @@ pub(crate) fn resolve_module_dir(
     // source_extends-only indexes may omit an included base module; recover only
     // declared, non-excluded IDs from that base's module seat.
     if let Some(index) = module_root.parent().map(|directory| directory.join("index.json")) {
-        let text = std::fs::read_to_string(&index)
+        let text = crate::atoms::ask::raw_text(&index)
             .map_err(|error| format!("profile-index-read-failed {}: {error}", index.display()))?;
         let raw: serde_json::Value = serde_json::from_str(&text)
             .map_err(|error| format!("profile-index-parse-failed {}: {error}", index.display()))?;
@@ -162,7 +162,7 @@ pub(crate) fn resolve_module_dir(
             .parent()
             .map(|directory| directory.join("index.json"))
             .ok_or("profile-overlay-directory-missing")?;
-        let overlay_text = std::fs::read_to_string(&overlay_index)
+        let overlay_text = crate::atoms::ask::raw_text(&overlay_index)
             .map_err(|error| format!("profile-index-read-failed {}: {error}", overlay_index.display()))?;
         let overlay: serde_json::Value = serde_json::from_str(&overlay_text)
             .map_err(|error| format!("profile-index-parse-failed {}: {error}", overlay_index.display()))?;
@@ -232,13 +232,13 @@ pub(crate) fn reconcile_legacy_module_seats(
         return Ok(());
     };
     let mut ids = Vec::new();
-    if legacy_root.is_dir() {
-        for entry in std::fs::read_dir(&legacy_root)
+    if crate::atoms::ask::is_dir(&legacy_root) {
+        for entry in crate::atoms::ask::read_dir(&legacy_root)
             .map_err(|e| format!("legacy-module-root-inventory-failed: {e}"))?
         {
             let entry = entry.map_err(|e| format!("legacy-module-root-inventory-failed: {e}"))?;
             let path = entry.path();
-            if path.is_dir() {
+            if crate::atoms::ask::is_dir(&path) {
                 let Some(_) = path.file_name().and_then(|name| name.to_str()) else {
                     continue;
                 };
@@ -328,7 +328,7 @@ pub(crate) fn reconcile_legacy_module_seats(
     let mut retired_root = legacy_root.with_file_name(format!("modules.retired-{date}"));
     if whole_root {
         let mut ordinal = 2;
-        while retired_root.exists() {
+        while crate::atoms::ask::exists(&retired_root) {
             retired_root = legacy_root.with_file_name(format!("modules.retired-{date}-{ordinal}"));
             ordinal += 1;
         }
@@ -348,7 +348,7 @@ pub(crate) fn reconcile_legacy_module_seats(
     ));
     let result = crate::atoms::comparison::execute_envelope_once(
         &mut envelope, Some(key),
-        || Ok(serde_json::json!(legacy_root.exists())),
+        || Ok(serde_json::json!(crate::atoms::ask::exists(&legacy_root))),
         |exists| Ok(if exists.as_bool() == Some(true) {
             crate::atoms::envelope::CompareOutcome::Different
         } else {
@@ -364,7 +364,7 @@ pub(crate) fn reconcile_legacy_module_seats(
                     let mut target =
                         legacy_root.with_file_name(format!("modules.{id}.retired-{date}"));
                     let mut ordinal = 2;
-                    while target.exists() {
+                    while crate::atoms::ask::exists(&target) {
                         target = legacy_root
                             .with_file_name(format!("modules.{id}.retired-{date}-{ordinal}"));
                         ordinal += 1;

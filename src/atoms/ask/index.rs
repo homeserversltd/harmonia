@@ -274,6 +274,22 @@ pub(crate) fn file(path: &Path) -> Result<FileObservation, String> {
     ask_file(path)
 }
 
+pub(crate) fn read_dir(path: &Path) -> std::io::Result<std::fs::ReadDir> {
+    std::fs::read_dir(path)
+}
+
+pub(crate) fn metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    std::fs::metadata(path)
+}
+
+pub(crate) fn read_link(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    std::fs::read_link(path)
+}
+
+pub(crate) fn open_read_only(path: &Path) -> std::io::Result<std::fs::File> {
+    File::open(path)
+}
+
 pub(crate) fn bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }

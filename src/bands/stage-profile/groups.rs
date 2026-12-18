@@ -1,6 +1,5 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::io;
 
 impl LoadedModule {
@@ -144,7 +143,7 @@ fn valid_weekday(value: &str) -> bool {
 }
 
 fn read_device_config_at(path: &Path) -> Result<Option<serde_json::Value>, String> {
-    let text = match fs::read_to_string(path) {
+    let text = match crate::atoms::ask::raw_text(path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
@@ -274,7 +273,7 @@ pub(crate) fn default_pinned_lock_path(profile: &Profile) -> PathBuf {
 }
 
 pub(crate) fn load_profile(path: &Path) -> io::Result<Profile> {
-    let text = fs::read_to_string(path)?;
+    let text = crate::atoms::ask::raw_text(path)?;
     let raw: serde_json::Value = serde_json::from_str(&text).map_err(|err| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -326,7 +325,7 @@ pub(crate) fn load_profile(path: &Path) -> io::Result<Profile> {
         io::Error::new(io::ErrorKind::InvalidData, format!("profile-extends-root-missing overlay={}", profile.id))
     })?;
     let base_path = profiles_root.join(base_id).join("index.json");
-    let base_text = fs::read_to_string(&base_path).map_err(|err| {
+    let base_text = crate::atoms::ask::raw_text(&base_path).map_err(|err| {
         io::Error::new(io::ErrorKind::InvalidData, format!("profile-extends-base-read-failed overlay={} base={base_id}: {err}", profile.id))
     })?;
     let base_raw: serde_json::Value = serde_json::from_str(&base_text).map_err(|err| {
@@ -476,7 +475,7 @@ fn resolve_profile_package_authority(
     }
 
     let os_release_path = Path::new("/etc/os-release");
-    let os_release = fs::read_to_string(os_release_path).map_err(|error| {
+    let os_release = crate::atoms::ask::raw_text(os_release_path).map_err(|error| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
@@ -600,7 +599,7 @@ pub(crate) fn profile_excludes(module_root: &Path) -> Result<Option<Vec<String>>
     else {
         return Ok(None);
     };
-    let text = match fs::read_to_string(&index) {
+    let text = match crate::atoms::ask::raw_text(&index) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
@@ -623,7 +622,7 @@ pub(crate) fn profile_excludes(module_root: &Path) -> Result<Option<Vec<String>>
 }
 
 pub(crate) fn load_module(path: &Path) -> Result<ModuleManifest, String> {
-    let text = fs::read_to_string(path)
+    let text = crate::atoms::ask::raw_text(path)
         .map_err(|e| format!("module-read-failed {}: {e}", path.display()))?;
     let raw: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| format!("module-parse-failed {}: {e}", path.display()))?;
@@ -664,14 +663,14 @@ pub(crate) fn load_profile_module_for_authority(
 ) -> Result<LoadedModule, String> {
     let module_dir = crate::bands::stage_profile::resolve_module_dir(module_root, module_id)?;
     let manifest_path = module_dir.join("manifest.json");
-    if manifest_path.exists() && is_ladder_manifest(&manifest_path) {
+    if crate::atoms::ask::exists(&manifest_path) && is_ladder_manifest(&manifest_path) {
         let selected_profile_index = package_authority
             .and_then(|authority| authority.selected_profile_index.clone())
             .or_else(|| {
                 module_root
                     .parent()
                     .map(|profile_root| profile_root.join("index.json"))
-                    .filter(|profile_index| profile_index.is_file())
+                    .filter(|profile_index| crate::atoms::ask::metadata(profile_index).is_ok_and(|metadata| metadata.is_file()))
             });
         return crate::tools::ladder::load_ladder_manifest_with_context(
             &manifest_path,

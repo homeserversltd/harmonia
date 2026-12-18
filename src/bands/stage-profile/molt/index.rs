@@ -328,7 +328,7 @@ fn molt_from_source_kind_inner(
     if mode == MoltMode::Copy && extension.is_some() && !same_standing_profile {
         let index_path = output_dir.join("index.json");
         let mut materialized: serde_json::Value =
-            serde_json::from_slice(&fs::read(&index_path).map_err(|error| error.to_string())?)
+            serde_json::from_slice(&crate::atoms::ask::bytes(&index_path).map_err(|error| error.to_string())?)
                 .map_err(|error| error.to_string())?;
         materialized["modules"] = serde_json::json!(profile.modules);
         let has_own_dotfile_pool = materialized
@@ -357,7 +357,7 @@ fn molt_from_source_kind_inner(
         let bytes = serde_json::to_vec_pretty(&materialized).map_err(|error| error.to_string())?;
         super::capsule::envelope_run(
             "molt-materialize-profile-union-index", key, false,
-            || Ok(fs::read(&index_path).ok().as_deref() == Some(bytes.as_slice())),
+            || Ok(crate::atoms::ask::bytes(&index_path).ok().as_deref() == Some(bytes.as_slice())),
             |same| {
                 if *same {
                     crate::tools::comparison::DiffDecision::Empty
@@ -403,7 +403,7 @@ fn molt_from_source_kind_inner(
         }
         let manifest = module_dir.join("manifest.json");
         let module_output_dir = output_dir.join("modules").join(module);
-        let output_is_replaceable = match fs::symlink_metadata(&module_output_dir) {
+        let output_is_replaceable = match crate::atoms::ask::nofollow_metadata(&module_output_dir) {
             Ok(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => true,
             Ok(metadata) if metadata.is_dir() => false,
             Ok(_) => {
@@ -418,7 +418,7 @@ fn molt_from_source_kind_inner(
         let source_tree_sha256 = staging_tree_sha256(&module_dir)?;
         let installed_clean = !forced_modules.contains(module)
             && !output_is_replaceable
-            && module_output_dir.is_dir()
+            && crate::atoms::ask::is_dir(&module_output_dir)
             && {
                 let installed_tree_sha256 =
                     if mode == MoltMode::Symlink && !source_tree_has_symlink(&module_dir)? {
@@ -447,7 +447,7 @@ fn molt_from_source_kind_inner(
             // A replaced file/link root already has a journaled directory postimage.
             super::capsule::envelope_run(
                 "molt-forced-module-root-replace", key, false,
-                || Ok(fs::symlink_metadata(&module_output_dir).is_ok()),
+                || Ok(crate::atoms::ask::nofollow_metadata(&module_output_dir).is_ok()),
                 |present| {
                     if *present && !output_is_replaceable {
                         crate::tools::comparison::DiffDecision::Different
@@ -486,7 +486,7 @@ fn molt_from_source_kind_inner(
                 replaced_kind: None,
             });
         }
-        if manifest.exists() && is_ladder_manifest(&manifest) {
+        if crate::atoms::ask::exists(&manifest) && is_ladder_manifest(&manifest) {
             let ladder = load_ladder_manifest(&manifest)?;
             export_one(
                 key,
@@ -532,7 +532,7 @@ fn molt_from_source_kind_inner(
         .join("locks")
         .join(&profile.id)
         .join("pinned-artifacts.json");
-    if lock_path.exists() {
+    if crate::atoms::ask::exists(&lock_path) {
         export_one(
             key,
             &lock_path,
@@ -681,7 +681,7 @@ fn prune_retired_module_dirs(
     output_module_root: &Path,
     declared_modules: &[String],
 ) -> Result<Vec<String>, String> {
-    let root_metadata = match fs::symlink_metadata(output_module_root) {
+    let root_metadata = match crate::atoms::ask::nofollow_metadata(output_module_root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.to_string()),
@@ -692,7 +692,7 @@ fn prune_retired_module_dirs(
 
     let declared_modules: BTreeSet<&str> = declared_modules.iter().map(String::as_str).collect();
     let mut pruned_modules = Vec::new();
-    for entry in fs::read_dir(output_module_root).map_err(|e| e.to_string())? {
+    for entry in crate::atoms::ask::read_dir(output_module_root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let file_type = entry.file_type().map_err(|e| e.to_string())?;
         let module_name = entry.file_name().to_string_lossy().into_owned();
@@ -707,7 +707,7 @@ fn prune_retired_module_dirs(
         let _restoration_testimony = crate::tools::files::remove_dir_capture(&module_path)?;
         super::capsule::envelope_run(
             "molt-retired-tree-remove", key, false,
-            || Ok(fs::symlink_metadata(&module_path).is_ok()),
+            || Ok(crate::atoms::ask::nofollow_metadata(&module_path).is_ok()),
             |present| {
                 if *present {
                     crate::tools::comparison::DiffDecision::Different
@@ -724,7 +724,7 @@ fn prune_retired_module_dirs(
 
 fn is_staged_module_dir(path: &Path) -> Result<bool, String> {
     for metadata_path in [path.join("manifest.json")] {
-        match fs::symlink_metadata(metadata_path) {
+        match crate::atoms::ask::nofollow_metadata(&metadata_path) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
                 return Ok(true)
             }
@@ -735,19 +735,19 @@ fn is_staged_module_dir(path: &Path) -> Result<bool, String> {
 }
 
 fn validate_harmonia_config_root(harmonia_root: &Path) -> Result<(), String> {
-    if !harmonia_root.join("Cargo.toml").exists() {
+    if !crate::atoms::ask::exists(&harmonia_root.join("Cargo.toml")) {
         return Err(format!(
             "molt-harmonia-root-rejected missing=Cargo.toml root={}",
             harmonia_root.display()
         ));
     }
-    if !harmonia_root.join("src/tools").is_dir() {
+    if !crate::atoms::ask::is_dir(&harmonia_root.join("src/tools")) {
         return Err(format!(
             "molt-harmonia-root-rejected missing=src/tools root={}",
             harmonia_root.display()
         ));
     }
-    if !harmonia_root.join("profiles").is_dir() {
+    if !crate::atoms::ask::is_dir(&harmonia_root.join("profiles")) {
         return Err(format!(
             "molt-harmonia-root-rejected missing=profiles root={}",
             harmonia_root.display()
@@ -759,13 +759,13 @@ fn validate_harmonia_config_root(harmonia_root: &Path) -> Result<(), String> {
 fn validate_standing_profile_root(harmonia_root: &Path, profile_id: &str) -> Result<(), String> {
     let profile_dir = harmonia_root.join("profiles").join(profile_id);
     let profile_index = profile_dir.join("index.json");
-    if !profile_dir.is_dir() {
+    if !crate::atoms::ask::is_dir(&profile_dir) {
         return Err(format!(
             "molt-standing-profile-root-rejected missing=profile-directory path={}",
             profile_dir.display()
         ));
     }
-    if !profile_index.is_file() {
+    if !crate::atoms::ask::metadata(&profile_index).is_ok_and(|metadata| metadata.is_file()) {
         return Err(format!(
             "molt-standing-profile-root-rejected missing=profile-index path={}",
             profile_index.display()
@@ -795,7 +795,7 @@ impl super::capsule::StageObservation for Option<(bool, MetadataTail)> {
 const DECLARED_NO_FOLLOW: bool = true;
 
 fn metadata_tail(path: &Path) -> Result<MetadataTail, String> {
-    let m = fs::symlink_metadata(path)
+    let m = crate::atoms::ask::nofollow_metadata(path)
         .map_err(|e| format!("molt-metadata-tail-missing {}: {e}", path.display()))?;
     let no_follow = DECLARED_NO_FOLLOW;
     Ok(MetadataTail {
@@ -841,7 +841,7 @@ fn capture_export_preimage(
 }
 
 fn export_preimage_is_current(path: &Path, preimage: Option<&ExportPreimage>) -> Result<bool, String> {
-    match (fs::symlink_metadata(path), preimage) {
+    match (crate::atoms::ask::nofollow_metadata(path), preimage) {
         (Err(error), None) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
         (Err(error), Some(_)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         (Err(error), _) => Err(error.to_string()),
@@ -865,7 +865,7 @@ fn restore_export_preimage(
     if let Some(preimage) = preimage {
         crate::tools::files::remove_dir_replace(authorization, *key, output, &preimage.image)?;
     } else {
-        match fs::symlink_metadata(output) {
+        match crate::atoms::ask::nofollow_metadata(output) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.to_string()),
             Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -1002,7 +1002,7 @@ fn converge_file_tail(
 }
 
 fn verify_absent(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
+    match crate::atoms::ask::nofollow_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
         Ok(_) => Err("target-remains".into()),
@@ -1060,9 +1060,9 @@ fn transactional_link_failure(
 }
 
 fn export_link_text_is_current(output: &Path, link_text: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(output) {
+    match crate::atoms::ask::nofollow_metadata(output) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            let current = fs::read_link(output).map_err(|error| error.to_string())?;
+            let current = crate::atoms::ask::read_link(output).map_err(|error| error.to_string())?;
             Ok(current.as_os_str().as_bytes() == link_text.as_os_str().as_bytes())
         }
         Ok(_) => Ok(false),
@@ -1077,7 +1077,7 @@ fn export_postimage_is_current(
 ) -> Result<bool, String> {
     match postimage {
         ExportPostimage::Pending => Ok(false),
-        ExportPostimage::Absent => match fs::symlink_metadata(output) {
+        ExportPostimage::Absent => match crate::atoms::ask::nofollow_metadata(output) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error.to_string()),
             Ok(_) => Ok(false),
@@ -1085,7 +1085,7 @@ fn export_postimage_is_current(
         ExportPostimage::Symlink { link_text } => {
             export_link_text_is_current(output, link_text)
         }
-        ExportPostimage::Directory { dev, ino } => match fs::symlink_metadata(output) {
+        ExportPostimage::Directory { dev, ino } => match crate::atoms::ask::nofollow_metadata(output) {
             Ok(metadata)
                 if metadata.is_dir()
                     && !metadata.file_type().is_symlink()
@@ -1153,7 +1153,7 @@ fn export_source_symlink(
     artifacts: &mut Vec<MoltArtifact>,
     link_rollback_journal: &mut Vec<LinkExportRollback>,
 ) -> Result<(), String> {
-    let link_text = fs::read_link(source).map_err(|error| error.to_string())?;
+    let link_text = crate::atoms::ask::read_link(source).map_err(|error| error.to_string())?;
     let source_observed = source.to_path_buf();
     let output_observed = output.to_path_buf();
     let link_observed = link_text.clone();
@@ -1169,7 +1169,7 @@ fn export_source_symlink(
             }
         },
         |authorization, _| {
-            let output_meta = match fs::symlink_metadata(&output_observed) {
+            let output_meta = match crate::atoms::ask::nofollow_metadata(&output_observed) {
                 Ok(metadata) => Some(metadata),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error.to_string()),
@@ -1284,7 +1284,7 @@ fn export_one(
     artifacts: &mut Vec<MoltArtifact>,
     link_rollback_journal: &mut Vec<LinkExportRollback>,
 ) -> Result<(), String> {
-    let source_metadata = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+    let source_metadata = crate::atoms::ask::nofollow_metadata(source).map_err(|error| error.to_string())?;
     if source_metadata.file_type().is_symlink() {
         return export_source_symlink(key, source, output, mode, artifacts, link_rollback_journal);
     }
@@ -1304,7 +1304,7 @@ fn export_one(
         },
         |authorization, _| {
             let source_tail = metadata_tail(source)?;
-            let output_meta = fs::symlink_metadata(output).ok();
+            let output_meta = crate::atoms::ask::nofollow_metadata(output).ok();
             if let Some(meta) = &output_meta {
                 let permitted = match mode {
                     MoltMode::Copy => meta.is_file() && !meta.file_type().is_symlink(),
@@ -1381,7 +1381,7 @@ fn export_one(
                 }
                 MoltMode::Symlink => {
                     let result = (|| {
-                        if fs::symlink_metadata(&output_path).is_ok() {
+                        if crate::atoms::ask::nofollow_metadata(&output_path).is_ok() {
                             crate::tools::files::remove_file(
                                 &authorization,
                                 *key,
@@ -1476,7 +1476,7 @@ fn ensure_dir(
     let run = super::capsule::envelope_run(
         "molt-ensure-dir", key, false,
         || {
-            Ok(match fs::symlink_metadata(&path) {
+            Ok(match crate::atoms::ask::nofollow_metadata(&path) {
                 Ok(metadata) => Some((
                     metadata.is_dir() && !metadata.file_type().is_symlink(),
                     metadata_tail(&path)?,
@@ -1533,7 +1533,7 @@ fn ensure_dir(
 }
 
 fn verify_dir_tail(path: &Path, desired: MetadataTail) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let metadata = crate::atoms::ask::nofollow_metadata(path).map_err(|e| e.to_string())?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err("directory-postimage-kind-mismatch".into());
     }
@@ -1580,7 +1580,7 @@ fn replace_export_directory_entry(
 ) -> Result<(), String> {
     let desired = metadata_tail(source_root)?;
     ensure_tail_can_converge(&desired, output_root)?;
-    let output_metadata = fs::symlink_metadata(output_root).map_err(|error| {
+    let output_metadata = crate::atoms::ask::nofollow_metadata(output_root).map_err(|error| {
         format!(
             "molt-export-output-observe-failed {}: {error}",
             output_root.display()
@@ -1697,14 +1697,14 @@ fn replace_export_directory_entry(
 }
 
 fn export_is_current(source: &Path, output: &Path, mode: MoltMode) -> Result<bool, String> {
-    let output_metadata = match fs::symlink_metadata(output) {
+    let output_metadata = match crate::atoms::ask::nofollow_metadata(output) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.to_string()),
     };
-    let source_metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+    let source_metadata = crate::atoms::ask::nofollow_metadata(source).map_err(|e| e.to_string())?;
     if source_metadata.file_type().is_symlink() {
-        let link_text = fs::read_link(source).map_err(|e| e.to_string())?;
+        let link_text = crate::atoms::ask::read_link(source).map_err(|e| e.to_string())?;
         return export_link_text_is_current(output, &link_text);
     }
     match mode {
@@ -1718,12 +1718,12 @@ fn export_is_current(source: &Path, output: &Path, mode: MoltMode) -> Result<boo
             {
                 return Ok(false);
             }
-            Ok(fs::read(source).map_err(|e| e.to_string())?
-                == fs::read(output).map_err(|e| e.to_string())?)
+            Ok(crate::atoms::ask::bytes(source).map_err(|e| e.to_string())?
+                == crate::atoms::ask::bytes(output).map_err(|e| e.to_string())?)
         }
         MoltMode::Symlink => {
             if !output_metadata.file_type().is_symlink()
-                || fs::read_link(output).map_err(|e| e.to_string())? != source
+                || crate::atoms::ask::read_link(output).map_err(|e| e.to_string())? != source
             {
                 return Ok(false);
             }
@@ -1757,7 +1757,7 @@ fn export_module_sibling_files(
     artifacts: &mut Vec<MoltArtifact>,
     link_rollback_journal: &mut Vec<LinkExportRollback>,
 ) -> Result<(), String> {
-    for entry in fs::read_dir(module_dir).map_err(|e| e.to_string())? {
+    for entry in crate::atoms::ask::read_dir(module_dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
         let name_text = name.to_string_lossy();
@@ -1794,7 +1794,7 @@ fn export_tree(
     pruned_paths: &mut Vec<String>,
     link_rollback_journal: &mut Vec<LinkExportRollback>,
 ) -> Result<(), String> {
-    let source_metadata = match fs::symlink_metadata(source_root) {
+    let source_metadata = match crate::atoms::ask::nofollow_metadata(source_root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!("molt-files-root-missing {}", source_root.display()));
@@ -1815,7 +1815,7 @@ fn export_tree(
     if !source_metadata.is_dir() {
         return Err(format!("molt-files-root-missing {}", source_root.display()));
     }
-    let output_is_replaceable = match fs::symlink_metadata(output_root) {
+    let output_is_replaceable = match crate::atoms::ask::nofollow_metadata(output_root) {
         Ok(metadata) => metadata.file_type().is_symlink() || metadata.is_file(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.to_string()),
@@ -1840,11 +1840,11 @@ fn export_tree(
         });
     }
     prune_deleted_tree_paths(key, source_root, output_root, mode, pruned_paths)?;
-    for entry in fs::read_dir(source_root).map_err(|e| e.to_string())? {
+    for entry in crate::atoms::ask::read_dir(source_root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let source = entry.path();
         let output = output_root.join(entry.file_name());
-        let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+        let metadata = crate::atoms::ask::nofollow_metadata(&source).map_err(|error| error.to_string())?;
         if metadata.file_type().is_symlink() {
             export_one(
                 key,
@@ -1898,7 +1898,7 @@ fn prune_deleted_tree_paths(
     mode: MoltMode,
     pruned_paths: &mut Vec<String>,
 ) -> Result<(), String> {
-    let output_metadata = match fs::symlink_metadata(output_root) {
+    let output_metadata = match crate::atoms::ask::nofollow_metadata(output_root) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.to_string()),
@@ -1912,7 +1912,7 @@ fn prune_deleted_tree_paths(
     let mut source_regular_files = BTreeSet::new();
     for rel in &source_files {
         let metadata =
-            fs::symlink_metadata(source_root.join(rel)).map_err(|e| e.to_string())?;
+            crate::atoms::ask::nofollow_metadata(&source_root.join(rel)).map_err(|e| e.to_string())?;
         if metadata.file_type().is_symlink() {
             source_symlinks.insert(rel.clone());
         } else if metadata.is_file() {
@@ -1925,7 +1925,7 @@ fn prune_deleted_tree_paths(
     if mode == MoltMode::Copy {
         for rel in output_files.intersection(&source_regular_files) {
             let output_metadata =
-                fs::symlink_metadata(output_root.join(rel)).map_err(|e| e.to_string())?;
+                crate::atoms::ask::nofollow_metadata(&output_root.join(rel)).map_err(|e| e.to_string())?;
             if output_metadata.file_type().is_symlink() {
                 stale_paths.insert(rel.clone());
             }
@@ -1941,7 +1941,7 @@ fn prune_deleted_tree_paths(
         let path = output_root.join(rel);
         super::capsule::envelope_run(
             "molt-stale-file-remove", key, false,
-            || match fs::symlink_metadata(&path) {
+            || match crate::atoms::ask::nofollow_metadata(&path) {
                 Ok(_) => Ok(true),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(error) => Err(error.to_string()),
@@ -1954,7 +1954,7 @@ fn prune_deleted_tree_paths(
                 }
             },
             |authorization, _| {
-                let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+                let metadata = crate::atoms::ask::nofollow_metadata(&path).map_err(|error| error.to_string())?;
                 if metadata.file_type().is_symlink() {
                     let restoration_testimony = crate::tools::files::remove_dir_capture(&path)?;
                     crate::tools::files::remove_dir_authorized(&authorization, *key, &path)?;
@@ -1974,7 +1974,7 @@ fn prune_deleted_tree_paths(
 
 fn relative_files(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     fn collect(root: &Path, current: &Path, files: &mut BTreeSet<PathBuf>) -> Result<(), String> {
-        for entry in fs::read_dir(current).map_err(|e| e.to_string())? {
+        for entry in crate::atoms::ask::read_dir(current).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             let file_type = entry.file_type().map_err(|e| e.to_string())?;
@@ -2014,7 +2014,7 @@ fn prune_empty_dirs(
         protected_leaves: &BTreeSet<PathBuf>,
     ) -> Result<bool, String> {
         let mut empty = true;
-        for entry in fs::read_dir(current).map_err(|e| e.to_string())? {
+        for entry in crate::atoms::ask::read_dir(current).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             let file_type = entry.file_type().map_err(|e| e.to_string())?;
@@ -2032,7 +2032,7 @@ fn prune_empty_dirs(
                     let restoration_testimony = crate::tools::files::remove_dir_capture(&path)?;
                     super::capsule::envelope_run(
                         "molt-empty-dir-remove", key, false,
-                        || Ok(fs::symlink_metadata(&path).is_ok()),
+                        || Ok(crate::atoms::ask::nofollow_metadata(&path).is_ok()),
                         |present| {
                             if *present {
                                 crate::tools::comparison::DiffDecision::Different
@@ -2045,7 +2045,7 @@ fn prune_empty_dirs(
                         },
                     )?;
                     let _restoration_testimony_root = restoration_testimony.root.relative.len();
-                    if fs::symlink_metadata(&path).is_ok() {
+                    if crate::atoms::ask::nofollow_metadata(&path).is_ok() {
                         return Err(format!(
                             "molt-empty-dir-postimage-present {}",
                             path.display()

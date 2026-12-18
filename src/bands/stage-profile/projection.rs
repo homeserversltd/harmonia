@@ -2,7 +2,6 @@ use crate::atoms::r#do::transaction::{ServiceBinding, Target, UpdatePlan};
 use crate::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -146,11 +145,11 @@ pub(crate) fn load_profile_projection(
         let exclusion = (|| -> Result<bool, String> {
             let module_dir = crate::bands::stage_profile::resolve_module_dir(module_root, id)?;
             let path = module_dir.join("manifest.json");
-            if !path.is_file() {
+            if !crate::atoms::ask::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
                 return Ok(false);
             }
             let raw: Value = serde_json::from_str(
-                &fs::read_to_string(&path)
+                &crate::atoms::ask::raw_text(&path)
                     .map_err(|e| format!("module-read-failed {}: {e}", path.display()))?,
             )
             .map_err(|e| format!("module-parse-failed {}: {e}", path.display()))?;
@@ -534,8 +533,8 @@ fn projection_derive_plan_inner(
                     projection_text(&s.args, "launcher_pattern").ok_or("staff-pattern-missing")?;
                 let mut names = BTreeSet::new();
                 for r in [&tr, &sr] {
-                    if r.is_dir() {
-                        for e in fs::read_dir(r).map_err(|e| e.to_string())? {
+                    if crate::atoms::ask::is_dir(r) {
+                        for e in crate::atoms::ask::read_dir(r).map_err(|e| e.to_string())? {
                             let p = e.map_err(|e| e.to_string())?.path();
                             if p.file_name()
                                 .and_then(|n| n.to_str())

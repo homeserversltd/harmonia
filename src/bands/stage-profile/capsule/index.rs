@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 use crate::atoms::ask::git_head_sha;
 
@@ -214,7 +213,7 @@ impl<'a> Drop for CapsuleStageGuard<'a> {
         if self.active {
             let _ = envelope_run(
                 "capsule-stage-cleanup", self.key, false,
-                || Ok(fs::symlink_metadata(&self.path).is_ok()),
+                || Ok(crate::atoms::ask::nofollow_metadata(&self.path).is_ok()),
                 |present| {
                     if *present {
                         DiffDecision::Different
@@ -272,7 +271,7 @@ fn capsule_pack_inner(
             .and_then(|v| v.to_str())
             .unwrap_or("capsule")
     ));
-    if fs::symlink_metadata(&stage_dir).is_ok() {
+    if crate::atoms::ask::nofollow_metadata(&stage_dir).is_ok() {
         return Err(format!(
             "capsule-stage-already-exists {}",
             stage_dir.display()
@@ -288,9 +287,9 @@ fn capsule_pack_inner(
         "capsule-stage-create", key, true,
         || {
             if !stage_create_compared.get() {
-                return Ok(fs::symlink_metadata(&stage_dir).is_ok());
+                return Ok(crate::atoms::ask::nofollow_metadata(&stage_dir).is_ok());
             }
-            match fs::symlink_metadata(&stage_dir) {
+            match crate::atoms::ask::nofollow_metadata(&stage_dir) {
                 Ok(metadata) => Ok(metadata.is_dir() && !metadata.file_type().is_symlink()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(error) => Err(error.to_string()),
@@ -336,7 +335,7 @@ fn capsule_pack_inner(
     let excluded_module_ids = crate::bands::stage_profile::profile_excludes(&module_root)?;
     if let Some(base_id) = extension {
         let mut materialized: serde_json::Value = serde_json::from_slice(
-            &fs::read(&profile_dst).map_err(|error| error.to_string())?,
+            &crate::atoms::ask::bytes(&profile_dst).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
         materialized["modules"] = serde_json::json!(profile.modules);
@@ -376,7 +375,7 @@ fn capsule_pack_inner(
             .join("modules")
             .join(module_id);
         let manifest_src = src.join("manifest.json");
-        if !manifest_src.exists() || !is_ladder_manifest(&manifest_src) {
+        if !crate::atoms::ask::exists(&manifest_src) || !is_ladder_manifest(&manifest_src) {
             return Err(format!(
                 "capsule-module-manifest-missing module={module_id} path={}",
                 manifest_src.display()
@@ -394,7 +393,7 @@ fn capsule_pack_inner(
     let mut locks = Vec::new();
     let mut lock_tree_sha256 = None;
     let locks_src = harmonia_root.join("locks").join(profile_id);
-    if locks_src.is_dir() {
+    if crate::atoms::ask::is_dir(&locks_src) {
         let locks_dst = output_dir.join("locks").join(profile_id);
         copy_tree_artifact(&locks_src, &locks_dst, key)?;
         lock_tree_sha256 = Some(crate::atoms::tree_hash::full_tree_sha256(&locks_dst)?);
@@ -457,13 +456,13 @@ fn capsule_pack_inner(
         "capsule-output-promote", key, true,
         || {
             let present = if promote_compared.get() {
-                match fs::symlink_metadata(&destination_dir) {
+                match crate::atoms::ask::nofollow_metadata(&destination_dir) {
                     Ok(_) => true,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                     Err(error) => return Err(error.to_string()),
                 }
             } else {
-                fs::symlink_metadata(&destination_dir).is_ok()
+                crate::atoms::ask::nofollow_metadata(&destination_dir).is_ok()
             };
             let matches = if promote_compared.get() {
                 Some(if present {
@@ -486,7 +485,7 @@ fn capsule_pack_inner(
     )?;
     envelope_run(
         "capsule-stage-cleanup", key, false,
-        || Ok(fs::symlink_metadata(&stage_dir).is_ok()),
+        || Ok(crate::atoms::ask::nofollow_metadata(&stage_dir).is_ok()),
         |present| {
             if *present {
                 DiffDecision::Different
@@ -602,7 +601,7 @@ fn capsule_verify_inner(capsule_dir: &Path) -> Result<CapsuleVerifyReceipt, Stri
     }
     for lock in &manifest.locks {
         let lock_path = capsule_dir.join(&lock.path);
-        let lock_ok = fs::symlink_metadata(&lock_path).is_ok()
+        let lock_ok = crate::atoms::ask::nofollow_metadata(&lock_path).is_ok()
             && file_sha256(&lock_path).ok().as_deref() == Some(lock.sha256.as_str());
         if !lock_ok {
             ok = false;
@@ -613,7 +612,7 @@ fn capsule_verify_inner(capsule_dir: &Path) -> Result<CapsuleVerifyReceipt, Stri
     }
     if let Some(expected) = &manifest.lock_tree_sha256 {
         let lock_tree = capsule_dir.join("locks").join(&manifest.profile_id);
-        let actual = fs::symlink_metadata(&lock_tree)
+        let actual = crate::atoms::ask::nofollow_metadata(&lock_tree)
             .ok()
             .and_then(|_| crate::atoms::tree_hash::full_tree_sha256(&lock_tree).ok());
         if actual.as_deref() != Some(expected.as_str()) {
@@ -631,7 +630,7 @@ fn capsule_verify_inner(capsule_dir: &Path) -> Result<CapsuleVerifyReceipt, Stri
             .join("profiles")
             .join(&manifest.profile_id)
             .join("index.json");
-        let actual = fs::symlink_metadata(&profile_index)
+        let actual = crate::atoms::ask::nofollow_metadata(&profile_index)
             .ok()
             .and_then(|_| crate::atoms::tree_hash::full_tree_sha256(&profile_index).ok());
         if actual.as_deref() != Some(expected.as_str()) {
@@ -754,7 +753,7 @@ fn capsule_install_after_verify(
     )?;
     let wanted: BTreeSet<String> = manifest.modules.iter().map(|m| m.id.clone()).collect();
     let target_modules = target_profile_dir.join("modules");
-    let target_modules_meta = fs::symlink_metadata(&target_modules).ok();
+    let target_modules_meta = crate::atoms::ask::nofollow_metadata(&target_modules).ok();
     let target_modules_wrong_kind = target_modules_meta
         .as_ref()
         .is_some_and(|meta| !meta.is_dir() || meta.file_type().is_symlink());
@@ -776,9 +775,9 @@ fn capsule_install_after_verify(
             invocation,
         )?;
     } else if target_modules_meta.is_some_and(|meta| meta.is_dir()) {
-        for entry in fs::read_dir(&target_modules).map_err(|e| e.to_string())? {
+        for entry in crate::atoms::ask::read_dir(&target_modules).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            if fs::symlink_metadata(entry.path()).is_ok() {
+            if crate::atoms::ask::nofollow_metadata(&entry.path()).is_ok() {
                 let id = entry.file_name().to_string_lossy().to_string();
                 if !wanted.contains(&id) {
                     prunes.push(InstallChange {
@@ -792,7 +791,7 @@ fn capsule_install_after_verify(
                         let path = entry.path();
                         envelope_run(
                             "capsule-install-stale-module", key, false,
-                            || Ok(fs::symlink_metadata(&path).is_ok()),
+                            || Ok(crate::atoms::ask::nofollow_metadata(&path).is_ok()),
                             |present| {
                                 if *present {
                                     DiffDecision::Different
@@ -817,7 +816,7 @@ fn capsule_install_after_verify(
     for module in &manifest.modules {
         let src = source_profile_dir.join("modules").join(&module.id);
         let dst = target_profile_dir.join("modules").join(&module.id);
-        let installed_clean = dst.is_dir()
+        let installed_clean = crate::atoms::ask::is_dir(&dst)
             && crate::atoms::tree_hash::content_tree_sha256(&src).ok()
                 == crate::atoms::tree_hash::content_tree_sha256(&dst).ok();
         if installed_clean {
@@ -835,9 +834,9 @@ fn capsule_install_after_verify(
     }
     let locks_src = capsule_dir.join("locks").join(&manifest.profile_id);
     let locks_dst = config_dir.join("locks").join(&manifest.profile_id);
-    if locks_src.is_dir() {
+    if crate::atoms::ask::is_dir(&locks_src) {
         copy_tree_exact(&locks_src, &locks_dst, apply, &mut prunes, None, invocation)?;
-    } else if fs::symlink_metadata(&locks_dst).is_ok() {
+    } else if crate::atoms::ask::nofollow_metadata(&locks_dst).is_ok() {
         prunes.push(InstallChange {
             kind: "prune-lock-tree".into(),
             path: locks_dst.display().to_string(),
@@ -847,7 +846,7 @@ fn capsule_install_after_verify(
             let key = invocation.ok_or_else(|| "capsule-install-invocation-missing".to_string())?;
             envelope_run(
                 "capsule-install-lock-tree-remove", key, false,
-                || Ok(fs::symlink_metadata(&locks_dst).is_ok()),
+                || Ok(crate::atoms::ask::nofollow_metadata(&locks_dst).is_ok()),
                 |present| {
                     if *present {
                         DiffDecision::Different
@@ -943,7 +942,7 @@ fn validate_existing_target_ancestors(config_dir: &Path, relative: &Path) -> Res
     let mut current = config_dir.to_path_buf();
     let mut components = relative.components();
     loop {
-        match fs::symlink_metadata(&current) {
+        match crate::atoms::ask::nofollow_metadata(&current) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(format!(
                     "capsule-install-target-ancestor-symlink {}",
@@ -1001,7 +1000,7 @@ fn validate_install_target_ancestors(
 
 pub(crate) fn load_capsule_manifest(capsule_dir: &Path) -> Result<CapsuleManifest, String> {
     let path = capsule_dir.join("capsule.json");
-    let text = fs::read_to_string(&path)
+    let text = crate::atoms::ask::raw_text(&path)
         .map_err(|e| format!("capsule-manifest-read-failed {}: {e}", path.display()))?;
     let manifest: CapsuleManifest = serde_json::from_str(&text)
         .map_err(|e| format!("capsule-manifest-parse-failed {}: {e}", path.display()))?;
@@ -1028,7 +1027,7 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
     {
         return Err("capsule-unsafe-profile-or-module-id".to_string());
     }
-    let root = fs::symlink_metadata(capsule_dir)
+    let root = crate::atoms::ask::nofollow_metadata(capsule_dir)
         .map_err(|e| format!("capsule-root-missing {}: {e}", capsule_dir.display()))?;
     if !root.is_dir() || root.file_type().is_symlink() {
         return Err(format!("capsule-root-wrong-kind {}", capsule_dir.display()));
@@ -1041,7 +1040,7 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
         "profiles",
         "locks",
     ];
-    for entry in fs::read_dir(capsule_dir).map_err(|e| e.to_string())? {
+    for entry in crate::atoms::ask::read_dir(capsule_dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
         if !allowed_root.contains(&name.as_str()) {
@@ -1050,7 +1049,7 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
                 entry.path().display()
             ));
         }
-        let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        let meta = crate::atoms::ask::nofollow_metadata(&entry.path()).map_err(|e| e.to_string())?;
         let valid = match name.as_str() {
             "profiles" | "locks" => meta.is_dir() && !meta.file_type().is_symlink(),
             _ => meta.is_file() && !meta.file_type().is_symlink(),
@@ -1063,14 +1062,14 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
         }
     }
     let profiles = capsule_dir.join("profiles");
-    let profile_meta = fs::symlink_metadata(&profiles).map_err(|e| e.to_string())?;
+    let profile_meta = crate::atoms::ask::nofollow_metadata(&profiles).map_err(|e| e.to_string())?;
     if !profile_meta.is_dir() || profile_meta.file_type().is_symlink() {
         return Err(format!(
             "capsule-profiles-wrong-kind path={}",
             profiles.display()
         ));
     }
-    let profile_entries = fs::read_dir(&profiles)
+    let profile_entries = crate::atoms::ask::read_dir(&profiles)
         .map_err(|e| e.to_string())?
         .map(|entry| entry.map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1084,14 +1083,14 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
         ));
     }
     let profile_dir = profiles.join(&manifest.profile_id);
-    let profile_meta = fs::symlink_metadata(&profile_dir).map_err(|e| e.to_string())?;
+    let profile_meta = crate::atoms::ask::nofollow_metadata(&profile_dir).map_err(|e| e.to_string())?;
     if !profile_meta.is_dir() || profile_meta.file_type().is_symlink() {
         return Err(format!(
             "capsule-profile-wrong-kind path={}",
             profile_dir.display()
         ));
     }
-    let profile_entries = fs::read_dir(&profile_dir)
+    let profile_entries = crate::atoms::ask::read_dir(&profile_dir)
         .map_err(|e| e.to_string())?
         .map(|entry| entry.map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1104,7 +1103,7 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
                 entry.path().display()
             ));
         }
-        let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        let meta = crate::atoms::ask::nofollow_metadata(&entry.path()).map_err(|e| e.to_string())?;
         let valid = match name.as_str() {
             "index.json" => meta.is_file() && !meta.file_type().is_symlink(),
             "modules" => meta.is_dir() && !meta.file_type().is_symlink(),
@@ -1128,13 +1127,13 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
     if declared.len() != manifest.modules.len() {
         return Err("capsule-duplicate-module-declaration".to_string());
     }
-    let module_entries = fs::read_dir(&modules_dir)
+    let module_entries = crate::atoms::ask::read_dir(&modules_dir)
         .map_err(|e| e.to_string())?
         .map(|entry| entry.map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     for entry in &module_entries {
         let id = entry.file_name().to_string_lossy().to_string();
-        let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
+        let meta = crate::atoms::ask::nofollow_metadata(&entry.path()).map_err(|e| e.to_string())?;
         if !meta.is_dir() || meta.file_type().is_symlink() || !declared.contains(id.as_str()) {
             return Err(format!(
                 "capsule-undeclared-module path={}",
@@ -1161,7 +1160,7 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
             return Err(format!("capsule-lock-path-unsafe path={}", lock.path));
         }
         let path = capsule_dir.join(lock_path);
-        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let meta = crate::atoms::ask::nofollow_metadata(&path).map_err(|e| e.to_string())?;
         if !meta.is_file() || meta.file_type().is_symlink() {
             return Err(format!(
                 "capsule-lock-file-wrong-kind path={}",
@@ -1172,13 +1171,13 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
     match (&manifest.lock_tree_sha256, manifest.locks.is_empty()) {
         (Some(_), _) => {
             let locks = capsule_dir.join("locks");
-            let locks_meta = fs::symlink_metadata(&locks).map_err(|e| e.to_string())?;
+            let locks_meta = crate::atoms::ask::nofollow_metadata(&locks).map_err(|e| e.to_string())?;
             if !locks_meta.is_dir() || locks_meta.file_type().is_symlink() {
                 return Err(format!("capsule-locks-wrong-kind path={}", locks.display()));
             }
             let lock_profile = locks.join(&manifest.profile_id);
             let lock_profile_meta =
-                fs::symlink_metadata(&lock_profile).map_err(|e| e.to_string())?;
+                crate::atoms::ask::nofollow_metadata(&lock_profile).map_err(|e| e.to_string())?;
             if !lock_profile_meta.is_dir() || lock_profile_meta.file_type().is_symlink() {
                 return Err(format!(
                     "capsule-lock-tree-wrong-kind path={}",
@@ -1187,7 +1186,7 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
             }
         }
         (None, true) => {
-            if fs::symlink_metadata(capsule_dir.join("locks")).is_ok() {
+            if crate::atoms::ask::nofollow_metadata(&capsule_dir.join("locks")).is_ok() {
                 return Err("capsule-extra-lock-tree".to_string());
             }
         }
@@ -1197,7 +1196,7 @@ fn verify_capsule_structure(capsule_dir: &Path, manifest: &CapsuleManifest) -> R
 }
 
 fn validate_harmonia_root(root: &Path) -> Result<(), String> {
-    if !root.join("Cargo.toml").exists() || !root.join("profiles").is_dir() {
+    if !crate::atoms::ask::exists(&root.join("Cargo.toml")) || !crate::atoms::ask::is_dir(&root.join("profiles")) {
         return Err(format!("capsule-harmonia-root-rejected {}", root.display()));
     }
     Ok(())
@@ -1205,13 +1204,13 @@ fn validate_harmonia_root(root: &Path) -> Result<(), String> {
 
 pub(crate) fn installed_module_version(module_dir: &Path) -> Option<String> {
     let manifest_path = module_dir.join("manifest.json");
-    let text = fs::read_to_string(manifest_path).ok()?;
+    let text = crate::atoms::ask::raw_text(&manifest_path).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     value.get("version")?.as_str().map(ToOwned::to_owned)
 }
 
 fn first_missing_module_path(module_dir: &Path) -> Option<PathBuf> {
-    if !module_dir.join("manifest.json").exists() {
+    if !crate::atoms::ask::exists(&module_dir.join("manifest.json")) {
         return Some(PathBuf::from("manifest.json"));
     }
     None
@@ -1223,7 +1222,7 @@ fn first_different_module_path(_module_dir: &Path, _expected: &str) -> Option<Pa
 
 fn sorted_file_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
-    if !root.exists() {
+    if !crate::atoms::ask::exists(root) {
         return Ok(out);
     }
     collect_files(root, root, &mut out)?;
@@ -1233,7 +1232,7 @@ fn sorted_file_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
 
 fn collect_files(root: &Path, current: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in
-        fs::read_dir(current).map_err(|e| format!("read-dir-failed {}: {e}", current.display()))?
+        crate::atoms::ask::read_dir(current).map_err(|e| format!("read-dir-failed {}: {e}", current.display()))?
     {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
@@ -1252,7 +1251,7 @@ fn collect_files(root: &Path, current: &Path, out: &mut Vec<PathBuf>) -> Result<
 }
 
 fn file_sha256(path: &Path) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("file-read-failed {}: {e}", path.display()))?;
+    let bytes = crate::atoms::ask::bytes(path).map_err(|e| format!("file-read-failed {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     Ok(format!("{:x}", hasher.finalize()))
@@ -1263,7 +1262,7 @@ fn copy_node_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(),
     if let Some(parent) = dst.parent() {
         envelope_run(
             "capsule-artifact-parent", key, false,
-            || Ok(fs::symlink_metadata(parent).is_ok()),
+            || Ok(crate::atoms::ask::nofollow_metadata(parent).is_ok()),
             |present| {
                 if *present {
                     DiffDecision::Empty
@@ -1279,13 +1278,13 @@ fn copy_node_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(),
         "capsule-artifact-replace", key, true,
         || {
             let present = if replace_compared.get() {
-                match fs::symlink_metadata(dst) {
+                match crate::atoms::ask::nofollow_metadata(dst) {
                     Ok(_) => true,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                     Err(error) => return Err(error.to_string()),
                 }
             } else {
-                fs::symlink_metadata(dst).is_ok()
+                crate::atoms::ask::nofollow_metadata(dst).is_ok()
             };
             let matches = if replace_compared.get() {
                 Some(if present {
@@ -1310,10 +1309,10 @@ fn copy_node_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(),
 }
 
 fn copy_tree_artifact(src: &Path, dst: &Path, key: &InvocationKey) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(src)
+    let metadata = crate::atoms::ask::nofollow_metadata(src)
         .map_err(|e| format!("capsule-artifact-source-stat-failed {}: {e}", src.display()))?;
     let source = if metadata.file_type().is_symlink() {
-        src.canonicalize().map_err(|e| {
+        crate::atoms::ask::canonicalize_path(src).map_err(|e| {
             format!(
                 "capsule-artifact-source-resolve-failed {}: {e}",
                 src.display()
@@ -1333,12 +1332,12 @@ fn copy_tree_exact(
     module_id: Option<&str>,
     invocation: Option<&InvocationKey>,
 ) -> Result<(), String> {
-    if !src.is_dir() {
+    if !crate::atoms::ask::is_dir(src) {
         return Err(format!("copy-tree-source-missing {}", src.display()));
     }
     let source_image = crate::tools::files::remove_dir_capture(src)?;
     let source_paths = sorted_tree_paths(src)?;
-    let target_image = if fs::symlink_metadata(dst).is_ok() {
+    let target_image = if crate::atoms::ask::nofollow_metadata(dst).is_ok() {
         Some(crate::tools::files::remove_dir_capture(dst)?)
     } else {
         None
@@ -1374,7 +1373,7 @@ fn copy_tree_exact(
     }
     for rel in source_paths {
         changes.push(InstallChange {
-            kind: if fs::symlink_metadata(dst.join(&rel)).is_ok() {
+            kind: if crate::atoms::ask::nofollow_metadata(&dst.join(&rel)).is_ok() {
                 "replace-tree-entry"
             } else {
                 "create-tree-entry"
@@ -1389,7 +1388,7 @@ fn copy_tree_exact(
         envelope_run(
             "capsule-install-tree", key, false,
             || {
-                if fs::symlink_metadata(dst).is_ok() {
+                if crate::atoms::ask::nofollow_metadata(dst).is_ok() {
                     Ok(Some(crate::tools::files::remove_dir_capture(dst)?))
                 } else {
                     Ok(None)
@@ -1418,7 +1417,7 @@ fn copy_tree_exact(
 
 fn sorted_tree_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
     fn walk(root: &Path, current: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-        for entry in fs::read_dir(current).map_err(|e| e.to_string())? {
+        for entry in crate::atoms::ask::read_dir(current).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
             out.push(
@@ -1447,7 +1446,7 @@ fn converge_exact_node(
     invocation: Option<&InvocationKey>,
 ) -> Result<(), String> {
     let source_image = crate::tools::files::remove_dir_capture(src)?;
-    let target_image = fs::symlink_metadata(dst)
+    let target_image = crate::atoms::ask::nofollow_metadata(dst)
         .ok()
         .map(|_| crate::tools::files::remove_dir_capture(dst))
         .transpose()?;
@@ -1472,7 +1471,7 @@ fn converge_exact_node(
         envelope_run(
             "capsule-install-exact-node", key, false,
             || {
-                Ok(fs::symlink_metadata(dst)
+                Ok(crate::atoms::ask::nofollow_metadata(dst)
                     .ok()
                     .map(|_| crate::tools::files::remove_dir_capture(dst))
                     .transpose()?)
@@ -1487,7 +1486,7 @@ fn converge_exact_node(
                 }
             },
             |authorization, _| {
-                if fs::symlink_metadata(dst).is_err() {
+                if crate::atoms::ask::nofollow_metadata(dst).is_err() {
                     if let Some(parent) = dst.parent() {
                         crate::tools::files::make_dir(&authorization, *key, parent)?;
                     }
@@ -1525,7 +1524,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8], key: &InvocationKey) -> Result<
     if let Some(parent) = path.parent() {
         envelope_run(
             "capsule-payload-parent", key, false,
-            || Ok(fs::symlink_metadata(parent).is_ok()),
+            || Ok(crate::atoms::ask::nofollow_metadata(parent).is_ok()),
             |present| {
                 if *present {
                     DiffDecision::Empty
@@ -1538,7 +1537,7 @@ fn write_bytes_atomic(path: &Path, bytes: &[u8], key: &InvocationKey) -> Result<
     }
     envelope_run(
         "capsule-payload-write", key, false,
-        || Ok(fs::read(path).ok().as_deref() == Some(bytes)),
+        || Ok(crate::atoms::ask::bytes(path).ok().as_deref() == Some(bytes)),
         |same| {
             if *same {
                 DiffDecision::Empty
