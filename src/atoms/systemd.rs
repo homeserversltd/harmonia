@@ -70,7 +70,7 @@ pub(crate) fn matching_upgrades(step: &crate::tools::ladder::ValidatedStep, modu
     let ran = placements.iter().any(|p| p.get("step_id").and_then(serde_json::Value::as_str) == Some(id)
         && p.get("tool").and_then(serde_json::Value::as_str) == Some("package")
         && p.get("permutation").and_then(serde_json::Value::as_str) == Some("upgrade")
-        && p.get("band").and_then(serde_json::Value::as_str) == Some("InstallPackages")
+        && matches!(p.get("band").and_then(serde_json::Value::as_str), Some("PackageSet" | "AurRatchet"))
         && p.get("skipped").and_then(serde_json::Value::as_bool) == Some(false));
     if !ran { return Some(Vec::new()); }
     let receipt = std::fs::read(module_dir.join(format!("{id}.json"))).ok()

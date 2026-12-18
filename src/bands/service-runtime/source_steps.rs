@@ -62,7 +62,7 @@ fn destination_is_git_checkout(plan: &tools::git_artifact::SourcePlan) -> bool {
     path_is_git_checkout(&plan.destination, &plan.bearer)
 }
 
-pub(crate) fn sbin_prerequisite_refusals(projected_steps: &[ValidatedStep]) -> Vec<(String, String)> {
+pub(crate) fn birth_prerequisite_refusals(projected_steps: &[ValidatedStep]) -> Vec<(String, String)> {
     let Some(source_step) = birth_prerequisite_source(projected_steps) else {
         return Vec::new();
     };
@@ -106,7 +106,7 @@ pub(crate) fn sbin_prerequisite_refusals(projected_steps: &[ValidatedStep]) -> V
         }
         None => refusals.push((
             venv_step_id.into(),
-            "sbin-venv-absent-or-invalid path-missing".into(),
+            "birth-venv-absent-or-invalid path-missing".into(),
         )),
     }
 
@@ -130,7 +130,7 @@ pub(crate) fn sbin_prerequisite_refusals(projected_steps: &[ValidatedStep]) -> V
         }
         None => refusals.push((
             shelf_step_id.into(),
-            "sbin-source-shelf-birth-install-required path-missing".into(),
+            "source-shelf-birth-install-required path-missing".into(),
         )),
     }
 

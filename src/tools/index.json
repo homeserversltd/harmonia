@@ -34,7 +34,7 @@
             {"name": "path", "kind": "string", "required": true},
             {"name": "resolve_running_kernel", "kind": "bool", "required": false}
           ],
-          "placement": "Compare"
+          "placement": "ManagedFiles"
         }
       ]
     },
@@ -64,7 +64,7 @@
             },
             {"name": "xenia_entry", "kind": "string", "required": false}
           ],
-          "placement": "PullSource",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "path", "tree": true}], "operations": [{"kind": "command", "fixed": "/usr/bin/git"}]}
         }
       ]
@@ -114,7 +114,7 @@
               "required": false
             }
           ],
-          "placement": "RatchetBinaries",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"join": {"root": "cwd", "fixed": "target/**"}}, {"arg": "installed_binary"}], "operations": [{"kind": "command", "fixed": "cargo"}]}
         }
       ]
@@ -173,7 +173,7 @@
             {"name": "rollback_policy", "kind": "string", "required": false},
             {"name": "xattrs", "kind": "json", "required": false}
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
         },
         {
@@ -212,7 +212,7 @@
             {"name": "guest_runtime", "kind": "bool", "required": false},
             {"name": "expected_digest", "kind": "string", "required": false}
           ],
-          "placement": "RatchetBinaries",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
         },
         {
@@ -249,7 +249,7 @@
             {"name": "rollback_policy", "kind": "string", "required": false},
             {"name": "xattrs", "kind": "json", "required": false}
           ],
-          "placement": "RestartServices",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
         }
       ]
@@ -293,7 +293,7 @@
             {"name": "rollback_policy", "kind": "string", "required": false},
             {"name": "xattrs", "kind": "json", "required": false}
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
         }
       ]
@@ -329,7 +329,7 @@
             },
             {"name": "xenia_health_read", "kind": "bool", "required": false}
           ],
-          "placement": "RestartServices"
+          "placement": "ServiceRuntime"
         },
         {
           "name": "status-door",
@@ -341,7 +341,7 @@
               "required": true
             }
           ],
-          "placement": "RestartServices"
+          "placement": "ServiceRuntime"
         }
       ]
     },
@@ -365,7 +365,7 @@
               "required": false
             }
           ],
-          "placement": "Compare"
+          "placement": "AurRatchet"
         }
       ]
     },
@@ -394,7 +394,7 @@
               "required": false
             }
           ],
-          "placement": "InstallPackages"
+          "placement": "AurRatchet"
         },
         {
           "name": "build-pinned",
@@ -436,7 +436,7 @@
               "required": false
             }
           ],
-          "placement": "InstallPackages",
+          "placement": "AurRatchet",
           "touches": {"paths": [{"arg": "build_root", "tree": true}], "operations": [{"kind": "package", "arg": "package"}, {"kind": "command", "fixed": "/usr/bin/makepkg"}]}
         }
       ]
@@ -459,7 +459,7 @@
             {"name": "observe_intent", "kind": "json", "required": false},
             {"name": "act_intent", "kind": "json", "required": false}
           ],
-          "placement": "ProposeEdits",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [], "operations": [{"kind": "command", "fixed": "/usr/bin/curl"}]}
         }
       ]
@@ -510,7 +510,7 @@
             },
             {"name": "precondition", "kind": "json", "required": false}
           ],
-          "placement": "ProposeEdits"
+          "placement": "ServiceRuntime"
         },
         {
           "name": "propose",
@@ -552,7 +552,7 @@
               "required": false
             }
           ],
-          "placement": "ProposeEdits",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"fixed": "/var/lib/harmonia/harmonia.sqlite3"}, {"fixed": "/etc/passwd"}], "operations": [{"kind": "command", "arg": "program"}]}
         },
         {
@@ -600,7 +600,7 @@
               "required": false
             }
           ],
-          "placement": "ProposeEdits",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [], "operations": [{"kind": "command", "arg": "program"}]}
         }
       ]
@@ -644,7 +644,7 @@
             {"name": "value", "kind": "json", "required": false},
             {"name": "receipt_name", "kind": "string", "required": true}
           ],
-          "placement": "ProposeEdits",
+          "placement": "ConfigPropose",
           "touches": {"paths": [{"arg": "target"}, {"fixed": "/var/lib/harmonia/harmonia.sqlite3"}], "operations": []}
         },
         {
@@ -671,7 +671,7 @@
           "routine_summonable": false,
           "internal": true,
           "args": [{"name": "from", "kind": "string", "required": true}, {"name": "to", "kind": "string", "required": true}, {"name": "scratch_from", "kind": "bool", "required": false}, {"name": "scratch_to", "kind": "bool", "required": false}],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "from"}, {"arg": "to"}], "operations": []}
         },
         {
@@ -701,7 +701,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"list": "files", "field": "path"}, {"files_root": true}], "operations": []}
         },
         {
@@ -714,7 +714,7 @@
               "required": true
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"list": "files", "field": "path"}], "operations": []}
         },
         {
@@ -767,7 +767,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"join": {"root": "target_root", "list": "files"}}], "operations": []}
         },
         {
@@ -782,7 +782,7 @@
             {"name": "gid", "kind": "integer", "required": false},
             {"name": "backup_existing", "kind": "bool", "required": true}
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "target_path"}], "operations": []}
         },
         {
@@ -810,7 +810,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "target_path"}], "operations": []}
         },
         {
@@ -828,7 +828,7 @@
               "required": true
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"join": {"root": "target_root", "list": "paths"}}], "operations": []}
         },
         {
@@ -881,7 +881,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"join": {"root": "target_root", "list": "files"}}, {"source_tree": {"source": "source_root", "root": "target_root"}}], "operations": []}
         },
         {
@@ -939,7 +939,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"join": {"root": "target_root", "list": "selected_fragments"}}, {"fixed": "/etc/sudoers.d/caduceus-*"}], "operations": []}
         },
         {
@@ -1022,7 +1022,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "target_shelf", "tree": true}, {"arg": "provenance_state"}, {"arg": "launcher_target_root", "tree": true}], "operations": []}
         },
         {
@@ -1045,7 +1045,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles"
+          "placement": "ManagedFiles"
         },
         {
           "name": "symlink-converge",
@@ -1082,7 +1082,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "target"}], "operations": []}
         },
         {
@@ -1125,7 +1125,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "target"}], "operations": []}
         },
         {
@@ -1173,7 +1173,7 @@
               "required": false
             }
           ],
-          "placement": "BackfillFiles"
+          "placement": "ManagedFiles"
         }
       ]
     },
@@ -1212,7 +1212,7 @@
               "required": false
             }
           ],
-          "placement": "PullSource",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "path", "tree": true}], "operations": [{"kind": "command", "fixed": "/usr/bin/git"}]}
         }
       ]
@@ -1230,7 +1230,7 @@
             {"name": "theme_name", "kind": "string", "required": false},
             {"name": "target_root", "kind": "string", "required": false}
           ],
-          "placement": "ProposeEdits",
+          "placement": "ManagedFiles",
           "touches": {"paths": [{"join": {"root": "target_root", "fixed": "etc/default/grub"}}, {"join": {"root": "target_root", "fixed": "boot/grub/themes/**"}}, {"join": {"root": "target_root", "fixed": "boot/grub/grub.cfg"}}], "operations": [{"kind": "command", "fixed": "/usr/bin/update-grub"}, {"kind": "command", "fixed": "/usr/sbin/update-grub"}, {"kind": "command", "fixed": "/usr/sbin/grub-mkconfig"}, {"kind": "command", "fixed": "/usr/bin/grub-mkconfig"}]}
         }
       ]
@@ -1265,7 +1265,7 @@
               "required": false
             }
           ],
-          "placement": "Compare"
+          "placement": "ServiceRuntime"
         }
       ]
     },
@@ -1294,7 +1294,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "state_path"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}]}
         },
         {
@@ -1322,7 +1322,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "state_path"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}]}
         },
         {
@@ -1350,7 +1350,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "state_path"}, {"fixed": "/etc/localtime"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}]}
         }
       ]
@@ -1370,7 +1370,7 @@
               "required": false
             }
           ],
-          "placement": "InstallPackages"
+          "placement": "PackageSet"
         },
         {
           "name": "upgrade",
@@ -1382,7 +1382,7 @@
               "required": false
             }
           ],
-          "placement": "InstallPackages",
+          "placement": "PackageSet",
           "touches": {"paths": [], "operations": [{"kind": "package-upgrade"}]}
         },
         {
@@ -1400,7 +1400,7 @@
               "required": false
             }
           ],
-          "placement": "InstallPackages",
+          "placement": "PackageSet",
           "touches": {"paths": [], "operations": [{"kind": "package", "arg": "package"}, {"kind": "command", "fixed": "/usr/bin/pacman-key"}]}
         }
       ]
@@ -1496,7 +1496,7 @@
             {"name": "profile_axis", "kind": "string", "required": false},
             {"name": "profile_source", "kind": "string", "required": false}
           ],
-          "placement": null,
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "source_dir", "tree": true}, {"arg": "install_bin"}, {"arg": "source_sha_file"}, {"list": "managed_files", "field": "path"}], "operations": [{"kind": "unit", "arg": "service"}]}
         }
       ]
@@ -1516,7 +1516,7 @@
           "routine_summonable": false,
           "internal": true,
           "args": [{"name": "unit", "kind": "string", "required": true}, {"name": "timeout_secs", "kind": "integer", "required": false}],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "unit"}]}
         },
         {
@@ -1525,7 +1525,7 @@
           "routine_summonable": false,
           "internal": true,
           "args": [{"name": "unit", "kind": "string", "required": true}, {"name": "timeout_secs", "kind": "integer", "required": false}],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "unit"}]}
         },
         {
@@ -1534,7 +1534,7 @@
           "routine_summonable": false,
           "internal": true,
           "args": [{"name": "unit", "kind": "string", "required": true}, {"name": "timeout_secs", "kind": "integer", "required": false}],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "unit"}]}
         },
         {
@@ -1545,7 +1545,7 @@
             {"name": "template_payload", "kind": "string", "required": false},
             {"name": "slots", "kind": "string_array", "required": false}
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [{"arg": "template_target"}], "operations": [{"kind": "unit", "fixed": "model-slot@brain.service"}, {"kind": "unit", "fixed": "model-slot@embed.service"}, {"kind": "unit", "fixed": "model-slot@ear.service"}, {"kind": "unit", "fixed": "model-slot@rerank.service"}]}
         },
         {
@@ -1558,7 +1558,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "command", "fixed": "/usr/bin/systemctl"}]}
         },
         {
@@ -1586,7 +1586,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1604,7 +1604,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1623,7 +1623,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "candidate_units"}]}
         },
         {
@@ -1641,7 +1641,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices"
+          "placement": "SystemdUnits"
         },
         {
           "name": "mask",
@@ -1658,7 +1658,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1676,7 +1676,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [{"join": {"root_fixed": "/etc/systemd/system", "arg": "service"}}], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1694,7 +1694,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1722,7 +1722,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1733,7 +1733,7 @@
             {"name": "service", "kind": "string", "required": true},
             {"name": "timeout_secs", "kind": "integer", "required": false}
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1751,7 +1751,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices"
+          "placement": "SystemdUnits"
         },
         {
           "name": "show-assert",
@@ -1768,7 +1768,7 @@
               "required": true
             }
           ],
-          "placement": "RestartServices"
+          "placement": "SystemdUnits"
         },
         {
           "name": "user-daemon-reload",
@@ -1785,7 +1785,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "command", "fixed": "/usr/bin/systemctl"}]}
         },
         {
@@ -1808,7 +1808,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1831,7 +1831,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1843,7 +1843,7 @@
             {"name": "user", "kind": "string", "required": true},
             {"name": "timeout_secs", "kind": "integer", "required": false}
           ],
-          "placement": "RestartServices",
+          "placement": "SystemdUnits",
           "touches": {"paths": [], "operations": [{"kind": "unit", "arg": "service"}]}
         },
         {
@@ -1866,7 +1866,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices"
+          "placement": "SystemdUnits"
         }
       ]
     },
@@ -1900,7 +1900,7 @@
               "required": false
             }
           ],
-          "placement": "InstallPackages",
+          "placement": "PackageSet",
           "touches": {"paths": [{"arg": "venv", "tree": true}], "operations": []}
         }
       ]
@@ -1969,7 +1969,7 @@
             {"name": "bearer", "kind": "string", "required": false},
             {"name": "guest_runtime", "kind": "bool", "required": false}
           ],
-          "placement": "RatchetBinaries",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "destination"}], "operations": [{"kind": "command", "fixed": "cargo"}, {"kind": "command", "fixed": "/usr/bin/curl"}]}
         }
       ]
@@ -1994,7 +1994,7 @@
             {"name": "archive_sha256", "kind": "string", "required": false},
             {"name": "binary_sha256", "kind": "string", "required": false}
           ],
-          "placement": "RatchetBinaries",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"arg": "path"}], "operations": [{"kind": "unit", "arg": "service"}]}
         }
       ]
@@ -2008,7 +2008,7 @@
           "name": "converge",
           "description": "Lower enabled process Xenia entries into isolated service routines.",
           "args": [],
-          "placement": "RestartServices",
+          "placement": "ServiceRuntime",
           "touches": {"paths": [{"fixed": "/var/lib/xenia"}, {"fixed": "/var/lib/xenia/**"}], "operations": []}
         }
       ]
@@ -2023,7 +2023,7 @@
           "description": "Record an own-service guest without touching it.",
           "routine_summonable": false,
           "args": [{"name": "id", "kind": "string", "required": true}],
-          "placement": "RestartServices"
+          "placement": "ServiceRuntime"
         },
         {
           "name": "refusal",
@@ -2041,7 +2041,7 @@
               "required": true
             }
           ],
-          "placement": "RestartServices"
+          "placement": "ServiceRuntime"
         },
         {
           "name": "seat-present",
@@ -2069,7 +2069,7 @@
               "required": false
             }
           ],
-          "placement": "PullSource"
+          "placement": "ServiceRuntime"
         },
         {
           "name": "observe-stamp",
@@ -2103,7 +2103,7 @@
               "required": false
             }
           ],
-          "placement": "RestartServices"
+          "placement": "ServiceRuntime"
         }
       ]
     },
@@ -2126,7 +2126,7 @@
           "name": "offer",
           "description": "Snapshot the currently declared existing Hermes homes and offer one owner-tap adoption without changing config or skins.",
           "args": [],
-          "placement": "ProposeEdits",
+          "placement": "ConfigPropose",
           "touches": {"paths": [{"fixed": "/var/lib/harmonia/harmonia.sqlite3"}], "operations": []}
         }
       ]
@@ -2148,7 +2148,7 @@
             { "name": "branch", "kind": "string", "required": false },
             { "name": "daily_window", "kind": "string", "required": false }
           ],
-          "placement": "PullSource",
+          "placement": "HermesMaintenance",
           "touches": {"paths": [{"arg": "source_root", "tree": true}, {"arg": "launcher"}, {"fixed": "/var/lib/harmonia/hermes-maintenance-days/**", "when": "daily_window"}], "operations": [{"kind": "command", "arg": "launcher"}]}
         }
       ]

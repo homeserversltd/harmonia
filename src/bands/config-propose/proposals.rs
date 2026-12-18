@@ -41,7 +41,7 @@ pub(crate) fn run_stale_interactables_epilogue(
         if let Some(result) = states.get_mut(&module) {
             result.placements.push(serde_json::json!({
                 "step_id":"prune-stale-interactables", "tool":"interactables",
-                "band":"ProposeEdits", "module":module, "id":id,
+                "band":"ConfigPropose", "module":module, "id":id,
                 "status":"retired", "reason":"target-undeclared", "ok":true, "changed":true
             }));
         }

@@ -325,7 +325,8 @@ pub(crate) fn update_module_typed(
         None,
         None,
         None,
-        &[crate::bands::Band::BackfillFiles, crate::bands::Band::ProposeEdits],
+        &[crate::bands::Band::ManagedFiles, crate::bands::Band::ConfigPropose, crate::bands::Band::ServiceRuntime, crate::bands::Band::AurRatchet],
+        true,
     )?;
     crate::bands::report_home::report_updated_module(&profile, &parsed.module_id, &execution, receipt_dir, &mode, profile_receipt, envelope_update)
 }

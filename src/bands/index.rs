@@ -35,28 +35,44 @@ pub(crate) enum Band {
     RenewSelf,
     Migrations,
     StageProfile,
-    PullSource,
-    Compare,
-    InstallPackages,
-    RatchetBinaries,
-    RestartServices,
-    BackfillFiles,
-    ProposeEdits,
+    ManagedFiles,
+    ServiceRuntime,
+    PackageSet,
+    AurRatchet,
+    DotFiles,
+    ConfigPropose,
+    SystemdUnits,
+    HermesMaintenance,
     ReportHome,
 }
+
+/// The intent vocabulary, not an execution schedule: module declarations
+/// supply the order in which these bands are visited.
+pub(crate) const CANONICAL_INTENT_BANDS: [Band; 8] = [
+    Band::ManagedFiles,
+    Band::ServiceRuntime,
+    Band::PackageSet,
+    Band::AurRatchet,
+    Band::DotFiles,
+    Band::ConfigPropose,
+    Band::SystemdUnits,
+    Band::HermesMaintenance,
+];
 
 impl Band {
     pub(crate) const fn from_placement(placement: crate::tools::Placement) -> Band {
         match placement {
             crate::tools::Placement::RenewSelf => Band::RenewSelf,
-            crate::tools::Placement::PullSource => Band::PullSource,
+            crate::tools::Placement::Migrations => Band::Migrations,
             crate::tools::Placement::StageProfile => Band::StageProfile,
-            crate::tools::Placement::Compare => Band::Compare,
-            crate::tools::Placement::InstallPackages => Band::InstallPackages,
-            crate::tools::Placement::RatchetBinaries => Band::RatchetBinaries,
-            crate::tools::Placement::RestartServices => Band::RestartServices,
-            crate::tools::Placement::BackfillFiles => Band::BackfillFiles,
-            crate::tools::Placement::ProposeEdits => Band::ProposeEdits,
+            crate::tools::Placement::ManagedFiles => Band::ManagedFiles,
+            crate::tools::Placement::ServiceRuntime => Band::ServiceRuntime,
+            crate::tools::Placement::PackageSet => Band::PackageSet,
+            crate::tools::Placement::AurRatchet => Band::AurRatchet,
+            crate::tools::Placement::DotFiles => Band::DotFiles,
+            crate::tools::Placement::ConfigPropose => Band::ConfigPropose,
+            crate::tools::Placement::SystemdUnits => Band::SystemdUnits,
+            crate::tools::Placement::HermesMaintenance => Band::HermesMaintenance,
             crate::tools::Placement::ReportHome => Band::ReportHome,
         }
     }
@@ -156,7 +172,7 @@ pub(crate) fn engine_artifact_exhaustion_debt(
 }
 
 fn engine_content_seat_absent(path: &Path) -> Result<bool, String> {
-    match std::fs::symlink_metadata(path) {
+    match crate::atoms::ask::nofollow_metadata(path) {
         Ok(_) => Ok(false),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(error) => Err(format!(
@@ -426,7 +442,7 @@ pub(crate) fn run_profile_engine_with_projection(
     let mut routine_states: BTreeMap<String, BTreeMap<String, crate::ModuleWalkState>> =
         BTreeMap::new();
     let mut final_result: Option<Result<(), String>> = None;
-    let mut compare_gate_error: Option<String> = None;
+    let mut managed_files_gate_error: Option<String> = None;
     let carried_policy = carrier.or_else(|| context.map(|value| &value.carrier))
         .and_then(|value| value.borrow().device_module_policy.clone());
     let device_module_policy = match carried_policy {
@@ -526,7 +542,7 @@ pub(crate) fn run_profile_engine_with_projection(
                     migrations::run_profile_hotfixes(profile, receipt_dir, invocation);
                     Ok(())
                 })?;
-                // A failed stage still reaches the global Compare prelude, as it
+                // A failed stage still reaches the global ManagedFiles prelude, as it
                 // did when the prelude ran later in the band walk.
                 let stage_result = (|| -> Result<(), String> {
                 if apply && materialize_on_stage {
@@ -625,7 +641,7 @@ pub(crate) fn run_profile_engine_with_projection(
                 }
                 Ok(())
                 })();
-                // The walk used to record a stage failure before Compare ran.
+                // The walk used to record a stage failure before ManagedFiles ran.
                 if let Err(error) = &stage_result {
                     if !device_module_policy.safe_modules.is_empty() {
                         crate::atoms::r#do::ritual::refuse_shadow(error.clone());
@@ -662,23 +678,23 @@ pub(crate) fn run_profile_engine_with_projection(
                     &mut state.outside_module_failure,
                     &mut state.first_missing_signal,
                 );
-                // The gate used to belong to Compare; retain that origin for
+                // The gate used to belong to ManagedFiles; retain that origin for
                 // malformed-beam blocked placements, even though it runs earlier.
-                remember_halt_origins(&halted_modules, &mut halt_origins, crate::bands::Band::Compare);
-                // Report a gate error at its former Compare boundary. A stage
+                remember_halt_origins(&halted_modules, &mut halt_origins, crate::bands::Band::ManagedFiles);
+                // Report a gate error at its former ManagedFiles boundary. A stage
                 // error retains precedence and its own shadow refusal path.
-                compare_gate_error = beam_result.err();
+                managed_files_gate_error = beam_result.err();
                 stage_result?;
             }
             EngineBreath::WalkIntents => {
-                if let Some(error) = compare_gate_error.take() {
-                    let named = format!("band=Compare failure={error}");
+                if let Some(error) = managed_files_gate_error.take() {
+                    let named = format!("band=ManagedFiles failure={error}");
                     state.ok = false;
                     state.outside_module_failure = true;
                     if state.first_missing_signal == "none" {
                         state.first_missing_signal = named;
                     }
-                    state.band_failures.push(serde_json::json!({"band":"Compare", "status":"failed", "failure":error}));
+                    state.band_failures.push(serde_json::json!({"band":"ManagedFiles", "status":"failed", "failure":error}));
                     let _ = config_propose::run_stale_interactables_epilogue(
                         &active_profile,
                         &active_projection,
@@ -710,9 +726,8 @@ pub(crate) fn run_profile_engine_with_projection(
                             halted_steps: &mut halted_steps,
                             halt_origins: &mut halt_origins,
                             routine_states: &mut routine_states,
-                            pending_error_placements: BTreeMap::new(),
                         };
-                        if let Err(error) = intent_walk.execute_intent(None, true) {
+                        if let Err(error) = intent_walk.execute_intent(None, false) {
                             if walk_propose_result.is_ok() {
                                 walk_propose_result = Err(error);
                             }

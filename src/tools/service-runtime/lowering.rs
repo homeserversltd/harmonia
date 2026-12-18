@@ -672,7 +672,7 @@ pub(crate) fn lower_service_runtime_file_steps(manifest: &mut LadderManifest) ->
             }
         }
         // A stamp is valid when the exact managed-files producer is declared in
-        // BackfillFiles; its changed state is carried to RestartServices consumers.
+        // ManagedFiles; its changed state is carried to ServiceRuntime consumers.
         let same_band_managed_file_producer = step.steps.iter().any(|child| {
             let managed_identity = ((child.name == "managed-files"
                 || child.name.starts_with("managed-place-"))
@@ -697,7 +697,7 @@ pub(crate) fn lower_service_runtime_file_steps(manifest: &mut LadderManifest) ->
                     crate::tools::get(&child.tool).and_then(|tool| tool.permutation(permutation))
                 })
                 .and_then(|permutation| permutation.placement);
-            managed_identity && placement == Some(crate::tools::Placement::BackfillFiles)
+            managed_identity && placement == Some(crate::tools::Placement::ManagedFiles)
         });
         for child in &mut step.steps {
             if matches!(

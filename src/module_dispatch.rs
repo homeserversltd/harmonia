@@ -49,7 +49,7 @@ impl ModuleExecution {
         };
         result.record_placement(serde_json::json!({
             "module": module, "step_id": "hold-scope-check", "tool": "hold-seat",
-            "band": "Compare", "status": "held", "disposition": "held",
+            "band": "StageProfile", "status": "held", "disposition": "held",
             "hold_scope": scope, "ok": true, "changed": false
         }));
         result
@@ -161,7 +161,13 @@ pub(crate) fn execute_profile_module(
             None,
             None,
             active_lane,
-            &[crate::bands::Band::ProposeEdits],
+            &[
+                crate::bands::Band::ManagedFiles,
+                crate::bands::Band::ConfigPropose,
+                crate::bands::Band::ServiceRuntime,
+                crate::bands::Band::AurRatchet,
+            ],
+            false,
         )
     } else {
         Err(format!("module-unregistered-{}", module.id))
