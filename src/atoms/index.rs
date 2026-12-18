@@ -14,7 +14,6 @@ pub mod forge_credential;
 pub mod git_artifact;
 pub mod health;
 pub mod package;
-pub(crate) use r#do::projectio;
 pub mod systemd;
 pub(crate) mod touch;
 #[path = "tree-hash.rs"]

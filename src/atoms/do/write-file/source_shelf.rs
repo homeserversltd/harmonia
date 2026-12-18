@@ -139,7 +139,7 @@ fn copy_file_to_target(
 ) -> Result<(), String> {
     let bytes = fs::read(source)
         .map_err(|error| format!("files-source-read-failed {}: {error}", source.display()))?;
-    crate::atoms::projectio::act_put(authorization, target, &bytes, Some(mode), Some(uid), Some(gid))
+    crate::atoms::r#do::projectio::act_put(authorization, target, &bytes, Some(mode), Some(uid), Some(gid))
         .map_err(|error| format!("files-atomic-promote-failed {}: {error}", target.display()))
 }
 
@@ -158,10 +158,10 @@ fn remove_tree(
         Ok(_) => {}
     }
     let result = if scratch {
-        crate::atoms::projectio::act_scratch_remove_tree(authorization, path)
+        crate::atoms::r#do::projectio::act_scratch_remove_tree(authorization, path)
     } else {
-        crate::atoms::projectio::act_remove_tree(
-            authorization, path, crate::atoms::projectio::RemoveTree::Tree, false,
+        crate::atoms::r#do::projectio::act_remove_tree(
+            authorization, path, crate::atoms::r#do::projectio::RemoveTree::Tree, false,
         )
     };
     match result {
@@ -666,10 +666,10 @@ fn sync_authorized_parent(
             .ok_or_else(|| format!("source-shelf-sweep-parent-missing {}", cursor.display()))?;
     }
     if scratch {
-        crate::atoms::projectio::act_scratch_make_dir(authorization, parent)
+        crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, parent)
             .map_err(|error| error.to_string())?;
     } else {
-        crate::atoms::projectio::act_make_dir(authorization, parent)
+        crate::atoms::r#do::projectio::act_make_dir(authorization, parent)
             .map_err(|error| error.to_string())?;
     }
     let _ = invocation;
@@ -691,7 +691,7 @@ fn remove_new_launcher_dirs(
             continue;
         }
         let removed = if *scratch {
-            crate::atoms::projectio::act_scratch_remove_dir(authorization, path)
+            crate::atoms::r#do::projectio::act_scratch_remove_dir(authorization, path)
                 .map_err(|error| error.to_string())
         } else {
             crate::atoms::r#do::make_link::converge::remove_dir(authorization, invocation, path)
@@ -742,47 +742,47 @@ fn stage_sweep_tree(
     gid: u32,
 ) -> Result<(), String> {
     let _ = invocation;
-    crate::atoms::projectio::act_scratch_make_dir(authorization, stage).map_err(|error| {
+    crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, stage).map_err(|error| {
         format!("source-shelf-sweep-stage-create-failed {}: {error}", stage.display())
     })?;
-    crate::atoms::projectio::act_scratch_mode(authorization, stage, directory_mode)
+    crate::atoms::r#do::projectio::act_scratch_mode(authorization, stage, directory_mode)
         .map_err(|error| error.to_string())?;
-    crate::atoms::projectio::act_scratch_chown(authorization, stage, uid, gid)
+    crate::atoms::r#do::projectio::act_scratch_chown(authorization, stage, uid, gid)
         .map_err(|error| error.to_string())?;
     for entry in entries.iter().filter(|entry| entry.relative_path != Path::new(".")) {
         let source_path = source.join(&entry.relative_path);
         let target_path = stage.join(&entry.relative_path);
         if entry.is_dir {
-            crate::atoms::projectio::act_scratch_make_dir(authorization, &target_path)
+            crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, &target_path)
                 .map_err(|error| format!("source-shelf-sweep-stage-directory-failed {}: {error}", target_path.display()))?;
-            crate::atoms::projectio::act_scratch_mode(authorization, &target_path, directory_mode)
+            crate::atoms::r#do::projectio::act_scratch_mode(authorization, &target_path, directory_mode)
                 .map_err(|error| error.to_string())?;
-            crate::atoms::projectio::act_scratch_chown(authorization, &target_path, uid, gid)
+            crate::atoms::r#do::projectio::act_scratch_chown(authorization, &target_path, uid, gid)
                 .map_err(|error| error.to_string())?;
         } else {
             let parent = target_path.parent().ok_or_else(|| format!("source-shelf-sweep-stage-parent-missing {}", target_path.display()))?;
             // Prepare ownership and durability on a scratch sibling before replacement.
             let candidate = parent.join(format!(".harmonia-stage-copy-{}", sweep_nonce()));
             let result = (|| -> Result<(), String> {
-                crate::atoms::projectio::act_scratch_copy(authorization, &source_path, &candidate, Some(file_mode))
+                crate::atoms::r#do::projectio::act_scratch_copy(authorization, &source_path, &candidate, Some(file_mode))
                     .map_err(|error| format!("copy-file-write-failed: {error}"))?;
-                crate::atoms::projectio::act_scratch_chown(authorization, &candidate, uid, gid)
+                crate::atoms::r#do::projectio::act_scratch_chown(authorization, &candidate, uid, gid)
                     .map_err(|error| format!("copy-file-write-failed: {error}"))?;
-                crate::atoms::projectio::act_scratch_mode(authorization, &candidate, file_mode)
+                crate::atoms::r#do::projectio::act_scratch_mode(authorization, &candidate, file_mode)
                     .map_err(|error| format!("copy-file-write-failed: {error}"))?;
-                crate::atoms::projectio::act_sync(authorization, &candidate)
+                crate::atoms::r#do::projectio::act_sync(authorization, &candidate)
                     .map_err(|error| format!("copy-file-write-failed: {error}"))?;
                 if let Ok(metadata) = fs::symlink_metadata(&target_path) {
                     if !metadata.file_type().is_file() {
                         return Err(format!("copy-file-write-failed: projectio-target-not-regular-file {}", target_path.display()));
                     }
                 }
-                crate::atoms::projectio::act_rename(authorization, &candidate, &target_path, true, true)
+                crate::atoms::r#do::projectio::act_rename(authorization, &candidate, &target_path, true, true)
                     .map_err(|error| format!("copy-file-write-failed: {error}"))?;
                 Ok(())
             })();
             if result.is_err() {
-                let _ = crate::atoms::projectio::act_scratch_remove(authorization, &candidate);
+                let _ = crate::atoms::r#do::projectio::act_scratch_remove(authorization, &candidate);
             }
             result?;
             sync_sweep_directory(parent)?;
@@ -2349,7 +2349,7 @@ fn source_shelf_owned_recursive_sweep(
                     write_sweep_provenance(provenance_path, &provenance)?;
                     return Ok(());
                 }
-                crate::atoms::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())?;
+                crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())?;
                 for entry in &desired {
                     let source = if entry.relative_path == Path::new(".") {
                         shelf_source.to_path_buf()
@@ -2370,7 +2370,7 @@ fn source_shelf_owned_recursive_sweep(
                     }
                     if entry.is_dir {
                         if !target.exists() {
-                            crate::atoms::projectio::act_make_dir(authorization, &target).map(|_| ()).map_err(|error| error.to_string())
+                            crate::atoms::r#do::projectio::act_make_dir(authorization, &target).map(|_| ()).map_err(|error| error.to_string())
                             .map_err(|error| {
                                 format!(
                                     "source-shelf-sweep-owned-directory-create-failed {}: {error}",
@@ -2453,7 +2453,7 @@ fn source_shelf_owned_recursive_sweep(
                         if target.exists() {
                             let backup = quarantine.join(&entry.relative_path);
                             if let Some(parent) = backup.parent() {
-                                crate::atoms::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
+                                crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
                             }
                             crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target, &backup)
                             .map_err(|error| {
@@ -2546,7 +2546,7 @@ fn source_shelf_owned_recursive_sweep(
                             }
                             let cache_backup = quarantine.join(relative).join("__pycache__");
                             if let Some(parent) = cache_backup.parent() {
-                                crate::atoms::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
+                                crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
                             }
                             crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target.join("__pycache__"), &cache_backup)
                             .map_err(|error| {
@@ -2574,7 +2574,7 @@ fn source_shelf_owned_recursive_sweep(
                                     target.display()
                                 ));
                             }
-                            crate::atoms::projectio::act_remove_tree(authorization, &target, crate::atoms::projectio::RemoveTree::Empty, false).map_err(|error| {
+                            crate::atoms::r#do::projectio::act_remove_tree(authorization, &target, crate::atoms::r#do::projectio::RemoveTree::Empty, false).map_err(|error| {
                                 format!(
                                     "source-shelf-sweep-owned-empty-directory-remove-failed {}: {error}",
                                     target.display()
@@ -2621,7 +2621,7 @@ fn source_shelf_owned_recursive_sweep(
                             .is_none()
                         && fs::symlink_metadata(&backup).is_ok()
                     {
-                        crate::atoms::projectio::act_remove_tree(authorization, &target, crate::atoms::projectio::RemoveTree::Empty, false).map_err(|error| {
+                        crate::atoms::r#do::projectio::act_remove_tree(authorization, &target, crate::atoms::r#do::projectio::RemoveTree::Empty, false).map_err(|error| {
                             format!(
                                 "source-shelf-sweep-owned-empty-directory-remove-failed {}: {error}",
                                 target.display()
@@ -2632,7 +2632,7 @@ fn source_shelf_owned_recursive_sweep(
                         continue;
                     }
                     if let Some(parent) = backup.parent() {
-                        crate::atoms::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
+                        crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, parent).map(|_| ()).map_err(|error| error.to_string())?;
                     }
                     crate::atoms::r#do::rename::rename_to_scratch(authorization, *invocation, &target, &backup)
                     .map_err(|error| {
@@ -3079,7 +3079,7 @@ fn source_shelf_sweep_with_fault(
                 if fault.fail_setup_after_stage {
                     return Err("source-shelf-sweep-injected-setup-failure".into());
                 }
-                crate::atoms::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())
+                crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())
                     .map_err(|error| {
                         format!(
                             "source-shelf-sweep-quarantine-create-failed {}: {error}",
@@ -3107,7 +3107,7 @@ fn source_shelf_sweep_with_fault(
                 }
                 for parent in [shelf_parent, request.launcher_target_root.as_path()] {
                     if let Err(error) = fs::canonicalize(parent)
-                        .and_then(|resolved| crate::atoms::projectio::act_sync(authorization, &resolved))
+                        .and_then(|resolved| crate::atoms::r#do::projectio::act_sync(authorization, &resolved))
                         .map_err(|error| error.to_string())
                     {
                         cleanup_errors.push(error);
@@ -3233,7 +3233,7 @@ fn source_shelf_sweep_with_fault(
                             )
                         })?;
                         sync_sweep_directory(backup.parent().expect("launcher backup has parent"))?;
-                        crate::atoms::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())
+                        crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())
                         .map_err(|error| {
                             format!(
                                 "source-shelf-sweep-quarantine-create-failed {}: {error}",
@@ -3275,7 +3275,7 @@ fn source_shelf_sweep_with_fault(
                 if request.prune {
                     for name in &stale {
                         let target = request.launcher_target_root.join(name);
-                        crate::atoms::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())
+                        crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())
                         .map_err(|error| {
                             format!(
                                 "source-shelf-sweep-quarantine-create-failed {}: {error}",

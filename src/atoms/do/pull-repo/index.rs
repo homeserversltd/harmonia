@@ -167,7 +167,7 @@ fn sync_repo(authorization: &crate::atoms::comparison::ActionAuthorization, requ
         };
         if request.path.exists() {
             let preserved = preserved_non_git_path(&request.path);
-            match crate::atoms::projectio::act_rename(authorization, &request.path, &preserved, false, false) {
+            match crate::atoms::r#do::projectio::act_rename(authorization, &request.path, &preserved, false, false) {
                 Ok(()) => transcript.push(format!(
                     "non_git_existing_path_preserved={}",
                     preserved.display()
@@ -442,7 +442,7 @@ fn chown_new_bearer_path(authorization: &crate::atoms::comparison::ActionAuthori
     if previous_uid == uid && previous_gid == gid {
         return Ok(None);
     }
-    crate::atoms::projectio::act_owner(authorization, path, uid, gid)
+    crate::atoms::r#do::projectio::act_owner(authorization, path, uid, gid)
         .map_err(|error| format!("git-owner-source-path-chown-failed {}: {error}", path.display()))?;
     Ok(Some(format!(
         "git-owner-source-path-ownership-repaired path={} before={previous_uid}:{previous_gid} after={uid}:{gid}",
@@ -719,7 +719,7 @@ pub(crate) fn acquire_source(
             None,
         );
         if !clone.ok {
-            let _ = crate::atoms::projectio::act_scratch_remove_tree(authorization, &stage);
+            let _ = crate::atoms::r#do::projectio::act_scratch_remove_tree(authorization, &stage);
             attempts.push(source_attempt(
                 index,
                 candidate,
@@ -740,7 +740,7 @@ pub(crate) fn acquire_source(
             stage.to_str(),
         );
         if !fetch.ok {
-            let _ = crate::atoms::projectio::act_scratch_remove_tree(authorization, &stage);
+            let _ = crate::atoms::r#do::projectio::act_scratch_remove_tree(authorization, &stage);
             attempts.push(source_attempt(
                 index,
                 candidate,
@@ -987,14 +987,14 @@ fn promote_staged_source(authorization: &crate::atoms::comparison::ActionAuthori
             .unwrap_or("source"),
         std::process::id()
     ));
-    crate::atoms::projectio::act_rename(authorization, destination, &backup, false, true).map_err(|err| format!("promotion-backup-failed: {err}"))?;
-    match crate::atoms::projectio::act_rename(authorization, stage, destination, true, false) {
+    crate::atoms::r#do::projectio::act_rename(authorization, destination, &backup, false, true).map_err(|err| format!("promotion-backup-failed: {err}"))?;
+    match crate::atoms::r#do::projectio::act_rename(authorization, stage, destination, true, false) {
         Ok(()) => {
             let _ = crate::atoms::attest::scratch_remove_tree(&backup);
             Ok(())
         }
         Err(err) => {
-            let restore = crate::atoms::projectio::act_rename(authorization, &backup, destination, true, false);
+            let restore = crate::atoms::r#do::projectio::act_rename(authorization, &backup, destination, true, false);
             Err(format!(
                 "promotion-install-failed: {err}; restore={restore:?}"
             ))

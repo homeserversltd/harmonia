@@ -489,16 +489,20 @@ pub(crate) fn run_toolchain_ratchet(
     let mut receipt = receipt_state.into_inner();
     let remove_item = result.is_ok();
     if !executor_invoked.get() {
-        let stamp = crate::module_dispatch::execution_stamp(
-            "",
-            crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
             crate::deeds::active_step_id().as_deref().unwrap_or(""),
-            "interactables",
-            "toolchain-ratchet",
-            "Blocked",
+            "interactables", "toolchain-ratchet", "",
+        ));
+        // Re-enter at observation with the original refusal; no acquisition or act can run.
+        let refusal = result.as_ref().err().cloned().unwrap_or_else(|| "toolchain-ratchet-pre-executor-refusal".into());
+        let _ = crate::atoms::comparison::execute_envelope(
+            &mut envelope, None,
+            || Err(refusal.clone()),
+            |_| Ok(crate::atoms::envelope::CompareOutcome::Blocked),
+            |_| Ok(Value::Null), |_, _| Ok(None),
+            |_, _, _, _, _| Ok(Value::Null), |_, _, _| Ok(()),
         );
-        envelope.record_stamp(stamp.clone());
-        crate::receipts::record_atom_stamp(stamp);
     }
     receipt["commands"] = Value::Array(commands.clone());
     let after = receipt.get("after").cloned().unwrap_or(Value::Null);

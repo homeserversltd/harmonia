@@ -6,27 +6,27 @@ use std::path::{Path, PathBuf};
 
 pub(crate) fn make_dir_new(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_make_dir_new(&authorization, path)
+    crate::atoms::r#do::projectio::act_make_dir_new(&authorization, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn owner_make_dir_at(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     parent: &std::fs::File,
     name: &std::ffi::OsStr,
     mode: u32,
     path: Option<&Path>,
 ) -> std::io::Result<std::fs::File> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_at_make_dir(witness, parent, name, mode, path)
+    crate::atoms::r#do::projectio::act_at_make_dir(witness, parent, name, mode, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn make_dir_raw(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_make_dir(&authorization, path)
+    crate::atoms::r#do::projectio::act_make_dir(&authorization, path)
 }
 
 pub(crate) fn make_scratch_dir_new(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
@@ -37,7 +37,7 @@ pub(crate) fn make_scratch_dir_new(authorization: ActionAuthorization, invocatio
 #[allow(dead_code)]
 pub(crate) fn make_scratch_dir(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<Vec<PathBuf>> {
     let _ = invocation;
-    crate::atoms::projectio::act_scratch_make_dir(&authorization, path)
+    crate::atoms::r#do::projectio::act_scratch_make_dir(&authorization, path)
 }
 
 pub(crate) fn create_dir_all(
@@ -54,7 +54,7 @@ pub(crate) fn create_dir_all(
         }
     }
 
-    crate::atoms::projectio::act_make_dir(authorization, path).map_err(|error| error.to_string())?;
+    crate::atoms::r#do::projectio::act_make_dir(authorization, path).map_err(|error| error.to_string())?;
 
     if missing.is_empty() {
         if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
@@ -63,7 +63,7 @@ pub(crate) fn create_dir_all(
         missing.push(path.to_path_buf());
     }
     for directory in missing {
-        crate::atoms::projectio::act_mode(authorization, &directory, 0o755)
+        crate::atoms::r#do::projectio::act_mode(authorization, &directory, 0o755)
             .map_err(|error| error.to_string())?;
     }
 
@@ -77,12 +77,12 @@ pub(crate) fn create_dir_all_reporting_created(
     invocation: InvocationKey,
     target: &Path,
 ) -> Result<Vec<PathBuf>, (Vec<PathBuf>, String)> {
-    let (created, creation_error) = match crate::atoms::projectio::act_make_dir_reporting_created(authorization, target) {
+    let (created, creation_error) = match crate::atoms::r#do::projectio::act_make_dir_reporting_created(authorization, target) {
         Ok(created) => (created, None),
         Err((created, error)) => (created, Some(error)),
     };
     for directory in &created {
-        if let Err(error) = crate::atoms::projectio::act_mode(authorization, directory, 0o755) {
+        if let Err(error) = crate::atoms::r#do::projectio::act_mode(authorization, directory, 0o755) {
             let error = match creation_error {
                 Some(creation_error) => format!("{creation_error}; mode: {error}"),
                 None => error.to_string(),

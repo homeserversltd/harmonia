@@ -95,7 +95,7 @@ fn converge_with_scratch(
     }
     let n = link.file_name().and_then(|v| v.to_str()).unwrap_or("link");
     let c = parent.join(format!(".{n}.make-link-{}", std::process::id()));
-    use crate::atoms::projectio::{self, LinkPromotion, RemoveTree};
+    use crate::atoms::r#do::projectio::{self, LinkPromotion, RemoveTree};
     let _ = projectio::act_remove(authorization, &c, true);
     projectio::act_link_stage(authorization, source, &c).map_err(|e| format!("make-link-stage-failed: {e}"))?;
     if let (Some(u), Some(g)) = (uid, gid) {
@@ -196,12 +196,12 @@ pub(crate) fn symlink(
 pub(crate) fn owner_fd_link_at(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     fd: &std::fs::File,
     dir: &std::fs::File,
     name: &std::ffi::OsStr,
     path: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_fd_link(witness, fd, dir, name, path)
+    crate::atoms::r#do::projectio::act_fd_link(witness, fd, dir, name, path)
 }

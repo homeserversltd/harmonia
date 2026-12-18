@@ -7,7 +7,7 @@ use crate::atoms::command;
 use std::env;
 use std::ffi::CString;
 use std::os::unix::fs::MetadataExt;
-use crate::atoms::projectio;
+use crate::atoms::r#do::projectio;
 use std::fs;
 use crate::CmdResult;
 use crate::atoms::attest::build_aur_pinned::write_pinned_artifacts_receipt as write_build_receipt_json;

@@ -135,32 +135,94 @@ fn project_once<T>(
     }
 }
 
+// Tool-owned crossing types keep the pen's implementation out of bands.
+pub(crate) struct ProjectionOwner(crate::atoms::r#do::projectio::OwnerAcceptance);
+pub(crate) fn projection_owner(hand: crate::interactables::OperatorHand) -> ProjectionOwner {
+    ProjectionOwner(crate::atoms::r#do::projectio::owner_acceptance(hand))
+}
+pub(crate) struct ProjectionRequest<'a> {
+    pub target: &'a Path,
+    pub desired_bytes: &'a [u8],
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub backup_path: &'a Path,
+    pub witness: ProjectionOwner,
+}
+pub(crate) struct AbsentProjectionRequest<'a> {
+    pub target: &'a Path,
+    pub desired_bytes: &'a [u8],
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub witness: ProjectionOwner,
+}
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct ProjectionReceipt {
+    pub struck_bytes: Vec<u8>,
+    pub struck_sha256: String,
+    pub backup_path: std::path::PathBuf,
+    pub before_sha256: String,
+    pub target_sha256: String,
+    pub readback_sha256: String,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct AbsentProjectionReceipt {
+    pub struck_sha256: String,
+    pub backup_path: Option<std::path::PathBuf>,
+    pub before_sha256: Option<String>,
+    pub target_sha256: String,
+    pub readback_sha256: String,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+impl From<crate::atoms::r#do::projectio::Receipt> for ProjectionReceipt {
+    fn from(r: crate::atoms::r#do::projectio::Receipt) -> Self {
+        Self { struck_bytes: r.struck_bytes, struck_sha256: r.struck_sha256, backup_path: r.backup_path,
+            before_sha256: r.before_sha256, target_sha256: r.target_sha256, readback_sha256: r.readback_sha256,
+            mode: r.mode, uid: r.uid, gid: r.gid }
+    }
+}
+impl From<crate::atoms::r#do::projectio::AbsentCreationReceipt> for AbsentProjectionReceipt {
+    fn from(r: crate::atoms::r#do::projectio::AbsentCreationReceipt) -> Self {
+        Self { struck_sha256: r.struck_sha256, backup_path: r.backup_path, before_sha256: r.before_sha256,
+            target_sha256: r.target_sha256, readback_sha256: r.readback_sha256, mode: r.mode, uid: r.uid, gid: r.gid }
+    }
+}
+impl<'a> From<ProjectionRequest<'a>> for crate::atoms::r#do::projectio::Request<'a> {
+    fn from(r: ProjectionRequest<'a>) -> Self {
+        Self { target: r.target, desired_bytes: r.desired_bytes, mode: r.mode, uid: r.uid, gid: r.gid,
+            backup_path: r.backup_path, witness: r.witness.0 }
+    }
+}
+impl<'a> From<AbsentProjectionRequest<'a>> for crate::atoms::r#do::projectio::AbsentCreationRequest<'a> {
+    fn from(r: AbsentProjectionRequest<'a>) -> Self {
+        Self { target: r.target, desired_bytes: r.desired_bytes, mode: r.mode, uid: r.uid, gid: r.gid, witness: r.witness.0 }
+    }
+}
 pub(crate) fn internal_project_absent(
-    key: Option<&InvocationKey>,
-    request: crate::atoms::projectio::AbsentCreationRequest<'_>,
-) -> Result<crate::atoms::projectio::AbsentCreationReceipt, String> {
+    key: Option<&InvocationKey>, request: AbsentProjectionRequest<'_>,
+) -> Result<AbsentProjectionReceipt, String> {
     project_once("internal-project-absent", request.target, key, |authorization, invocation| {
-        crate::atoms::r#do::write_file::owner_create_absent(authorization, invocation, request)
+        crate::atoms::r#do::write_file::owner_create_absent(authorization, invocation, request.into()).map(Into::into)
     })
 }
-
 pub(crate) fn internal_project_if_current(
-    key: Option<&InvocationKey>,
-    request: crate::atoms::projectio::Request<'_>,
-    bytes: &[u8],
-    metadata: &fs::Metadata,
-) -> Result<crate::atoms::projectio::Receipt, String> {
+    key: Option<&InvocationKey>, request: ProjectionRequest<'_>, bytes: &[u8], metadata: &fs::Metadata,
+) -> Result<ProjectionReceipt, String> {
     project_once("internal-project-if-current", request.target, key, |authorization, invocation| {
-        crate::atoms::r#do::write_file::owner_strike_if_current(authorization, invocation, request, bytes, metadata)
+        crate::atoms::r#do::write_file::owner_strike_if_current(authorization, invocation, request.into(), bytes, metadata).map(Into::into)
     })
 }
-
 pub(crate) fn internal_project_strike(
-    key: Option<&InvocationKey>,
-    request: crate::atoms::projectio::Request<'_>,
-) -> Result<crate::atoms::projectio::Receipt, String> {
+    key: Option<&InvocationKey>, request: ProjectionRequest<'_>,
+) -> Result<ProjectionReceipt, String> {
     project_once("internal-project-strike", request.target, key, |authorization, invocation| {
-        crate::atoms::r#do::write_file::owner_strike(authorization, invocation, request)
+        crate::atoms::r#do::write_file::owner_strike(authorization, invocation, request.into()).map(Into::into)
     })
 }
 

@@ -73,11 +73,62 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) fn list_fd_xattrs(file: &File) -> std::io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
-    crate::atoms::projectio::list_fd_xattrs(file)
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0) };
+    if size < 0 { return Err(std::io::Error::last_os_error()); }
+    let mut names = vec![0u8; size as usize];
+    if size > 0 {
+        let got = unsafe { libc::flistxattr(fd, names.as_mut_ptr().cast(), names.len()) };
+        if got < 0 { return Err(std::io::Error::last_os_error()); }
+        names.truncate(got as usize);
+        if names.last() != Some(&0) { return Err(std::io::Error::other("projectio-xattr-list-invalid")); }
+    }
+    let mut result = Vec::new();
+    for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let c = std::ffi::CString::new(name).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let size = unsafe { libc::fgetxattr(fd, c.as_ptr(), std::ptr::null_mut(), 0) };
+        if size < 0 { return Err(std::io::Error::last_os_error()); }
+        let mut value = vec![0u8; size as usize];
+        if size > 0 {
+            let got = unsafe { libc::fgetxattr(fd, c.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+            if got < 0 { return Err(std::io::Error::last_os_error()); }
+            value.truncate(got as usize);
+        }
+        result.push((name.to_vec(), value));
+    }
+    result.sort();
+    Ok(result)
 }
 
 pub(crate) fn check_at_identity(dir: &File, name: &std::ffi::OsStr, file: &File, path: &Path) -> std::io::Result<()> {
-    crate::atoms::projectio::check_at_identity(dir, name, file, path)
+    use std::os::fd::AsRawFd;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    if path.components().any(|part| part == std::path::Component::ParentDir) {
+        return Err(std::io::Error::other(format!("projectio-path-dotdot-refused {}", path.display())));
+    }
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "projectio-invalid-component"));
+    }
+    let name_c = std::ffi::CString::new(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    let mismatch = |act| std::io::Error::other(format!("projectio-readback-{act}-mismatch {}", path.display()));
+    if path.file_name() != Some(name) { return Err(mismatch("parent-at")); }
+    let parent = path.parent().ok_or_else(|| mismatch("parent-at"))?;
+    let held_parent = dir.metadata()?;
+    let named_parent = std::fs::symlink_metadata(parent)?;
+    if !held_parent.is_dir() || !named_parent.is_dir() || (held_parent.dev(), held_parent.ino()) != (named_parent.dev(), named_parent.ino()) {
+        return Err(mismatch("parent-at"));
+    }
+    let held = file.metadata()?;
+    let mut named = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::fstatat(dir.as_raw_fd(), name_c.as_ptr(), &mut named, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if !held.is_file() || named.st_mode & libc::S_IFMT != libc::S_IFREG || (held.dev(), held.ino()) != (named.st_dev as u64, named.st_ino as u64) {
+        return Err(mismatch("identity-at"));
+    }
+    Ok(())
 }
 
 const OUTPUT_LIMIT: usize = 16 * 1024;

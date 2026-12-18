@@ -798,7 +798,7 @@ pub(crate) fn rolling_update_run(
                 targets.push(crate::atoms::ask::ruyi::ruyi_path());
                 for target in targets {
                     if !seen.insert(target.clone()) { continue; }
-                    match crate::atoms::projectio::cleanup_stale_temporaries_for_target(&target) {
+                    match crate::atoms::r#do::projectio::cleanup_stale_temporaries_for_target(&target) {
                         Ok(_) => {}
                         Err(error) => receipt_warnings.push(error),
                     }

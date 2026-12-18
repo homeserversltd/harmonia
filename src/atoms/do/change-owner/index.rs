@@ -11,20 +11,20 @@ use std::path::{Path, PathBuf};
 pub(crate) fn owner_fd_chown(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     fd: &std::fs::File,
     uid: libc::uid_t,
     gid: libc::gid_t,
     path: Option<&Path>,
 ) -> std::io::Result<()> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_fd_owner(witness, fd, uid, gid, path)
+    crate::atoms::r#do::projectio::act_fd_owner(witness, fd, uid, gid, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn scratch_chown(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_scratch_chown(&authorization, path, uid, gid)
+    crate::atoms::r#do::projectio::act_scratch_chown(&authorization, path, uid, gid)
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
@@ -44,7 +44,7 @@ pub(crate) fn change(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Res
         .map_err(|_| "change-owner-path-nul".to_string())?;
     let u = p.uid.map_or(!0, |v| v) as libc::uid_t;
     let g = p.gid.map_or(!0, |v| v) as libc::gid_t;
-    crate::atoms::projectio::act_owner(a, &p.path, u, g)
+    crate::atoms::r#do::projectio::act_owner(a, &p.path, u, g)
         .map_err(|e| format!("change-owner-failed: {e}"))?;
     let _ = (a, i);
     Ok(())
@@ -141,19 +141,19 @@ pub(crate) fn reconcile(
             let uid = before["uid"].as_u64().ok_or("change-owner-rollback-uid-missing")? as u32;
             let gid = before["gid"].as_u64().ok_or("change-owner-rollback-gid-missing")? as u32;
             let mode = before["mode"].as_u64().ok_or("change-owner-rollback-mode-missing")? as u32;
-            crate::atoms::projectio::act_owner(authorization, &plan.path, uid, gid).map_err(|e| format!("change-owner-rollback-failed: {e}"))?;
-            crate::atoms::projectio::act_mode(authorization, &plan.path, mode).map_err(|e| format!("change-owner-rollback-mode-failed: {e}"))?;
+            crate::atoms::r#do::projectio::act_owner(authorization, &plan.path, uid, gid).map_err(|e| format!("change-owner-rollback-failed: {e}"))?;
+            crate::atoms::r#do::projectio::act_mode(authorization, &plan.path, mode).map_err(|e| format!("change-owner-rollback-mode-failed: {e}"))?;
             let first = first.borrow();
             let original = first.as_ref().ok_or("change-owner-observation-missing")?;
             let current = crate::atoms::ask::change_owner::probe(&plan.path, Some(uid), Some(gid))?;
             if metadata_state(&current)["identity"] != before["identity"] { return Err("change-owner-rollback-identity-changed".into()); }
             for attr in &current.preimage.xattrs {
                 if !original.preimage.xattrs.iter().any(|old| old.name == attr.name) {
-                    crate::atoms::projectio::act_xattr_remove(authorization, &plan.path, std::ffi::OsStr::from_bytes(&attr.name)).map_err(|e| format!("change-owner-rollback-xattr-remove-failed: {e}"))?;
+                    crate::atoms::r#do::projectio::act_xattr_remove(authorization, &plan.path, std::ffi::OsStr::from_bytes(&attr.name)).map_err(|e| format!("change-owner-rollback-xattr-remove-failed: {e}"))?;
                 }
             }
             for attr in &original.preimage.xattrs {
-                crate::atoms::projectio::act_xattr_set(authorization, &plan.path, std::ffi::OsStr::from_bytes(&attr.name), &attr.value).map_err(|e| format!("change-owner-rollback-xattr-set-failed: {e}"))?;
+                crate::atoms::r#do::projectio::act_xattr_set(authorization, &plan.path, std::ffi::OsStr::from_bytes(&attr.name), &attr.value).map_err(|e| format!("change-owner-rollback-xattr-set-failed: {e}"))?;
             }
             let restored = crate::atoms::ask::change_owner::probe(&plan.path, Some(uid), Some(gid))?;
             let xattrs_match = restored.preimage.xattrs.len() == original.preimage.xattrs.len()

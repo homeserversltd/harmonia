@@ -11,19 +11,19 @@ use std::path::{Path, PathBuf};
 pub(crate) fn owner_fd_chmod(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     fd: &std::fs::File,
     mode: u32,
     path: Option<&Path>,
 ) -> std::io::Result<()> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_fd_mode(witness, fd, mode, path)
+    crate::atoms::r#do::projectio::act_fd_mode(witness, fd, mode, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn scratch_mode(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path, mode: u32) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_scratch_mode(&authorization, path, mode)
+    crate::atoms::r#do::projectio::act_scratch_mode(&authorization, path, mode)
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
@@ -43,7 +43,7 @@ pub(crate) fn change(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Res
     if observation.preimage.kind == Some(crate::atoms::ask::FsKind::Symlink) {
         return Err("change-mode-symlink-refused".into());
     };
-    crate::atoms::projectio::act_mode(a, &p.path, mode)
+    crate::atoms::r#do::projectio::act_mode(a, &p.path, mode)
         .map_err(|e| format!("change-mode-failed: {e}"))?;
     let _ = (a, i);
     Ok(())
@@ -142,7 +142,7 @@ pub(crate) fn reconcile(
             valid_metadata_preimage(&now.preimage)?;
             if metadata_state(&now)["identity"] != before["identity"] { return Err("change-mode-rollback-identity-changed".into()); }
             let mode = before["mode"].as_u64().ok_or("change-mode-rollback-mode-missing")? as u32;
-            crate::atoms::projectio::act_mode(authorization, &plan.path, mode).map_err(|e| format!("change-mode-rollback-failed: {e}"))?;
+            crate::atoms::r#do::projectio::act_mode(authorization, &plan.path, mode).map_err(|e| format!("change-mode-rollback-failed: {e}"))?;
             let restored = crate::atoms::ask::change_mode::probe(&plan.path, mode)?;
             if metadata_state(&restored)["identity"] != before["identity"] || restored.prior_mode != Some(mode) { return Err("change-mode-rollback-readback-failed".into()); }
             Ok(())

@@ -186,7 +186,7 @@ mod mutation {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use crate::atoms::{comparison, projectio};
+    use crate::atoms::{comparison, r#do::projectio};
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_pinned(

@@ -578,14 +578,14 @@ pub(super) fn accept_locked(
         // The sole mutation route: an explicit owner run, never update --apply.
         let struck = crate::tools::files::internal_project_if_current(
             invocation,
-            crate::atoms::projectio::Request {
+            crate::tools::files::ProjectionRequest {
                 target,
                 desired_bytes: &bytes,
                 mode: metadata.mode() & 0o7777,
                 uid: metadata.uid(),
                 gid: metadata.gid(),
                 backup_path: &backup,
-                witness: crate::atoms::projectio::owner_acceptance(crate::interactables::operator_hand()),
+                witness: crate::tools::files::projection_owner(crate::interactables::operator_hand()),
             },
             &document.bytes,
             &metadata,

@@ -11,25 +11,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[allow(dead_code)]
 pub(crate) fn remove_tree(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_remove_tree(&authorization, path, crate::atoms::projectio::RemoveTree::Tree, false)
+    crate::atoms::r#do::projectio::act_remove_tree(&authorization, path, crate::atoms::r#do::projectio::RemoveTree::Tree, false)
 }
 
 #[allow(dead_code)]
 pub(crate) fn remove_empty(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_remove_tree(&authorization, path, crate::atoms::projectio::RemoveTree::Empty, false)
+    crate::atoms::r#do::projectio::act_remove_tree(&authorization, path, crate::atoms::r#do::projectio::RemoveTree::Empty, false)
 }
 
 #[allow(dead_code)]
 pub(crate) fn remove_scratch_tree(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_scratch_remove_tree(&authorization, path)
+    crate::atoms::r#do::projectio::act_scratch_remove_tree(&authorization, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn remove_scratch_dir(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_scratch_remove_dir(&authorization, path)
+    crate::atoms::r#do::projectio::act_scratch_remove_dir(&authorization, path)
 }
 
 static RESTORE_LINK_NONCE: AtomicU64 = AtomicU64::new(0);
@@ -37,13 +37,13 @@ static RESTORE_LINK_NONCE: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn owner_remove_empty_at(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     parent: &fs::File,
     name: &std::ffi::OsStr,
     path: &Path,
 ) -> Result<(), String> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_at_unlink(witness, parent, name, true, Some(path))
+    crate::atoms::r#do::projectio::act_at_unlink(witness, parent, name, true, Some(path))
         .map_err(|error| error.to_string())
 }
 
@@ -229,7 +229,7 @@ pub(crate) fn remove_authorized(
 }
 
 fn remove(authorization: &ActionAuthorization, _invocation: InvocationKey, root: &Path) -> Result<(), String> {
-    crate::atoms::projectio::act_remove_tree(authorization, root, crate::atoms::projectio::RemoveTree::Tree, false)
+    crate::atoms::r#do::projectio::act_remove_tree(authorization, root, crate::atoms::r#do::projectio::RemoveTree::Tree, false)
         .map_err(|e| e.to_string())
 }
 fn cleanup_link_stage(
@@ -247,7 +247,7 @@ fn cleanup_link_stage(
     {
         return Err("remove-dir-link-stage-changed".into());
     }
-    crate::atoms::projectio::act_remove(authorization, candidate, true)
+    crate::atoms::r#do::projectio::act_remove(authorization, candidate, true)
         .map_err(|e| e.to_string())
 }
 
@@ -282,12 +282,12 @@ fn restore_node(
     }
     match n.kind {
         Kind::Directory => {
-            crate::atoms::projectio::act_make_dir(authorization, &p)
+            crate::atoms::r#do::projectio::act_make_dir(authorization, &p)
                 .map_err(|e| e.to_string())?;
             let mode = fs::symlink_metadata(&p)
                 .map_err(|e| format!("remove-dir-stat {}: {e}", p.display()))?.mode() & 0o7777;
             if mode & 0o700 != 0o700 {
-                crate::atoms::projectio::act_mode(authorization, &p, mode | 0o700)
+                crate::atoms::r#do::projectio::act_mode(authorization, &p, mode | 0o700)
                     .map_err(|e| e.to_string())?;
             }
             for c in &n.children {
@@ -296,10 +296,10 @@ fn restore_node(
         }
         Kind::File => {
             if let Some(d) = p.parent() {
-                crate::atoms::projectio::act_make_dir(authorization, d)
+                crate::atoms::r#do::projectio::act_make_dir(authorization, d)
                     .map_err(|e| e.to_string())?
             };
-            crate::atoms::projectio::act_put(
+            crate::atoms::r#do::projectio::act_put(
                 authorization,
                 &p,
                 &n.bytes,
@@ -311,7 +311,7 @@ fn restore_node(
         }
         Kind::Symlink => {
             if let Some(d) = p.parent() {
-                crate::atoms::projectio::act_make_dir(authorization, d)
+                crate::atoms::r#do::projectio::act_make_dir(authorization, d)
                     .map_err(|e| e.to_string())?
             };
             let link = std::path::PathBuf::from(std::ffi::OsString::from_vec(n.link.clone()));
@@ -331,7 +331,7 @@ fn restore_node(
                     Ok(_) => continue,
                     Err(e) => return Err(e.to_string()),
                 }
-                match crate::atoms::projectio::act_link_stage(
+                match crate::atoms::r#do::projectio::act_link_stage(
                     authorization,
                     &link,
                     &candidate,
@@ -348,12 +348,12 @@ fn restore_node(
                     }
                 }
             };
-            if let Err(error) = crate::atoms::projectio::act_link_promote(
+            if let Err(error) = crate::atoms::r#do::projectio::act_link_promote(
                 authorization,
                 &link,
                 &candidate,
                 &p,
-                crate::atoms::projectio::LinkPromotion::Rename,
+                crate::atoms::r#do::projectio::LinkPromotion::Rename,
                 false,
             ) {
                 return match cleanup_link_stage(authorization, &candidate, &link) {
@@ -382,13 +382,13 @@ fn restore_attrs(
     for old in current.values {
         if !n.xattrs.values.iter().any(|x| x.name == old.name) {
             let name = std::ffi::OsString::from_vec(old.name);
-            crate::atoms::projectio::act_xattr_remove(authorization, p, &name)
+            crate::atoms::r#do::projectio::act_xattr_remove(authorization, p, &name)
                 .map_err(|e| e.to_string())?;
         }
     }
     for x in &n.xattrs.values {
         let name = std::ffi::OsString::from_vec(x.name.clone());
-        crate::atoms::projectio::act_xattr_set(authorization, p, &name, &x.value)
+        crate::atoms::r#do::projectio::act_xattr_set(authorization, p, &name, &x.value)
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -415,15 +415,15 @@ fn restore(
     if root_conflict {
         let parent = base.parent().filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let scratch = crate::atoms::projectio::act_scratch_temp_dir(
+        let scratch = crate::atoms::r#do::projectio::act_scratch_temp_dir(
             authorization, parent, std::ffi::OsStr::new(".remove-dir-restore-"),
         ).map_err(|e| e.to_string())?;
         let staged = scratch.join("image");
         let result = restore(authorization, invocation, &staged, image).and_then(|()| {
-            crate::atoms::projectio::act_exchange_back(authorization, &staged, base, false)
+            crate::atoms::r#do::projectio::act_exchange_back(authorization, &staged, base, false)
                 .map_err(|e| e.to_string())
         });
-        let cleanup = crate::atoms::projectio::act_scratch_remove_tree(authorization, &scratch)
+        let cleanup = crate::atoms::r#do::projectio::act_scratch_remove_tree(authorization, &scratch)
             .map_err(|e| e.to_string());
         return match (result, cleanup) {
             (Ok(()), Ok(())) => Ok(()),
@@ -455,11 +455,11 @@ fn restore(
                 let opened = unsafe { fs::File::from_raw_fd(fd) };
                 prune(authorization, &opened, &child_path, child)?;
                 if child.is_none() {
-                    crate::atoms::projectio::act_at_unlink(authorization, dir, &name, true, Some(&child_path))
+                    crate::atoms::r#do::projectio::act_at_unlink(authorization, dir, &name, true, Some(&child_path))
                         .map_err(|e| e.to_string())?;
                 }
             } else if child.is_none() {
-                crate::atoms::projectio::act_at_unlink(authorization, dir, &name, false, Some(&child_path))
+                crate::atoms::r#do::projectio::act_at_unlink(authorization, dir, &name, false, Some(&child_path))
                     .map_err(|e| e.to_string())?;
             } else if child.is_some_and(|child| child.kind == Kind::Directory) {
                 return Err(format!("remove-dir-directory-changed {}", child_path.display()));
@@ -483,15 +483,15 @@ fn restore(
         } else {
             base.join(std::ffi::OsString::from_vec(n.relative.clone()))
         };
-        crate::atoms::projectio::act_owner(authorization, &p, n.uid, n.gid)
+        crate::atoms::r#do::projectio::act_owner(authorization, &p, n.uid, n.gid)
             .map_err(|e| e.to_string())?;
         restore_attrs(authorization, &p, n)?;
         if !matches!(n.kind, Kind::Symlink) {
-            crate::atoms::projectio::act_mode(authorization, &p, n.mode)
+            crate::atoms::r#do::projectio::act_mode(authorization, &p, n.mode)
                 .map_err(|e| e.to_string())?
         }
         if matches!(n.kind, Kind::File | Kind::Directory) {
-            crate::atoms::projectio::act_sync(authorization, &p)
+            crate::atoms::r#do::projectio::act_sync(authorization, &p)
                 .map_err(|e| e.to_string())?
         }
         Ok(())

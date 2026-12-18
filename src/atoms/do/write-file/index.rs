@@ -2,7 +2,7 @@ pub(crate) mod place;
 pub(crate) mod source_shelf;
 
 use crate::atoms::comparison::ActionAuthorization;
-use crate::atoms::projectio;
+use crate::atoms::r#do::projectio;
 use crate::atoms::r#do::InvocationKey;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -271,37 +271,37 @@ pub(crate) fn atomic_write_bytes_with_ownership(
 pub(crate) fn owner_create_new_at(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     dir: &std::fs::File,
     name: &std::ffi::OsStr,
     mode: u32,
     path: Option<&std::path::Path>,
 ) -> std::io::Result<std::fs::File> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_at_create_new(witness, dir, name, mode, path)
+    crate::atoms::r#do::projectio::act_at_create_new(witness, dir, name, mode, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn owner_fd_write(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     fd: &std::fs::File,
     bytes: &[u8],
     path: Option<&std::path::Path>,
 ) -> std::io::Result<()> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_fd_write(witness, fd, bytes, path)
+    crate::atoms::r#do::projectio::act_fd_write(witness, fd, bytes, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn owner_strike(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
-    request: crate::atoms::projectio::Request<'_>,
-) -> Result<crate::atoms::projectio::Receipt, String> {
+    request: crate::atoms::r#do::projectio::Request<'_>,
+) -> Result<crate::atoms::r#do::projectio::Receipt, String> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::strike(request)
+    crate::atoms::r#do::projectio::strike(request)
 }
 
 #[allow(dead_code)]
@@ -337,7 +337,7 @@ pub(crate) fn put_with_metadata(
     gid: Option<u32>,
 ) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_put(&authorization, target, bytes, mode, uid, gid)
+    crate::atoms::r#do::projectio::act_put(&authorization, target, bytes, mode, uid, gid)
 }
 
 #[allow(dead_code)]
@@ -347,5 +347,5 @@ pub(crate) fn sync_path(
     path: &std::path::Path,
 ) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_sync(&authorization, path)
+    crate::atoms::r#do::projectio::act_sync(&authorization, path)
 }

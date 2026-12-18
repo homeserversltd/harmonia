@@ -1,4 +1,3 @@
-use crate::atoms::projectio as projection_types;
 use crate::interactables::{operator_hand, ActionOutcome, Interactable, InteractablesFeed};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -141,14 +140,14 @@ pub(crate) fn run_dns_record(
         .join("interactables-backups")
         .join(&item.id)
         .join(format!("{}-{backup_filename}", now_seconds()));
-    let projection = match crate::tools::files::internal_project_strike(Some(invocation), projection_types::Request {
+    let projection = match crate::tools::files::internal_project_strike(Some(invocation), crate::tools::files::ProjectionRequest {
         target: &target,
         desired_bytes: &candidate,
         mode: metadata.mode() & 0o7777,
         uid: metadata.uid(),
         gid: metadata.gid(),
         backup_path: &backup,
-        witness: projection_types::owner_acceptance(operator_hand()),
+        witness: crate::tools::files::projection_owner(operator_hand()),
     }) {
         Ok(projection) => projection,
         Err(error) => {

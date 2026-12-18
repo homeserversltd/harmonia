@@ -768,13 +768,13 @@ fn accept_config_file_locked(
         let desired_mode = item.mode.unwrap_or(reference_mode);
         let projectio_receipt = crate::tools::files::internal_project_absent(
             invocation,
-            crate::atoms::projectio::AbsentCreationRequest {
+            crate::tools::files::AbsentProjectionRequest {
                 target: target_path,
                 desired_bytes: &desired_bytes,
                 mode: desired_mode,
                 uid: desired_uid,
                 gid: desired_gid,
-                witness: crate::atoms::projectio::owner_acceptance(operator_hand()),
+                witness: crate::tools::files::projection_owner(operator_hand()),
             },
         )?;
         serde_json::json!({
@@ -844,14 +844,14 @@ fn accept_config_file_locked(
         if item.live_sha.as_deref().is_some_and(|expected| expected != format!("{:x}", Sha256::digest(&preimage))) {
             return Err("interactable-live-preimage-changed".to_string());
         }
-        let projectio_receipt = crate::tools::files::internal_project_if_current(invocation, crate::atoms::projectio::Request {
+        let projectio_receipt = crate::tools::files::internal_project_if_current(invocation, crate::tools::files::ProjectionRequest {
             target: target_path,
             desired_bytes: &desired_bytes,
             mode: desired_mode,
             uid: desired_uid,
             gid: desired_gid,
             backup_path: &backup,
-            witness: crate::atoms::projectio::owner_acceptance(operator_hand()),
+            witness: crate::tools::files::projection_owner(operator_hand()),
         }, &preimage, &preimage_metadata)?;
         serde_json::json!({
             "schema": "harmonia.interactables.hard_stamp.receipt.v1",

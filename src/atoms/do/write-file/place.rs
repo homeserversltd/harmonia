@@ -371,11 +371,11 @@ fn strict_set_xattrs(authorization: &crate::atoms::comparison::ActionAuthorizati
     use std::os::unix::ffi::OsStrExt;
     let current = strict_xattrs(path)?;
     for name in current.keys().filter(|n| !wanted.contains_key(*n)) {
-        crate::atoms::projectio::act_xattr_remove(authorization, path, std::ffi::OsStr::from_bytes(name))
+        crate::atoms::r#do::projectio::act_xattr_remove(authorization, path, std::ffi::OsStr::from_bytes(name))
             .map_err(|e| e.to_string())?;
     }
     for (name, value) in wanted {
-        crate::atoms::projectio::act_xattr_set(authorization, path, std::ffi::OsStr::from_bytes(name), value)
+        crate::atoms::r#do::projectio::act_xattr_set(authorization, path, std::ffi::OsStr::from_bytes(name), value)
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -434,12 +434,12 @@ fn strict_restore(authorization: &crate::atoms::comparison::ActionAuthorization,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
             Err(e) => return Err(e.to_string()),
         }
-        crate::atoms::projectio::act_put(authorization, path, &old.bytes, Some(old.mode), Some(old.uid), Some(old.gid))
+        crate::atoms::r#do::projectio::act_put(authorization, path, &old.bytes, Some(old.mode), Some(old.uid), Some(old.gid))
             .map_err(|e| e.to_string())?;
         strict_set_xattrs(authorization, path, &old.xattrs)
     } else {
         match fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_file() => crate::atoms::projectio::act_remove(authorization, path, false).map_err(|e| e.to_string()),
+            Ok(m) if m.file_type().is_file() => crate::atoms::r#do::projectio::act_remove(authorization, path, false).map_err(|e| e.to_string()),
             Ok(_) => Err("place-file-rollback-collision".into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
@@ -637,26 +637,26 @@ mod mutation {
                 .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
                 .open(parent).map_err(|e| format!("xenia-update-temp-create-failed: {e}"))?;
             let temp_name = temp.file_name().ok_or("xenia-guest-not-installed")?;
-            let file = crate::atoms::projectio::act_at_create_new(authorization, &seat, temp_name, 0o600, None)
+            let file = crate::atoms::r#do::projectio::act_at_create_new(authorization, &seat, temp_name, 0o600, None)
                 .map_err(|e| format!("xenia-update-temp-create-failed: {e}"))?;
             let m = file.metadata().map_err(|e| e.to_string())?;
             candidate_identity = Some((m.dev(), m.ino()));
-            crate::atoms::projectio::act_fd_write(authorization, &file, bytes, None)
+            crate::atoms::r#do::projectio::act_fd_write(authorization, &file, bytes, None)
                 .map_err(|e| format!("xenia-update-temp-write-failed: {e}"))?;
             let uid = ownership.uid.ok_or("xenia-update-owner-missing")?;
             let gid = ownership.gid.ok_or("xenia-update-group-missing")?;
-            crate::atoms::projectio::act_fd_owner(authorization, &file, uid, gid, None)
+            crate::atoms::r#do::projectio::act_fd_owner(authorization, &file, uid, gid, None)
                 .map_err(|e| format!("xenia-update-owner-failed: {e}"))?;
-            crate::atoms::projectio::act_fd_mode(authorization, &file, mode.ok_or("xenia-update-mode-missing")?, None)
+            crate::atoms::r#do::projectio::act_fd_mode(authorization, &file, mode.ok_or("xenia-update-mode-missing")?, None)
                 .map_err(|e| format!("xenia-update-mode-failed: {e}"))?;
             file.sync_all().map_err(|e| format!("xenia-update-sync-failed: {e}"))?;
-            if let Err(error) = crate::atoms::projectio::act_exchange_files(authorization, &temp, path) {
+            if let Err(error) = crate::atoms::r#do::projectio::act_exchange_files(authorization, &temp, path) {
                 if error.kind() == std::io::ErrorKind::NotFound { return Err("xenia-guest-not-installed".into()); }
                 return Err(format!("xenia-update-exchange-failed: {error}"));
             }
             exchanged = true;
-            crate::atoms::projectio::act_scratch_remove(authorization, &temp).map_err(|e| format!("xenia-update-prior-remove-failed: {e}"))?;
-            crate::atoms::projectio::act_sync(authorization, parent)
+            crate::atoms::r#do::projectio::act_scratch_remove(authorization, &temp).map_err(|e| format!("xenia-update-prior-remove-failed: {e}"))?;
+            crate::atoms::r#do::projectio::act_sync(authorization, parent)
                 .map_err(|e| format!("xenia-update-parent-sync-failed: {e}"))?;
             Ok(())
         })();
@@ -664,7 +664,7 @@ mod mutation {
             let still_candidate = candidate_identity.map_or(false, |identity| {
                 fs::symlink_metadata(&temp).is_ok_and(|m| (m.dev(), m.ino()) == identity)
             });
-            if still_candidate { let _ = crate::atoms::projectio::act_scratch_remove(authorization, &temp); }
+            if still_candidate { let _ = crate::atoms::r#do::projectio::act_scratch_remove(authorization, &temp); }
         }
         result?;
         let _ = (authorization, invocation);

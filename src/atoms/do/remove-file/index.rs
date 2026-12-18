@@ -8,31 +8,31 @@ use std::path::Path;
 pub(crate) fn owner_unlink_at(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     dir: &std::fs::File,
     name: &std::ffi::OsStr,
     path: Option<&Path>,
 ) -> std::io::Result<()> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::act_at_unlink(witness, dir, name, false, path)
+    crate::atoms::r#do::projectio::act_at_unlink(witness, dir, name, false, path)
 }
 
 #[allow(dead_code)]
 pub(crate) fn remove_scratch_raw(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
-    crate::atoms::projectio::act_scratch_remove(&authorization, path)
+    crate::atoms::r#do::projectio::act_scratch_remove(&authorization, path)
 }
 
 pub(crate) fn owner_remove_if_current(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
-    witness: &crate::atoms::projectio::OwnerAcceptance,
+    witness: &crate::atoms::r#do::projectio::OwnerAcceptance,
     path: &Path,
     expected: &[u8],
     scratch: bool,
 ) -> Result<(), String> {
     let _ = (authorization, invocation);
-    crate::atoms::projectio::owner_remove_if_current(witness, path, expected, scratch)
+    crate::atoms::r#do::projectio::owner_remove_if_current(witness, path, expected, scratch)
         .map_err(|error| error.to_string())
 }
 
@@ -54,8 +54,8 @@ pub(crate) fn unlink_at_checked(
     path: &Path,
 ) -> Result<(), String> {
     let _ = invocation;
-    crate::atoms::projectio::check_at_identity(directory, name, opened, path).map_err(|e| e.to_string())?;
-    crate::atoms::projectio::act_at_unlink(&authorization, directory, name, false, Some(path)).map_err(|e| e.to_string())
+    crate::atoms::r#do::projectio::check_at_identity(directory, name, opened, path).map_err(|e| e.to_string())?;
+    crate::atoms::r#do::projectio::act_at_unlink(&authorization, directory, name, false, Some(path)).map_err(|e| e.to_string())
 }
 
 /// Remove the link itself, not its referent. Callers must exclude name swaps.
@@ -69,7 +69,7 @@ pub(crate) fn remove_file_or_symlink(
     if !metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
         return Err("remove-file-collision-refused".into());
     }
-    crate::atoms::projectio::act_remove(&authorization, path, false).map_err(|e| e.to_string())
+    crate::atoms::r#do::projectio::act_remove(&authorization, path, false).map_err(|e| e.to_string())
 }
 
 pub(crate) fn remove_file_with_policy(
@@ -85,7 +85,7 @@ pub(crate) fn remove_file_with_policy(
     if observation.preimage.kind != Some(crate::atoms::ask::FsKind::File) {
         return Err("remove-file-collision-refused".into());
     }
-    crate::atoms::projectio::act_remove(authorization, path, false).map_err(|error| error.to_string())?;
+    crate::atoms::r#do::projectio::act_remove(authorization, path, false).map_err(|error| error.to_string())?;
     let _ = (authorization, invocation);
     Ok(())
 }
@@ -97,7 +97,7 @@ pub(crate) fn remove_scratch_file(
     if observation.preimage.kind != Some(crate::atoms::ask::FsKind::File) {
         return Err("remove-file-collision-refused".into());
     }
-    crate::atoms::projectio::act_remove(authorization, path, true).map_err(|error| error.to_string())?;
+    crate::atoms::r#do::projectio::act_remove(authorization, path, true).map_err(|error| error.to_string())?;
     let _ = (authorization, invocation);
     Ok(())
 }

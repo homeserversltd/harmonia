@@ -39,12 +39,12 @@ pub(crate) fn stage(
             ".{name}.harmonia-symlink-converge-{}-{attempt}",
             std::process::id()
         ));
-        match crate::atoms::projectio::act_link_stage(a, source, &candidate) {
+        match crate::atoms::r#do::projectio::act_link_stage(a, source, &candidate) {
             Ok(()) => {
                 if uid.is_some() || gid.is_some() {
                     let owner = CString::new(candidate.as_os_str().as_bytes())
                         .map_err(|_| "change-owner-path-nul".to_string())
-                        .and_then(|_| crate::atoms::projectio::act_scratch_owner(
+                        .and_then(|_| crate::atoms::r#do::projectio::act_scratch_owner(
                             a, &candidate, uid.unwrap_or(!0), gid.unwrap_or(!0),
                         ).map_err(|e| format!("change-owner-failed: {e}")));
                     if let Err(error) = owner {
@@ -78,15 +78,15 @@ pub(crate) fn remove_file(
     i: &InvocationKey,
     path: &Path,
 ) -> Result<(), String> {
-    crate::atoms::projectio::act_remove(a, path, false).map_err(|e| e.to_string())?;
+    crate::atoms::r#do::projectio::act_remove(a, path, false).map_err(|e| e.to_string())?;
     receipt(a, i, format!("removed file {}", path.display()))
 }
 pub(crate) fn remove_scratch_file(a: &ActionAuthorization, i: &InvocationKey, path: &Path) -> Result<(), String> {
-    crate::atoms::projectio::act_remove(a, path, true).map_err(|e| e.to_string())?;
+    crate::atoms::r#do::projectio::act_remove(a, path, true).map_err(|e| e.to_string())?;
     receipt(a, i, format!("removed file {}", path.display()))
 }
 pub(crate) fn remove_scratch_dir(a: &ActionAuthorization, i: &InvocationKey, path: &Path) -> Result<(), String> {
-    crate::atoms::projectio::act_remove_tree(a, path, crate::atoms::projectio::RemoveTree::Empty, true).map_err(|e| e.to_string())?;
+    crate::atoms::r#do::projectio::act_remove_tree(a, path, crate::atoms::r#do::projectio::RemoveTree::Empty, true).map_err(|e| e.to_string())?;
     receipt(a, i, format!("removed directory {}", path.display()))
 }
 pub(crate) fn remove_dir(
@@ -94,7 +94,7 @@ pub(crate) fn remove_dir(
     i: &InvocationKey,
     path: &Path,
 ) -> Result<(), String> {
-    crate::atoms::projectio::act_remove_tree(a, path, crate::atoms::projectio::RemoveTree::Empty, false).map_err(|e| e.to_string())?;
+    crate::atoms::r#do::projectio::act_remove_tree(a, path, crate::atoms::r#do::projectio::RemoveTree::Empty, false).map_err(|e| e.to_string())?;
     receipt(a, i, format!("removed directory {}", path.display()))
 }
 pub(crate) fn sync_parent(
@@ -115,7 +115,7 @@ fn promote_staged_symlink(
     source: &Path,
     before: &SymlinkPathIdentity,
 ) -> Result<(), String> {
-    use crate::atoms::projectio::{self, LinkPromotion};
+    use crate::atoms::r#do::projectio::{self, LinkPromotion};
     let forward = |how, message: &str| {
         check_rename_paths(candidate, target)
             .and_then(|_| projectio::act_link_promote(authorization, source, candidate, target, how, false).map_err(|e| e.to_string()))
