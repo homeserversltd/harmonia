@@ -14,7 +14,48 @@ pub(crate) const LEGACY_FEED_SCHEMA: &str = "harmonia.interactables.feed.v1";
 const HOUSEHOLD_TRUST_RENEW_RECEIPT: &str =
     "harmonia.interactables.household_trust_renew.receipt.v1";
 
-pub(crate) mod homeserver_clock_utc;
+pub(crate) mod homeserver_clock_utc {
+    use super::{ActionOutcome, Interactable};
+    use crate::bands::config_propose::clock_policy::ClockPolicy;
+    use std::path::Path;
+
+    pub(crate) const INTERACTABLE_ID: &str = "homeserver-clock-utc";
+    const POLICY: ClockPolicy = ClockPolicy {
+        interactable_id: INTERACTABLE_ID,
+        marker_field: "homeserver_clock_utc",
+        module_id: "household-time",
+        profile_id: "homeserver",
+        desired_timezone: "UTC",
+        accepted_timezones: &["UTC", "Etc/UTC"],
+        command_path: "/usr/bin/timedatectl",
+        command_env: "HARMONIA_CLOCK_TIMEDATECTL",
+        command_label: "timedatectl",
+        already_current_label: "already-utc",
+        readback_not_desired_signal: "timedatectl-readback-not-utc",
+        observation_limit: 512,
+        timeout_secs: 15,
+        kind: "hard-stamp",
+        signal_prefix: "homeserver-clock-utc-",
+        module_authority_error: "homeserver-clock-utc-module-authority-absent household-time",
+        refused_signal: "homeserver-clock-utc-refused",
+        args_error: "interactable reconcile accepts no profile or other arguments",
+        reconcile_could_change: "offer or remove the HomeServer UTC timezone interactable",
+        run_could_change: "set this body's timezone to UTC using timedatectl",
+        name: |observed| format!("Set this HomeServer timezone from {observed} to UTC"),
+        description: |observed| format!("This HomeServer reports timezone {observed}. Press to set this body to UTC."),
+        show_only_if: "profile=homeserver;timezone!=UTC;timezone!=Etc/UTC",
+        completion_check: "timezone=UTC-or-Etc/UTC",
+    };
+    pub(crate) fn proposal_eligible_for_profile(profile: &crate::Profile) -> bool { POLICY.proposal_eligible_for_profile(profile) }
+    pub(crate) fn is_generated_proposal(item: &Interactable) -> bool { POLICY.is_generated_proposal(item) }
+    pub(crate) fn reconcile_for_update(profile: &crate::Profile) { POLICY.reconcile_for_update(profile) }
+    #[allow(dead_code)]
+    pub(crate) fn reconcile_from_certificate(args: &[String]) -> Result<(), String> { POLICY.reconcile_from_certificate(args) }
+    pub(crate) fn reconcile_from_certificate_value(args: &[String]) -> ActionOutcome { POLICY.reconcile_from_certificate_value(args) }
+    #[allow(dead_code)]
+    pub(crate) fn run(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> Result<(), String> { POLICY.run(path, item, invocation) }
+    pub(crate) fn run_value(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> ActionOutcome { POLICY.run_value(path, item, invocation) }
+}
 pub(crate) mod household_zone {
     use super::{ActionOutcome, Interactable};
     use crate::bands::config_propose::zone_policy::{self, ZonePolicy};
