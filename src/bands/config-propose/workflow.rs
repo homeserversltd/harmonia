@@ -49,8 +49,17 @@ pub(crate) struct Policy {
     pub(crate) port: fn() -> Result<Option<u16>, String>,
     pub(crate) perspective: fn() -> Result<Value, String>,
     pub(crate) routed_host: fn(&Value) -> Result<std::net::Ipv4Addr, String>,
-    pub(crate) post: fn(&str, bool) -> Result<(u16, Value), String>,
-    pub(crate) delete: fn(&str) -> Result<(String, u16), String>,
+    pub(crate) post: fn(
+        &crate::atoms::comparison::ActionAuthorization,
+        crate::atoms::r#do::InvocationKey,
+        &str,
+        bool,
+    ) -> Result<(u16, Value), String>,
+    pub(crate) delete: fn(
+        &crate::atoms::comparison::ActionAuthorization,
+        crate::atoms::r#do::InvocationKey,
+        &str,
+    ) -> Result<(String, u16), String>,
     pub(crate) script: fn(&str) -> String,
     pub(crate) peer_description: fn(&str, &str, &[Option<&str>; 4], &[Option<&str>; 4], &[&str; 4], &str, bool, bool, bool) -> String,
     pub(crate) toolchain_description: fn(&str, &str, &str, &str) -> String,
@@ -578,7 +587,15 @@ fn persist_household_trust_renew_receipt(
     ActionOutcome::receipt(receipt, true, error)
 }
 
-pub(crate) fn run_trust(p: &Policy, path: &Path, item: &Interactable) -> Result<ActionOutcome, String> {
+pub(crate) fn run_trust(
+    p: &Policy,
+    path: &Path,
+    item: &Interactable,
+    invocation: Option<&crate::Invocation>,
+) -> Result<ActionOutcome, String> {
+    let key = invocation
+        .and_then(crate::Invocation::key)
+        .ok_or_else(|| "household-trust-renew-invocation-key-absent".to_string())?;
     let base = (p.base_url)().ok();
     let receipt_seat =
         crate::atoms::ask::mint_seats::Seat::load_optional(p.receipt_schema, base).map_err(
@@ -648,7 +665,38 @@ pub(crate) fn run_trust(p: &Policy, path: &Path, item: &Interactable) -> Result<
         }
     };
     let server = format!("{gateway_ip}:{gateway_port}");
-    let request = (p.post)(&server, true);
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "household-trust-renew",
+        serde_json::json!({"server": server, "fetch": true}),
+        true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "",
+        crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "interactables",
+        "household-trust-renew",
+        "",
+    ));
+    let mut request = None;
+    let envelope_result = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope,
+        Some(key),
+        || Ok(serde_json::json!({"server": server, "fetch": true})),
+        |_| Ok(crate::atoms::envelope::CompareOutcome::Different),
+        |_| Ok(Value::Null),
+        |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let result = (p.post)(&authorization, *key, &server, true);
+            let movement = result.as_ref().map(|(status, _)| serde_json::json!({"http_status": status}))
+                .map_err(Clone::clone);
+            request = Some(result);
+            movement
+        },
+        |_, _, _| Ok(()),
+    );
+    if request.as_ref().is_none_or(Result::is_ok) { envelope_result?; }
+    let request = request.ok_or_else(|| p.trust_refused.to_string())?;
     let (status, response, transport_reason) = match request {
         Ok((status, response)) => (Some(status), response, None),
         Err(reason) => (None, Value::Null, Some(reason)),
@@ -697,7 +745,11 @@ pub(crate) fn run_bump(
     _feed: &mut InteractablesFeed,
     _position: usize,
     item: &Interactable,
+    invocation: Option<&crate::Invocation>,
 ) -> Result<ActionOutcome, String> {
+    let key = invocation
+        .and_then(crate::Invocation::key)
+        .ok_or_else(|| "ruyi-bump-invocation-key-absent".to_string())?;
     let Some(port) = (p.port)()? else {
         eprintln!("{}", p.seat_undeclared);
         return Err(p.seat_undeclared.into());
@@ -718,12 +770,37 @@ pub(crate) fn run_bump(
         .cloned()
         .unwrap_or(serde_json::Value::Null);
     let host = (p.routed_host)(&self_row)?;
-    let (seat_reply, status) =
-        (p.delete)(&format!("http://{host}:{port}{}{mac}", p.delete_route_prefix))
-            .map_err(|error| {
-                eprintln!("{error} id={}", item.id);
-                error
-            })?;
+    let url = format!("http://{host}:{port}{}{mac}", p.delete_route_prefix);
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
+        "ruyi-bump",
+        serde_json::json!({"url": url}),
+        true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "",
+        crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""),
+        "interactables",
+        "ruyi-bump",
+        "",
+    ));
+    let mut deletion = None;
+    crate::atoms::comparison::execute_envelope_once(
+        &mut envelope,
+        Some(key),
+        || Ok(serde_json::json!({"url": url})),
+        |_| Ok(crate::atoms::envelope::CompareOutcome::Different),
+        |_| Ok(Value::Null),
+        |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let result = (p.delete)(&authorization, *key, &url)?;
+            let movement = serde_json::json!({"http_status": result.1});
+            deletion = Some(result);
+            Ok(movement)
+        },
+        |_, _, _| Ok(()),
+    )?;
+    let (seat_reply, status) = deletion.ok_or_else(|| "ruyi-bump-delete-not-run".to_string())?;
     if !(200..300).contains(&status) && status != 404 {
         eprintln!("{} id={} status={status}", p.delete_refused, item.id);
         return Err(format!("{}-{status}", p.delete_refused));

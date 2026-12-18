@@ -62,8 +62,24 @@ pub(crate) fn ruyi_show_value() -> Result<serde_json::Value, String> {
     crate::atoms::ask::ruyi::read_perspective()
 }
 
-pub(crate) fn ruyi_announce_value() -> Result<serde_json::Value, String> {
-    let row = crate::atoms::attest::ruyi::announce()?;
+pub(crate) fn ruyi_announce_value(invocation: Option<&crate::Invocation>) -> Result<serde_json::Value, String> {
+    use crate::atoms::attest::ruyi::{self, RuyiPreparation, RuyiPutStage};
+    let key = invocation.and_then(crate::Invocation::key).copied();
+    let row = match ruyi::prepare_announce()? {
+        RuyiPreparation::Terminal(value) => value,
+        RuyiPreparation::Prepared(prepared) => {
+            let fetch = prepared.fetch_plan.as_ref().map(|plan| {
+                crate::tools::staff::fetch_household_trust_enveloped(key, &plan.server, false)
+            });
+            match ruyi::stage_put(prepared, fetch)? {
+                RuyiPutStage::Terminal(value) => value,
+                RuyiPutStage::Pending(pending) => {
+                    let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.url, &pending.bytes);
+                    ruyi::finalize(pending, put)?
+                }
+            }
+        }
+    };
     let mut deed = serde_json::Map::new();
     // Encoded string budgets leave room for keys, a u64 wait, and the newline.
     for (key, budget) in [("event", 64), ("state", 64), ("first_missing_signal", 256), ("detail", 512)] {

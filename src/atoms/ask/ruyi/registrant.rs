@@ -705,7 +705,6 @@ pub(crate) fn get_roster(url: &str) -> Result<Value, String> {
 }
 
 const HOUSEHOLD_TRUST_STATUS: &str = "/api/v1/network/house-ca/status-the-house-ca-root-and-leaf-certificates-and-their-validity";
-const HOUSEHOLD_TRUST_FETCH: &str = "/api/v1/cert/trust-fetch";
 
 fn caduceus_http_at(
     base: &str,
@@ -743,30 +742,6 @@ fn local_caduceus_json(
     Ok((status, value))
 }
 
-pub(crate) fn post_household_trust_fetch(
-    server: &str,
-    renew: bool,
-) -> Result<(u16, Value), String> {
-    let mut body = json!({"server": server, "platform": "linux"});
-    if renew {
-        body["renew"] = json!(true);
-    }
-    let base = crate::atoms::ask::caduceus_door::base_url()
-        .map_err(|signal| format!("household-trust-caduceus-base-unavailable: {signal}"))?;
-    let (status, response) = caduceus_http_at(
-        base,
-        "POST",
-        "/api/v1/network/house-ca/install-the-house-ca-trust-bundle-fetched-from-a-named-peer-by-its-server-for-the-local-engine",
-        Some(&body),
-    )?;
-    if status == 404 || status == 405 {
-        return local_caduceus_json("POST", HOUSEHOLD_TRUST_FETCH, Some(&body));
-    }
-    let value = serde_json::from_str(response.trim_end())
-        .map_err(|_| "household-trust-response-json-invalid".to_string())?;
-    Ok((status, value))
-}
-
 fn fingerprint_from(value: &Value, keys: &[&str]) -> Value {
     keys.iter()
         .find_map(|key| value.get(*key).and_then(Value::as_str))
@@ -799,9 +774,19 @@ fn resolve_gateway_seat(roster: &Value, staves: &[Value]) -> (Option<Value>, Opt
     (Some(seat), port)
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct HouseholdTrustFetchPlan {
+    pub(crate) server: String,
+    pub(crate) event: String,
+    pub(crate) gateway_seat: Value,
+    pub(crate) recorded_fingerprint: Value,
+    computed_at: Option<u64>,
+}
+
 pub(crate) struct HouseholdTrustObservation {
     pub(crate) receipt: Value,
     pub(crate) renewal: Option<Value>,
+    pub(crate) fetch_plan: Option<HouseholdTrustFetchPlan>,
 }
 
 fn trust_signal(
@@ -824,6 +809,7 @@ fn trust_signal(
             "signal": if signal == "none" { Value::Null } else { json!(signal) },
         }),
         renewal: None,
+        fetch_plan: None,
     }
 }
 
@@ -833,6 +819,7 @@ fn household_trust_renewal(
     served_fingerprint: Value,
     gateway_seat: &Value,
     event: &str,
+    computed_at: Option<u64>,
 ) -> Option<Value> {
     if response.get("state").and_then(Value::as_str) != Some("bundle_refused")
         || response.get("reason").and_then(Value::as_str) != Some("ring-changed")
@@ -844,6 +831,7 @@ fn household_trust_renewal(
         served_fingerprint,
         gateway_seat,
         event,
+        computed_at,
     ))
 }
 
@@ -852,14 +840,94 @@ fn household_trust_renewal_evidence(
     served_fingerprint: Value,
     gateway_seat: &Value,
     event: &str,
+    computed_at: Option<u64>,
 ) -> Value {
     json!({
         "recorded_fingerprint": recorded_fingerprint,
         "served_fingerprint": served_fingerprint,
         "gateway_seat": gateway_seat,
         "event": event,
-        "computed_at": now().ok(),
+        "computed_at": computed_at,
     })
+}
+
+/// Purely project the caller's fetch result onto the read-only observation.
+pub(crate) fn apply_household_trust_fetch_result(
+    mut observation: HouseholdTrustObservation,
+    result: Result<(u16, Value), String>,
+) -> HouseholdTrustObservation {
+    let Some(plan) = observation.fetch_plan.take() else {
+        return observation;
+    };
+    let (status_code, response) = match result {
+        Ok(response) => response,
+        Err(error) => {
+            observation.receipt["state"] = json!("fetch-unavailable");
+            observation.receipt["reason"] = json!(error);
+            observation.receipt["signal"] = json!("household-trust-fetch-unreachable");
+            return observation;
+        }
+    };
+    let response_recorded_fingerprint = fingerprint_from(&response, &["recorded_fingerprint"]);
+    let recorded_fingerprint = if response_recorded_fingerprint.is_null() {
+        plan.recorded_fingerprint
+    } else {
+        response_recorded_fingerprint
+    };
+    let served_fingerprint = fingerprint_from(
+        &response,
+        &["served_fingerprint", "fingerprint", "ca_fingerprint"],
+    );
+    let response_state = response.get("state").and_then(Value::as_str);
+    let response_reason = reason_from(&response);
+    let renewal = household_trust_renewal(
+        &response,
+        recorded_fingerprint.clone(),
+        served_fingerprint.clone(),
+        &plan.gateway_seat,
+        &plan.event,
+        plan.computed_at,
+    );
+    if !(200..300).contains(&status_code) {
+        let typed_ring_refusal = response_state == Some("bundle_refused")
+            && response.get("reason").and_then(Value::as_str) == Some("ring-changed");
+        observation.receipt["state"] = json!(if typed_ring_refusal {
+            "bundle_refused"
+        } else {
+            "fetch-refused"
+        });
+        observation.receipt["fingerprint"] = served_fingerprint;
+        observation.receipt["reason"] = response_reason
+            .map(Value::String)
+            .unwrap_or_else(|| json!(format!("http-status-{status_code}")));
+        observation.receipt["signal"] = json!("household-trust-fetch-refused");
+        observation.renewal = renewal;
+        return observation;
+    }
+    let Some(ok) = response.get("ok").and_then(Value::as_bool) else {
+        observation.receipt["state"] = json!("fetch-malformed");
+        observation.receipt["fingerprint"] = served_fingerprint;
+        observation.receipt["signal"] = json!("household-trust-fetch-malformed");
+        return observation;
+    };
+    let Some(response_state) = response_state else {
+        observation.receipt["state"] = json!("fetch-malformed");
+        observation.receipt["fingerprint"] = served_fingerprint;
+        observation.receipt["reason"] = json!("trust-fetch-state-absent");
+        observation.receipt["signal"] = json!("household-trust-fetch-malformed");
+        return observation;
+    };
+    observation.receipt["state"] = json!(response_state);
+    observation.receipt["fingerprint"] = served_fingerprint.clone();
+    observation.receipt["reason"] = response_reason.map(Value::String).unwrap_or(Value::Null);
+    let installed = ok && response_state == "installed";
+    observation.receipt["signal"] = if installed {
+        Value::Null
+    } else {
+        json!("household-trust-fetch-refused")
+    };
+    observation.renewal = renewal;
+    observation
 }
 
 pub(crate) fn observe_household_trust(
@@ -897,16 +965,8 @@ pub(crate) fn observe_household_trust(
     let mut observation = trust_signal(
         event,
         gateway_seat.as_ref(),
-        if matched {
-            "observing"
-        } else {
-            "route-mismatch"
-        },
-        if matched {
-            "none"
-        } else {
-            "household-trust-gateway-mismatch"
-        },
+        if matched { "observing" } else { "route-mismatch" },
+        if matched { "none" } else { "household-trust-gateway-mismatch" },
     );
     observation.receipt["matched"] = json!(matched);
     if !matched {
@@ -958,7 +1018,7 @@ pub(crate) fn observe_household_trust(
         observation.receipt["attempted"] = json!(false);
         observation.receipt["state"] = json!("already-installed");
         observation.receipt["signal"] = Value::Null;
-        let Some(recorded_fingerprint) = recorded_fingerprint.as_str() else {
+        let Some(recorded_fingerprint_text) = recorded_fingerprint.as_str() else {
             return observation;
         };
         let Some(gateway_seat) = gateway_seat.as_ref() else {
@@ -1000,14 +1060,15 @@ pub(crate) fn observe_household_trust(
             return observation;
         };
         observation.receipt["gateway_fingerprint"] = json!(served_fingerprint);
-        if served_fingerprint != recorded_fingerprint {
+        if served_fingerprint != recorded_fingerprint_text {
             observation.receipt["state"] = json!("ring-changed");
             observation.receipt["signal"] = json!("household-trust-ring-changed");
             observation.renewal = Some(household_trust_renewal_evidence(
-                json!(recorded_fingerprint),
+                json!(recorded_fingerprint_text),
                 json!(served_fingerprint),
                 gateway_seat,
                 event,
+                now().ok(),
             ));
             return observation;
         }
@@ -1017,75 +1078,15 @@ pub(crate) fn observe_household_trust(
     }
     observation.receipt["attempted"] = json!(true);
     let server = format!("{gateway_ip}:{gateway_port}");
-    let (status_code, response) = match post_household_trust_fetch(&server, false) {
-        Ok(response) => response,
-        Err(error) => {
-            observation.receipt["state"] = json!("fetch-unavailable");
-            observation.receipt["reason"] = json!(error);
-            observation.receipt["signal"] = json!("household-trust-fetch-unreachable");
-            return observation;
-        }
-    };
-    let response_recorded_fingerprint = fingerprint_from(&response, &["recorded_fingerprint"]);
-    let recorded_fingerprint = if response_recorded_fingerprint.is_null() {
-        recorded_fingerprint
-    } else {
-        response_recorded_fingerprint
-    };
-    let served_fingerprint = fingerprint_from(
-        &response,
-        &["served_fingerprint", "fingerprint", "ca_fingerprint"],
-    );
-    let response_state = response.get("state").and_then(Value::as_str);
-    let response_reason = reason_from(&response);
-    let renewal = household_trust_renewal(
-        &response,
-        recorded_fingerprint.clone(),
-        served_fingerprint.clone(),
-        gateway_seat
-            .as_ref()
-            .expect("gateway seat resolved before observation"),
-        event,
-    );
-    if !(200..300).contains(&status_code) {
-        let typed_ring_refusal = response_state == Some("bundle_refused")
-            && response.get("reason").and_then(Value::as_str) == Some("ring-changed");
-        observation.receipt["state"] = json!(if typed_ring_refusal {
-            "bundle_refused"
-        } else {
-            "fetch-refused"
-        });
-        observation.receipt["fingerprint"] = served_fingerprint;
-        observation.receipt["reason"] = response_reason
-            .map(Value::String)
-            .unwrap_or_else(|| json!(format!("http-status-{status_code}")));
-        observation.receipt["signal"] = json!("household-trust-fetch-refused");
-        observation.renewal = renewal;
-        return observation;
-    }
-    let Some(ok) = response.get("ok").and_then(Value::as_bool) else {
-        observation.receipt["state"] = json!("fetch-malformed");
-        observation.receipt["fingerprint"] = served_fingerprint;
-        observation.receipt["signal"] = json!("household-trust-fetch-malformed");
-        return observation;
-    };
-    let Some(response_state) = response_state else {
-        observation.receipt["state"] = json!("fetch-malformed");
-        observation.receipt["fingerprint"] = served_fingerprint;
-        observation.receipt["reason"] = json!("trust-fetch-state-absent");
-        observation.receipt["signal"] = json!("household-trust-fetch-malformed");
-        return observation;
-    };
-    observation.receipt["state"] = json!(response_state);
-    observation.receipt["fingerprint"] = served_fingerprint.clone();
-    observation.receipt["reason"] = response_reason.map(Value::String).unwrap_or(Value::Null);
-    let installed = ok && response_state == "installed";
-    observation.receipt["signal"] = if installed {
-        Value::Null
-    } else {
-        json!("household-trust-fetch-refused")
-    };
-    observation.renewal = renewal;
+    observation.fetch_plan = Some(HouseholdTrustFetchPlan {
+        server,
+        event: event.to_owned(),
+        gateway_seat: gateway_seat
+            .expect("gateway port resolves only from a gateway seat")
+            .clone(),
+        recorded_fingerprint,
+        computed_at: now().ok(),
+    });
     observation
 }
 

@@ -432,7 +432,10 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>) -> i32 {
         "touch/check" => touch_payload(&envelope),
         "update-check" => crate::atoms::ask::update_check::observe_value(),
         "ruyi/show" => crate::ruyi_show_value(),
-        "ruyi/announce" => crate::ruyi_announce_value(),
+        "ruyi/announce" => {
+            let invocation = crate::invocation_face::staff_start();
+            crate::ruyi_announce_value(Some(&invocation))
+        },
         "interactable/list" => crate::interactables::list_value(
             (flag(&envelope, "silenced", "--silenced").and_then(Value::as_bool) == Some(true)).then_some(true)
         ).and_then(|feed| serde_json::to_value(feed).map_err(|e| e.to_string())),

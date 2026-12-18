@@ -1261,9 +1261,28 @@ pub(crate) fn rolling_update_run(
         if !carrier.borrow().rung_promoted.is_empty() {
             match crate::atoms::ask::ruyi::local_identity() {
                 Ok(identity) => {
-                    if let Err(error) = crate::atoms::attest::ruyi::register_promoted(
-                        profile, &run_id, &receipt, &mint, &identity, &effective_receipt_dir,
-                    ) {
+                    let registration = (|| {
+                        use crate::atoms::attest::ruyi::{self, RuyiPreparation, RuyiPutStage};
+                        let key = mode.invocation().copied();
+                        match ruyi::prepare_register_promoted(
+                            profile, &run_id, &receipt, &mint, &identity, &effective_receipt_dir,
+                        )? {
+                            RuyiPreparation::Terminal(value) => Ok(value),
+                            RuyiPreparation::Prepared(prepared) => {
+                                let fetch = prepared.fetch_plan.as_ref().map(|plan| {
+                                    crate::tools::staff::fetch_household_trust_enveloped(key, &plan.server, false)
+                                });
+                                match ruyi::stage_put(prepared, fetch)? {
+                                    RuyiPutStage::Terminal(value) => Ok(value),
+                                    RuyiPutStage::Pending(pending) => {
+                                        let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.url, &pending.bytes);
+                                        ruyi::finalize(pending, put)
+                                    }
+                                }
+                            }
+                        }
+                    })();
+                    if let Err(error) = registration {
                         crate::atoms::attest::ruyi::save_registration_failure(
                             &effective_receipt_dir,
                             &error,

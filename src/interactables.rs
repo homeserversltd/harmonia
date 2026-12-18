@@ -177,8 +177,8 @@ pub(crate) fn dispatch_item(path: &Path, feed: &mut InteractablesFeed, position:
             return Ok(household_zone::run_set_value(path, item, invocation));
         }
         match item.kind.as_str() {
-            "ruyi-bump" => return run_ruyi_bump(path, feed, position, item),
-            "household-trust-renew" => return run_household_trust_renew(path, item),
+            "ruyi-bump" => return run_ruyi_bump(path, feed, position, item, invocation),
+            "household-trust-renew" => return run_household_trust_renew(path, item, invocation),
             "hermes-appearance" => return Ok(crate::bands::config_propose::hermes_appearance::run_interactable_value(path, item, invocation.and_then(crate::Invocation::key))),
             "toolchain-ratchet" => {
                 let policy = crate::bands::config_propose::toolchain_ratchet::ToolchainRatchetPolicy {
@@ -313,8 +313,8 @@ const RUYI_POLICY: Policy = Policy {
     port: crate::bands::stage_profile::read_device_caduceus_seat_port,
     perspective: crate::atoms::ask::ruyi::read_perspective,
     routed_host: crate::atoms::ask::ruyi::registrant::routed_host,
-    post: crate::atoms::ask::ruyi::registrant::post_household_trust_fetch,
-    delete: crate::atoms::ask::beam::delete,
+    post: crate::tools::staff::post_household_trust_fetch_authorized,
+    delete: crate::tools::staff::delete_ruyi_seat_authorized,
     script: |id| format!("harmonia interactable run {id}"),
     peer_description: |hostname, mac, wears, newest, terms, last_event_age, compare_peer_sbin, compare_peer_keyman, compare_peer_face| format!(
         "For {hostname} {mac}, the worn terms are (caduceus={}, sbin={}, keyman={}, face={}), the newest terms are (caduceus={}, sbin={}, keyman={}, face={}), the compared-term states are (caduceus={}, sbin={}, keyman={}, face={}), and the last-event age is {last_event_age}.",
@@ -334,11 +334,11 @@ pub(crate) fn reconcile_ruyi(profile: &crate::Profile, self_row: &Value, roster:
 pub(crate) fn reconcile_ruyi_with_household_trust(profile: &crate::Profile, self_row: &Value, roster: &Value, staves: &[Value], is_gateway: bool, household_trust_renewal: Option<&Value>) -> Result<Vec<String>, String> {
     crate::bands::config_propose::workflow::reconcile(&RUYI_POLICY, profile, self_row, roster, staves, is_gateway, household_trust_renewal)
 }
-fn run_ruyi_bump(path: &Path, feed: &mut InteractablesFeed, position: usize, item: &Interactable) -> Result<ActionOutcome, String> {
-    crate::bands::config_propose::workflow::run_bump(&RUYI_POLICY, path, feed, position, item)
+fn run_ruyi_bump(path: &Path, feed: &mut InteractablesFeed, position: usize, item: &Interactable, invocation: Option<&crate::Invocation>) -> Result<ActionOutcome, String> {
+    crate::bands::config_propose::workflow::run_bump(&RUYI_POLICY, path, feed, position, item, invocation)
 }
-fn run_household_trust_renew(path: &Path, item: &Interactable) -> Result<ActionOutcome, String> {
-    crate::bands::config_propose::workflow::run_trust(&RUYI_POLICY, path, item)
+fn run_household_trust_renew(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> Result<ActionOutcome, String> {
+    crate::bands::config_propose::workflow::run_trust(&RUYI_POLICY, path, item, invocation)
 }
 
 #[cfg(test)]

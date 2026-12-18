@@ -1,5 +1,5 @@
 use crate::atoms::command::{authorized_capture, capture_with_options, CaptureOptions, DEFAULT_TIMEOUT_SECS};
-use crate::atoms::comparison::{self, DiffDecision};
+use crate::atoms::comparison::{self, ActionAuthorization, DiffDecision};
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use crate::atoms::r#do::InvocationKey;
 use crate::tools::ladder::ValidatedStep;
@@ -26,6 +26,215 @@ fn curl_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
         "--connect-timeout".into(), "2".into(), "--max-time".into(), timeout.to_string(),
         "-H".into(), "Content-Type: application/json".into(), "--data-raw".into(),
         json.into(), format!("http://localhost/api/v1/{intent}")]
+}
+
+const HOUSEHOLD_TRUST_INSTALL: &str = "/api/v1/network/house-ca/install-the-house-ca-trust-bundle-fetched-from-a-named-peer-by-its-server-for-the-local-engine";
+const HOUSEHOLD_TRUST_FETCH: &str = "/api/v1/cert/trust-fetch";
+
+fn authorized_raw_curl(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+    limit: usize,
+) -> Result<crate::atoms::r#do::run_command::RawCommandOutput, String> {
+    crate::atoms::r#do::run_command::command_raw_bytes_with_timeout_and_limit(
+        authorization, invocation, CURL, args, stdin, timeout, limit,
+    )
+}
+
+fn household_trust_post_authorized(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    base: &str,
+    path: &str,
+    body: &str,
+) -> Result<(u16, String), String> {
+    let args = vec![
+        "-sS".into(), "--connect-timeout".into(), "2".into(),
+        "--max-time".into(), "3".into(), "--write-out".into(),
+        "\\n%{http_code}".into(), "-H".into(),
+        "Content-Type: application/json".into(), "--data-raw".into(), body.into(),
+        format!("{}{path}", base.trim_end_matches('/')),
+    ];
+    let observed = authorized_raw_curl(
+        authorization, invocation, &args, None, Duration::from_secs(4),
+        crate::atoms::ask::DOOR_REPLY_LIMIT,
+    )?;
+    if !observed.ok {
+        return Err(format!("household-trust-http-transport-failed: {}",
+            String::from_utf8_lossy(&observed.stderr).trim()));
+    }
+    if observed.truncated {
+        return Err("household-trust-http-status-invalid".into());
+    }
+    let response = String::from_utf8_lossy(&observed.stdout);
+    let (body, status) = response.rsplit_once('\n')
+        .ok_or_else(|| "household-trust-http-status-absent".to_string())?;
+    let status = status.trim().parse::<u16>()
+        .map_err(|_| "household-trust-http-status-invalid".to_string())?;
+    Ok((status, body.to_owned()))
+}
+
+pub(crate) fn post_household_trust_fetch_authorized(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    server: &str,
+    renew: bool,
+) -> Result<(u16, Value), String> {
+    let mut body = serde_json::json!({"server": server, "platform": "linux"});
+    if renew { body["renew"] = serde_json::json!(true); }
+    let base = crate::atoms::ask::caduceus_door::base_url()
+        .map_err(|signal| format!("household-trust-caduceus-base-unavailable: {signal}"))?;
+    let (status, response) = household_trust_post_authorized(
+        authorization, invocation, base, HOUSEHOLD_TRUST_INSTALL,
+        &serde_json::to_string(&body).map_err(|error| error.to_string())?,
+    )?;
+    if status == 404 || status == 405 {
+        let (status, response) = household_trust_post_authorized(
+            authorization, invocation, base, HOUSEHOLD_TRUST_FETCH,
+            &serde_json::to_string(&body).map_err(|error| error.to_string())?,
+        )?;
+        let value = serde_json::from_str(response.trim_end())
+            .map_err(|_| "household-trust-response-json-invalid".to_string())?;
+        return Ok((status, value));
+    }
+    let value = serde_json::from_str(response.trim_end())
+        .map_err(|_| "household-trust-response-json-invalid".to_string())?;
+    Ok((status, value))
+}
+
+pub(crate) fn delete_ruyi_seat_authorized(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    url: &str,
+) -> Result<(String, u16), String> {
+    let args = vec![
+        "-sS".into(), "--max-time".into(), "3".into(), "-X".into(), "DELETE".into(),
+        "-w".into(), "\n%{http_code}".into(), url.into(),
+    ];
+    let output = authorized_raw_curl(
+        authorization, invocation, &args, None, Duration::from_secs(4),
+        crate::atoms::ask::DOOR_REPLY_LIMIT,
+    )?;
+    if !output.ok { return Err("ruyi-bump-transport-failed".into()); }
+    if output.truncated { return Err("ruyi-bump-seat-reply-malformed".into()); }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|_| "ruyi-bump-seat-reply-malformed".to_string())?;
+    let (body, status) = text.rsplit_once('\n')
+        .ok_or_else(|| "ruyi-bump-seat-reply-malformed".to_string())?;
+    let status = status.trim().parse::<u16>()
+        .map_err(|_| "ruyi-bump-seat-reply-malformed".to_string())?;
+    Ok((body.to_owned(), status))
+}
+
+pub(crate) fn put_ruyi_row_authorized(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    url: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let args = vec![
+        "-fsS".into(), "--max-time".into(), "3".into(), "-X".into(), "PUT".into(),
+        "-H".into(), "content-type: application/json".into(),
+        "--data-binary".into(), "@-".into(), "-w".into(),
+        "\n%{http_code}".into(), url.into(),
+    ];
+    let output = authorized_raw_curl(
+        authorization, invocation, &args, Some(bytes), Duration::from_secs(4),
+        crate::atoms::ask::DOOR_REPLY_LIMIT,
+    )?;
+    if !output.ok {
+        return Err(if output.code == Some(22) {
+            "ruyi-put-refused"
+        } else {
+            "ruyi-gateway-unreachable"
+        }.into());
+    }
+    if output.truncated { return Err("ruyi-put-response-malformed".into()); }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|_| "ruyi-put-response-malformed".to_string())?;
+    let (body, status) = text.rsplit_once('\n')
+        .ok_or_else(|| "ruyi-put-response-malformed".to_string())?;
+    if !status.parse::<u16>().is_ok_and(|status| (200..300).contains(&status)) {
+        return Err("ruyi-put-refused".into());
+    }
+    Ok(body.to_owned())
+}
+
+pub(crate) fn fetch_household_trust_enveloped(
+    invocation: Option<InvocationKey>,
+    server: &str,
+    renew: bool,
+) -> Result<(u16, Value), String> {
+    let key = invocation.as_ref()
+        .ok_or_else(|| "household-trust-invocation-key-absent".to_string())?;
+    let mut envelope = AtomEnvelope::for_active_press(
+        "household-trust-fetch", serde_json::json!({"server": server, "renew": renew}), true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "staff", "household-trust-fetch", "",
+    ));
+    let acted = Cell::new(false);
+    let result = RefCell::new(None);
+    comparison::execute_envelope_once(
+        &mut envelope, Some(key),
+        || Ok(serde_json::json!(!acted.get())),
+        |observed| Ok(if observed.as_bool() == Some(true) {
+            CompareOutcome::Different
+        } else {
+            CompareOutcome::Current
+        }),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, invocation, _, _, _| {
+            *result.borrow_mut() = Some(post_household_trust_fetch_authorized(
+                &authorization, *invocation, server, renew,
+            )?);
+            acted.set(true);
+            Ok(Value::Null)
+        },
+        |_, _, _| Ok(()),
+    )?;
+    result.into_inner().ok_or_else(|| "household-trust-fetch-result-absent".into())
+}
+
+pub(crate) fn put_ruyi_row_enveloped(
+    invocation: Option<InvocationKey>,
+    url: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let key = invocation.as_ref()
+        .ok_or_else(|| "ruyi-put-invocation-key-absent".to_string())?;
+    let mut envelope = AtomEnvelope::for_active_press(
+        "ruyi-put-row", serde_json::json!({"url": url}), true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "staff", "ruyi-put-row", "",
+    ));
+    let acted = Cell::new(false);
+    let result = RefCell::new(None);
+    comparison::execute_envelope_once(
+        &mut envelope, Some(key),
+        || Ok(serde_json::json!(!acted.get())),
+        |observed| Ok(if observed.as_bool() == Some(true) {
+            CompareOutcome::Different
+        } else {
+            CompareOutcome::Current
+        }),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, invocation, _, _, _| {
+            *result.borrow_mut() = Some(put_ruyi_row_authorized(
+                &authorization, *invocation, url, bytes,
+            )?);
+            acted.set(true);
+            Ok(Value::Null)
+        },
+        |_, _, _| Ok(()),
+    )?;
+    result.into_inner().ok_or_else(|| "ruyi-put-result-absent".into())
 }
 
 fn timestamp() -> Option<String> {

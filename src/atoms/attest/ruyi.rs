@@ -187,15 +187,62 @@ pub(crate) fn save_registration_failure(dir: &Path, detail: &str) -> Result<Valu
     DeclaredServices::read().save_receipt(dir, result)
 }
 
+/// A finished preflight receipt or an exchange ready for caller-owned effects.
+pub(crate) enum RuyiPreparation {
+    Terminal(Value),
+    Prepared(PreparedRuyiRegistration),
+}
+
+/// A receipt that needs no PUT, or the single PUT payload for the caller.
+pub(crate) enum RuyiPutStage {
+    Terminal(Value),
+    Pending(PendingRuyiPut),
+}
+
+pub(crate) struct PreparedRuyiRegistration {
+    /// When present, the caller performs this fetch action before `stage_put`.
+    pub(crate) fetch_plan: Option<HouseholdTrustFetchPlan>,
+    profile: crate::Profile,
+    row: Value,
+    perspective: Value,
+    seats: &'static Seats,
+    event: String,
+    wait_ms: Option<u64>,
+    dir: PathBuf,
+    services: DeclaredServices,
+    roster: Value,
+    staves: Vec<Value>,
+    is_gateway: bool,
+    signal: String,
+    household_trust: HouseholdTrustObservation,
+    put_url: String,
+}
+
+pub(crate) struct PendingRuyiPut {
+    pub(crate) url: String,
+    pub(crate) bytes: Vec<u8>,
+    row: Value,
+    staves: Vec<Value>,
+    signal: String,
+    held_back_by: Vec<String>,
+    is_gateway: bool,
+    perspective: Value,
+    seats: &'static Seats,
+    event: String,
+    wait_ms: Option<u64>,
+    dir: PathBuf,
+    services: DeclaredServices,
+}
+
 /// Reuse the committed mint and its raw evidence; do not resolve any member again.
-pub(crate) fn register_promoted(
+pub(crate) fn prepare_register_promoted(
     profile: &crate::Profile,
     run_id: &str,
     transaction: &crate::atoms::r#do::transaction::TransactionReceipt,
     evidence: &crate::atoms::attest::SyzygyEvidence,
     identity: &LocalIdentity,
     dir: &Path,
-) -> Result<Value, String> {
+) -> Result<RuyiPreparation, String> {
     let services = DeclaredServices::read();
     match persist_seed_if_absent(
         identity.clone(),
@@ -209,14 +256,14 @@ pub(crate) fn register_promoted(
     ) {
         Ok(_) => {}
         Err(signal) => {
-            return services.save_receipt(
+            return Ok(RuyiPreparation::Terminal(services.save_receipt(
                 dir,
                 receipt("pre-declaration", Value::Null, Vec::new(), &signal),
-            );
+            )?));
         }
     };
     let Some(port) = port() else {
-        return services.save_receipt(
+        return Ok(RuyiPreparation::Terminal(services.save_receipt(
             dir,
             receipt(
                 "pre-declaration",
@@ -224,7 +271,7 @@ pub(crate) fn register_promoted(
                 Vec::new(),
                 "ruyi-seat-undeclared",
             ),
-        );
+        )?));
     };
     let beam = evidence.observations.get("caduceus");
     // A failed slot resolution also has lock:null. Only explicit absence means
@@ -234,7 +281,7 @@ pub(crate) fn register_promoted(
         .and_then(Value::as_str)
         == Some("beam-lock-absent");
     if profile.id.is_empty() || lock_absent {
-        return services.save_receipt(
+        return Ok(RuyiPreparation::Terminal(services.save_receipt(
             dir,
             receipt(
                 "pre-declaration",
@@ -246,7 +293,7 @@ pub(crate) fn register_promoted(
                     "ruyi-profile-absent"
                 },
             ),
-        );
+        )?));
     }
     let seats = at_start();
     let mut prior = prior_perspective()?;
@@ -311,9 +358,17 @@ pub(crate) fn register_promoted(
         }
     }
     prior["self"] = row.clone();
-    let result = exchange(profile, row, prior, seats, port, "new-artifact", dir, &services)?;
-    amend_update_set_held_back_by(dir, &result["held_back_by"])?;
-    services.save_receipt(dir, result)
+    prepare_exchange(
+        profile,
+        row,
+        prior,
+        seats,
+        port,
+        "new-artifact",
+        None,
+        dir,
+        services,
+    )
 }
 
 fn persist_household_trust(dir: &Path, value: &Value) {
@@ -326,26 +381,56 @@ fn persist_household_trust(dir: &Path, value: &Value) {
     }
 }
 
-fn exchange(
+fn finish_exchange_terminal(
+    event: &str,
+    wait_ms: Option<u64>,
+    dir: &Path,
+    services: &DeclaredServices,
+    mut result: Value,
+) -> Result<RuyiPreparation, String> {
+    result["event"] = json!(event);
+    if let Some(wait_ms) = wait_ms {
+        result["staff_start_wait_ms"] = json!(wait_ms);
+    }
+    amend_update_set_held_back_by(dir, &result["held_back_by"])?;
+    Ok(RuyiPreparation::Terminal(services.save_receipt(dir, result)?))
+}
+
+fn prepare_exchange(
     profile: &crate::Profile,
     mut row: Value,
     mut perspective: Value,
-    seats: &Seats,
+    seats: &'static Seats,
     port: u16,
     event: &str,
+    wait_ms: Option<u64>,
     dir: &Path,
-    services: &DeclaredServices,
-) -> Result<Value, String> {
+    services: DeclaredServices,
+) -> Result<RuyiPreparation, String> {
     // Both event paths replace the current announcement, including clearing an
     // old services key. A beam failure must not preserve a stale declaration.
     services.apply_to(&mut row);
     let signal = match seats.signal() {
         Ok(signal) => signal,
-        Err(error) => return Ok(receipt("refused", row, Vec::new(), &error)),
+        Err(error) => {
+            return finish_exchange_terminal(
+                event,
+                wait_ms,
+                dir,
+                &services,
+                receipt("refused", row, Vec::new(), &error),
+            )
+        }
     };
     row["harmonia_sha"] = json!(HARMONIA_BUILD_SHA);
     if let Some(signal) = declaration_signal(&row) {
-        return Ok(receipt("pre-declaration", row, Vec::new(), signal));
+        return finish_exchange_terminal(
+            event,
+            wait_ms,
+            dir,
+            &services,
+            receipt("pre-declaration", row, Vec::new(), signal),
+        );
     }
 
     let Some(mac) = row
@@ -354,7 +439,13 @@ fn exchange(
         .filter(|mac| valid_mac(mac))
         .map(str::to_owned)
     else {
-        return Ok(receipt("refused", row, Vec::new(), "ruyi-mac-invalid"));
+        return finish_exchange_terminal(
+            event,
+            wait_ms,
+            dir,
+            &services,
+            receipt("refused", row, Vec::new(), "ruyi-mac-invalid"),
+        );
     };
     let is_gateway = self_is_gateway(&perspective, port, &row);
     let host = if is_gateway {
@@ -363,7 +454,13 @@ fn exchange(
         match default_gateway() {
             Ok(gateway) => gateway,
             Err(error) => {
-                return Ok(receipt("gateway-unreachable", row, Vec::new(), &error));
+                return finish_exchange_terminal(
+                    event,
+                    wait_ms,
+                    dir,
+                    &services,
+                    receipt("gateway-unreachable", row, Vec::new(), &error),
+                );
             }
         }
     };
@@ -380,48 +477,127 @@ fn exchange(
             } else {
                 "refused"
             };
-            return Ok(receipt(state, row, Vec::new(), &error));
+            return finish_exchange_terminal(
+                event,
+                wait_ms,
+                dir,
+                &services,
+                receipt(state, row, Vec::new(), &error),
+            );
         }
     };
     if !roster.is_object() || roster.get("ok").and_then(Value::as_bool) == Some(false) {
-        return Ok(receipt("refused", row, Vec::new(), "ruyi-roster-malformed"));
+        return finish_exchange_terminal(
+            event,
+            wait_ms,
+            dir,
+            &services,
+            receipt("refused", row, Vec::new(), "ruyi-roster-malformed"),
+        );
     }
     if !roster_schema_matches(&roster) {
-        return Ok(receipt(
-            "refused",
-            row,
-            Vec::new(),
-            "ruyi-roster-schema-foreign",
-        ));
+        return finish_exchange_terminal(
+            event,
+            wait_ms,
+            dir,
+            &services,
+            receipt("refused", row, Vec::new(), "ruyi-roster-schema-foreign"),
+        );
     }
     let staves = match roster.get("staves") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(staves)) if staves.iter().all(Value::is_object) => staves.clone(),
-        _ => return Ok(receipt("refused", row, Vec::new(), "ruyi-roster-malformed")),
+        _ => {
+            return finish_exchange_terminal(
+                event,
+                wait_ms,
+                dir,
+                &services,
+                receipt("refused", row, Vec::new(), "ruyi-roster-malformed"),
+            )
+        }
     };
     for stave in &staves {
         if stave
             .get("schema")
             .is_some_and(|schema| schema.as_str() != Some(ROW_SCHEMA))
         {
-            return Ok(receipt(
-                "refused",
-                row,
-                staves.clone(),
-                "ruyi-row-schema-foreign",
-            ));
+            return finish_exchange_terminal(
+                event,
+                wait_ms,
+                dir,
+                &services,
+                receipt("refused", row, staves.clone(), "ruyi-row-schema-foreign"),
+            );
         }
     }
     if let Err(error) = accumulate(&mut perspective, &roster, &staves, &mac) {
-        return Ok(receipt("refused", row, staves, &error));
+        return finish_exchange_terminal(
+            event,
+            wait_ms,
+            dir,
+            &services,
+            receipt("refused", row, staves, &error),
+        );
     }
     let household_trust = observe_household_trust(profile, event, &roster, &staves, is_gateway);
-    persist_household_trust(dir, &household_trust.receipt);
+    let fetch_plan = household_trust.fetch_plan.clone();
+    Ok(RuyiPreparation::Prepared(PreparedRuyiRegistration {
+        fetch_plan,
+        profile: profile.clone(),
+        row,
+        perspective,
+        seats,
+        event: event.to_owned(),
+        wait_ms,
+        dir: dir.to_path_buf(),
+        services,
+        roster,
+        staves,
+        is_gateway,
+        signal: signal.to_owned(),
+        household_trust,
+        put_url: format!("{url}/{mac}"),
+    }))
+}
+
+pub(crate) fn stage_put(
+    prepared: PreparedRuyiRegistration,
+    fetch_result: Option<Result<(u16, Value), String>>,
+) -> Result<RuyiPutStage, String> {
+    let PreparedRuyiRegistration {
+        fetch_plan,
+        profile,
+        row,
+        mut perspective,
+        seats,
+        event,
+        wait_ms,
+        dir,
+        services,
+        roster,
+        staves,
+        is_gateway,
+        signal,
+        household_trust,
+        put_url,
+    } = prepared;
+    let mut household_trust = household_trust;
+    household_trust.fetch_plan = fetch_plan;
+    let household_trust = if household_trust.fetch_plan.is_some() {
+        crate::atoms::ask::ruyi::registrant::apply_household_trust_fetch_result(
+            household_trust,
+            fetch_result.unwrap_or_else(|| Err("household-trust-fetch-result-absent".into())),
+        )
+    } else {
+        household_trust
+    };
+    persist_household_trust(&dir, &household_trust.receipt);
     if !household_trust.receipt["gateway_seat"].is_null() {
         perspective["gateway_seat"] = household_trust.receipt["gateway_seat"].clone();
     }
     let held_back_by = crate::interactables::reconcile_ruyi_with_household_trust(
-        profile,
+        &profile,
         &row,
         &roster,
         &staves,
@@ -440,27 +616,56 @@ fn exchange(
     // matching staves row; do not replace that evidence with the unadorned seat.
     if let Ok(seat) = &seats.perspective {
         if let Err(error) = seat.validate_ruyi(&perspective) {
-            return Ok(receipt("refused", row, staves, &error));
+            return finish_exchange_terminal(
+                &event,
+                wait_ms,
+                &dir,
+                &services,
+                receipt("refused", row, staves, &error),
+            )
+            .map(|terminal| match terminal {
+                RuyiPreparation::Terminal(result) => RuyiPutStage::Terminal(result),
+                RuyiPreparation::Prepared(_) => unreachable!("terminal helper prepares no PUT"),
+            });
         }
     }
     let mut payload = row.clone();
     payload["fire_seal"] = row.get("fire_seal").cloned().unwrap_or(Value::Null);
     payload["perspective"] = perspective.clone();
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
-    // The row and its finalized perspective travel in the single post-reconcile PUT.
-    let put = crate::atoms::ask::beam::put_json(&format!("{url}/{mac}"), &bytes);
+    Ok(RuyiPutStage::Pending(PendingRuyiPut {
+        url: put_url,
+        bytes,
+        row,
+        staves,
+        signal,
+        held_back_by,
+        is_gateway,
+        perspective,
+        seats,
+        event,
+        wait_ms,
+        dir,
+        services,
+    }))
+}
+
+pub(crate) fn finalize(
+    pending: PendingRuyiPut,
+    put_result: Result<String, String>,
+) -> Result<Value, String> {
     let mut result = receipt(
-        if is_gateway {
+        if pending.is_gateway {
             "self-is-gateway"
         } else {
             "registered"
         },
-        row,
-        staves,
-        signal,
+        pending.row,
+        pending.staves,
+        &pending.signal,
     );
-    result["held_back_by"] = json!(held_back_by);
-    if let Err(error) = put {
+    result["held_back_by"] = json!(pending.held_back_by);
+    if let Err(error) = put_result {
         result["state"] = json!(if error == "ruyi-gateway-unreachable" {
             "gateway-unreachable"
         } else {
@@ -468,16 +673,22 @@ fn exchange(
         });
         result["first_missing_signal"] = json!(error);
     }
-    if validate_own_receipt_with_seat(&mut result, seats.register.as_ref().ok()) {
-        return Ok(result);
+    let receipt_refused =
+        validate_own_receipt_with_seat(&mut result, pending.seats.register.as_ref().ok());
+    if !receipt_refused {
+        let bytes = serde_json::to_vec(&pending.perspective).map_err(|error| error.to_string())?;
+        super::write_state_bytes_atomic(&ruyi_path(), &bytes)?;
     }
-    let bytes = serde_json::to_vec(&perspective).map_err(|error| error.to_string())?;
-    super::write_state_bytes_atomic(&ruyi_path(), &bytes)?;
-    Ok(result)
+    result["event"] = json!(pending.event);
+    if let Some(wait_ms) = pending.wait_ms {
+        result["staff_start_wait_ms"] = json!(wait_ms);
+    }
+    amend_update_set_held_back_by(&pending.dir, &result["held_back_by"])?;
+    pending.services.save_receipt(&pending.dir, result)
 }
 
 /// StaffStart uses the existing self envelope; it never applies or moves a rung.
-pub(crate) fn announce() -> Result<Value, String> {
+pub(crate) fn prepare_announce() -> Result<RuyiPreparation, String> {
     let services = DeclaredServices::read();
     #[cfg(any(test, feature = "test-facade"))]
     let receipt_root = std::env::var_os("HARMONIA_RECEIPTS_ROOT")
@@ -493,7 +704,13 @@ pub(crate) fn announce() -> Result<Value, String> {
     };
     let identity = match local_identity() {
         Ok(identity) => identity,
-        Err(error) => return save_identity_absent(&dir, "staff-start", &error),
+        Err(error) => {
+            return Ok(RuyiPreparation::Terminal(save_identity_absent(
+                &dir,
+                "staff-start",
+                &error,
+            )?))
+        }
     };
     let (profile, _) = match crate::device_profile::resolve_certificate_profile() {
         Ok(profile) => profile,
@@ -507,7 +724,7 @@ pub(crate) fn announce() -> Result<Value, String> {
             result["event"] = json!("staff-start");
             result["staff_start_wait_ms"] = json!(0);
             result["detail"] = json!(error);
-            return services.save_receipt(&dir, result);
+            return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
         }
     };
     let Some(port) = port() else {
@@ -519,7 +736,7 @@ pub(crate) fn announce() -> Result<Value, String> {
         );
         result["event"] = json!("staff-start");
         result["staff_start_wait_ms"] = json!(0);
-        return services.save_receipt(&dir, result);
+        return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
     };
     match fs::metadata(crate::device_profile::device_profile_certificate_path()) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -531,7 +748,7 @@ pub(crate) fn announce() -> Result<Value, String> {
             );
             result["event"] = json!("staff-start");
             result["staff_start_wait_ms"] = json!(0);
-            return services.save_receipt(&dir, result);
+            return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
         }
         Err(error) => return Err(format!("ruyi-profile-read-failed: {error}")),
         Ok(_) => {}
@@ -549,7 +766,7 @@ pub(crate) fn announce() -> Result<Value, String> {
                     );
                     result["event"] = json!("staff-start");
                     result["staff_start_wait_ms"] = json!(wait_ms);
-                    return services.save_receipt(&dir, result);
+                    return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
                 }
                 Err(error) => return Err(format!("ruyi-state-read-failed: {error}")),
                 Ok(_) => {}
@@ -564,7 +781,7 @@ pub(crate) fn announce() -> Result<Value, String> {
             let mut result = receipt("pre-declaration", Value::Null, Vec::new(), &signal);
             result["event"] = json!("staff-start");
             result["staff_start_wait_ms"] = json!(wait_ms);
-            return services.save_receipt(&dir, result);
+            return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
         }
     }
     // Cooked declarations remain available even when the staff is not ready.
@@ -579,7 +796,7 @@ pub(crate) fn announce() -> Result<Value, String> {
         );
         result["event"] = json!("staff-start");
         result["staff_start_wait_ms"] = json!(wait_ms);
-        return services.save_receipt(&dir, result);
+        return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
     };
     let mut row = refresh_self_row_from_local_beam(row, &profile, HARMONIA_BUILD_SHA);
     let release_identity = caduceus_port().and_then(fetch_local_release_identity);
@@ -592,9 +809,15 @@ pub(crate) fn announce() -> Result<Value, String> {
         }
     }
     prior["self"] = row.clone();
-    let mut result = exchange(&profile, row, prior, seats, port, "staff-start", &dir, &services)?;
-    result["event"] = json!("staff-start");
-    result["staff_start_wait_ms"] = json!(wait_ms);
-    amend_update_set_held_back_by(&dir, &result["held_back_by"])?;
-    services.save_receipt(&dir, result)
+    prepare_exchange(
+        &profile,
+        row,
+        prior,
+        seats,
+        port,
+        "staff-start",
+        Some(wait_ms),
+        &dir,
+        services,
+    )
 }

@@ -156,6 +156,10 @@ impl Invocation {
 mod invocation_face {
     pub(crate) struct Mint(());
 
+    pub(super) fn staff_start() -> super::Invocation {
+        mint_for("ruyi-announce", true)
+    }
+
     pub(super) fn mint(args: &[String]) -> super::Invocation {
         let applies = args.iter().any(|arg| arg == "--apply")
             || args.first().is_some_and(|arg| {
