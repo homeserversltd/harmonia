@@ -212,6 +212,7 @@ mod mutation {
             atoms::r#do::build_aur_pinned::aur_build_pinned(authorization, invocation, || {
                 atoms::r#do::build_aur_pinned::aur_build_pinned_action(
                     authorization,
+                    invocation,
                     receipt_dir,
                     receipt_name,
                     package,

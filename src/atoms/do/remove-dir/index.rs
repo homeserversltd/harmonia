@@ -223,12 +223,12 @@ pub(crate) fn remove_authorized(
     invocation: InvocationKey,
     root: &Path,
 ) -> Result<(), String> {
-    remove(authorization, root)?;
+    remove(authorization, invocation, root)?;
     let _ = (authorization, invocation);
     Ok(())
 }
 
-pub(crate) fn remove(authorization: &ActionAuthorization, root: &Path) -> Result<(), String> {
+fn remove(authorization: &ActionAuthorization, _invocation: InvocationKey, root: &Path) -> Result<(), String> {
     crate::atoms::projectio::act_remove_tree(authorization, root, crate::atoms::projectio::RemoveTree::Tree, false)
         .map_err(|e| e.to_string())
 }
@@ -253,6 +253,7 @@ fn cleanup_link_stage(
 
 fn restore_node(
     authorization: &ActionAuthorization,
+    invocation: InvocationKey,
     base: &Path,
     n: &Node,
 ) -> Result<(), String> {
@@ -277,7 +278,7 @@ fn restore_node(
         if n.relative.is_empty() {
             return Err(format!("remove-dir-root-kind-conflict {}", p.display()));
         }
-        remove(authorization, &p)?;
+        remove(authorization, invocation, &p)?;
     }
     match n.kind {
         Kind::Directory => {
@@ -290,7 +291,7 @@ fn restore_node(
                     .map_err(|e| e.to_string())?;
             }
             for c in &n.children {
-                restore_node(authorization, base, c)?
+                restore_node(authorization, invocation, base, c)?
             }
         }
         Kind::File => {
@@ -393,8 +394,9 @@ fn restore_attrs(
     Ok(())
 }
 
-pub(crate) fn restore(
+fn restore(
     authorization: &ActionAuthorization,
+    invocation: InvocationKey,
     base: &Path,
     image: &Image,
 ) -> Result<(), String> {
@@ -417,7 +419,7 @@ pub(crate) fn restore(
             authorization, parent, std::ffi::OsStr::new(".remove-dir-restore-"),
         ).map_err(|e| e.to_string())?;
         let staged = scratch.join("image");
-        let result = restore(authorization, &staged, image).and_then(|()| {
+        let result = restore(authorization, invocation, &staged, image).and_then(|()| {
             crate::atoms::projectio::act_exchange_back(authorization, &staged, base, false)
                 .map_err(|e| e.to_string())
         });
@@ -429,7 +431,7 @@ pub(crate) fn restore(
             (Err(error), Err(cleanup)) => Err(format!("{error}; remove-dir-stage-cleanup-failed: {cleanup}")),
         };
     }
-    restore_node(authorization, base, &image.root)?;
+    restore_node(authorization, invocation, base, &image.root)?;
     fn prune(authorization: &ActionAuthorization, dir: &fs::File, path: &Path, n: Option<&Node>) -> Result<(), String> {
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::ffi::OsStrExt;
@@ -521,17 +523,17 @@ pub(crate) fn replace_authorized(
     };
     let result = (|| {
         if old.is_some() {
-            remove(a, root)?;
+            remove(a, i, root)?;
         }
-        restore(a, root, replacement)
+        restore(a, i, root, replacement)
     })();
     if let Err(original) = result {
         let rollback = (|| {
             if let Some(image) = old.as_ref() {
-                restore(a, root, image)?;
+                restore(a, i, root, image)?;
             } else {
                 match fs::symlink_metadata(root) {
-                    Ok(_) => remove(a, root)?,
+                    Ok(_) => remove(a, i, root)?,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
                     Err(e) => return Err(format!("remove-dir-stat {}: {e}", root.display())),
                 }
@@ -558,9 +560,9 @@ pub(crate) fn operate(
         return Err("remove-dir-path-absent".into());
     }
     let image = capture(root)?;
-    remove(a, root)?;
+    remove(a, i, root)?;
     if let Some(x) = restore_image {
-        restore(a, root, x)?
+        restore(a, i, root, x)?
     };
     let _ = (a, i);
     Ok(image)

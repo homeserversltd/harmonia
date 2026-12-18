@@ -35,6 +35,7 @@ pub(crate) fn check(
 
 pub(crate) fn aur_build_pinned_action(
     authorization: &ActionAuthorization,
+    invocation: InvocationKey,
     receipt_dir: &Path,
     receipt_name: &str,
     package: &str,
@@ -93,6 +94,7 @@ pub(crate) fn aur_build_pinned_action(
 
     let result = prepare_and_build(
         authorization,
+        invocation,
         &lock,
         package,
         &build_dir,
@@ -345,8 +347,9 @@ pub(crate) fn build_pinned(
     )?;
     Ok(outcome)
 }
-pub(crate) fn prepare_and_build(
+fn prepare_and_build(
     authorization: &ActionAuthorization,
+    invocation: InvocationKey,
     lock: &AurRatchetLock,
     package: &str,
     build_dir: &Path,
@@ -360,7 +363,7 @@ pub(crate) fn prepare_and_build(
     projectio::act_scratch_make_dir(authorization, build_dir.parent().unwrap_or_else(|| Path::new(".")))
         .map_err(|e| format!("aur-build-root-create-failed: {e}"))?;
     if let Some(source) = source_dir {
-        copy_dir(authorization, Path::new(source), build_dir)?;
+        copy_dir(authorization, invocation, Path::new(source), build_dir)?;
     } else {
         let url = lock
             .aur_url
@@ -396,9 +399,9 @@ pub(crate) fn prepare_and_build(
             verified.stdout.trim()
         ));
     }
-    prepare_build_dir_for_builder(authorization, build_dir, builder)?;
-    let pkgver_neutralized = neutralize_pkgver_function(authorization, build_dir, builder, timeout_secs)?;
-    let makepkg = makepkg_command(builder, timeout_secs, build_dir)?;
+    prepare_build_dir_for_builder(authorization, invocation, build_dir, builder)?;
+    let pkgver_neutralized = neutralize_pkgver_function(authorization, invocation, build_dir, builder, timeout_secs)?;
+    let makepkg = makepkg_command(authorization, invocation, builder, timeout_secs, build_dir)?;
     let produced = if makepkg.ok {
         pinned_pkg_tar(build_dir, package, &lock.pinned_version)?
     } else {
@@ -407,8 +410,9 @@ pub(crate) fn prepare_and_build(
     Ok((makepkg, produced, pkgver_neutralized))
 }
 
-pub(crate) fn neutralize_pkgver_function(
+fn neutralize_pkgver_function(
     authorization: &ActionAuthorization,
+    _invocation: InvocationKey,
     build_dir: &Path,
     builder: &str,
     timeout_secs: u64,
@@ -478,7 +482,9 @@ pub(crate) fn neutralize_pkgver_function_text(text: &str) -> Result<(String, boo
     Ok((rendered, changed))
 }
 
-pub(crate) fn makepkg_command(
+fn makepkg_command(
+    _authorization: &ActionAuthorization,
+    _invocation: InvocationKey,
     builder: &str,
     timeout_secs: u64,
     cwd: &Path,
@@ -566,7 +572,7 @@ pub(crate) fn current_pkg_tar(build_dir: &Path, package: &str) -> Result<Option<
     }
 }
 
-pub(crate) fn prepare_build_dir_for_builder(authorization: &ActionAuthorization, build_dir: &Path, builder: &str) -> Result<(), String> {
+fn prepare_build_dir_for_builder(authorization: &ActionAuthorization, invocation: InvocationKey, build_dir: &Path, builder: &str) -> Result<(), String> {
     // The copy-tree act carries links; do not let them reach makepkg even
     // when no ownership change is needed for a non-root builder.
     refuse_build_symlinks(build_dir)?;
@@ -580,7 +586,7 @@ pub(crate) fn prepare_build_dir_for_builder(authorization: &ActionAuthorization,
     }
     let uid = unsafe { (*passwd).pw_uid };
     let gid = unsafe { (*passwd).pw_gid };
-    chown_recursive(authorization, build_dir, uid, gid)
+    chown_recursive(authorization, invocation, build_dir, uid, gid)
 }
 fn refuse_build_symlinks(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| format!("aur-build-dir-chown-failed {}: {e}", path.display()))?;
@@ -592,13 +598,14 @@ fn refuse_build_symlinks(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn copy_dir(authorization: &ActionAuthorization, src: &Path, dst: &Path) -> Result<(), String> {
+fn copy_dir(authorization: &ActionAuthorization, _invocation: InvocationKey, src: &Path, dst: &Path) -> Result<(), String> {
     projectio::act_scratch_copy_tree(authorization, src, dst).map_err(|e| format!("aur-source-copy-failed: {e}"))
 }
 
 #[cfg(unix)]
-pub(crate) fn chown_recursive(
+fn chown_recursive(
     authorization: &ActionAuthorization,
+    invocation: InvocationKey,
     path: &Path,
     uid: libc::uid_t,
     gid: libc::gid_t,
@@ -609,7 +616,7 @@ pub(crate) fn chown_recursive(
     if metadata.is_dir() {
         for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            chown_recursive(authorization, &entry.path(), uid, gid)?;
+            chown_recursive(authorization, invocation, &entry.path(), uid, gid)?;
         }
     }
     Ok(())

@@ -30,8 +30,9 @@ fn checked_exchange_paths(left: &Path, right: &Path) -> Result<(), String> {
     { let _ = (l, r); Err("make-link-exchange-unsupported".into()) }
 }
 #[cfg(unix)]
-pub(crate) fn converge(
+fn converge(
     authorization: &ActionAuthorization,
+    _invocation: InvocationKey,
     source: &Path,
     link: &Path,
     policy: CollisionPolicy,
@@ -152,8 +153,9 @@ fn converge_with_scratch(
     })
 }
 #[cfg(not(unix))]
-pub(crate) fn converge(
+fn converge(
     _: &ActionAuthorization,
+    _: InvocationKey,
     _: &Path,
     _: &Path,
     _: CollisionPolicy,
@@ -166,11 +168,11 @@ pub(crate) fn converge(
 #[cfg(unix)]
 pub(crate) fn symlink(
     authorization: &ActionAuthorization,
-    _invocation: InvocationKey,
+    invocation: InvocationKey,
     target: &Path,
     link: &Path,
 ) -> Result<(), String> {
-    converge(authorization, target, link, CollisionPolicy::Refuse, None, None).map(|_| ())
+    converge(authorization, invocation, target, link, CollisionPolicy::Refuse, None, None).map(|_| ())
 }
 #[cfg(unix)]
 pub(crate) fn symlink_scratch(

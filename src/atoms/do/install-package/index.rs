@@ -1308,7 +1308,7 @@ pub(crate) fn write_pin_witness(
     )
 }
 
-pub(crate) fn run_apt_command(
+fn run_apt_command(
     receipt_dir: &Path,
     name: &str,
     program: &str,

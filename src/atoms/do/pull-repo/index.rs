@@ -969,7 +969,7 @@ impl Drop for SourceStagingGuard {
     }
 }
 
-pub(crate) fn promote_staged_source(authorization: &crate::atoms::comparison::ActionAuthorization, stage: &Path, destination: &Path) -> Result<(), String> {
+fn promote_staged_source(authorization: &crate::atoms::comparison::ActionAuthorization, _invocation: crate::atoms::r#do::InvocationKey, stage: &Path, destination: &Path) -> Result<(), String> {
     let parent = destination
         .parent()
         .ok_or_else(|| "destination-has-no-parent".to_string())?;
@@ -1002,7 +1002,7 @@ pub(crate) fn promote_staged_source(authorization: &crate::atoms::comparison::Ac
     }
 }
 
-pub(crate) fn discard_staged_source(stage: &Path) {
+fn discard_staged_source(stage: &Path) {
     let _ = crate::atoms::attest::scratch_remove_tree(stage);
 }
 
@@ -1371,7 +1371,7 @@ pub(crate) fn acquire_source(
                 |stage_exists| if *stage_exists { comparison::DiffDecision::Different } else { comparison::DiffDecision::Empty },
                 |authorization, _| {
                     promotion_acted.set(true);
-                    crate::atoms::r#do::pull_repo::promote_staged_source(&authorization, &stage, &plan.destination)
+                    crate::atoms::r#do::pull_repo::promote_staged_source(&authorization, invocation, &stage, &plan.destination)
                 },
                 |_| serde_json::Value::Null,
             ).and_then(|run| match run {
