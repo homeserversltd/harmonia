@@ -437,25 +437,6 @@ fn validate_raw_managed_file_categories(raw: &Value, required: bool) -> Result<(
     Ok(())
 }
 
-pub(crate) fn validate_profile_managed_file_categories(
-    profile: &crate::Profile,
-    module_root: &Path,
-    required: bool,
-) -> Result<(), String> {
-    for module in &profile.modules {
-        let path = crate::bands::stage_profile::resolve_module_dir(module_root, module)?
-            .join("manifest.json");
-        if path.exists() && is_ladder_manifest(&path) {
-            let profile_index = module_root
-                .parent()
-                .map(|profile_root| profile_root.join("index.json"))
-                .filter(|path| path.is_file());
-            load_ladder_manifest_with_context(&path, required, profile_index.as_deref())?;
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_package_pins(pins: &BTreeMap<String, String>) -> Result<(), String> {
     for (name, version) in pins {
         if name.is_empty()
@@ -529,7 +510,7 @@ pub(crate) fn validate_package_ceiling_module(
 }
 
 fn lower_service_runtime_steps(manifest: &mut LadderManifest) -> Result<(), String> {
-    crate::bands::service_runtime::lower_service_runtime_steps(manifest)
+    crate::tools::service_runtime::lower_service_runtime_steps(manifest)
 }
 
 pub(crate) fn is_lowered_service_runtime_converge(step: &LadderStep) -> bool {
@@ -999,7 +980,7 @@ fn validate_routine(
                     defect,
                 }
             })?;
-            crate::bands::hermes_maintenance::validate_daily_window_args(&resolved).map_err(
+            crate::tools::routine::validate_daily_window_args(&resolved).map_err(
                 |defect| LadderValidationError {
                     step_id: step.step_id.clone(),
                     defect,

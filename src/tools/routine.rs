@@ -332,14 +332,14 @@ pub(crate) fn validate_tool_semantics(
                 }
             })
         }
-        ("files", "managed-files") => crate::bands::managed_files::parse_managed_file_modes(args)
+        ("files", "managed-files") => crate::atoms::ask::parse_managed_file_modes(args)
             .map(|_| ())
             .map_err(|defect| LadderValidationError {
                 step_id: step_id.into(),
                 defect,
             }),
         ("files", "metadata") => validate_files_metadata_args(step_id, args),
-        ("files", "json-key-proposal") => crate::interactables::json_key::validate_args(args)
+        ("files", "json-key-proposal") => validate_json_key_args(args)
             .map_err(|defect| LadderValidationError {
                 step_id: step_id.into(),
                 defect,
@@ -367,7 +367,7 @@ pub(crate) fn validate_tool_semantics(
             })
         }
         ("hermes-maintenance", "converge") => {
-            crate::bands::hermes_maintenance::validate_args(args).map_err(|defect| {
+            validate_hermes_maintenance_args(args).map_err(|defect| {
                 LadderValidationError {
                     step_id: step_id.into(),
                     defect,
@@ -395,7 +395,7 @@ pub(crate) struct ProjectedRoutineChild {
     pub permutation: String,
     pub args: BTreeMap<String, Value>,
     pub on_failure: OnFailure,
-    pub band: crate::bands::Band,
+    pub band: crate::tools::Placement,
 }
 
 pub(crate) fn project_routine_children(
@@ -442,7 +442,6 @@ pub(crate) fn project_routine_children(
             validate_command_precondition(&step.step_id, &child.tool, permutation, &args)?;
             let band = declaration
                 .placement
-                .map(crate::tools::Placement::band)
                 .ok_or_else(|| LadderValidationError {
                     step_id: step.step_id.clone(),
                     defect: format!(
@@ -462,7 +461,7 @@ pub(crate) fn project_routine_children(
         .collect()
 }
 
-pub(crate) fn placement_for_step(step: &ValidatedStep) -> Result<crate::bands::Band, String> {
+pub(crate) fn placement_for_step(step: &ValidatedStep) -> Result<crate::tools::Placement, String> {
     if step.tool == "routine" {
         return Err(format!("routine-has-no-band step_id={}", step.step_id));
     }
@@ -476,7 +475,6 @@ pub(crate) fn placement_for_step(step: &ValidatedStep) -> Result<crate::bands::B
         })?;
     permutation
         .placement
-        .map(crate::tools::Placement::band)
         .ok_or_else(|| {
             format!(
                 "unknown-tool-band tool={} permutation={}",
@@ -506,4 +504,186 @@ pub(crate) fn project_manifest_routines(
 fn is_optional_routine_reference(map: &Map<String, Value>) -> bool {
     map.get("from").and_then(Value::as_str).is_some()
         && map.keys().all(|key| key == "from" || key == "default")
+}
+
+pub(crate) fn validate_daily_window_args(args: &BTreeMap<String, Value>) -> Result<(), String> {
+    match args.get("daily_window") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(value)) => parse_daily_window(value),
+        Some(_) => Err("hermes-maintenance-daily-window-malformed".into()),
+    }
+}
+
+pub(crate) fn validate_hermes_maintenance_args(args: &BTreeMap<String, Value>) -> Result<(), String> {
+    validate_daily_window_args(args)?;
+    let component = args.get("component").and_then(Value::as_str).ok_or("component-required")?;
+    if component.is_empty() || component.len() > 64
+        || !component.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("component-invalid".into());
+    }
+    let upstream_url = args.get("upstream_url").and_then(Value::as_str).ok_or("upstream-url-required")?;
+    if !maintenance_safe_url(upstream_url) {
+        return Err("upstream-url-invalid".into());
+    }
+    let owner = args
+        .get("owner")
+        .and_then(Value::as_str)
+        .ok_or("owner-name-required")?;
+    if owner.is_empty()
+        || owner.len() > 64
+        || !owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("owner-must-be-account-name-not-path".into());
+    }
+    for name in ["source_root", "launcher"] {
+        let value = args
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{name}-required"))?;
+        if !Path::new(value).is_absolute() || value.contains('\0') {
+            return Err(format!("{name}-must-be-absolute-path"));
+        }
+    }
+    let source_root = Path::new(
+        args.get("source_root")
+            .and_then(Value::as_str)
+            .ok_or("source_root-required")?,
+    );
+    let launcher = Path::new(
+        args.get("launcher")
+            .and_then(Value::as_str)
+            .ok_or("launcher-required")?,
+    );
+    validate_launcher_declaration(owner, source_root, launcher)?;
+    if args
+        .get("branch")
+        .is_some_and(|value| value.as_str().is_none())
+    {
+        return Err("branch-must-be-string".into());
+    }
+    if args
+        .get("branch")
+        .and_then(Value::as_str)
+        .is_some_and(|branch| branch != "main")
+    {
+        return Err("upstream-branch-must-be-main".into());
+    }
+    Ok(())
+}
+
+fn validate_launcher_declaration(
+    owner: &str,
+    source_root: &Path,
+    launcher: &Path,
+) -> Result<(), String> {
+    // Declaration validation is lexical and host-free. Account resolution and
+    // filesystem custody checks belong to observe/launcher binding.
+    let rejected = launcher.display();
+    let allowed_external = std::path::PathBuf::from(format!("/home/{owner}/.local/bin/hermes"));
+    let allowed_internal = source_root.join(".hermes/bin/hermes");
+    if launcher.as_os_str() == allowed_external.as_os_str()
+        || launcher.as_os_str() == allowed_internal.as_os_str()
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "hermes-maintenance-launcher-declaration-not-converging: {rejected}"
+        ))
+    }
+}
+
+fn parse_daily_window(value: &str) -> Result<(), String> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 11
+        || bytes[2] != b':'
+        || bytes[5] != b'-'
+        || bytes[8] != b':'
+        || [0, 1, 3, 4, 6, 7, 9, 10]
+            .into_iter()
+            .any(|index| !bytes[index].is_ascii_digit())
+    {
+        return Err("hermes-maintenance-daily-window-malformed".into());
+    }
+    let start_hour = daily_window_two_digits(&bytes[0..2]);
+    let start_minute = daily_window_two_digits(&bytes[3..5]);
+    let end_hour = daily_window_two_digits(&bytes[6..8]);
+    let end_minute = daily_window_two_digits(&bytes[9..11]);
+    if start_hour > 23 || end_hour > 23 || start_minute > 59 || end_minute > 59 {
+        return Err("hermes-maintenance-daily-window-time-invalid".into());
+    }
+    let start_minute = start_hour * 60 + start_minute;
+    let end_minute = end_hour * 60 + end_minute;
+    if end_minute <= start_minute {
+        return Err("hermes-maintenance-daily-window-reversed".into());
+    }
+    Ok(())
+}
+
+fn daily_window_two_digits(bytes: &[u8]) -> u16 {
+    u16::from(bytes[0] - b'0') * 10 + u16::from(bytes[1] - b'0')
+}
+
+fn maintenance_safe_url(value: &str) -> bool {
+    if value.is_empty() || value.starts_with('-') || value.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        || value.contains('?') || value.contains('#') || value.contains('\\') {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if ["token=", "secret=", "password=", "private_key", "access_key"].iter().any(|marker| lower.contains(marker)) {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        return !authority.is_empty() && !authority.contains('@') && rest.contains('/');
+    }
+    if let Some(rest) = value.strip_prefix("ssh://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        return !authority.is_empty() && (!authority.contains('@') || authority.strip_prefix("git@").is_some_and(|host| !host.is_empty() && !host.contains('@'))) && rest.contains('/');
+    }
+    value.strip_prefix("git@").and_then(|rest| rest.split_once(':'))
+        .is_some_and(|(host, path)| !host.is_empty() && !host.contains('@') && !path.is_empty())
+}
+
+
+fn json_key_target_allowed(target: &Path) -> Result<(), String> {
+    if !target.is_absolute()
+        || target
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err("json-key-target-path-invalid".into());
+    }
+    crate::atoms::files::validate_interactable_target(target)?;
+    if target == Path::new("/etc/appliance/profile.json")
+        || target == Path::new("/etc/appliance/config.factory")
+    {
+        return Err("json-key-identity-target-refused".into());
+    }
+    if !matches!(
+        crate::atoms::files::classify_target(target),
+        crate::atoms::files::TargetClass::Config
+    ) {
+        return Err("json-key-config-plane-required".into());
+    }
+    Ok(())
+}
+
+fn validate_json_key_args(args: &BTreeMap<String, Value>) -> Result<(), String> {
+    let target = args
+        .get("target")
+        .and_then(Value::as_str)
+        .ok_or("json-key-target-required")?;
+    json_key_target_allowed(Path::new(target))?;
+    if args.get("key").and_then(Value::as_str).is_none() {
+        return Err("json-key-key-required".into());
+    }
+    let name = args
+        .get("receipt_name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or("json-key-receipt-name-required")?;
+    crate::atoms::files::validate_receipt_name(name)
 }

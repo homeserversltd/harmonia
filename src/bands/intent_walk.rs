@@ -5,7 +5,7 @@ use crate::module_dispatch::{ModuleExecution, ModuleWalkState};
 use crate::tools::ladder::{LadderManifest, OnFailure, ProjectedRoutineChild, ValidatedStep};
 use crate::{OperationOutcome, PackageAuthority, SoftwareApplyAuthorization};
 use crate::bands::config_propose::ConfigActiveLaneGuard;
-use crate::tools::routine::placement_for_step;
+use crate::bands::band_for_step as placement_for_step;
 use crate::{LoadedModule, Profile, UpdateMode};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,8 +45,8 @@ pub(crate) fn declared_bands_for_intent(
                 .get(&step.step_id)
                 .ok_or_else(|| "routine-step-missing".to_string())?;
             for child in children {
-                if INTENT_BANDS.contains(&child.band) && !declared.contains(&child.band) {
-                    declared.push(child.band);
+                if INTENT_BANDS.contains(&crate::bands::Band::from_placement(child.band)) && !declared.contains(&crate::bands::Band::from_placement(child.band)) {
+                    declared.push(crate::bands::Band::from_placement(child.band));
                 }
             }
         } else {
@@ -837,7 +837,7 @@ fn execute_ratchet_binaries_band(
             let children = projected_routines
                 .get(&step.step_id)
                 .ok_or_else(|| "routine-step-missing".to_string())?;
-            if !children.iter().any(|child| child.band == Band::RatchetBinaries) {
+            if !children.iter().any(|child| crate::bands::Band::from_placement(child.band) == Band::RatchetBinaries) {
                 continue;
             }
         } else if placement_for_step(step)? != Band::RatchetBinaries {
@@ -948,7 +948,7 @@ fn execute_ratchet_binaries_band(
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
             {
-                if child.band != Band::RatchetBinaries {
+                if crate::bands::Band::from_placement(child.band) != Band::RatchetBinaries {
                     continue;
                 }
                 let receipt = routine
@@ -1071,7 +1071,7 @@ fn execute_pull_source_band(
             let children = projected_routines
                 .get(&step.step_id)
                 .ok_or_else(|| "routine-step-missing".to_string())?;
-            if !children.iter().any(|child| child.band == Band::PullSource) {
+            if !children.iter().any(|child| crate::bands::Band::from_placement(child.band) == Band::PullSource) {
                 continue;
             }
         } else if placement_for_step(step)? != Band::PullSource {
@@ -1180,7 +1180,7 @@ fn execute_pull_source_band(
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
             {
-                if child.band != Band::PullSource {
+                if crate::bands::Band::from_placement(child.band) != Band::PullSource {
                     continue;
                 }
                 let receipt = routine
@@ -1263,7 +1263,7 @@ fn execute_restart_services_band(
                 .ok_or_else(|| "routine-step-missing".to_string())?;
             if !children
                 .iter()
-                .any(|child| child.band == Band::RestartServices)
+                .any(|child| crate::bands::Band::from_placement(child.band) == Band::RestartServices)
             {
                 continue;
             }
@@ -1401,7 +1401,7 @@ fn execute_restart_services_band(
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
             {
-                if child.band != Band::RestartServices {
+                if crate::bands::Band::from_placement(child.band) != Band::RestartServices {
                     continue;
                 }
                 let receipt = routine
@@ -1657,11 +1657,11 @@ fn execute_compare_band(
                 .ok_or_else(|| "routine-step-missing".to_string())?;
             if !children
                 .iter()
-                .any(|child| child.band == crate::bands::Band::Compare)
+                .any(|child| crate::bands::Band::from_placement(child.band) == crate::bands::Band::Compare)
             {
                 continue;
             }
-        } else if crate::tools::routine::placement_for_step(step)? != crate::bands::Band::Compare {
+        } else if crate::bands::band_for_step(step)? != crate::bands::Band::Compare {
             continue;
         }
         if crate::bands::step_halted(halted_steps, &manifest.id, &step.step_id) {
@@ -1736,7 +1736,7 @@ fn execute_compare_band(
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
             {
-                if child.band != crate::bands::Band::Compare {
+                if crate::bands::Band::from_placement(child.band) != crate::bands::Band::Compare {
                     continue;
                 }
                 let receipt = routine
@@ -1798,11 +1798,11 @@ fn execute_install_packages_band(
                 .ok_or_else(|| "routine-step-missing".to_string())?;
             if !children
                 .iter()
-                .any(|child| child.band == crate::bands::Band::InstallPackages)
+                .any(|child| crate::bands::Band::from_placement(child.band) == crate::bands::Band::InstallPackages)
             {
                 continue;
             }
-        } else if crate::tools::routine::placement_for_step(step)?
+        } else if crate::bands::band_for_step(step)?
             != crate::bands::Band::InstallPackages
         {
             continue;
@@ -1889,7 +1889,7 @@ fn execute_install_packages_band(
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
             {
-                if child.band != crate::bands::Band::InstallPackages {
+                if crate::bands::Band::from_placement(child.band) != crate::bands::Band::InstallPackages {
                     continue;
                 }
                 let receipt = routine
@@ -1959,10 +1959,10 @@ fn execute_backfill_files_band(
             let children = projected_routines
                 .get(&step.step_id)
                 .ok_or_else(|| "routine-step-missing".to_string())?;
-            if !children.iter().any(|child| child.band == band) {
+            if !children.iter().any(|child| crate::bands::Band::from_placement(child.band) == band) {
                 continue;
             }
-        } else if crate::tools::routine::placement_for_step(&step)? != band {
+        } else if crate::bands::band_for_step(&step)? != band {
             continue;
         }
         if crate::bands::step_halted(halted_steps, &manifest.id, &step.step_id) {
@@ -2045,7 +2045,7 @@ fn execute_backfill_files_band(
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
             {
-                if child.band == band {
+                if crate::bands::Band::from_placement(child.band) == band {
                     let receipt = routine
                         .children
                         .iter()
@@ -2118,11 +2118,11 @@ fn execute_propose_edits_band(
                 .ok_or_else(|| "routine-step-missing".to_string())?;
             if !children
                 .iter()
-                .any(|child| child.band == crate::bands::Band::ProposeEdits)
+                .any(|child| crate::bands::Band::from_placement(child.band) == crate::bands::Band::ProposeEdits)
             {
                 continue;
             }
-        } else if crate::tools::routine::placement_for_step(step)?
+        } else if crate::bands::band_for_step(step)?
             != crate::bands::Band::ProposeEdits
         {
             continue;
@@ -2214,7 +2214,7 @@ fn execute_propose_edits_band(
                 .map(Vec::as_slice)
                 .unwrap_or(&[])
             {
-                if child.band != crate::bands::Band::ProposeEdits {
+                if crate::bands::Band::from_placement(child.band) != crate::bands::Band::ProposeEdits {
                     continue;
                 }
                 let receipt = routine

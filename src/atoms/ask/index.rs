@@ -941,3 +941,61 @@ mod capture_limit_tests {
         assert!(observed.stdout.bytes().all(|b| b == b'a'));
     }
 }
+
+pub(crate) fn parse_managed_file_modes(
+    args: &std::collections::BTreeMap<String, serde_json::Value>,
+) -> Result<std::collections::BTreeMap<String, u32>, String> {
+    let Some(value) = args.get("file_modes") else {
+        return Ok(std::collections::BTreeMap::new());
+    };
+    if value.is_null() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let Some(modes) = value.as_object() else {
+        return Err("managed-files-file-modes-not-object".into());
+    };
+    modes
+        .iter()
+        .map(|(target, value)| {
+            if !Path::new(target).is_absolute() {
+                return Err(format!(
+                    "managed-files-file-mode-target-not-absolute:{target}"
+                ));
+            }
+            let mode = value
+                .as_u64()
+                .filter(|mode| *mode <= 0o777)
+                .ok_or_else(|| format!("managed-files-file-mode-invalid:{target}"))?;
+            Ok((target.clone(), mode as u32))
+        })
+        .collect()
+}
+
+
+/// Return the declared one-level base for an already selected module root.
+pub(crate) fn profile_extends(module_root: &Path) -> Result<Option<String>, String> {
+    let index = module_root.parent().map(|dir| dir.join("index.json"));
+    let Some(index) = index else { return Ok(None) };
+    let text = match std::fs::read_to_string(&index) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("profile-index-read-failed {}: {error}", index.display())),
+    };
+    let raw: serde_json::Value = serde_json::from_str(&text).map_err(|err| format!("profile-index-parse-failed {}: {err}", index.display()))?;
+    match raw.get("extends").or_else(|| raw.get("source_extends")) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => {
+            let id = value.as_str().ok_or_else(|| format!("profile-extends-invalid overlay={} value={value}", raw.get("id").and_then(serde_json::Value::as_str).unwrap_or("<unknown>")))?;
+            validate_profile_id(id)?;
+            Ok(Some(id.to_owned()))
+        }
+    }
+}
+
+pub(crate) fn validate_profile_id(profile_id: &str) -> Result<(), String> {
+    if profile_id.trim().is_empty() || profile_id.contains('/') || profile_id.contains('\\') || profile_id == "." || profile_id == ".." {
+        Err(format!("profile-id-invalid id={profile_id}"))
+    } else {
+        Ok(())
+    }
+}

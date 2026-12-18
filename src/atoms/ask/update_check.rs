@@ -1213,7 +1213,7 @@ fn observe_managed_files(
 ) -> Result<(bool, BTreeSet<PathBuf>), String> {
     let files = crate::bands::managed_files::materialize_managed_files(step, manifest)
         .map_err(|e| format!("update-check-managed-files-materialize-failed:{e}"))?;
-    let modes = crate::bands::managed_files::parse_managed_file_modes(&step.args)
+    let modes = crate::atoms::ask::parse_managed_file_modes(&step.args)
         .map_err(|e| format!("update-check-managed-files-mode-failed:{e}"))?;
     let software_diff = false;
     let mut config_diff = BTreeSet::new();

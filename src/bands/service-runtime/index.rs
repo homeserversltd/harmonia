@@ -5,11 +5,11 @@ pub(crate) mod ratchet_steps;
 pub(crate) mod service_steps;
 
 pub(crate) use lowering::{
-    binary_content_matches, finalize_installed_state_proof, lower_service_runtime_steps,
+    binary_content_matches, finalize_installed_state_proof,
     service_runtime_material_gates, xenia_source_sha_changed,
 };
 #[cfg(test)]
-pub(crate) use lowering::{lower_service_runtime_converge_steps, lower_service_runtime_file_steps};
+pub(crate) use crate::tools::service_runtime::{lower_service_runtime_converge_steps, lower_service_runtime_file_steps};
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

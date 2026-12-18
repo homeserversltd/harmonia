@@ -102,21 +102,6 @@ pub enum Placement {
     ReportHome,
 }
 impl Placement {
-    pub const fn band(self) -> crate::bands::Band {
-        match self {
-            Self::RenewSelf => crate::bands::Band::RenewSelf,
-            Self::PullSource => crate::bands::Band::PullSource,
-            Self::StageProfile => crate::bands::Band::StageProfile,
-            Self::Compare => crate::bands::Band::Compare,
-            Self::InstallPackages => crate::bands::Band::InstallPackages,
-            Self::RatchetBinaries => crate::bands::Band::RatchetBinaries,
-            Self::RestartServices => crate::bands::Band::RestartServices,
-            Self::BackfillFiles => crate::bands::Band::BackfillFiles,
-            Self::ProposeEdits => crate::bands::Band::ProposeEdits,
-            Self::ReportHome => crate::bands::Band::ReportHome,
-        }
-    }
-
     pub const fn name(self) -> &'static str {
         match self {
             Self::RenewSelf => "renew-self",

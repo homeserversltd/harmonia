@@ -45,6 +45,27 @@ pub(crate) enum Band {
     ReportHome,
 }
 
+impl Band {
+    pub(crate) const fn from_placement(placement: crate::tools::Placement) -> Band {
+        match placement {
+            crate::tools::Placement::RenewSelf => Band::RenewSelf,
+            crate::tools::Placement::PullSource => Band::PullSource,
+            crate::tools::Placement::StageProfile => Band::StageProfile,
+            crate::tools::Placement::Compare => Band::Compare,
+            crate::tools::Placement::InstallPackages => Band::InstallPackages,
+            crate::tools::Placement::RatchetBinaries => Band::RatchetBinaries,
+            crate::tools::Placement::RestartServices => Band::RestartServices,
+            crate::tools::Placement::BackfillFiles => Band::BackfillFiles,
+            crate::tools::Placement::ProposeEdits => Band::ProposeEdits,
+            crate::tools::Placement::ReportHome => Band::ReportHome,
+        }
+    }
+}
+
+pub(crate) fn band_for_step(step: &crate::tools::routine::ValidatedStep) -> Result<Band, String> {
+    crate::tools::routine::placement_for_step(step).map(Band::from_placement)
+}
+
 pub(crate) type HaltedSteps = BTreeMap<(String, String), String>;
 
 pub(crate) fn engine_artifact_exhaustion_debt(
@@ -226,9 +247,9 @@ fn record_downstream_blocked_for_module(
     for ((module_id, step_id), origin_band) in halted_steps.iter().filter(|((id, _), _)| id == current_module) {
         let declared = steps.iter().find(|step| &step.step_id == step_id).is_some_and(|step| {
             if step.tool == "routine" {
-                routines.get(step_id).is_some_and(|children| children.iter().any(|child| child.band == band))
+                routines.get(step_id).is_some_and(|children| children.iter().any(|child| crate::bands::Band::from_placement(child.band) == band))
             } else {
-                crate::tools::routine::placement_for_step(step).is_ok_and(|placement| placement == band)
+                crate::bands::band_for_step(step).is_ok_and(|placement| placement == band)
             }
         });
         if !declared { continue; }

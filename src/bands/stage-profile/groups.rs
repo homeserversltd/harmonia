@@ -588,33 +588,9 @@ fn parse_excluded_module_ids(
         .collect()
 }
 
-fn validate_profile_id(profile_id: &str) -> Result<(), String> {
-    if profile_id.trim().is_empty() || profile_id.contains('/') || profile_id.contains('\\') || profile_id == "." || profile_id == ".." {
-        Err(format!("profile-id-invalid id={profile_id}"))
-    } else {
-        Ok(())
-    }
-}
+use crate::atoms::ask::validate_profile_id;
 
-/// Return the declared one-level base for an already selected module root.
-pub(crate) fn profile_extends(module_root: &Path) -> Result<Option<String>, String> {
-    let index = module_root.parent().map(|dir| dir.join("index.json"));
-    let Some(index) = index else { return Ok(None) };
-    let text = match fs::read_to_string(&index) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("profile-index-read-failed {}: {error}", index.display())),
-    };
-    let raw: serde_json::Value = serde_json::from_str(&text).map_err(|err| format!("profile-index-parse-failed {}: {err}", index.display()))?;
-    match raw.get("extends").or_else(|| raw.get("source_extends")) {
-        None | Some(serde_json::Value::Null) => Ok(None),
-        Some(value) => {
-            let id = value.as_str().ok_or_else(|| format!("profile-extends-invalid overlay={} value={value}", raw.get("id").and_then(serde_json::Value::as_str).unwrap_or("<unknown>")))?;
-            validate_profile_id(id)?;
-            Ok(Some(id.to_owned()))
-        }
-    }
-}
+pub(crate) use crate::atoms::ask::profile_extends;
 
 /// Return source exclusions, or inert materialized lineage, for receipt metadata.
 pub(crate) fn profile_excludes(module_root: &Path) -> Result<Option<Vec<String>>, String> {

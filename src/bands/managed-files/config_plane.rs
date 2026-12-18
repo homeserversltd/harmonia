@@ -8,7 +8,7 @@ pub(crate) fn preflight_file_targets(
 ) -> Result<(), String> {
     for step in steps {
         if step.tool != "routine" {
-            if band.is_none() || crate::tools::routine::placement_for_step(step)? == band.unwrap() {
+            if band.is_none() || crate::bands::band_for_step(step)? == band.unwrap() {
                 if let Some(blocker) = structural_file_blocker(step, manifest) {
                     return Err(blocker);
                 }
@@ -23,7 +23,7 @@ pub(crate) fn preflight_file_targets(
             .map(Vec::as_slice)
             .unwrap_or(&[])
         {
-            if band.is_none() || child.band == band.unwrap() {
+            if band.is_none() || crate::bands::Band::from_placement(child.band) == band.unwrap() {
                 let child_step = ValidatedStep {
                     step_id: child.name.clone(),
                     tool: child.tool.clone(),
@@ -172,35 +172,7 @@ pub(crate) fn managed_files_step(
 }
 
 
-pub(crate) fn parse_managed_file_modes(
-    args: &BTreeMap<String, Value>,
-) -> Result<BTreeMap<String, u32>, String> {
-    let Some(value) = args.get("file_modes") else {
-        return Ok(BTreeMap::new());
-    };
-    if value.is_null() {
-        return Ok(BTreeMap::new());
-    }
-    let Some(modes) = value.as_object() else {
-        return Err("managed-files-file-modes-not-object".into());
-    };
-    modes
-        .iter()
-        .map(|(target, value)| {
-            if !Path::new(target).is_absolute() {
-                return Err(format!(
-                    "managed-files-file-mode-target-not-absolute:{target}"
-                ));
-            }
-            let mode = value
-                .as_u64()
-                .filter(|mode| *mode <= 0o777)
-                .ok_or_else(|| format!("managed-files-file-mode-invalid:{target}"))?;
-            Ok((target.clone(), mode as u32))
-        })
-        .collect()
-}
-
+pub(crate) use crate::atoms::ask::parse_managed_file_modes;
 fn apply_managed_file_modes(
     files: &mut [crate::ManagedFileManifest],
     modes: &BTreeMap<String, u32>,

@@ -107,7 +107,7 @@ fn selected_index_extends(index: &Path) -> Result<Option<String>, String> {
         .parent()
         .ok_or_else(|| "profile-input-index-parent-missing".to_string())?
         .join("modules");
-    crate::bands::stage_profile::profile_extends(&module_root)?
+    crate::atoms::ask::profile_extends(&module_root)?
         .map(|base| {
             profile_segment(&base, "base")
                 .map_err(|_| format!("profile-input-base-invalid {base}"))

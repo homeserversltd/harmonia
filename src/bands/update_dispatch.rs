@@ -453,3 +453,22 @@ pub(crate) fn update_from_certificate_typed(
     after(&profile);
     result
 }
+
+pub(crate) fn validate_profile_managed_file_categories(
+    profile: &crate::Profile,
+    module_root: &Path,
+    required: bool,
+) -> Result<(), String> {
+    for module in &profile.modules {
+        let path = crate::bands::stage_profile::resolve_module_dir(module_root, module)?
+            .join("manifest.json");
+        if path.exists() && crate::tools::ladder::is_ladder_manifest(&path) {
+            let profile_index = module_root
+                .parent()
+                .map(|profile_root| profile_root.join("index.json"))
+                .filter(|path| path.is_file());
+            crate::tools::ladder::load_ladder_manifest_with_context(&path, required, profile_index.as_deref())?;
+        }
+    }
+    Ok(())
+}

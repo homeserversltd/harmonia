@@ -2,6 +2,10 @@ pub(crate) const DEFAULT_BEARER: &str = "owner";
 use serde_json::Value;
 #[path = "profile_input.rs"]
 mod profile_input;
+mod lowering;
+pub(crate) use lowering::lower_service_runtime_steps;
+#[cfg(test)]
+pub(crate) use lowering::{lower_service_runtime_converge_steps, lower_service_runtime_file_steps};
 pub(crate) use profile_input::apply as apply_profile_input;
 use std::collections::BTreeMap;
 
