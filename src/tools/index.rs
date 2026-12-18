@@ -43,6 +43,7 @@ const ACT_RUNG_INDEXES: &[(&str, &str, &str)] = &[
         "service-runtime",
         include_str!("service-runtime/index.json"),
     ),
+    ("systemd", "systemd", include_str!("systemd/index.json")),
     ("xenia", "xenia", include_str!("xenia/index.json")),
 ];
 

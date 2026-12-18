@@ -167,7 +167,11 @@
               "name": "group",
               "kind": "string",
               "required": false
-            }
+            },
+            {"name": "no_follow", "kind": "bool", "required": false},
+            {"name": "collision_policy", "kind": "string", "required": false},
+            {"name": "rollback_policy", "kind": "string", "required": false},
+            {"name": "xattrs", "kind": "json", "required": false}
           ],
           "placement": "BackfillFiles",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
@@ -204,7 +208,9 @@
             {"name": "no_follow", "kind": "bool", "required": false},
             {"name": "collision_policy", "kind": "string", "required": false},
             {"name": "rollback_policy", "kind": "string", "required": false},
-            {"name": "xattrs", "kind": "json", "required": false}
+            {"name": "xattrs", "kind": "json", "required": false},
+            {"name": "guest_runtime", "kind": "bool", "required": false},
+            {"name": "expected_digest", "kind": "string", "required": false}
           ],
           "placement": "RatchetBinaries",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
@@ -281,7 +287,11 @@
               "name": "gid",
               "kind": "integer",
               "required": false
-            }
+            },
+            {"name": "no_follow", "kind": "bool", "required": false},
+            {"name": "collision_policy", "kind": "string", "required": false},
+            {"name": "rollback_policy", "kind": "string", "required": false},
+            {"name": "xattrs", "kind": "json", "required": false}
           ],
           "placement": "BackfillFiles",
           "touches": {"paths": [{"arg": "path"}], "operations": []}
@@ -316,7 +326,8 @@
               "name": "retries",
               "kind": "integer",
               "required": false
-            }
+            },
+            {"name": "xenia_health_read", "kind": "bool", "required": false}
           ],
           "placement": "RestartServices"
         },
@@ -449,7 +460,7 @@
             {"name": "act_intent", "kind": "json", "required": false}
           ],
           "placement": "ProposeEdits",
-          "touches": {"paths": [], "operations": [{"kind": "command", "fixed": "/usr/bin/python3"}]}
+          "touches": {"paths": [], "operations": [{"kind": "command", "fixed": "/usr/bin/curl"}]}
         }
       ]
     },
@@ -1955,7 +1966,8 @@
             {"name": "api_root", "kind": "string", "required": false},
             {"name": "candidate_url", "kind": "string", "required": false},
             {"name": "timeout_secs", "kind": "integer", "required": false},
-            {"name": "bearer", "kind": "string", "required": false}
+            {"name": "bearer", "kind": "string", "required": false},
+            {"name": "guest_runtime", "kind": "bool", "required": false}
           ],
           "placement": "RatchetBinaries",
           "touches": {"paths": [{"arg": "destination"}], "operations": [{"kind": "command", "fixed": "cargo"}, {"kind": "command", "fixed": "/usr/bin/curl"}]}

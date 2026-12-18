@@ -1105,6 +1105,12 @@
     },
     {
       "kind": "command",
+      "match": "/usr/bin/curl",
+      "module": "journal-vacuum",
+      "step": "journal-vacuum-current"
+    },
+    {
+      "kind": "command",
       "match": "/usr/bin/env",
       "module": "household-time",
       "step": "household-time-peer-state"
@@ -1144,12 +1150,6 @@
       "match": "/usr/bin/python3",
       "module": "caduceus",
       "step": "caduceus-staff-module-path"
-    },
-    {
-      "kind": "command",
-      "match": "/usr/bin/python3",
-      "module": "journal-vacuum",
-      "step": "journal-vacuum-current"
     },
     {
       "kind": "command",
