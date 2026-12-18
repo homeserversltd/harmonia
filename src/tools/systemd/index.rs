@@ -181,7 +181,6 @@ pub(crate) fn run_daemon_reload_enveloped(invocation: &InvocationKey, timeout_se
     Ok(())
 }
 
-#[allow(dead_code)]
 pub(crate) fn internal_reload_unit_enveloped(
     key: Option<&InvocationKey>, unit: &str, timeout_secs: u64,
 ) -> Result<crate::atoms::CommandObservation, String> {

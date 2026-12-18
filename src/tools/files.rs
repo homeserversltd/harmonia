@@ -152,7 +152,6 @@ pub(crate) fn internal_project_if_current(
     })
 }
 
-#[allow(dead_code)]
 pub(crate) fn internal_project_strike(
     key: Option<&InvocationKey>,
     request: crate::atoms::projectio::Request<'_>,
