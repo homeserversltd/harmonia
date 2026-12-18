@@ -599,6 +599,9 @@
       "description": "Managed-files dispatcher and composition seat for staged file, directory, and symlink work.",
       "routine_summonable": false,
       "permutations": [
+        {"name": "internal-replace-process", "description": "Internal process replacement with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
+        {"name": "internal-validate-successor", "description": "Internal successor validation", "internal": true, "routine_summonable": false, "args": [], "placement": null},
+        {"name": "internal-rollback-installed", "description": "Internal authorized promoted-image rollback", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-file-write", "description": "Internal single-act internal-file-write crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-write-scratch", "description": "Internal single-act internal-write-scratch crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-remove-file", "description": "Internal single-act internal-remove-file crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},

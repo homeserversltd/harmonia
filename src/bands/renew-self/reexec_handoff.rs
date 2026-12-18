@@ -383,14 +383,16 @@ pub(super) fn rollback_process_plan(
         receipt_path: receipt_path.to_path_buf(),
         rollback_bytes: bytes,
         rollback_mode: mode,
+        promoted_identity: None,
     }
 }
 pub(super) fn rollback_after_install(
     plan: &crate::atoms::r#do::replace_process::Plan,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
     preflight_dir: &Path,
     signal: &str,
 ) -> String {
-    let rollback = crate::atoms::r#do::replace_process::rollback_installed(plan);
+    let rollback = crate::tools::files::internal_rollback_installed(plan, invocation);
     let preserved = rollback.is_ok();
     let mut reported = match rollback {
         Ok(()) => signal.to_string(),

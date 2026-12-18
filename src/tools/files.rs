@@ -5,6 +5,30 @@ pub(crate) use crate::atoms::comparison::ActionAuthorization;
 pub(crate) use crate::atoms::r#do::write_file::{FileWriteOptions, FileWriteResult};
 pub(crate) use crate::atoms::r#do::write_file::RestoreAtError;
 
+pub(crate) fn internal_replace_process(p: &crate::atoms::r#do::replace_process::Plan, a: ActionAuthorization, k: InvocationKey) -> Result<(), String> {
+    crate::atoms::r#do::replace_process::replace(p, a, k)
+}
+
+pub(crate) fn internal_validate_successor(p: &crate::atoms::r#do::replace_process::Plan) -> Result<(), String> {
+    crate::atoms::r#do::replace_process::validate(p)
+}
+
+pub(crate) fn internal_rollback_installed(p: &crate::atoms::r#do::replace_process::Plan, key: Option<&InvocationKey>) -> Result<(), String> {
+    let mut envelope = AtomEnvelope::for_active_press("rollback-installed", json!({"successor": p.successor}), true);
+    let outcome = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, key,
+        || Ok(json!({"promoted_identity": p.promoted_identity})),
+        |_| Ok(CompareOutcome::Different),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            crate::atoms::r#do::replace_process::rollback_installed(p, &authorization, *key)?;
+            Ok(Value::Null)
+        },
+        |_, _, _| Ok(()),
+    )?;
+    if outcome == CompareOutcome::Different { Ok(()) } else { Err(format!("replace-process-rollback-incomplete: {outcome:?}")) }
+}
+
 pub(crate) fn internal_unlink_at_checked(a: ActionAuthorization, k: InvocationKey, dir: &fs::File, name: &std::ffi::OsStr, opened: &fs::File, path: &Path) -> Result<(), String> {
     crate::atoms::r#do::remove_file::unlink_at_checked(a, k, dir, name, opened, path)
 }

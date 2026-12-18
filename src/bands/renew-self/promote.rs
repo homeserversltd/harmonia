@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::MetadataExt;
 
 pub(super) fn read_install_preimage(path: &Path) -> Result<(Option<Vec<u8>>, Option<u32>), String> {
     let metadata = match fs::metadata(path) {
@@ -483,13 +484,14 @@ pub(super) fn post_stage_preflight(
                     first_missing_signal = "engine-reexec-guard-installed-digest-mismatch".into();
                 }
                 if first_missing_signal == "none" {
-                    let rollback_plan = rollback_process_plan(
+                    let mut rollback_plan = rollback_process_plan(
                         &install_bin,
                         &preflight_dir.join("replace-process.json"),
                         rollback_bytes.clone(),
                         rollback_mode,
                     );
                     let mut rollback_done = false;
+                    let prior_identity = fs::symlink_metadata(install_bin).ok().map(|m| (m.dev(), m.ino()));
                     promote = match promote_staged_binary(
                         &staged,
                         &install_bin,
@@ -502,6 +504,7 @@ pub(super) fn post_stage_preflight(
                             rollback_done = true;
                             first_missing_signal = rollback_after_install(
                                 &rollback_plan,
+                                invocation,
                                 &preflight_dir,
                                 &format!("engine-promotion-failed: {error}"),
                             );
@@ -518,16 +521,30 @@ pub(super) fn post_stage_preflight(
                         if !rollback_done {
                             first_missing_signal = rollback_after_install(
                                 &rollback_plan,
+                                invocation,
                                 &preflight_dir,
                                 &format!("engine-promotion-failed: {}", promote.stderr),
                             );
                         }
                         changed = false;
                     } else {
+                        let promoted = fs::symlink_metadata(install_bin).ok()
+                            .filter(|m| m.is_file() && !m.file_type().is_symlink())
+                            .map(|m| (m.dev(), m.ino()));
+                        if promote.stdout.contains("changed=true") {
+                            rollback_plan.promoted_identity = promoted.filter(|identity| Some(*identity) != prior_identity);
+                        }
                         let installed_digest = install_bin_fingerprint(&install_bin);
-                        if installed_digest.as_deref() != Some(staged_digest.as_str()) {
+                        if promote.stdout.contains("changed=true") && promoted.is_none() {
+                            first_missing_signal = rollback_after_install(
+                                &rollback_plan, invocation, &preflight_dir,
+                                "engine-promoted-identity-unavailable",
+                            );
+                            changed = false;
+                        } else if installed_digest.as_deref() != Some(staged_digest.as_str()) {
                             first_missing_signal = rollback_after_install(
                                 &rollback_plan,
+                                invocation,
                                 &preflight_dir,
                                 "engine-installed-digest-mismatch",
                             );
@@ -544,12 +561,14 @@ pub(super) fn post_stage_preflight(
                             {
                                 first_missing_signal = rollback_after_install(
                                     &rollback_plan,
+                                invocation,
                                     &preflight_dir,
                                     "engine-reexec-guard-running-digest-mismatch",
                                 );
                             } else if running_digest.is_none() {
                                 first_missing_signal = rollback_after_install(
                                     &rollback_plan,
+                                invocation,
                                     &preflight_dir,
                                     SELF_UPDATE_REEXEC_RUNNING_FINGERPRINT_MISSING,
                                 );
@@ -574,6 +593,7 @@ pub(super) fn post_stage_preflight(
                                 ) {
                                     first_missing_signal = rollback_after_install(
                                         &rollback_plan,
+                                        invocation,
                                         &preflight_dir,
                                         &format!("engine-promote-receipt-failed: {error}"),
                                     );
@@ -597,6 +617,7 @@ pub(super) fn post_stage_preflight(
                                 ) {
                                     first_missing_signal = rollback_after_install(
                                         &rollback_plan,
+                                        invocation,
                                         &preflight_dir,
                                         &format!("engine-preflight-receipt-failed: {error}"),
                                     );
@@ -609,6 +630,7 @@ pub(super) fn post_stage_preflight(
                                 ) {
                                     first_missing_signal = rollback_after_install(
                                         &rollback_plan,
+                                        invocation,
                                         &preflight_dir,
                                         &format!("engine-preflight-contract-failed: {error}"),
                                     );
@@ -625,6 +647,7 @@ pub(super) fn post_stage_preflight(
                                         Err(error) => {
                                             first_missing_signal = rollback_after_install(
                                                 &rollback_plan,
+                                                Some(invocation),
                                                 &preflight_dir,
                                                 &format!("engine-reexec-handoff-failed: {error}"),
                                             );
@@ -634,19 +657,19 @@ pub(super) fn post_stage_preflight(
                                         }
                                     };
                                     if first_missing_signal == "none" {
-                                        let mut plan = rollback_process_plan(
-                                            &install_bin,
-                                            &preflight_dir.join("replace-process.json"),
-                                            rollback_bytes,
-                                            rollback_mode,
-                                        );
+                                        let mut plan = rollback_plan.clone();
                                         plan.argv = env::args().skip(1).collect();
                                         crate::command_envelope::materialize_stdin_envelope(&mut plan.argv);
                                         env::set_var(
                                             SELF_UPDATE_REEXEC_RECORD_ENV,
                                             &handoff_path,
                                         );
-                                        let replacement = crate::atoms::r#do::replace_process::validate(&plan).and_then(|()| {
+                                        let replacement = crate::tools::files::internal_validate_successor(&plan).map_err(|error| {
+                                            match crate::tools::files::internal_rollback_installed(&plan, Some(invocation)) {
+                                                Ok(()) => error,
+                                                Err(rollback_error) => format!("{error}; replace-process-rollback-failed: {rollback_error}"),
+                                            }
+                                        }).and_then(|()| {
                                             let action_started = std::cell::Cell::new(false);
                                             let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
                                                 "replace-process",
@@ -688,7 +711,7 @@ pub(super) fn post_stage_preflight(
                                             });
                                             match replacement {
                                                 Err(error) if !action_started.get() => {
-                                                    match crate::atoms::r#do::replace_process::rollback_installed(&plan) {
+                                                    match crate::tools::files::internal_rollback_installed(&plan, Some(invocation)) {
                                                         Ok(()) => Err(error),
                                                         Err(rollback_error) => Err(format!("{error}; replace-process-rollback-failed: {rollback_error}")),
                                                     }
@@ -729,6 +752,7 @@ pub(super) fn post_stage_preflight(
                                 } else {
                                     first_missing_signal = rollback_after_install(
                                         &rollback_plan,
+                                        invocation,
                                         &preflight_dir,
                                         "engine-reexec-invocation-missing",
                                     );

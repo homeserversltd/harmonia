@@ -785,7 +785,7 @@ pub(crate) fn run_engine_preflight(
         first_missing_signal,
         staged_sha,
         staged_build_identity,
-        |plan, authorization, invocation| crate::atoms::r#do::replace_process::replace(plan, authorization, invocation),
+        |plan, authorization, invocation| crate::tools::files::internal_replace_process(plan, authorization, invocation),
     )?;
     update_engine_release_candidate_receipts(&preflight_dir, &release_candidate_receipts)?;
     Ok(execution)

@@ -14,6 +14,7 @@ pub(crate) struct Plan {
     pub receipt_path: PathBuf,
     pub rollback_bytes: Option<Vec<u8>>,
     pub rollback_mode: Option<u32>,
+    pub promoted_identity: Option<(u64, u64)>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Receipt {
@@ -95,13 +96,18 @@ pub(crate) fn replace(
 
 pub(crate) fn replace_with_exec(
     p: &Plan,
-    _authorization: crate::atoms::comparison::ActionAuthorization,
-    _invocation: InvocationKey,
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: InvocationKey,
     exec: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    validate(p)?;
+    if let Err(error) = validate(p) {
+        return match rollback_installed(p, &authorization, invocation) {
+            Ok(()) => Err(error),
+            Err(rollback_error) => Err(format!("{error}; replace-process-rollback-failed: {rollback_error}")),
+        };
+    }
     if let Err(error) = write_receipt(p, false) {
-        return match rollback_installed(p) {
+        return match rollback_installed(p, &authorization, invocation) {
             Ok(()) => Err(error),
             Err(rollback_error) => Err(format!(
                 "{error}; replace-process-rollback-failed: {rollback_error}"
@@ -112,7 +118,7 @@ pub(crate) fn replace_with_exec(
     let result = exec();
     std::env::remove_var(&p.guard_name);
     if let Err(error) = result {
-        if let Err(rollback_error) = rollback_installed(p) {
+        if let Err(rollback_error) = rollback_installed(p, &authorization, invocation) {
             return Err(format!(
                 "{error}; replace-process-rollback-failed: {rollback_error}"
             ));
@@ -123,24 +129,23 @@ pub(crate) fn replace_with_exec(
     Ok(())
 }
 
-pub(crate) fn rollback_installed(p: &Plan) -> Result<(), String> {
+pub(crate) fn rollback_installed(p: &Plan, authorization: &crate::atoms::comparison::ActionAuthorization, invocation: InvocationKey) -> Result<(), String> {
+    // The convergence flock excludes cooperating Harmonia writers during this check and act.
+    let expected = p.promoted_identity.ok_or("replace-process-rollback-incomplete: promotion not recorded")?;
+    let metadata = fs::symlink_metadata(&p.successor)
+        .map_err(|e| format!("replace-process-rollback-incomplete: foreign-image observation failed: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || (metadata.dev(), metadata.ino()) != expected {
+        return Err("replace-process-rollback-incomplete: foreign-image refused".into());
+    }
     if let Some(bytes) = &p.rollback_bytes {
         p.successor.parent().ok_or("replace-process-rollback-parent")?;
-        let (uid, gid) = match fs::symlink_metadata(&p.successor) {
-            Ok(metadata) => (metadata.uid(), metadata.gid()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (unsafe { libc::geteuid() }, unsafe { libc::getegid() }),
-            Err(e) => return Err(e.to_string()),
-        };
-        crate::atoms::attest::replace_engine_file_owned(
-            &p.successor, bytes, p.rollback_mode.unwrap_or(0o644),
-            uid, gid,
-        ).map_err(|e| e.to_string())
+        crate::atoms::r#do::write_file::atomic_write_bytes_with_ownership(
+            authorization, invocation, &p.successor, bytes, Some(p.rollback_mode.unwrap_or(0o644)),
+            Some(metadata.uid()), Some(metadata.gid()),
+        )
     } else {
-        match crate::atoms::attest::remove_engine_alias(&p.successor) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("replace-process-rollback-remove-failed: {error}")),
-        }
+        crate::atoms::r#do::remove_file::remove_file(authorization, invocation, &p.successor)
+            .map_err(|error| format!("replace-process-rollback-remove-failed: {error}"))
     }
 }
 
