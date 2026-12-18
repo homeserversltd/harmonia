@@ -178,7 +178,9 @@ fn parse_syzygy_declaration(
         ));
     }
     if let Some(face) = declaration.gui_face.as_deref() {
-        if !matches!(face, "Hyprland" | "Sway" | "Arcadia" | "Coronatio" | "Noesis") {
+        if face.is_empty() || face.len() > 64
+            || !face.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             return Err(format!("device-profile-syzygy-gui-face-unsupported {face}"));
         }
     }

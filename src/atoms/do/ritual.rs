@@ -1811,7 +1811,7 @@ pub(crate) fn seal_projection(
             }
         }
         for m in [
-            (plan.caduceus_count > 0).then_some("caduceus"),
+            (plan.beam_convergent_count > 0).then_some("caduceus"),
             Some("sbin"),
             plan.gui_member.as_deref(),
         ] {
@@ -1854,7 +1854,7 @@ pub(crate) fn seal_projection(
             services,
             gui_face: plan.gui_face.clone(),
             gui_member: plan.gui_member.clone(),
-            caduceus_count: plan.caduceus_count,
+            caduceus_count: plan.beam_convergent_count,
             member_modules: plan.member_modules.clone(),
             sudoers_fragments: BTreeMap::from([(
                 "sudoers".to_owned(),

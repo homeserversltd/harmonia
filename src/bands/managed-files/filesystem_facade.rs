@@ -185,7 +185,7 @@ pub fn apply_transaction(members: Vec<(PathBuf, String, Vec<u8>)>) -> Value {
     use crate::atoms::r#do::transaction::{apply_projection, commit_projection, project_update_set_v1, rollback_projection, seal_projection, Target, UpdatePlan};
     let plan = UpdatePlan {
         targets: members.iter().map(|(path, member, _)| Target { path: path.clone(), member: member.clone(), module: member.clone() }).collect(),
-        services: Vec::new(), gui_face: None, gui_member: None, caduceus_count: 0,
+        services: Vec::new(), gui_face: None, gui_member: None, beam_convergent_count: 0,
         pinned_members: None, member_modules: std::collections::BTreeMap::new(),
     };
     let mut transaction = match seal_projection(&plan, "filesystem-convergence", "filesystem", "members",

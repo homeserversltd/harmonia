@@ -270,6 +270,7 @@ pub(crate) fn execute_step_with_outputs(
         &step.step_id,
         ReceiptCustody::current(),
     )?;
+    let expected_basename = step.args.get("expected_basename").and_then(Value::as_str).unwrap_or("hermes");
     // A same-day engine-owned record is a read-only deferral, not authority to
     // observe or act. Decide it before NSS owner resolution so this quiet path
     // cannot open nscd; any non-deferral still resolves and validates the owner
@@ -330,7 +331,7 @@ pub(crate) fn execute_step_with_outputs(
             }
             let observation = {
                 let mut binding = binding_slot.borrow_mut();
-                observe_native::observe(&owner, &request, &mut binding, &mut source_skipped.borrow_mut())?
+                observe_native::observe(&owner, &request, expected_basename, &mut binding, &mut source_skipped.borrow_mut())?
             };
             // Only an applying, differing step needs this final observation
             // before it can authorize movement. A hold is neither Current nor Moved.
@@ -367,11 +368,12 @@ pub(crate) fn execute_step_with_outputs(
                 software,
                 &request,
                 observation,
+                expected_basename,
             )?;
             let mut movement = movement;
             let post = {
                 let mut binding = binding_slot.borrow_mut();
-                observe_native::observe(&owner, &request, &mut binding, &mut source_skipped.borrow_mut())
+                observe_native::observe(&owner, &request, expected_basename, &mut binding, &mut source_skipped.borrow_mut())
             }.and_then(|after| {
                 if apply && after.changed {
                     Err("converge-act-did-not-converge".to_string())

@@ -40,6 +40,7 @@ pub(crate) struct ObservationBinding {
 
 pub(super) fn observe(owner: &OwnerContext,
     request: &Request,
+    expected_basename: &str,
     retained: &mut Option<ObservationBinding>,
     skipped: &mut Vec<String>,
 ) -> Result<Observation, String> {
@@ -52,7 +53,7 @@ pub(super) fn observe(owner: &OwnerContext,
     validate_caller_identity(&owner)?;
     let first = retained.is_none();
     let root = canonical_install_root(&request.source_root, owner.uid)?;
-    let launcher = canonical_parent_file(&request.launcher)?;
+    let launcher = canonical_parent_file(&request.launcher, expected_basename)?;
     let catalog = if let Some(binding) = retained.as_ref() {
         binding.source_selection.catalog.clone()
     } else {
@@ -110,9 +111,9 @@ pub(super) fn observe(owner: &OwnerContext,
     if launcher_bytes.len() > 1024 * 1024 {
         return Err("launcher-size-exceeds-bound".into());
     }
-    validate_launcher_binding(&root, &launcher, &owner, &launcher_bytes)?;
+    validate_launcher_binding(&root, &launcher, &owner, &launcher_bytes, expected_basename)?;
     static_runnable_probe(&launcher, &launcher_bytes)?;
-    let native_state = inspect_native_install_state(&root, &launcher, &owner, &pre_sha)?;
+    let native_state = inspect_native_install_state(&root, &launcher, &owner, &pre_sha, expected_basename)?;
     let (local_status, byte_equal_paths_set_aside) = local_work_status(owner, &root, &status.stdout)?;
     let dirty = !source_status_is_clean(&local_status, native_state.stamp_coherent);
     let mut reasons = native_state.reasons.clone();
@@ -189,11 +190,11 @@ pub(super) fn canonical_install_root_path(path: &Path) -> Result<PathBuf, String
     })
 }
 
-pub(super) fn canonical_parent_file(path: &Path) -> Result<PathBuf, String> {
+pub(super) fn canonical_parent_file(path: &Path, expected_basename: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("launcher-must-be-absolute".into());
     }
-    if path.file_name().and_then(OsStr::to_str) != Some("hermes") {
+    if path.file_name().and_then(OsStr::to_str) != Some(expected_basename) {
         return Err("launcher-basename-must-be-hermes".into());
     }
     let parent = crate::atoms::ask::canonicalize_path(path
@@ -219,9 +220,10 @@ pub(super) fn validate_launcher_binding(
     launcher: &Path,
     owner: &OwnerContext,
     bytes: &[u8],
+    expected_basename: &str,
 ) -> Result<(), String> {
-    let internal = root.join(".hermes/bin/hermes");
-    let external = owner.home.join(".local/bin/hermes");
+    let internal = root.join(".hermes/bin").join(expected_basename);
+    let external = owner.home.join(".local/bin").join(expected_basename);
     if launcher == internal {
         return Ok(());
     }
@@ -236,7 +238,7 @@ pub(super) fn validate_launcher_binding(
     let internal_text = internal.to_string_lossy();
     let bound_to_root = text.contains(internal_text.as_ref())
         || (text.contains(root_text.as_ref())
-            && (text.contains("venv/bin/hermes")
+            && (text.contains(&format!("venv/bin/{expected_basename}"))
                 || text.contains("hermes_cli.main")
                 || text.contains("cd ")
                 || text.contains("cd\\t")));
@@ -286,9 +288,10 @@ pub(super) fn inspect_native_install_state(
     launcher: &Path,
     owner: &OwnerContext,
     head: &str,
+    expected_basename: &str,
 ) -> Result<NativeInstallState, String> {
-    let internal_launcher = root.join(".hermes/bin/hermes");
-    let external_launcher = owner.home.join(".local/bin/hermes");
+    let internal_launcher = root.join(".hermes/bin").join(expected_basename);
+    let external_launcher = owner.home.join(".local/bin").join(expected_basename);
     let layout = if launcher == internal_launcher {
         "native-internal".to_owned()
     } else if launcher == external_launcher {

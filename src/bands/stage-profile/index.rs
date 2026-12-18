@@ -607,7 +607,7 @@ fn materialize_from_source(
         source_head: source_head.clone(),
         target_count: update_plan.targets.len(),
         service_count: update_plan.services.len(),
-        caduceus_count: update_plan.caduceus_count,
+        caduceus_count: update_plan.beam_convergent_count,
         gui_face: update_plan.gui_face.clone().unwrap_or_default(),
         gui_member: update_plan.gui_member.clone().unwrap_or_default(),
     };

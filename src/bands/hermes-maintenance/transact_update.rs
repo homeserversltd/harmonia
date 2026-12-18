@@ -297,6 +297,7 @@ pub(super) fn apply(owner: &OwnerContext,
     _software: &SoftwareApplyAuthorization,
     request: &Request,
     observed: &Observation,
+    expected_basename: &str,
 ) -> Result<Movement, String> {
     let started = Instant::now();
     if owner.name != observed.owner || owner.uid != observed.owner_uid {
@@ -316,7 +317,7 @@ pub(super) fn apply(owner: &OwnerContext,
         return Err("failed-stage=native-updater-live-retry predecessor=preserved".into());
     }
     if canonical_install_root(&request.source_root, owner.uid)? != observed.source_root
-        || canonical_parent_file(&request.launcher)? != observed.launcher
+        || canonical_parent_file(&request.launcher, expected_basename)? != observed.launcher
     {
         return Err("failed-stage=pre-action-custody-binding predecessor=preserved".into());
     }
@@ -550,10 +551,11 @@ pub(super) fn apply(owner: &OwnerContext,
             &observed.launcher,
             &owner,
             &launcher_after,
+            expected_basename,
         )?;
         static_runnable_probe(&observed.launcher, &launcher_after)?;
         let native_state =
-            inspect_native_install_state(&observed.source_root, &observed.launcher, &owner, &post_sha)?;
+            inspect_native_install_state(&observed.source_root, &observed.launcher, &owner, &post_sha, expected_basename)?;
         if !native_state.reasons.is_empty() || update_marker_present(&observed.source_root, &owner)? {
             return Err(format!(
                 "post-update-native-install-not-current reasons={}",

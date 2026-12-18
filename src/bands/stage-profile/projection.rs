@@ -318,12 +318,17 @@ fn projection_text(v: &BTreeMap<String, Value>, k: &str) -> Option<String> {
 fn projection_value_path(v: &Value, k: &str) -> Option<PathBuf> {
     v.get(k).and_then(Value::as_str).map(PathBuf::from)
 }
-fn projection_add_target(out: &mut Vec<Target>, path: PathBuf, member: &str, module: &str) -> Result<(), String> {
+struct ValidatedFragmentLane<'a> {
+    member: &'a str,
+    target_root: &'a Path,
+}
+
+fn projection_add_target(out: &mut Vec<Target>, path: PathBuf, member: &str, module: &str, lane: Option<&ValidatedFragmentLane<'_>>) -> Result<(), String> {
     // The validated sudoers lane is the sole sudoers.d configuration
     // exception.
-    let sudoers_fragment = member == "sudoers"
-        && path.parent() == Some(Path::new("/etc/sudoers.d"))
-        && path.file_name().is_some_and(|name| !name.is_empty());
+    let sudoers_fragment = lane.is_some_and(|lane| member == lane.member
+        && path.parent() == Some(lane.target_root)
+        && path.file_name().is_some_and(|name| !name.is_empty()));
     if !sudoers_fragment {
         match crate::tools::files::classify_target(&path) {
             crate::tools::files::TargetClass::Software => {}
@@ -360,7 +365,7 @@ fn projection_add_census_target(
         }
         return Ok(());
     }
-    projection_add_target(out, path, member, module)
+    projection_add_target(out, path, member, module, None)
 }
 fn projection_add_service(
     out: &mut Vec<ServiceBinding>,
@@ -429,7 +434,7 @@ fn projection_derive_plan_inner(
     let gui_member = face.as_ref().and_then(|face| face_members.get(face).cloned());
     let mut targets = Vec::new();
     let mut services = Vec::new();
-    let mut caduceus_count = 0;
+    let mut beam_convergent_count = 0;
     let mut member_modules: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut unique_members = BTreeSet::new();
     let mut record_module = |member: &str, module_id: &str| {
@@ -457,7 +462,18 @@ fn projection_derive_plan_inner(
         for step in steps.iter().filter(|step| {
             step.tool == "files" && step.permutation == "validated-sudoers-converge"
         }) {
-            record_module("sudoers", module_id);
+            let target_root = step.args.get("target_root")
+                .map(|value| value.as_str().map(Path::new).ok_or("validated-sudoers-target-root-refused"))
+                .transpose()?
+                .unwrap_or(Path::new("/etc/sudoers.d"));
+            if target_root != Path::new("/etc/sudoers.d") {
+                return Err("validated-sudoers-target-root-refused".into());
+            }
+            let lane = ValidatedFragmentLane {
+                member: "sudoers",
+                target_root,
+            };
+            record_module(lane.member, module_id);
             let files = match step.args.get("selected_fragments") {
                 Some(Value::Array(files)) => files
                     .iter()
@@ -472,8 +488,8 @@ fn projection_derive_plan_inner(
                 _ => return Err(format!("sudoers-fragments-invalid module={module_id}")),
             };
             for name in files {
-                let path = Path::new("/etc/sudoers.d").join(name);
-                projection_add_target(&mut targets, path, "sudoers", module_id)?;
+                let path = lane.target_root.join(name);
+                projection_add_target(&mut targets, path, lane.member, module_id, Some(&lane))?;
             }
         }
         let is_gui = face
@@ -481,7 +497,7 @@ fn projection_derive_plan_inner(
             .is_some_and(|face| projected_gui_module(projected, face));
         for args in projected_runtime_args(projected) {
             let member = if manifest.beam_convergence {
-                caduceus_count += 1;
+                beam_convergent_count += 1;
                 match manifest.update_set_member.as_deref() { Some(member) => member, None => continue }
             } else if face.as_deref().is_some() && face == manifest.gui_face {
                 match manifest.gui_member.as_deref() { Some(member) => member, None => continue }
@@ -635,9 +651,9 @@ fn projection_derive_plan_inner(
             }
         }
     }
-    if caduceus_count > 1 {
+    if beam_convergent_count > 1 {
         return Err(format!(
-            "caduceus-selection-ambiguous count={caduceus_count}"
+            "caduceus-selection-ambiguous count={beam_convergent_count}"
         ));
     }
     for member in unique_members {
@@ -653,7 +669,7 @@ fn projection_derive_plan_inner(
         services,
         gui_face: face.clone(),
         gui_member,
-        caduceus_count,
+        beam_convergent_count,
         pinned_members,
         member_modules,
     })

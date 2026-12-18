@@ -335,7 +335,7 @@ pub(crate) struct UpdatePlan {
     pub services: Vec<ServiceBinding>,
     pub gui_face: Option<String>,
     pub gui_member: Option<String>,
-    pub caduceus_count: usize,
+    pub beam_convergent_count: usize,
     pub pinned_members: Option<Vec<String>>,
     pub member_modules: BTreeMap<String, Vec<String>>,
 }
