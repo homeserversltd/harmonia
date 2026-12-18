@@ -181,6 +181,36 @@ pub(crate) fn run_daemon_reload_enveloped(invocation: &InvocationKey, timeout_se
     Ok(())
 }
 
+#[allow(dead_code)]
+pub(crate) fn internal_reload_unit_enveloped(
+    key: Option<&InvocationKey>, unit: &str, timeout_secs: u64,
+) -> Result<crate::atoms::CommandObservation, String> {
+    let mut envelope = AtomEnvelope::for_active_press("internal-reload-unit", serde_json::json!({"unit": unit}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "internal-reload-unit", "",
+    ));
+    let mut result = None;
+    let outcome = comparison::execute_envelope_once(
+        &mut envelope, key,
+        || serde_json::to_value(change_unit::systemctl("is-active-probe", unit, false, None, timeout_secs)).map_err(|e| e.to_string()),
+        |_| Ok(CompareOutcome::Different), |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, invocation, _, _, _| {
+            let observation = crate::atoms::r#do::change_unit::unit_change_scoped(
+                authorization, *invocation, unit, UnitVerb::Reload, false, None, timeout_secs,
+            )?;
+            let value = serde_json::to_value(&observation).map_err(|e| e.to_string())?;
+            result = Some(observation);
+            Ok(value)
+        },
+        |_, _, _| Ok(()),
+    )?;
+    match outcome {
+        CompareOutcome::Different => result.ok_or_else(|| "internal-reload-unit-not-executed".to_string()),
+        other => Err(format!("internal-reload-unit-unexpected-outcome:{other:?}")),
+    }
+}
+
 /// Observe systemd unit properties and assert exact key/value equality.
 /// This permutation never mutates systemd, even during apply runs.
 fn show_value_matches(key: &str, wanted: &str, actual: &str) -> bool {

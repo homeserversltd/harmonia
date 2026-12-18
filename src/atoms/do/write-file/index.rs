@@ -305,6 +305,28 @@ pub(crate) fn owner_strike(
 }
 
 #[allow(dead_code)]
+pub(crate) fn owner_create_absent(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    request: projectio::AbsentCreationRequest<'_>,
+) -> Result<projectio::AbsentCreationReceipt, String> {
+    let _ = (authorization, invocation);
+    projectio::create_absent(request)
+}
+
+#[allow(dead_code)]
+pub(crate) fn owner_strike_if_current(
+    authorization: ActionAuthorization,
+    invocation: InvocationKey,
+    request: projectio::Request<'_>,
+    bytes: &[u8],
+    metadata: &fs::Metadata,
+) -> Result<projectio::Receipt, String> {
+    let _ = (authorization, invocation);
+    projectio::strike_if_current(request, bytes, metadata)
+}
+
+#[allow(dead_code)]
 pub(crate) fn put_with_metadata(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,

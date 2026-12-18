@@ -101,6 +101,69 @@ fn envelope(operation: &str) -> AtomEnvelope {
     envelope
 }
 
+// The owner has already selected this projection. Each primitive performs its
+// own guarded publication and readback; retain its native receipt for the caller.
+#[allow(dead_code)]
+fn project_once<T>(
+    operation: &str,
+    path: &Path,
+    key: Option<&InvocationKey>,
+    act: impl FnOnce(ActionAuthorization, InvocationKey) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path": path}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+        "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", operation, "",
+    ));
+    let mut receipt = None;
+    let outcome = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, key,
+        || Ok(json!({"owner_selected": true})), |_| Ok(CompareOutcome::Different),
+        |_| Ok(Value::Null), |_, _| Ok(None),
+        |authorization, invocation, _, _, _| {
+            receipt = Some(act(authorization, *invocation)?);
+            Ok(Value::Null)
+        },
+        |_, _, _| Ok(()),
+    )?;
+    match outcome {
+        CompareOutcome::Different => receipt.ok_or_else(|| format!("{operation}-not-executed")),
+        other => Err(format!("{operation}-unexpected-outcome:{other:?}")),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn internal_project_absent(
+    key: Option<&InvocationKey>,
+    request: crate::atoms::projectio::AbsentCreationRequest<'_>,
+) -> Result<crate::atoms::projectio::AbsentCreationReceipt, String> {
+    project_once("internal-project-absent", request.target, key, |authorization, invocation| {
+        crate::atoms::r#do::write_file::owner_create_absent(authorization, invocation, request)
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn internal_project_if_current(
+    key: Option<&InvocationKey>,
+    request: crate::atoms::projectio::Request<'_>,
+    bytes: &[u8],
+    metadata: &fs::Metadata,
+) -> Result<crate::atoms::projectio::Receipt, String> {
+    project_once("internal-project-if-current", request.target, key, |authorization, invocation| {
+        crate::atoms::r#do::write_file::owner_strike_if_current(authorization, invocation, request, bytes, metadata)
+    })
+}
+
+#[allow(dead_code)]
+pub(crate) fn internal_project_strike(
+    key: Option<&InvocationKey>,
+    request: crate::atoms::projectio::Request<'_>,
+) -> Result<crate::atoms::projectio::Receipt, String> {
+    project_once("internal-project-strike", request.target, key, |authorization, invocation| {
+        crate::atoms::r#do::write_file::owner_strike(authorization, invocation, request)
+    })
+}
+
 pub(crate) fn remove_tree(key: &InvocationKey, path: &Path) -> Result<bool, String> {
     let compared = Cell::new(false);
     let outcome = crate::atoms::comparison::execute_envelope(

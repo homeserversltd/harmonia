@@ -599,6 +599,9 @@
       "description": "Managed-files dispatcher and composition seat for staged file, directory, and symlink work.",
       "routine_summonable": false,
       "permutations": [
+        {"name": "internal-project-absent", "description": "Internal owner-authorized absent file projection", "internal": true, "routine_summonable": false, "args": [], "placement": null},
+        {"name": "internal-project-if-current", "description": "Internal owner-authorized preimage-checked file projection", "internal": true, "routine_summonable": false, "args": [], "placement": null},
+        {"name": "internal-project-strike", "description": "Internal owner-authorized file projection", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-replace-process", "description": "Internal process replacement with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-validate-successor", "description": "Internal successor validation", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-rollback-installed", "description": "Internal authorized promoted-image rollback", "internal": true, "routine_summonable": false, "args": [], "placement": null},
@@ -1491,6 +1494,7 @@
       "description": "Re-export seat for systemd unit lifecycle operations.",
       "routine_summonable": true,
       "permutations": [
+        {"name": "internal-reload-unit", "description": "Internal single-act system unit reload", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-schedule-daemon-reload", "description": "Internal single-act internal-schedule-daemon-reload crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-schedule-enable", "description": "Internal single-act internal-schedule-enable crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-schedule-disable", "description": "Internal single-act internal-schedule-disable crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
