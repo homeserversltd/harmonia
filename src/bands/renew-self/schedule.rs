@@ -1,9 +1,5 @@
 use crate::atoms::comparison::ActionAuthorization;
-use crate::atoms::r#do::{
-    run_command,
-    write_file::{file_write, FileWriteOptions},
-    InvocationKey,
-};
+use crate::atoms::r#do::{write_file::FileWriteOptions, InvocationKey};
 use crate::tools::comparison;
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use std::cell::Cell;
@@ -75,7 +71,7 @@ pub(crate) fn reconcile_update_timer(
             "harmonia-timer-cadence", "write-file", serde_json::json!({"path": timer_path}), invocation,
             || Ok(serde_json::json!({"current": fs::read(&timer_path).ok().as_deref() == Some(desired.as_slice())})),
             |authorization, key| {
-                crate::atoms::r#do::write_file::file_write(
+                crate::tools::files::internal_file_write(
                     &authorization,
                     *key,
                     &timer_path,
@@ -394,13 +390,12 @@ fn systemctl(
     invocation: &InvocationKey,
     args: &[&str],
 ) -> Result<(), String> {
-    let result = run_command::command_with_timeout(
-        authorization,
-        *invocation,
-        "/usr/bin/systemctl",
-        &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(),
-        std::time::Duration::from_secs(30),
-    )?;
+    let result = match args {
+        ["daemon-reload"] => crate::tools::systemd::internal_schedule_daemon_reload(authorization, *invocation),
+        ["--no-reload", "enable", unit] => crate::tools::systemd::internal_schedule_enable(authorization, *invocation, unit),
+        ["--no-reload", "disable", "--now", unit] => crate::tools::systemd::internal_schedule_disable(authorization, *invocation, unit),
+        _ => Err("harmonia-timer-systemctl-operation-invalid".into()),
+    }?;
     if !result.ok {
         return Err(format!(
             "harmonia-timer-systemctl-failed operation={} code={:?}: {}",
@@ -471,10 +466,7 @@ fn schedule_command(
         |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
         |authorization, key, _, _, _| {
             if cadence {
-                let result = run_command::command_with_timeout(
-                    &authorization, *key, "/usr/bin/systemctl", &["daemon-reload".into()],
-                    std::time::Duration::from_secs(30),
-                )?;
+                let result = crate::tools::systemd::internal_schedule_daemon_reload(&authorization, *key)?;
                 if !result.ok {
                     return Err(format!("harmonia-timer-daemon-reload-failed code={:?}", result.code));
                 }
@@ -615,7 +607,7 @@ fn install_timer_inner(
                 || Ok(serde_json::json!({"current": options.root.exists()})),
                 |authorization, key| {
                     if !options.root.exists() {
-                        crate::atoms::r#do::make_dir::create_dir_all(&authorization, *key, &options.root)
+                        crate::tools::files::internal_create_dir_all(&authorization, *key, &options.root)
                             .map_err(|err| format!("harmonia-timer-root-create-failed {}: {err}", options.root.display()))?;
                     }
                     Ok(())
@@ -627,7 +619,7 @@ fn install_timer_inner(
                 schedule_atom("harmonia-timer-unit-write", "write-file", serde_json::json!({"path": path}), invocation,
                     || Ok(serde_json::json!({"current": !unit_needs_write(path, bytes)?})),
                     |authorization, key| {
-                        file_write(&authorization, *key, path, bytes, FileWriteOptions {
+                        crate::tools::files::internal_file_write(&authorization, *key, path, bytes, FileWriteOptions {
                             write_bytes: true, mode: Some(0o644), uid: None, gid: None, backup_to: None,
                         })?;
                         Ok(())
@@ -726,7 +718,7 @@ fn uninstall_timer_inner(
                 schedule_atom("harmonia-timer-unit-remove", "remove-file", serde_json::json!({"path": path}), invocation,
                     || Ok(serde_json::json!({"current": unit_metadata(path)?.is_none()})),
                     |authorization, key| {
-                        crate::atoms::r#do::remove_file::remove_file(&authorization, *key, path)
+                        crate::tools::files::internal_remove_file(&authorization, *key, path)
                             .map_err(|err| format!("harmonia-timer-unit-remove-failed {}: {err}", path.display()))?;
                         Ok(())
                     },

@@ -270,11 +270,11 @@ fn atomic_write(path: &Path, bytes: &[u8], invocation: Option<&Key>) -> Result<(
     let parent = path.parent().ok_or("grub-target-parent-missing")?;
     primitive("make-dir", json!({"path":parent}), invocation,
         || Ok(parent.is_dir()),
-        |a, k| crate::atoms::r#do::make_dir::make_dir_raw(a, k, parent).map_err(|e| format!("grub-target-parent-create-failed:{e}")))?;
+        |a, k| crate::tools::files::internal_make_dir_raw(a, k, parent).map_err(|e| format!("grub-target-parent-create-failed:{e}")))?;
     let (mode, uid, gid) = if path.exists() { (None, None, None) } else { (Some(0o644), Some(0), Some(0)) };
     primitive("write-file", json!({"path":path}), invocation,
         || Ok(fs::read(path).is_ok_and(|actual| actual == bytes)),
-        |a, k| crate::atoms::r#do::write_file::put_with_metadata(a, k, path, bytes, mode, uid, gid).map_err(|e| format!("grub-defaults-atomic-write-failed:{e}")))
+        |a, k| crate::tools::files::internal_put_with_metadata(a, k, path, bytes, mode, uid, gid).map_err(|e| format!("grub-defaults-atomic-write-failed:{e}")))
 }
 
 fn scratch_dir(path: &Path, invocation: Option<&Key>) -> Result<(), String> {
@@ -284,34 +284,28 @@ fn scratch_dir(path: &Path, invocation: Option<&Key>) -> Result<(), String> {
     primitive("make-dir", json!({"path":path}), invocation,
         || Ok(made.get() && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())),
         |a, k| {
-            crate::atoms::r#do::make_dir::make_scratch_dir_new(a, k, path).map_err(|e| format!("grub-theme-staging-create-failed:{e}"))?;
+            crate::tools::files::internal_make_scratch_dir_new(a, k, path).map_err(|e| format!("grub-theme-staging-create-failed:{e}"))?;
             made.set(true);
             Ok(())
         })
 }
 
 fn rename(from: &Path, to: &Path, sf: bool, st: bool, invocation: Option<&Key>) -> Result<(), String> {
-    let moved = std::cell::Cell::new(false);
-    primitive("rename", json!({"from":from,"to":to}), invocation,
-        || Ok(moved.get() && !from.exists() && to.exists()),
-        |a, k| {
-            crate::atoms::r#do::rename::rename_lanes(a, k, from, to, sf, st).map_err(|e| e.to_string())?;
-            moved.set(true);
-            Ok(())
-        })
+    let key = invocation.ok_or("grub-rename-invocation-missing")?;
+    crate::tools::files::rename_lanes(key, from, to, sf, st)
 }
 
 fn remove_scratch(path: &Path, invocation: Option<&Key>) -> Result<(), String> {
     primitive("remove-dir", json!({"path":path}), invocation,
         || Ok(!path.exists()),
-        |a, k| crate::atoms::r#do::remove_dir::remove_scratch_tree(a, k, path).map_err(|e| e.to_string()))
+        |a, k| crate::tools::files::internal_remove_scratch_tree(a, k, path).map_err(|e| e.to_string()))
 }
 
 fn atomic_copy_tree(source: &Path, target: &Path, name: &str, invocation: Option<&Key>) -> Result<(), String> {
     let parent = target.parent().ok_or("grub-theme-target-parent-missing")?;
     primitive("make-dir", json!({"path":parent}), invocation,
         || Ok(parent.is_dir()),
-        |a, k| crate::atoms::r#do::make_dir::make_dir_raw(a, k, parent).map_err(|e| format!("grub-theme-target-parent-create-failed:{e}")))?;
+        |a, k| crate::tools::files::internal_make_dir_raw(a, k, parent).map_err(|e| format!("grub-theme-target-parent-create-failed:{e}")))?;
     let staging = temp_path(parent, name);
     scratch_dir(&staging, invocation)?;
     let staged_tree = staging.join(name);
@@ -330,7 +324,7 @@ fn atomic_copy_tree(source: &Path, target: &Path, name: &str, invocation: Option
             } else if metadata.is_file() {
                 primitive("copy-file", json!({"source":entry,"path":dest}), invocation,
                     || Ok(fs::symlink_metadata(&dest).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())),
-                    |a, k| crate::atoms::r#do::copy_file::scratch_copy(a, k, &entry, &dest, None).map_err(|e| format!("grub-theme-copy-failed:{e}")))?;
+                    |a, k| crate::tools::files::internal_scratch_copy(a, k, &entry, &dest, None).map_err(|e| format!("grub-theme-copy-failed:{e}")))?;
             } else { return Err("grub-theme-source-special-file-forbidden".into()); }
         }
         // Restore source directory modes bottom-up after children have been created.
@@ -338,7 +332,7 @@ fn atomic_copy_tree(source: &Path, target: &Path, name: &str, invocation: Option
             let mode = fs::symlink_metadata(src).map_err(|e| e.to_string())?.mode() & 0o7777;
             primitive("change-mode", json!({"path":dst,"mode":mode}), invocation,
                 || Ok(fs::symlink_metadata(&dst).is_ok_and(|m| !m.file_type().is_symlink() && m.mode() & 0o7777 == mode)),
-                |a, k| crate::atoms::r#do::change_mode::scratch_mode(a, k, &dst, mode).map_err(|e| format!("grub-theme-copy-failed:{e}")))?;
+                |a, k| crate::tools::files::internal_scratch_mode(a, k, &dst, mode).map_err(|e| format!("grub-theme-copy-failed:{e}")))?;
         }
         for entry in walk(&staged_tree)? {
             let metadata = fs::symlink_metadata(&entry).map_err(|e| e.to_string())?;

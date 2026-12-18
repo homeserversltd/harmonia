@@ -1,5 +1,58 @@
 pub(crate) use crate::atoms::files::*;
 
+// These internal single-act adapters retain the caller's envelope and authority.
+pub(crate) use crate::atoms::comparison::ActionAuthorization;
+pub(crate) use crate::atoms::r#do::write_file::{FileWriteOptions, FileWriteResult};
+
+pub(crate) fn internal_file_write(a: &ActionAuthorization, k: InvocationKey, p: &Path, b: &[u8], o: FileWriteOptions<'_>) -> Result<FileWriteResult, String> {
+    crate::atoms::r#do::write_file::file_write(a, k, p, b, o)
+}
+pub(crate) fn internal_write_scratch(a: &ActionAuthorization, k: InvocationKey, p: &Path, b: &[u8], m: Option<u32>) -> Result<(), String> {
+    crate::atoms::r#do::write_file::file_write_scratch(a, k, p, b, m)
+}
+pub(crate) fn internal_remove_file(a: &ActionAuthorization, k: InvocationKey, p: &Path) -> Result<(), String> {
+    crate::atoms::r#do::remove_file::remove_file(a, k, p)
+}
+pub(crate) fn internal_remove_scratch_file(a: &ActionAuthorization, k: InvocationKey, p: &Path) -> Result<(), String> {
+    crate::atoms::r#do::remove_file::remove_scratch_file(a, k, p)
+}
+pub(crate) fn internal_remove_scratch_link(a: &ActionAuthorization, k: InvocationKey, p: &Path) -> Result<(), String> {
+    crate::atoms::r#do::make_link::converge::remove_scratch_file(a, &k, p)
+}
+pub(crate) fn internal_symlink(a: &ActionAuthorization, k: InvocationKey, t: &Path, p: &Path) -> Result<(), String> {
+    crate::atoms::r#do::make_link::symlink(a, k, t, p)
+}
+pub(crate) fn internal_symlink_scratch(a: &ActionAuthorization, k: InvocationKey, t: &Path, p: &Path) -> Result<(), String> {
+    crate::atoms::r#do::make_link::symlink_scratch(a, k, t, p)
+}
+pub(crate) fn internal_create_dir_all(a: &ActionAuthorization, k: InvocationKey, p: &Path) -> Result<(), String> {
+    crate::atoms::r#do::make_dir::create_dir_all(a, k, p)
+}
+pub(crate) fn internal_rename_from_scratch(a: &ActionAuthorization, k: InvocationKey, f: &Path, t: &Path) -> Result<(), String> {
+    crate::atoms::r#do::rename::rename_from_scratch(a, k, f, t)
+}
+pub(crate) fn internal_run_command(a: &ActionAuthorization, k: InvocationKey, p: &str, args: &[String], timeout: std::time::Duration) -> Result<crate::atoms::CommandObservation, String> {
+    crate::atoms::r#do::run_command::command_with_timeout(a, k, p, args, timeout)
+}
+pub(crate) fn internal_make_dir_raw(a: ActionAuthorization, k: InvocationKey, p: &Path) -> std::io::Result<()> {
+    crate::atoms::r#do::make_dir::make_dir_raw(a, k, p)
+}
+pub(crate) fn internal_put_with_metadata(a: ActionAuthorization, k: InvocationKey, p: &Path, b: &[u8], m: Option<u32>, u: Option<u32>, g: Option<u32>) -> std::io::Result<()> {
+    crate::atoms::r#do::write_file::put_with_metadata(a, k, p, b, m, u, g)
+}
+pub(crate) fn internal_make_scratch_dir_new(a: ActionAuthorization, k: InvocationKey, p: &Path) -> std::io::Result<()> {
+    crate::atoms::r#do::make_dir::make_scratch_dir_new(a, k, p)
+}
+pub(crate) fn internal_remove_scratch_tree(a: ActionAuthorization, k: InvocationKey, p: &Path) -> std::io::Result<()> {
+    crate::atoms::r#do::remove_dir::remove_scratch_tree(a, k, p)
+}
+pub(crate) fn internal_scratch_copy(a: ActionAuthorization, k: InvocationKey, s: &Path, t: &Path, m: Option<u32>) -> std::io::Result<()> {
+    crate::atoms::r#do::copy_file::scratch_copy(a, k, s, t, m)
+}
+pub(crate) fn internal_scratch_mode(a: ActionAuthorization, k: InvocationKey, p: &Path, m: u32) -> std::io::Result<()> {
+    crate::atoms::r#do::change_mode::scratch_mode(a, k, p, m)
+}
+
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::os::unix::fs::MetadataExt;

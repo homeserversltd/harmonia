@@ -142,7 +142,7 @@ fn restore_file(
     saved: &SavedFile,
 ) -> Result<(), String> {
     match &saved.bytes {
-        Some(bytes) => atoms::r#do::write_file::file_write(
+        Some(bytes) => crate::tools::files::internal_file_write(
             authorization,
             *invocation,
             path,
@@ -158,7 +158,7 @@ fn restore_file(
         .map(|_| ()),
         None => {
             if atoms::ask::path_kind(path)?.is_some() {
-                atoms::r#do::remove_file::remove_file(authorization, *invocation, path).map_err(|e| {
+                crate::tools::files::internal_remove_file(authorization, *invocation, path).map_err(|e| {
                     format!(
                         "validated-file-symlink-restore-source-remove-failed {}: {e}",
                         path.display()
@@ -178,7 +178,7 @@ fn remove_link(
     match atoms::ask::path_kind(path)? {
         None => Ok(()),
         Some(atoms::ask::PathKind::Symlink) => {
-            atoms::r#do::make_link::converge::remove_scratch_file(authorization, invocation, path)
+            crate::tools::files::internal_remove_scratch_link(authorization, *invocation, path)
         }
         Some(_) => Err(format!(
             "validated-file-symlink-link-not-link {}",
@@ -194,7 +194,7 @@ fn restore_link(
     saved: &SavedLink,
 ) -> Result<(), String> {
     if atoms::ask::path_kind(path)?.is_some() {
-        atoms::r#do::remove_file::remove_file(authorization, *invocation, path).map_err(|e| {
+        crate::tools::files::internal_remove_file(authorization, *invocation, path).map_err(|e| {
             format!(
                 "validated-file-symlink-restore-link-remove-failed {}: {e}",
                 path.display()
@@ -206,7 +206,7 @@ fn restore_link(
             .target
             .as_ref()
             .ok_or_else(|| "validated-file-symlink-restore-link-unobserved".to_string())?;
-        atoms::r#do::make_link::symlink(authorization, *invocation, link, path).map_err(|e| {
+        crate::tools::files::internal_symlink(authorization, *invocation, link, path).map_err(|e| {
             format!(
                 "validated-file-symlink-restore-link-create-failed {}: {e}",
                 path.display()
@@ -475,8 +475,8 @@ fn execute_action(
         .target
         .parent()
         .ok_or_else(|| "validated-file-symlink-target-parent-missing".to_string())?;
-    atoms::r#do::make_dir::create_dir_all(authorization, *invocation, source_parent)?;
-    atoms::r#do::make_dir::create_dir_all(authorization, *invocation, target_parent)?;
+    crate::tools::files::internal_create_dir_all(authorization, *invocation, source_parent)?;
+    crate::tools::files::internal_create_dir_all(authorization, *invocation, target_parent)?;
     let source_candidate_exists = std::cell::Cell::new(source_candidate_observed);
     let link_candidate_exists = std::cell::Cell::new(link_candidate_observed);
     let mut clean = || {
@@ -486,14 +486,14 @@ fn execute_action(
             link_candidate_exists.set(false);
         }
         if source_candidate_exists.get()
-            && atoms::r#do::remove_file::remove_scratch_file(authorization, *invocation, &source_candidate).is_ok()
+            && crate::tools::files::internal_remove_scratch_file(authorization, *invocation, &source_candidate).is_ok()
         {
             source_candidate_exists.set(false);
         }
     };
     clean();
     if let Err(error) = file_symlink_fault(FileSymlinkFault::StageSource).and_then(|_| {
-        atoms::r#do::write_file::file_write_scratch(
+        crate::tools::files::internal_write_scratch(
             authorization,
             *invocation,
             &source_candidate,
@@ -514,7 +514,7 @@ fn execute_action(
     }
     #[cfg(unix)]
     if let Err(error) = file_symlink_fault(FileSymlinkFault::StageLink).and_then(|_| {
-        atoms::r#do::make_link::symlink_scratch(
+        crate::tools::files::internal_symlink_scratch(
             authorization,
             *invocation,
             &source_candidate,
@@ -551,7 +551,7 @@ fn execute_action(
     if !source_current {
         if let Err(error) =
             file_symlink_fault(FileSymlinkFault::BeforeSourcePromotion).and_then(|_| {
-                atoms::r#do::rename::rename_from_scratch(authorization, *invocation, &source_candidate, request.source)
+                crate::tools::files::internal_rename_from_scratch(authorization, *invocation, &source_candidate, request.source)
             })
         {
             promotion_error = Some(format!(
@@ -575,7 +575,7 @@ fn execute_action(
         }
         #[cfg(unix)]
         if let Err(error) = file_symlink_fault(FileSymlinkFault::BeforeLinkRestage).and_then(|_| {
-            atoms::r#do::make_link::symlink_scratch(authorization, *invocation, request.source, &link_candidate).map(
+            crate::tools::files::internal_symlink_scratch(authorization, *invocation, request.source, &link_candidate).map(
                 |_| {
                     link_candidate_exists.set(true);
                 },
@@ -588,7 +588,7 @@ fn execute_action(
         if promotion_error.is_none() {
             if let Err(error) =
                 file_symlink_fault(FileSymlinkFault::BeforeLinkPromotion).and_then(|_| {
-                    atoms::r#do::rename::rename_from_scratch(authorization, *invocation, &link_candidate, request.target)
+                    crate::tools::files::internal_rename_from_scratch(authorization, *invocation, &link_candidate, request.target)
                 })
             {
                 promotion_error = Some(format!(
@@ -660,7 +660,7 @@ fn execute_action(
     let mut changed = promotion.source || promotion.link;
     let mut signal = "none".to_string();
     if let Some(program) = request.reload_program.filter(|value| !value.is_empty()) {
-        let observed = atoms::r#do::run_command::command_with_timeout(
+        let observed = crate::tools::files::internal_run_command(
             authorization,
             *invocation,
             program,

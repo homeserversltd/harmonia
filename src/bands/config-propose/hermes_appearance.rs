@@ -3,7 +3,6 @@ use crate::interactables::{DriftSummary, Interactable, InteractablesFeed};
 use crate::tools::ladder::{LadderManifest, ValidatedStep};
 use crate::tools::hermes_appearance::*;
 use crate::OperationOutcome;
-use crate::atoms::projectio::{self, OwnerAcceptance};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -145,7 +144,7 @@ fn run_interactable_value_inner(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<crate::interactables::ActionOutcome, String> {
     if invocation.is_none() { return Err("hermes-appearance-invocation-key-missing".into()); }
-    let witness = projectio::owner_acceptance(crate::interactables::operator_hand());
+    let witness = internal_owner_acceptance();
     if item.kind != KIND || item.module_id != MODULE_ID {
         return Err("hermes-appearance-interactable-identity-invalid".into());
     }
@@ -443,7 +442,7 @@ fn open_directory(path: &Path) -> std::io::Result<File> {
 fn remove_skins_dir(witness: &OwnerAcceptance, home: &Home, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Result<(), String> {
     let parent = open_directory(&home.path).map_err(|error| error.to_string())?;
     one_shot_atom("remove-dir", &home.skins, invocation, |authorization, key| {
-        crate::atoms::r#do::remove_dir::owner_remove_empty_at(
+        crate::tools::hermes_appearance::internal_owner_remove_empty_at(
             authorization, *key, witness, &parent, OsStr::new("skins"), &home.skins,
         )
     })
@@ -528,20 +527,20 @@ fn create_skins_dir(witness: &OwnerAcceptance, home: &Home, invocation: Option<&
 
 fn create_skins_dir_inner(witness: &OwnerAcceptance, home: &Home, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> Result<bool, String> {
     let parent = open_directory(&home.path).map_err(|_| "hermes-skins-directory-create-failed")?;
-    let dir = match one_shot_io("make-dir", &home.skins, invocation, |a, k| crate::atoms::r#do::make_dir::owner_make_dir_at(a, *k, witness, &parent, OsStr::new("skins"), 0o700, Some(&home.skins))) {
+    let dir = match one_shot_io("make-dir", &home.skins, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_make_dir_at(a, *k, witness, &parent, OsStr::new("skins"), 0o700, Some(&home.skins))) {
         Ok(dir) => dir,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return preflight_home(home).map(|()| false),
         Err(_) => return Err("hermes-skins-directory-create-failed".into()),
     };
     let result = (|| {
         if unsafe { libc::geteuid() } == 0 {
-            one_shot_atom("change-owner", &home.skins, invocation, |a, k| crate::atoms::r#do::change_owner::owner_fd_chown(a, *k, witness, &dir, home.uid, home.gid, Some(&home.skins)).map_err(|e| e.to_string()))
+            one_shot_atom("change-owner", &home.skins, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_chown(a, *k, witness, &dir, home.uid, home.gid, Some(&home.skins)).map_err(|e| e.to_string()))
                 .map_err(|_| "hermes-skins-directory-owner-set-failed")?;
         }
         preflight_home(home)
     })();
     if result.is_err() {
-        let _ = one_shot_atom("remove-dir", &home.skins, invocation, |a, k| crate::atoms::r#do::remove_dir::owner_remove_empty_at(a, *k, witness, &parent, OsStr::new("skins"), &home.skins));
+        let _ = one_shot_atom("remove-dir", &home.skins, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_remove_empty_at(a, *k, witness, &parent, OsStr::new("skins"), &home.skins));
     }
     result.map(|()| true)
 }
@@ -565,11 +564,9 @@ fn install_asset(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], item: &In
                     Some(hash) if hash == SKIN_SHA256 => Ok(crate::atoms::envelope::CompareOutcome::Current),
                     Some(hash) if hash == prior_hash => Ok(crate::atoms::envelope::CompareOutcome::Different),
                     _ => Err("hermes-skin-asset-stale".into()),
-                }, |a, k| crate::atoms::r#do::write_file::owner_strike(a, *k, crate::atoms::projectio::Request {
-                target: &home.asset, desired_bytes: bytes, mode: meta.mode() as u32 & 0o7777,
-                uid: meta.uid(), gid: meta.gid(), backup_path: &backup,
-                witness: crate::atoms::projectio::owner_acceptance(crate::interactables::operator_hand()),
-            }).map(|receipt| { let after = json!(receipt.readback_sha256); (receipt, after) }))?;
+                }, |a, k| crate::tools::hermes_appearance::internal_owner_strike(a, *k,
+                    internal_owner_request(&home.asset, bytes, meta.mode() as u32 & 0o7777, meta.uid(), meta.gid(), &backup))
+                    .map(|receipt| { let after = json!(receipt.readback_sha256); (receipt, after) }))?;
             Ok(receipt.map(|receipt| AssetChange::Replaced { home: home.clone(), prior_bytes, mode: meta.mode() as u32 & 0o7777, backup: receipt.backup_path }))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -598,7 +595,7 @@ fn create_asset_new(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], invoca
     for index in 0..100u32 {
         let candidate = home.skins.join(format!(".hermes-appearance-{}-{index}.tmp", std::process::id()));
         let name = candidate.file_name().ok_or("hermes-skin-temp-create-failed")?;
-        match one_shot_io("write-file", &candidate, invocation, |a, k| crate::atoms::r#do::write_file::owner_create_new_at(a, *k, witness, &dir, name, 0o600, None)) {
+        match one_shot_io("write-file", &candidate, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_create_new_at(a, *k, witness, &dir, name, 0o600, None)) {
             Ok(opened) => { temp_path = Some(candidate); file = Some(opened); break; }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return Err("hermes-skin-temp-create-failed".into()),
@@ -608,18 +605,18 @@ fn create_asset_new(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], invoca
     let file = file.ok_or("hermes-skin-temp-create-failed")?;
     let mut linked_identity = None;
     let result: Result<(), String> = (|| {
-        one_shot_atom("write-file", &temp_path, invocation, |a, k| crate::atoms::r#do::write_file::owner_fd_write(a, *k, witness, &file, bytes, None).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-temp-write-failed")?;
+        one_shot_atom("write-file", &temp_path, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_write(a, *k, witness, &file, bytes, None).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-temp-write-failed")?;
         if unsafe { libc::geteuid() } == 0 {
-            one_shot_atom("change-owner", &home.asset, invocation, |a, k| crate::atoms::r#do::change_owner::owner_fd_chown(a, *k, witness, &file, home.uid, home.gid, Some(&home.asset)).map_err(|e| e.to_string()))
+            one_shot_atom("change-owner", &home.asset, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_chown(a, *k, witness, &file, home.uid, home.gid, Some(&home.asset)).map_err(|e| e.to_string()))
                 .map_err(|_| "hermes-skin-owner-set-failed")?;
         }
-        one_shot_atom("change-mode", &home.asset, invocation, |a, k| crate::atoms::r#do::change_mode::owner_fd_chmod(a, *k, witness, &file, mode, Some(&home.asset)).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-mode-set-failed")?;
+        one_shot_atom("change-mode", &home.asset, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_chmod(a, *k, witness, &file, mode, Some(&home.asset)).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-mode-set-failed")?;
         file.sync_all().map_err(|_| "hermes-skin-temp-sync-failed")?;
         let temp_meta = file.metadata().map_err(|_| "hermes-skin-temp-stat-failed")?;
         // The link may succeed before the pen's readback reports an error.
         linked_identity = Some((temp_meta.dev(), temp_meta.ino()));
-        one_shot_atom("make-link", &home.asset, invocation, |a, k| crate::atoms::r#do::make_link::owner_fd_link_at(a, *k, witness, &file, &dir, home.asset.file_name().ok_or("hermes-skin-target-create-raced-or-failed")?, Some(&home.asset)).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-target-create-raced-or-failed")?;
-        one_shot_atom("remove-file", &temp_path, invocation, |a, k| crate::atoms::r#do::remove_file::owner_unlink_at(a, *k, witness, &dir, temp_path.file_name().ok_or("hermes-skin-temp-cleanup-failed")?, None).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-temp-cleanup-failed")?;
+        one_shot_atom("make-link", &home.asset, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_link_at(a, *k, witness, &file, &dir, home.asset.file_name().ok_or("hermes-skin-target-create-raced-or-failed")?, Some(&home.asset)).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-target-create-raced-or-failed")?;
+        one_shot_atom("remove-file", &temp_path, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_unlink_at(a, *k, witness, &dir, temp_path.file_name().ok_or("hermes-skin-temp-cleanup-failed")?, None).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-temp-cleanup-failed")?;
         dir.sync_all().map_err(|_| "hermes-skins-directory-sync-failed")?;
         let meta = fs::symlink_metadata(&home.asset).map_err(|_| "hermes-skin-target-readback-failed")?;
         if !meta.is_file() || meta.uid() != home.uid || meta.gid() != home.gid || hash_file(&home.asset)? != SKIN_SHA256 {
@@ -628,9 +625,9 @@ fn create_asset_new(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], invoca
         Ok(())
     })();
     if result.is_err() {
-        if let Some(name) = temp_path.file_name() { let _ = one_shot_atom("remove-file", &temp_path, invocation, |a, k| crate::atoms::r#do::remove_file::owner_unlink_at(a, *k, witness, &dir, name, None).map_err(|e| e.to_string())); }
+        if let Some(name) = temp_path.file_name() { let _ = one_shot_atom("remove-file", &temp_path, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_unlink_at(a, *k, witness, &dir, name, None).map_err(|e| e.to_string())); }
         if let (Some((dev, ino)), Ok(meta)) = (linked_identity, fs::symlink_metadata(&home.asset)) {
-            if meta.dev() == dev && meta.ino() == ino { let _ = one_shot_atom("remove-file", &home.asset, invocation, |a, k| crate::atoms::r#do::remove_file::owner_remove_if_current(a, *k, witness, &home.asset, bytes, false)); }
+            if meta.dev() == dev && meta.ino() == ino { let _ = one_shot_atom("remove-file", &home.asset, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_remove_if_current(a, *k, witness, &home.asset, bytes, false)); }
         }
     }
     result
@@ -655,7 +652,7 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
                 let meta = fs::symlink_metadata(&home.asset).ok();
                 if current.as_deref() == Some(SKIN_SHA256) && meta.as_ref().is_some_and(|m| m.uid() == home.uid && m.gid() == home.gid) {
                     if one_shot_atom("remove-file", &home.asset, invocation, |authorization, key| {
-                        crate::atoms::r#do::remove_file::owner_remove_if_current(authorization, *key, witness, &home.asset, source, false)
+                        crate::tools::hermes_appearance::internal_owner_remove_if_current(authorization, *key, witness, &home.asset, source, false)
                     }).is_err() { failed = true; }
                 } else { failed = true; }
             }
@@ -674,11 +671,9 @@ fn rollback(witness: &OwnerAcceptance, runtime: &Runtime, plans: &mut [HomePlan]
                         Some(hash) if hash == prior_hash => Ok(crate::atoms::envelope::CompareOutcome::Current),
                         Some(hash) if hash == SKIN_SHA256 => Ok(crate::atoms::envelope::CompareOutcome::Different),
                         _ => Err("hermes-skin-asset-stale".into()),
-                    }, |a, k| crate::atoms::r#do::write_file::owner_strike(a, *k, crate::atoms::projectio::Request {
-                    target: &home.asset, desired_bytes: &prior_bytes, mode,
-                    uid: current_meta.uid(), gid: current_meta.gid(), backup_path: &rollback_path,
-                    witness: crate::atoms::projectio::owner_acceptance(crate::interactables::operator_hand()),
-                }).map(|receipt| { let after = json!(receipt.readback_sha256); (receipt, after) })).is_err() { failed = true; }
+                    }, |a, k| crate::tools::hermes_appearance::internal_owner_strike(a, *k,
+                        internal_owner_request(&home.asset, &prior_bytes, mode, current_meta.uid(), current_meta.gid(), &rollback_path))
+                        .map(|receipt| { let after = json!(receipt.readback_sha256); (receipt, after) })).is_err() { failed = true; }
             }
         }
     }

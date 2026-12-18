@@ -1,4 +1,30 @@
 use crate::{CmdResult, OperationOutcome};
+
+/// One bounded systemctl command within the caller's existing envelope.
+pub(crate) fn internal_schedule_systemctl(
+    authorization: &crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    args: &[&str],
+) -> Result<crate::atoms::CommandObservation, String> {
+    match args {
+        ["daemon-reload"] | ["--no-reload", "enable", _] | ["--no-reload", "disable", "--now", _] => {},
+        _ => return Err("harmonia-timer-systemctl-operation-invalid".into()),
+    }
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    crate::atoms::r#do::run_command::command_with_timeout(
+        authorization, invocation, "/usr/bin/systemctl", &args, std::time::Duration::from_secs(30),
+    )
+}
+
+pub(crate) fn internal_schedule_daemon_reload(a: &crate::atoms::comparison::ActionAuthorization, k: crate::atoms::r#do::InvocationKey) -> Result<crate::atoms::CommandObservation, String> {
+    internal_schedule_systemctl(a, k, &["daemon-reload"])
+}
+pub(crate) fn internal_schedule_enable(a: &crate::atoms::comparison::ActionAuthorization, k: crate::atoms::r#do::InvocationKey, unit: &str) -> Result<crate::atoms::CommandObservation, String> {
+    internal_schedule_systemctl(a, k, &["--no-reload", "enable", unit])
+}
+pub(crate) fn internal_schedule_disable(a: &crate::atoms::comparison::ActionAuthorization, k: crate::atoms::r#do::InvocationKey, unit: &str) -> Result<crate::atoms::CommandObservation, String> {
+    internal_schedule_systemctl(a, k, &["--no-reload", "disable", "--now", unit])
+}
 use crate::atoms::ask::change_unit;
 use crate::atoms::comparison;
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};

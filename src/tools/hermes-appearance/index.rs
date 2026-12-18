@@ -1,4 +1,125 @@
 use serde::Deserialize;
+
+pub(crate) use crate::atoms::projectio::OwnerAcceptance;
+pub(crate) fn internal_owner_acceptance() -> OwnerAcceptance {
+    crate::atoms::projectio::owner_acceptance(crate::interactables::operator_hand())
+}
+pub(crate) fn internal_owner_request<'a>(target: &'a Path, desired_bytes: &'a [u8], mode: u32, uid: u32, gid: u32, backup_path: &'a Path) -> crate::atoms::projectio::Request<'a> {
+    crate::atoms::projectio::Request { target, desired_bytes, mode, uid, gid, backup_path, witness: internal_owner_acceptance() }
+}
+
+// Owner-scoped single-act crossings; the enclosing band supplies the envelope.
+pub(crate) fn internal_owner_remove_empty_at(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+    path: &Path,
+) -> Result<(), String> {
+    crate::atoms::r#do::remove_dir::owner_remove_empty_at(authorization, invocation, witness, parent, name, path)
+}
+
+pub(crate) fn internal_owner_make_dir_at(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    parent: &std::fs::File,
+    name: &std::ffi::OsStr,
+    mode: u32,
+    path: Option<&Path>,
+) -> std::io::Result<std::fs::File> {
+    crate::atoms::r#do::make_dir::owner_make_dir_at(authorization, invocation, witness, parent, name, mode, path)
+}
+
+pub(crate) fn internal_owner_fd_chown(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    path: Option<&Path>,
+) -> std::io::Result<()> {
+    crate::atoms::r#do::change_owner::owner_fd_chown(authorization, invocation, witness, fd, uid, gid, path)
+}
+
+pub(crate) fn internal_owner_strike(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    request: crate::atoms::projectio::Request<'_>,
+) -> Result<crate::atoms::projectio::Receipt, String> {
+    crate::atoms::r#do::write_file::owner_strike(authorization, invocation, request)
+}
+
+pub(crate) fn internal_owner_create_new_at(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    mode: u32,
+    path: Option<&std::path::Path>,
+) -> std::io::Result<std::fs::File> {
+    crate::atoms::r#do::write_file::owner_create_new_at(authorization, invocation, witness, dir, name, mode, path)
+}
+
+pub(crate) fn internal_owner_fd_write(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    bytes: &[u8],
+    path: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    crate::atoms::r#do::write_file::owner_fd_write(authorization, invocation, witness, fd, bytes, path)
+}
+
+pub(crate) fn internal_owner_fd_chmod(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    mode: u32,
+    path: Option<&Path>,
+) -> std::io::Result<()> {
+    crate::atoms::r#do::change_mode::owner_fd_chmod(authorization, invocation, witness, fd, mode, path)
+}
+
+pub(crate) fn internal_owner_fd_link_at(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    fd: &std::fs::File,
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    path: Option<&std::path::Path>,
+) -> std::io::Result<()> {
+    crate::atoms::r#do::make_link::owner_fd_link_at(authorization, invocation, witness, fd, dir, name, path)
+}
+
+pub(crate) fn internal_owner_unlink_at(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    path: Option<&Path>,
+) -> std::io::Result<()> {
+    crate::atoms::r#do::remove_file::owner_unlink_at(authorization, invocation, witness, dir, name, path)
+}
+
+pub(crate) fn internal_owner_remove_if_current(
+    authorization: crate::atoms::comparison::ActionAuthorization,
+    invocation: crate::atoms::r#do::InvocationKey,
+    witness: &crate::atoms::projectio::OwnerAcceptance,
+    path: &Path,
+    expected: &[u8],
+    scratch: bool,
+) -> Result<(), String> {
+    crate::atoms::r#do::remove_file::owner_remove_if_current(authorization, invocation, witness, path, expected, scratch)
+}
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
