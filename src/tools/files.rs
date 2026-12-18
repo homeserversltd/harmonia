@@ -132,7 +132,6 @@ fn project_once<T>(
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn internal_project_absent(
     key: Option<&InvocationKey>,
     request: crate::atoms::projectio::AbsentCreationRequest<'_>,
@@ -142,7 +141,6 @@ pub(crate) fn internal_project_absent(
     })
 }
 
-#[allow(dead_code)]
 pub(crate) fn internal_project_if_current(
     key: Option<&InvocationKey>,
     request: crate::atoms::projectio::Request<'_>,

@@ -1,5 +1,5 @@
 //! One-key ConfigPlane proposals. Values stay in the declaration, not the feed.
-use super::{DriftSummary, Interactable};
+use crate::interactables::{DriftSummary, Interactable};
 use crate::bands::config_propose::{persist_feed_with_config, FeedPersistenceIntent};
 use crate::tools::ladder::LadderManifest;
 use crate::tools::routine::ValidatedStep;
@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -375,7 +375,7 @@ pub(crate) fn propose(
         });
     }
     let path = crate::ledger::database_path();
-    let feed = super::load_feed(&path)?;
+    let feed = crate::interactables::load_feed(&path)?;
     let prior = feed.interactables.iter().find(|item| item.id == id);
     // Check the candidate now, but never write it on the update path.
     document.edit(key, step.args.get("value"))?;
@@ -475,6 +475,7 @@ pub(super) fn accept_locked(
     connection: &rusqlite::Connection,
     path: &Path,
     item: &Interactable,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<Value, String> {
     let marker: Marker = serde_json::from_value(
         item.extra
@@ -558,10 +559,10 @@ pub(super) fn accept_locked(
             .unwrap_or_else(|| Path::new("."))
             .join("interactables-backups")
             .join(&item.id);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&backup_dir)
+        crate::atoms::attest::ensure_engine_dir(&backup_dir)
+            .map_err(|_| "json-key-backup-parent-create-failed")?;
+        // Backups can contain values excluded from receipts; keep their directory private.
+        crate::atoms::attest::ensure_engine_mode_if_needed(&backup_dir, 0o700)
             .map_err(|_| "json-key-backup-parent-create-failed")?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -575,7 +576,8 @@ pub(super) fn accept_locked(
                 .unwrap_or("target")
         ));
         // The sole mutation route: an explicit owner run, never update --apply.
-        let struck = crate::atoms::projectio::strike_if_current(
+        let struck = crate::tools::files::internal_project_if_current(
+            invocation,
             crate::atoms::projectio::Request {
                 target,
                 desired_bytes: &bytes,
@@ -583,7 +585,7 @@ pub(super) fn accept_locked(
                 uid: metadata.uid(),
                 gid: metadata.gid(),
                 backup_path: &backup,
-                witness: crate::atoms::projectio::owner_acceptance(super::operator_hand()),
+                witness: crate::atoms::projectio::owner_acceptance(crate::interactables::operator_hand()),
             },
             &document.bytes,
             &metadata,
