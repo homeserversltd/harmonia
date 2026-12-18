@@ -193,7 +193,6 @@ fn finalize_stage7_stamp(
 /// The preparatory envelope path. Only a different, explicitly applied input
 /// reaches acquisition and the two action capabilities. Verification observes
 /// again, but never calls acquisition a second time.
-#[allow(dead_code)]
 pub(crate) fn execute_envelope(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
@@ -210,7 +209,6 @@ pub(crate) fn execute_envelope(
 }
 
 /// Execute the same envelope with fresh, rollback-scoped action authority.
-#[allow(dead_code)]
 pub(crate) fn execute_envelope_owned_rollback(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
@@ -309,7 +307,6 @@ fn execute_envelope_inner(
 }
 
 /// Execute a ceiling-gated envelope, retaining blocker reasons in the diff.
-#[allow(dead_code)]
 pub(crate) fn execute_envelope_with_ceiling(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
@@ -352,7 +349,6 @@ pub(crate) fn execute_envelope_with_ceiling(
 }
 
 /// Execute a one-shot action while retaining observation and rollback errors.
-#[allow(dead_code)]
 pub(crate) fn execute_envelope_once(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,

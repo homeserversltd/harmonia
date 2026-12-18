@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CompareOutcome {
     Current,
@@ -15,7 +14,6 @@ pub(crate) enum CompareOutcome {
     Different,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct AtomStamp {
@@ -32,7 +30,6 @@ pub(crate) struct AtomStamp {
     pub extra: BTreeMap<String, Value>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AtomEnvelope {
     pub schema: String,
@@ -77,7 +74,6 @@ impl AtomEnvelope {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn for_active_press(transition: &str, target: Value, apply: bool) -> Self {
         let kernel = crate::receipts::active_kernel().unwrap_or_else(|| {
             let mut kernel = crate::command_envelope::build_cli_envelope(

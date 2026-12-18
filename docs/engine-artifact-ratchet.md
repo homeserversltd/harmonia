@@ -1,31 +1,9 @@
 # Engine Artifact Ratchet
 
-The local ratchet lock records Harmonia's local engine state. Source declarations
-come from the appliance configuration; artifact and source acquisition use those
-declarations and the configured forge.
-
-## Lock
-
-The ratchet lock, when present, lives under Harmonia’s owned state root at
-`/var/lib/harmonia/engine-ratchet-lock.json`:
-
-```json
-{
-  "schema": "harmonia.engine.ratchet_lock.v1",
-  "engine_version": "0.1.1",
-  "source_head_sha": "<Harmonia source commit SHA>",
-  "artifacts": {
-    "x86_64": {
-      "name": "harmonia-0.1.1-x86_64",
-      "sha256": "<artifact sha256>"
-    }
-  }
-}
-```
-
-The local lock records the last converged engine identity. It does not select an
-artifact: artifact mode selects the newest eligible engine Release from the
-configured repository, while developer mode builds the remote `main` head.
+Source declarations come from the appliance configuration; artifact and source
+acquisition use those declarations and the configured forge. Artifact mode selects
+the newest eligible engine Release from the configured repository, while
+developer mode builds the remote `main` head.
 
 ## Compiled engine defaults
 
@@ -85,10 +63,10 @@ and promotion are refused and the existing engine remains untouched. The
 same preservation rule applies when the selected source declaration is
 malformed or unusable.
 
-The source URL determines applicable credentials. The `credential_selector`
-field is syntax-validated metadata and does not override credential selection.
-Source acquisition runs as the appliance owner and does not write credential
-material to receipts or observed state.
+For Git source candidates, `credential_selector` is validated and forwarded to
+acquisition. The supported `owner-forge-ssh` selector is restricted to the estate
+forge; SSH acquisition also requires a bound key. Credential material is not
+written to receipts or observed state.
 
 ## Artifact trust
 

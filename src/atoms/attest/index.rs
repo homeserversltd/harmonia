@@ -172,13 +172,11 @@ fn scratch_component(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CStrin
     }
     std::ffi::CString::new(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
 }
-#[allow(dead_code)]
 pub(crate) fn scratch_symlink(text: &Path, path: &Path) -> std::io::Result<()> {
     scratch_check_path(path)?; std::os::unix::fs::symlink(text, path)?;
     if !fs::read_link(path).is_ok_and(|actual| actual == text) { return Err(scratch_mismatch("scratch-symlink", path)); }
     Ok(())
 }
-#[allow(dead_code)]
 pub(crate) fn scratch_temp_dir(parent: &Path, prefix: &std::ffi::OsStr) -> std::io::Result<std::path::PathBuf> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     scratch_check_path(parent)?; let _ = scratch_component(prefix)?;
@@ -220,7 +218,6 @@ fn scratch_directories(path: &Path) -> std::io::Result<Vec<std::path::PathBuf>> 
     Ok(made)
 }
 
-#[allow(dead_code)]
 pub(crate) fn scratch_make_dir(path: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
     scratch_directories(path)
 }
@@ -237,7 +234,6 @@ fn scratch_set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     if !fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.mode() & 0o7777 == mode & 0o7777) { return Err(scratch_mismatch("mode", path)); }
     Ok(())
 }
-#[allow(dead_code)]
 pub(crate) fn scratch_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     scratch_set_mode(path, mode)
 }
@@ -331,7 +327,6 @@ fn scratch_remove_act(path: &Path, kind: u8) -> std::io::Result<()> {
 }
 pub(crate) fn scratch_remove(path: &Path) -> std::io::Result<()> { scratch_remove_act(path, 0) }
 pub(crate) fn scratch_remove_dir(path: &Path) -> std::io::Result<()> { scratch_remove_act(path, 1) }
-#[allow(dead_code)]
 pub(crate) fn scratch_remove_tree(path: &Path) -> std::io::Result<()> { scratch_remove_act(path, 2) }
 
 // Engine-private state is not an appliance projection. Keep its durable writes
@@ -719,7 +714,6 @@ pub(crate) fn engine_at_create_new(dir: &File, name: &std::ffi::OsStr, mode: u32
     }
     Ok(file)
 }
-#[allow(dead_code)]
 pub(crate) fn engine_at_unlink(dir: &File, name: &std::ffi::OsStr, directory: bool, record: Option<&Path>) -> std::io::Result<()> {
     pen_check(record)?; let name = pen_name(name)?; let lane = "self";
     if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), if directory { libc::AT_REMOVEDIR } else { 0 }) } != 0 { return Err(std::io::Error::last_os_error()); }
@@ -727,7 +721,6 @@ pub(crate) fn engine_at_unlink(dir: &File, name: &std::ffi::OsStr, directory: bo
     if !matches!(stat_at_nofollow(dir, &name), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Err(pen_error("unlink-at", record)); }
     Ok(())
 }
-#[allow(dead_code)]
 pub(crate) fn engine_at_rename(from_dir: &File, from_name: &std::ffi::OsStr, to_dir: &File, to_name: &std::ffi::OsStr, how: EngineLinkPromotion, record_to: Option<&Path>, record_from: Option<&Path>) -> std::io::Result<()> {
     pen_check(record_to)?; pen_check(record_from)?; let from_name = pen_name(from_name)?; let to_name = pen_name(to_name)?; let lane = "self";
     let before = stat_at_nofollow(from_dir, &from_name)?;
@@ -794,7 +787,6 @@ fn engine_put_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: 
     result
 }
 
-#[allow(dead_code)]
 pub(crate) fn engine_rename(from: &Path, to: &Path, scratch_from: bool, scratch_to: bool) -> std::io::Result<()> {
     if scratch_from { scratch_check_path(from)?; } else { engine_check_path(from, true)?; }
     if scratch_to { scratch_check_path(to)?; } else { engine_check_path(to, true)?; }

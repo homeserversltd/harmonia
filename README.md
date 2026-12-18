@@ -40,8 +40,8 @@ harmonia update --check
 
 # Inspect the engine and its built-in toolbelt
 cargo run -p harmonia -- --help
-cargo run -p harmonia -- explain --help
-cargo run -p harmonia -- toolbelt --help
+cargo run -p harmonia -- explain
+cargo run -p harmonia -- toolbelt
 ```
 
 Apply-capable commands require explicit authorization (`harmonia update --apply`).

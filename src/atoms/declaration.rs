@@ -425,7 +425,6 @@ pub fn validate(p: &DeclarationPermutation) -> Result<(), String> {
 }
 impl Declaration {
     /// Step 3A entry; callers supply their real provenance and invocation key.
-    #[allow(dead_code)]
     pub(crate) fn execute_envelope(
         &self,
         envelope: &mut crate::atoms::envelope::AtomEnvelope,
@@ -455,7 +454,6 @@ impl Declaration {
     }
 
     /// One-shot variant with the same declaration provenance ownership.
-    #[allow(dead_code)]
     pub(crate) fn execute_envelope_once(
         &self,
         envelope: &mut crate::atoms::envelope::AtomEnvelope,

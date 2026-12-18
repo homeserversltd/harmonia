@@ -195,12 +195,10 @@ impl Drop for KernelGuard {
     fn drop(&mut self) { self.lease.carrier.borrow_mut().active_kernel = self.previous.take(); }
 }
 
-#[allow(dead_code)]
 pub(crate) fn active_kernel() -> Option<serde_json::Value> {
     active_receipt().and_then(|carrier| carrier.borrow().active_kernel.clone())
 }
 
-#[allow(dead_code)]
 pub(crate) fn record_atom_stamp(stamp: crate::atoms::envelope::AtomStamp) {
     if let Some(carrier) = active_receipt() { carrier.borrow_mut().atom_stamps.push(stamp); }
 }

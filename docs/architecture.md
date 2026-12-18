@@ -1,28 +1,22 @@
 # Harmonia architecture
 
-Harmonia executes one bounded ritual: **ask → compare → do → attest**. The ritual is typed, profile-scoped, and quiet when current.
+Harmonia executes bounded operations through **ask → compare → do → attest**. The ritual is typed, profile-scoped, and quiet when current.
 
-## One-way layering
+## Layering
 
-Atoms host primitive operations and engines: comparison, command capture, AUR, Git artifact, systemd, package, declaration, and `declarations.json` handling. Tools hold composition: the managed-files dispatcher, ordered routines, virtual-environment work, household-time work, artifact-lock compatibility work, and re-export seats. Bands call tools, and tools call atoms.
+Profiles declare ordered intents and appliance-wide adapter values. Intents supply concrete arguments and summon reusable bands or bounded tools. Bands sequence work, tools compose bounded capabilities, and atoms own observation, mutation, and attestation. The tool contract registry is `src/tools/index.json`.
 
-The direct-atom exception is intentional and narrow: `renew-self` uses the `replace_process` atom path. Other bands do not call atoms directly. The `do` surface contains twenty true-named transactional atoms in one folder per atom. Mutating atoms require diff-minted `Authorization` and the exact `--apply-or-timer` invocation key.
+The `ask` atom family observes; the closed `do` family carries authorized mutations; `attest` records results. Atom envelopes carry the comparison, action, verification, and stamp lifecycle.
 
-## Bands
+## Engine breath and bands
 
-The eleven stages run in this order: engine renewal, migrations, profile
-staging, source routines, comparison, package and module work, binary updates,
-managed-file updates, service actions, configuration proposals, and reporting.
-Rolling-update source acquisition runs in a prelude and does not change this
-order.
+The outer engine breath has four stages: renew the engine and re-execute on change; stage the active profile and its rollback shadow; walk enabled intents in profile order; and report the settled run. Scoped migrations run as a bounded gate during profile staging.
+
+`src/bands/index.json` declares ten reusable bands: managed-files, service-runtime, package-set, aur-ratchet, dot-files, config-propose, systemd-units, hermes-maintenance, renew-self, and migrations. The `stage-profile` and `report-home` directories implement outer breath stages; `walk-intents` is an outer stage rather than a band directory. The index records the declaration, not a claim that every band runs on every press.
 
 ## Checkable sources
 
 - `src/atoms/index.json` names the atom floor and keys.
-- `src/atoms/do/index.json` names the keyed transactional operation family.
-- `src/bands/index.json` names the eleven bands and their charter order.
+- `src/atoms/do/index.json` describes the transactional operation family.
+- `src/bands/index.json` names the engine breath and declared band archetypes.
 - `src/tools/index.json` names the tool registry and composition entries.
-
-## Demo door
-
-The single demo door is `harmonia demo [<name>|list]`; its only live entry is `quiescence`.
