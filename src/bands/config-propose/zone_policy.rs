@@ -21,6 +21,14 @@ pub(crate) struct ZonePolicy {
     pub(crate) zoneinfo_path: &'static str,
     pub(crate) command_env: &'static str,
     pub(crate) command_path: &'static str,
+    pub(crate) observe_args: &'static [&'static str],
+    pub(crate) mode_section: &'static str,
+    pub(crate) mode_key: &'static str,
+    pub(crate) follow_value: &'static str,
+    pub(crate) signal_prefix: &'static str,
+    pub(crate) parse_utc: fn(&str) -> Option<i64>,
+    pub(crate) validate_timezone: fn(&str) -> Result<(), String>,
+    pub(crate) fresh_timezone: fn(&str) -> Option<String>,
     pub(crate) resolve_name: &'static str,
     pub(crate) resolve_description: &'static str,
     pub(crate) resolve_diff: &'static str,
@@ -35,6 +43,12 @@ pub(crate) struct ZonePolicy {
     pub(crate) set_operation: &'static str,
     pub(crate) resolve_operation: &'static str,
     pub(crate) follower_products: &'static [&'static str],
+}
+
+impl ZonePolicy {
+    fn signal(&self, suffix: &str) -> String {
+        format!("{}{suffix}", self.signal_prefix)
+    }
 }
 
 pub(crate) fn proposal_eligible_for_certificate(policy: &ZonePolicy) -> bool {
@@ -60,7 +74,7 @@ fn authority(policy: &ZonePolicy, profile: &Profile) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_utc(value: &str) -> Option<i64> {
+fn valid_utc(policy: &ZonePolicy, value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
     if bytes.len() != 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T'
         || bytes[13] != b':' || bytes[16] != b':' || bytes[19] != b'Z'
@@ -77,35 +91,35 @@ fn valid_utc(value: &str) -> Option<i64> {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month { 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31, 4 | 6 | 9 | 11 => 30, 2 if leap => 29, 2 => 28, _ => return None };
     if year == 0 || day == 0 || day > days || hour > 23 || minute > 59 || second > 59 { return None; }
-    crate::tools::household_time::parse_utc(value)
+    (policy.parse_utc)(value)
 }
 
 fn observe(policy: &ZonePolicy) -> Result<Fact, String> {
     let program = std::env::var(policy.command_env)
         .unwrap_or_else(|_| policy.command_path.into());
     let result = crate::atoms::ask::read_only_command_with_timeout_and_limit(
-        &program, &["time".into(), "state".into()], Duration::from_secs(15), 65536,
+        &program, &policy.observe_args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(), Duration::from_secs(15), 65536,
     );
     if !result.ok || result.code != Some(0) || result.stdout.len() >= 65536 {
-        return Err("household-zone-state-command-failed".into());
+        return Err(policy.signal("state-command-failed").into());
     }
     let value: Value = serde_json::from_str(&result.stdout)
-        .map_err(|_| "household-zone-state-json-invalid".to_string())?;
+        .map_err(|_| policy.signal("state-json-invalid").to_string())?;
     if value.get("ok").and_then(Value::as_bool) != Some(true) {
-        return Err("household-zone-state-refused".into());
+        return Err(policy.signal("state-refused").into());
     }
     let state = value.get("state").unwrap_or(&value);
     if state.is_null() {
         return Ok(Fact::Stale { zone: Value::Null, observed_at: Value::Null, valid_until: Value::Null });
     }
-    let object = state.as_object().ok_or("household-zone-state-invalid")?;
+    let object = state.as_object().ok_or(policy.signal("state-invalid"))?;
     let zone = object.get("timezone").filter(|v| !v.is_null());
 
     if zone.is_none() {
         return Ok(Fact::Stale { zone: Value::Null, observed_at: Value::Null, valid_until: Value::Null });
     }
-    let zone = zone.and_then(Value::as_str).ok_or("household-zone-timezone-invalid")?;
-    crate::tools::household_time::validate_timezone(zone)?;
+    let zone = zone.and_then(Value::as_str).ok_or(policy.signal("timezone-invalid"))?;
+    (policy.validate_timezone)(zone)?;
     Ok(Fact::Fresh)
 }
 
@@ -119,7 +133,7 @@ fn reconcile(policy: &ZonePolicy, fact: Option<&Fact>) -> Result<(), String> {
     let feed = crate::interactables::load_feed_raw(&path)?;
     let matching: Vec<_> = feed.interactables.iter().filter(|item| item.id == policy.resolve_id).collect();
     if matching.iter().any(|item| !is_generated_proposal(policy, item)) {
-        return Err("household-zone-proposal-id-collision".into());
+        return Err(policy.signal("proposal-id-collision").into());
     }
     let ids = matching.iter().map(|item| item.id.clone()).collect::<BTreeSet<_>>();
     let Some(Fact::Stale { zone, observed_at, valid_until }) = fact else {
@@ -201,17 +215,17 @@ struct FaceFact {
 
 pub(crate) fn require_follow_mode(policy: &ZonePolicy) -> Result<(), String> {
     let config: Value = serde_json::from_slice(&crate::atoms::ask::bytes(Path::new(policy.mode_path))
-        .map_err(|_| "household-zone-mode-unreadable")?)
-        .map_err(|_| "household-zone-mode-invalid")?;
-    let root = config.as_object().ok_or("household-zone-mode-invalid")?;
-    let mode = match root.get("time") {
-        None => "follow",
-        Some(value) => match value.as_object().ok_or("household-zone-mode-invalid")?.get("zone_mode") {
-            None => "follow",
-            Some(value) => value.as_str().ok_or("household-zone-mode-invalid")?,
+        .map_err(|_| policy.signal("mode-unreadable"))?)
+        .map_err(|_| policy.signal("mode-invalid"))?;
+    let root = config.as_object().ok_or(policy.signal("mode-invalid"))?;
+    let mode = match root.get(policy.mode_section) {
+        None => policy.follow_value,
+        Some(value) => match value.as_object().ok_or(policy.signal("mode-invalid"))?.get(policy.mode_key) {
+            None => policy.follow_value,
+            Some(value) => value.as_str().ok_or(policy.signal("mode-invalid"))?,
         },
     };
-    if mode != "follow" { return Err("household-zone-not-following".into()); }
+    if mode != policy.follow_value { return Err(policy.signal("not-following").into()); }
     Ok(())
 }
 
@@ -228,44 +242,44 @@ fn observe_face(policy: &ZonePolicy) -> Result<FaceFact, String> {
     face_authority(policy, &profile)?;
     let path = crate::default_module_root(&profile_path).join(policy.module_id).join("manifest.json");
     let manifest: Value = serde_json::from_slice(&crate::atoms::ask::bytes(&path)
-        .map_err(|_| "household-zone-manifest-unreadable")?)
-        .map_err(|_| "household-zone-manifest-invalid")?;
+        .map_err(|_| policy.signal("manifest-unreadable"))?)
+        .map_err(|_| policy.signal("manifest-invalid"))?;
     let step = manifest.get("ladder").and_then(Value::as_array)
         .and_then(|steps| steps.iter().find(|step| step.get("tool").and_then(Value::as_str) == Some(policy.tool_id)
             && step.get("permutation").and_then(Value::as_str) == Some(policy.watch_operation)))
-        .ok_or("household-zone-manifest-step-absent")?;
-    let raw_url = step.pointer("/args/state_url").and_then(Value::as_str).ok_or("household-zone-url-absent")?;
+        .ok_or(policy.signal("manifest-step-absent"))?;
+    let raw_url = step.pointer("/args/state_url").and_then(Value::as_str).ok_or(policy.signal("url-absent"))?;
     let url = if let Some(name) = raw_url.strip_prefix("$constants.") {
         manifest.get("constants").and_then(|value| value.get(name)).and_then(Value::as_str)
-            .ok_or("household-zone-url-absent")?
+            .ok_or(policy.signal("url-absent"))?
     } else { raw_url };
     if !(url.starts_with("http://") || url.starts_with("https://")) || url.contains(char::is_whitespace)
         || url.contains('?') || url.contains('#') {
-        return Err("household-zone-url-invalid".into());
+        return Err(policy.signal("url-invalid").into());
     }
     let timeout = step.pointer("/args/timeout_secs").and_then(Value::as_u64).unwrap_or(10);
-    if timeout == 0 || timeout > 60 { return Err("household-zone-timeout-invalid".into()); }
+    if timeout == 0 || timeout > 60 { return Err(policy.signal("timeout-invalid").into()); }
     let request = crate::set_clock::Request {
         backend: policy.backend, operation: policy.watch_operation, timezone: None,
         state_url: Some(url), state_path: None, timeout_secs: timeout,
     };
     let observation = crate::atoms::ask::set_clock::clock(&request);
-    let remote = observation.remote_state.ok_or("household-zone-peer-unreadable")?;
-    if !remote.ok || remote.code != 0 { return Err("household-zone-peer-unreadable".into()); }
-    let zone = crate::tools::household_time::fresh_timezone(&remote.stdout).ok_or("household-zone-peer-stale")?;
+    let remote = observation.remote_state.ok_or(policy.signal("peer-unreadable"))?;
+    if !remote.ok || remote.code != 0 { return Err(policy.signal("peer-unreadable").into()); }
+    let zone = (policy.fresh_timezone)(&remote.stdout).ok_or(policy.signal("peer-stale"))?;
     if zone.split('/').any(|part| part == "." || part == "..") {
-        return Err("household-zone-peer-invalid".into());
+        return Err(policy.signal("peer-invalid").into());
     }
-    let value: Value = serde_json::from_str(&remote.stdout).map_err(|_| "household-zone-peer-invalid")?;
+    let value: Value = serde_json::from_str(&remote.stdout).map_err(|_| policy.signal("peer-invalid"))?;
     let state = value.get("state").unwrap_or(&value);
     let until = state.get("valid_until").cloned().unwrap_or(Value::Null);
     if !observation.local_state.ok || observation.local_state.code != Some(0) {
-        return Err("household-zone-face-clock-unreadable".into());
+        return Err(policy.signal("face-clock-unreadable").into());
     }
     let face_zone = observation.timezone.filter(|zone| !zone.is_empty() && zone.split('/').all(|part|
         !part.is_empty() && part != "." && part != ".." && part.chars().all(|c|
             c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))))
-        .ok_or("household-zone-face-clock-invalid")?;
+        .ok_or(policy.signal("face-clock-invalid"))?;
     Ok(FaceFact { zone, observed_at: state.get("observed_at").cloned().unwrap_or(Value::Null),
         valid_until: until, face_zone })
 }
@@ -281,7 +295,7 @@ fn reconcile_set(policy: &ZonePolicy, fact: Option<&FaceFact>) -> Result<(), Str
     let feed = crate::interactables::load_feed_raw(&path)?;
     let matching: Vec<_> = feed.interactables.iter().filter(|item| item.id == policy.set_id).collect();
     if matching.iter().any(|item| !is_generated_set_proposal(policy, item)) {
-        return Err("household-zone-set-proposal-id-collision".into());
+        return Err(policy.signal("set-proposal-id-collision").into());
     }
     let ids = matching.iter().map(|item| item.id.clone()).collect::<BTreeSet<_>>();
     let Some(fact) = fact.filter(|fact| fact.zone != fact.face_zone) else {
@@ -306,7 +320,7 @@ fn reconcile_set(policy: &ZonePolicy, fact: Option<&FaceFact>) -> Result<(), Str
     });
     let staged_at = item.evidence.get("staged_at").cloned().unwrap_or_else(|| json!(now));
     item.evidence = json!({(policy.evidence_zone_key):fact.zone,"fact_observed_at":fact.observed_at,
-        "fact_valid_until":fact.valid_until,"face_zone":fact.face_zone,"face_mode":"follow","staged_at":staged_at});
+        "fact_valid_until":fact.valid_until,"face_zone":fact.face_zone,"face_mode":policy.follow_value,"staged_at":staged_at});
     item.diff = Some(format!("{} -> {}/{}  =>  {}/{}", policy.target_path, policy.zoneinfo_path, fact.face_zone, policy.zoneinfo_path, fact.zone));
     item.extra.insert(policy.marker.into(), json!("set"));
     if matching.len() == 1 && serde_json::to_value(matching[0]).ok() == serde_json::to_value(&item).ok() { return Ok(()); }
@@ -341,8 +355,8 @@ fn run_set_value_inner(policy: &ZonePolicy,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
 ) -> Result<ActionOutcome, String> {
-    if !is_generated_set_proposal(policy, item) { return Err("household-zone-set-binding-invalid".into()); }
-    let key = invocation.and_then(crate::Invocation::key).ok_or("household-zone-owner-invocation-required")?;
+    if !is_generated_set_proposal(policy, item) { return Err(policy.signal("set-binding-invalid").into()); }
+    let key = invocation.and_then(crate::Invocation::key).ok_or(policy.signal("owner-invocation-required"))?;
     let (profile, _) = match crate::device_profile::resolve_certificate_profile() {
         Ok(profile) => profile,
         Err(reason) => { reconcile_unavailable_profile(policy); return Err(reason); }
@@ -391,15 +405,15 @@ fn run_set_value_inner(policy: &ZonePolicy,
         }, |_, _, _| Ok(()),
     );
     let result = match comparison {
-        Ok(crate::atoms::envelope::CompareOutcome::Different) => movement.into_inner().ok_or("household-zone-movement-missing")?,
-        Err(_) if readback.borrow().is_some() => movement.into_inner().ok_or("household-zone-movement-missing")?,
+        Ok(crate::atoms::envelope::CompareOutcome::Different) => movement.into_inner().ok_or(policy.signal("movement-missing"))?,
+        Err(_) if readback.borrow().is_some() => movement.into_inner().ok_or(policy.signal("movement-missing"))?,
         Err(error) => return Err(error),
-        _ => return Err("household-zone-observation-changed".into()),
+        _ => return Err(policy.signal("observation-changed").into()),
     };
     let receipt = serde_json::from_str::<Value>(&result.stdout).ok();
     let changed = receipt.as_ref().and_then(|v| v.get("changed")).and_then(Value::as_bool);
     let success = result.ok && result.code == 0 && receipt.as_ref().and_then(|v| v.get("ok")).and_then(Value::as_bool) == Some(true) && changed.is_some();
-    let after = match readback.into_inner().ok_or("household-zone-readback-missing")? {
+    let after = match readback.into_inner().ok_or(policy.signal("readback-missing"))? {
         Ok(fact) => fact,
         Err(reason) => {
             reconcile_set(policy, None)?;
@@ -413,9 +427,9 @@ fn run_set_value_inner(policy: &ZonePolicy,
     let receipt = json!({"id":policy.set_id,"ok":success && converged,"changed":changed,
         "converged":converged,"proposal_removed":after.face_zone == after.zone});
     let error = if !success {
-        Some("household-zone-set-failed".into())
+        Some(policy.signal("set-failed").into())
     } else if !converged {
-        Some("household-zone-set-readback-mismatch".into())
+        Some(policy.signal("set-readback-mismatch").into())
     } else {
         None
     };
@@ -447,8 +461,8 @@ fn run_value_inner(policy: &ZonePolicy,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
 ) -> Result<ActionOutcome, String> {
-    if !is_generated_proposal(policy, item) { return Err("household-zone-binding-invalid".into()); }
-    let key = invocation.and_then(crate::Invocation::key).ok_or("household-zone-owner-invocation-required")?;
+    if !is_generated_proposal(policy, item) { return Err(policy.signal("binding-invalid").into()); }
+    let key = invocation.and_then(crate::Invocation::key).ok_or(policy.signal("owner-invocation-required"))?;
     let (profile, _) = crate::device_profile::resolve_certificate_profile()?;
     authority(policy, &profile)?;
     let before = match observe(policy) {
@@ -497,8 +511,8 @@ fn run_value_inner(policy: &ZonePolicy,
     };
     reconcile(policy, Some(&after))?;
     let result = match comparison? {
-        crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or("household-zone-movement-missing")?,
-        _ => return Err("household-zone-observation-changed".into()),
+        crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or(policy.signal("movement-missing"))?,
+        _ => return Err(policy.signal("observation-changed").into()),
     };
     let resolve_receipt = serde_json::from_str::<Value>(&result.stdout).ok();
     let changed = resolve_receipt.as_ref().and_then(|value| value.get("changed")).and_then(Value::as_bool);
@@ -506,11 +520,11 @@ fn run_value_inner(policy: &ZonePolicy,
         && resolve_receipt.as_ref().and_then(|value| value.get("ok")).and_then(Value::as_bool) == Some(true);
     let fresh = matches!(after, Fact::Fresh);
     let receipt = json!({"id":policy.resolve_id,"ok":resolve_ok && fresh,"changed":changed,
-        "converged":fresh,"proposal_removed":fresh,"first_missing_signal":if !resolve_ok {"household-zone-resolve-failed"} else if !fresh {"household-zone-readback-stale"} else {"none"}});
+        "converged":fresh,"proposal_removed":fresh,"first_missing_signal":if !resolve_ok {policy.signal("resolve-failed")} else if !fresh {policy.signal("readback-stale")} else {"none".to_string()}});
     let error = if !resolve_ok {
-        Some("household-zone-resolve-failed".into())
+        Some(policy.signal("resolve-failed").into())
     } else if !fresh {
-        Some("household-zone-readback-stale".into())
+        Some(policy.signal("readback-stale").into())
     } else {
         None
     };
