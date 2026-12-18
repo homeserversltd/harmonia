@@ -602,6 +602,8 @@
         {"name": "internal-file-write", "description": "Internal single-act internal-file-write crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-write-scratch", "description": "Internal single-act internal-write-scratch crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-remove-file", "description": "Internal single-act internal-remove-file crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
+        {"name": "internal-unlink-at-checked", "description": "Internal checked dirfd unlink with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
+        {"name": "internal-restore-at-checked", "description": "Internal atomic checked dirfd restore with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-remove-scratch-file", "description": "Internal single-act internal-remove-scratch-file crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-remove-scratch-link", "description": "Internal single-act internal-remove-scratch-link crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},
         {"name": "internal-symlink", "description": "Internal single-act internal-symlink crossing with in-process capabilities", "internal": true, "routine_summonable": false, "args": [], "placement": null},

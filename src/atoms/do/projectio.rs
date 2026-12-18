@@ -1486,6 +1486,36 @@ pub(crate) fn act_at_create_new_without_cleanup<'a>(w: impl Into<PenWitness<'a>>
     pen_record(record, lane);
     Ok(file)
 }
+/// Publish a staged inode without replacing a destination. A successful return
+/// means the rename happened; verification and sync errors belong to the caller.
+pub(crate) fn act_at_publish_noreplace<'a>(w: impl Into<PenWitness<'a>>, dir: &File, temp: &std::ffi::OsStr, name: &std::ffi::OsStr, record: &Path) -> std::io::Result<()> {
+    pen_check(Some(record))?;
+    let temp = pen_name(temp)?;
+    let name = pen_name(name)?;
+    let lane = w.into().lane();
+    if unsafe { libc::renameat2(dir.as_raw_fd(), temp.as_ptr(), dir.as_raw_fd(), name.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    pen_record(Some(record), lane);
+    Ok(())
+}
+
+/// Remove only the staged inode held by the caller; directory writers must be excluded.
+pub(crate) fn act_at_cleanup_staged<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name: &std::ffi::OsStr, file: &File) -> std::io::Result<()> {
+    let name = pen_name(name)?;
+    let _ = w.into().lane();
+    let held = file.metadata()?;
+    let named = match stat_at_nofollow(dir, &name) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    if !held.is_file() || named.st_mode & libc::S_IFMT != libc::S_IFREG || file_identity(&held) != stat_identity(&named) {
+        return Err(pen_error("cleanup-staged-identity-at", None));
+    }
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 { return Err(std::io::Error::last_os_error()); }
+    Ok(())
+}
+
 pub(crate) fn rollback_at_make_dir(w: &RollbackWitness, dir: &File, name: &std::ffi::OsStr, record: Option<&Path>) -> std::io::Result<File> {
     act_at_make_dir(w, dir, name, 0o700, record)
 }

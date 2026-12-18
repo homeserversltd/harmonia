@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static ARTIFACT_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// A failed restore retains its created inode for separately authorized cleanup.
+/// A failure after publication retains its inode for separately authorized cleanup.
 pub(crate) struct RestoreAtError {
     pub error: String,
     pub created: Option<fs::File>,
 }
 
-/// Restore into a vacant leaf. A failure never unlinks the created inode.
+/// Restore into a vacant leaf by publishing a fully prepared sibling inode.
 pub(crate) fn restore_at_checked(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
@@ -33,24 +33,46 @@ pub(crate) fn restore_at_checked(
     let _ = invocation;
     projectio::check_at_parent(directory, name, path)
         .map_err(|e| RestoreAtError { error: e.to_string(), created: None })?;
-    let file = projectio::act_at_create_new_without_cleanup(&authorization, directory, name, 0o600, Some(path))
-        .map_err(|e| RestoreAtError { error: e.to_string(), created: None })?;
+    let (temp, file) = {
+        let mut staged = None;
+        for _ in 0..128 {
+            let sequence = ARTIFACT_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let temp = std::ffi::OsString::from(format!(".harmonia-restore-{}-{sequence}", std::process::id()));
+            if temp == name { continue; }
+            match projectio::act_at_create_new_without_cleanup(&authorization, directory, &temp, 0o600, None) {
+                Ok(file) => { staged = Some((temp, file)); break; }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(RestoreAtError { error: e.to_string(), created: None }),
+            }
+        }
+        staged.ok_or_else(|| RestoreAtError { error: "restore-temp-name-exhausted".into(), created: None })?
+    };
+    let temp_path = path.with_file_name(&temp);
     let result = (|| -> std::io::Result<()> {
-        projectio::check_at_identity(directory, name, &file, path)?;
-        projectio::act_fd_write(&authorization, &file, bytes, Some(path))?;
-        projectio::act_fd_owner(&authorization, &file, uid, gid, Some(path))?;
-        projectio::act_fd_xattrs(&authorization, &file, xattrs, Some(path))?;
-        projectio::act_fd_mode(&authorization, &file, mode, Some(path))?;
+        projectio::check_at_identity(directory, &temp, &file, &temp_path)?;
+        projectio::act_fd_write(&authorization, &file, bytes, None)?;
+        projectio::act_fd_owner(&authorization, &file, uid, gid, None)?;
+        projectio::act_fd_xattrs(&authorization, &file, xattrs, None)?;
+        projectio::act_fd_mode(&authorization, &file, mode, None)?;
         let mut expected = xattrs.to_vec();
         expected.sort();
         if projectio::list_fd_xattrs(&file)? != expected {
             return Err(std::io::Error::other("restore-xattrs-changed-after-mode"));
         }
         file.sync_all()?;
-        projectio::check_at_identity(directory, name, &file, path)?;
-        directory.sync_all()?;
+        projectio::check_at_identity(directory, &temp, &file, &temp_path)?;
+        projectio::check_at_parent(directory, name, path)?;
+        projectio::act_at_publish_noreplace(&authorization, directory, &temp, name, path)?;
         Ok(())
     })();
+    if let Err(error) = result {
+        let cleanup = projectio::act_at_cleanup_staged(&authorization, directory, &temp, &file);
+        return Err(RestoreAtError {
+            error: match cleanup { Ok(()) => error.to_string(), Err(cleanup) => format!("{error}; restore-temp-cleanup-failed: {cleanup}") },
+            created: None,
+        });
+    }
+    let result = projectio::check_at_identity(directory, name, &file, path).and_then(|_| directory.sync_all());
     match result {
         Ok(()) => Ok(file),
         Err(error) => Err(RestoreAtError { error: error.to_string(), created: Some(file) }),

@@ -3,6 +3,14 @@ pub(crate) use crate::atoms::files::*;
 // These internal single-act adapters retain the caller's envelope and authority.
 pub(crate) use crate::atoms::comparison::ActionAuthorization;
 pub(crate) use crate::atoms::r#do::write_file::{FileWriteOptions, FileWriteResult};
+pub(crate) use crate::atoms::r#do::write_file::RestoreAtError;
+
+pub(crate) fn internal_unlink_at_checked(a: ActionAuthorization, k: InvocationKey, dir: &fs::File, name: &std::ffi::OsStr, opened: &fs::File, path: &Path) -> Result<(), String> {
+    crate::atoms::r#do::remove_file::unlink_at_checked(a, k, dir, name, opened, path)
+}
+pub(crate) fn internal_restore_at_checked(a: ActionAuthorization, k: InvocationKey, dir: &fs::File, name: &std::ffi::OsStr, path: &Path, bytes: &[u8], uid: u32, gid: u32, mode: u32, xattrs: &[(Vec<u8>, Vec<u8>)]) -> Result<fs::File, RestoreAtError> {
+    crate::atoms::r#do::write_file::restore_at_checked(a, k, dir, name, path, bytes, uid, gid, mode, xattrs)
+}
 
 pub(crate) fn internal_file_write(a: &ActionAuthorization, k: InvocationKey, p: &Path, b: &[u8], o: FileWriteOptions<'_>) -> Result<FileWriteResult, String> {
     crate::atoms::r#do::write_file::file_write(a, k, p, b, o)

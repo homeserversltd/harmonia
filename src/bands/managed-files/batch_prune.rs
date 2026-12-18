@@ -983,7 +983,7 @@ fn unlink_sudoers_name(
         |authorization, key, _, _, _| {
             verify_sudoers_candidate_unchanged(directory, candidate)?;
             let opened = candidate.opened.as_ref().ok_or("prune-open-handle-missing")?;
-            crate::atoms::r#do::remove_file::unlink_at_checked(authorization, *key, directory, &candidate.name, opened, &record)?;
+            crate::tools::files::internal_unlink_at_checked(authorization, *key, directory, &candidate.name, opened, &record)?;
             Ok(json!("removed"))
         },
         |_, key, _| {
@@ -1072,7 +1072,7 @@ fn restore_sudoers_candidate(
         |_| Ok(serde_json::Value::Null),
         |_, _| Ok(Some(json!({"absent":true}))),
         |authorization, key, _, _, _| {
-            match crate::atoms::r#do::write_file::restore_at_checked(authorization, *key, directory, &candidate.name, &record, &candidate.bytes, candidate.uid, candidate.gid, candidate.mode, &candidate.xattrs) {
+            match crate::tools::files::internal_restore_at_checked(authorization, *key, directory, &candidate.name, &record, &candidate.bytes, candidate.uid, candidate.gid, candidate.mode, &candidate.xattrs) {
                 Ok(file) => { *created.borrow_mut() = Some(file); Ok(json!("restored")) },
                 Err(e) => { *created.borrow_mut() = e.created; Err(e.error) },
             }
@@ -1134,7 +1134,7 @@ fn cleanup_partial_restore(
             Ok(Some(json!({"bytes":bytes,"mode":stat.st_mode,"uid":stat.st_uid,"gid":stat.st_gid,"xattrs":xattrs,"device":stat.st_dev,"inode":stat.st_ino})))
         },
         |authorization, key, _, _, _| {
-            crate::atoms::r#do::remove_file::unlink_at_checked(authorization, *key, directory, name, opened, record)?;
+            crate::tools::files::internal_unlink_at_checked(authorization, *key, directory, name, opened, record)?;
             Ok(json!("partial-restore-removed"))
         },
         |_, _, _| Err("partial-restore-cleanup-rollback-unavailable".into()),
