@@ -15,7 +15,73 @@ const HOUSEHOLD_TRUST_RENEW_RECEIPT: &str =
     "harmonia.interactables.household_trust_renew.receipt.v1";
 
 pub(crate) mod homeserver_clock_utc;
-pub(crate) mod household_zone;
+pub(crate) mod household_zone {
+    use super::{ActionOutcome, Interactable};
+    use crate::bands::config_propose::zone_policy::{self, ZonePolicy};
+    use std::path::Path;
+
+    pub(crate) const INTERACTABLE_ID: &str = "household-zone-resolve";
+    pub(crate) const SET_INTERACTABLE_ID: &str = "household-zone-set";
+    const POLICY: ZonePolicy = ZonePolicy {
+        resolve_id: INTERACTABLE_ID,
+        set_id: SET_INTERACTABLE_ID,
+        module_id: "household-time",
+        tool_id: "household-time",
+        marker: "household_zone_role",
+        evidence_zone_key: "household_zone",
+        resolve_product: "homeserver",
+        resolve_authority_error: "household-zone-homeserver-authority-required",
+        follower_authority_error: "household-zone-face-authority-required",
+        follower_products: &["hometv", "homesi", "homeconsole"],
+        kind: "household-zone",
+        mode_path: "/etc/appliance/config.json",
+        target_path: "/etc/localtime",
+        zoneinfo_path: "/usr/share/zoneinfo",
+        command_env: "HARMONIA_CLOCK_CADUCEUS",
+        command_path: "/usr/local/bin/caduceus",
+        resolve_name: "Refresh the household timezone",
+        resolve_description: "The household timezone observation is absent or stale. Press to refresh it.",
+        resolve_diff: "household timezone fact: stale -> refreshed",
+        resolve_condition: "profile=homeserver;household-zone=stale",
+        resolve_completion: "household-zone=fresh",
+        set_name: "Use the household timezone",
+        set_description: "Set this device's timezone from the HomeServer.",
+        set_condition: "household-zone=follow-and-different",
+        set_completion: "household-zone=equal",
+        backend: "caduceus",
+        watch_operation: "watch-and-set",
+        set_operation: "set-timezone",
+        resolve_operation: "resolve",
+    };
+
+    pub(crate) fn proposal_eligible_for_certificate() -> bool {
+        zone_policy::proposal_eligible_for_certificate(&POLICY)
+    }
+    pub(crate) fn set_proposal_eligible_for_certificate() -> bool {
+        zone_policy::set_proposal_eligible_for_certificate(&POLICY)
+    }
+    pub(crate) fn is_generated_proposal(item: &Interactable) -> bool {
+        zone_policy::is_generated_proposal(&POLICY, item)
+    }
+    pub(crate) fn is_generated_set_proposal(item: &Interactable) -> bool {
+        zone_policy::is_generated_set_proposal(&POLICY, item)
+    }
+    pub(crate) fn reconcile_for_update(profile: &crate::Profile) {
+        zone_policy::reconcile_for_update(&POLICY, profile)
+    }
+    pub(crate) fn reconcile_unavailable_profile() {
+        zone_policy::reconcile_unavailable_profile(&POLICY)
+    }
+    pub(crate) fn require_follow_mode() -> Result<(), String> {
+        zone_policy::require_follow_mode(&POLICY)
+    }
+    pub(crate) fn run_value(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> ActionOutcome {
+        zone_policy::run_value(&POLICY, path, item, invocation)
+    }
+    pub(crate) fn run_set_value(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> ActionOutcome {
+        zone_policy::run_set_value(&POLICY, path, item, invocation)
+    }
+}
 pub(crate) mod json_key;
 
 pub(crate) fn is_ruyi_born_kind(kind: &str) -> bool {

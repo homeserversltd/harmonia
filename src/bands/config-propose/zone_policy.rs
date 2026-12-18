@@ -1,24 +1,48 @@
-use super::{DriftSummary, Interactable};
+use crate::interactables::{ActionOutcome, DriftSummary, Interactable};
 use crate::Profile;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-pub(crate) const INTERACTABLE_ID: &str = "household-zone-resolve";
-pub(crate) const SET_INTERACTABLE_ID: &str = "household-zone-set";
-const MODULE_ID: &str = "household-time";
-const MARKER: &str = "household_zone_role";
-
-pub(crate) fn proposal_eligible_for_certificate() -> bool {
-    crate::device_profile::certificate_product().as_deref() == Ok("homeserver")
+pub(crate) struct ZonePolicy {
+    pub(crate) resolve_id: &'static str,
+    pub(crate) set_id: &'static str,
+    pub(crate) module_id: &'static str,
+    pub(crate) tool_id: &'static str,
+    pub(crate) marker: &'static str,
+    pub(crate) evidence_zone_key: &'static str,
+    pub(crate) resolve_product: &'static str,
+    pub(crate) resolve_authority_error: &'static str,
+    pub(crate) follower_authority_error: &'static str,
+    pub(crate) kind: &'static str,
+    pub(crate) mode_path: &'static str,
+    pub(crate) target_path: &'static str,
+    pub(crate) zoneinfo_path: &'static str,
+    pub(crate) command_env: &'static str,
+    pub(crate) command_path: &'static str,
+    pub(crate) resolve_name: &'static str,
+    pub(crate) resolve_description: &'static str,
+    pub(crate) resolve_diff: &'static str,
+    pub(crate) resolve_condition: &'static str,
+    pub(crate) resolve_completion: &'static str,
+    pub(crate) set_name: &'static str,
+    pub(crate) set_description: &'static str,
+    pub(crate) set_condition: &'static str,
+    pub(crate) set_completion: &'static str,
+    pub(crate) backend: &'static str,
+    pub(crate) watch_operation: &'static str,
+    pub(crate) set_operation: &'static str,
+    pub(crate) resolve_operation: &'static str,
+    pub(crate) follower_products: &'static [&'static str],
 }
 
-pub(crate) fn set_proposal_eligible_for_certificate() -> bool {
-    matches!(
-        crate::device_profile::certificate_product().as_deref(),
-        Ok("hometv" | "homesi" | "homeconsole")
-    )
+pub(crate) fn proposal_eligible_for_certificate(policy: &ZonePolicy) -> bool {
+    crate::device_profile::certificate_product().as_deref() == Ok(policy.resolve_product)
+}
+
+pub(crate) fn set_proposal_eligible_for_certificate(policy: &ZonePolicy) -> bool {
+    crate::device_profile::certificate_product().ok().is_some_and(|product| policy.follower_products.contains(&product.as_str()))
 }
 
 #[derive(Clone)]
@@ -27,11 +51,11 @@ enum Fact {
     Stale { zone: Value, observed_at: Value, valid_until: Value },
 }
 
-fn authority(profile: &Profile) -> Result<(), String> {
-    if crate::device_profile::certificate_product()? != "homeserver"
-        || !profile.modules.iter().any(|module| module == MODULE_ID)
+fn authority(policy: &ZonePolicy, profile: &Profile) -> Result<(), String> {
+    if crate::device_profile::certificate_product()? != policy.resolve_product
+        || !profile.modules.iter().any(|module| module == policy.module_id)
     {
-        return Err("household-zone-homeserver-authority-required".into());
+        return Err(policy.resolve_authority_error.into());
     }
     Ok(())
 }
@@ -56,9 +80,9 @@ fn valid_utc(value: &str) -> Option<i64> {
     crate::tools::household_time::parse_utc(value)
 }
 
-fn observe() -> Result<Fact, String> {
-    let program = std::env::var("HARMONIA_CLOCK_CADUCEUS")
-        .unwrap_or_else(|_| "/usr/local/bin/caduceus".into());
+fn observe(policy: &ZonePolicy) -> Result<Fact, String> {
+    let program = std::env::var(policy.command_env)
+        .unwrap_or_else(|_| policy.command_path.into());
     let result = crate::atoms::ask::read_only_command_with_timeout_and_limit(
         &program, &["time".into(), "state".into()], Duration::from_secs(15), 65536,
     );
@@ -85,16 +109,16 @@ fn observe() -> Result<Fact, String> {
     Ok(Fact::Fresh)
 }
 
-pub(crate) fn is_generated_proposal(item: &Interactable) -> bool {
-    item.id == INTERACTABLE_ID && item.module_id == MODULE_ID && item.kind == "household-zone"
-        && item.target_path.is_none() && item.extra.get(MARKER).and_then(Value::as_str) == Some("resolve")
+pub(crate) fn is_generated_proposal(policy: &ZonePolicy, item: &Interactable) -> bool {
+    item.id == policy.resolve_id && item.module_id == policy.module_id && item.kind == policy.kind
+        && item.target_path.is_none() && item.extra.get(policy.marker).and_then(Value::as_str) == Some("resolve")
 }
 
-fn reconcile(fact: Option<&Fact>) -> Result<(), String> {
+fn reconcile(policy: &ZonePolicy, fact: Option<&Fact>) -> Result<(), String> {
     let path = crate::ledger::database_path();
-    let feed = super::load_feed_raw(&path)?;
-    let matching: Vec<_> = feed.interactables.iter().filter(|item| item.id == INTERACTABLE_ID).collect();
-    if matching.iter().any(|item| !is_generated_proposal(item)) {
+    let feed = crate::interactables::load_feed_raw(&path)?;
+    let matching: Vec<_> = feed.interactables.iter().filter(|item| item.id == policy.resolve_id).collect();
+    if matching.iter().any(|item| !is_generated_proposal(policy, item)) {
         return Err("household-zone-proposal-id-collision".into());
     }
     let ids = matching.iter().map(|item| item.id.clone()).collect::<BTreeSet<_>>();
@@ -107,23 +131,23 @@ fn reconcile(fact: Option<&Fact>) -> Result<(), String> {
     };
     let now = crate::bands::config_propose::iso8601_now();
     let mut item = matching.first().map(|item| (*item).clone()).unwrap_or_else(|| Interactable {
-        id: INTERACTABLE_ID.into(), module_id: MODULE_ID.into(),
-        name: "Refresh the household timezone".into(),
-        description: "The household timezone observation is absent or stale. Press to refresh it.".into(),
-        kind: "household-zone".into(), target_path: None, reference_source_path: None,
+        id: policy.resolve_id.into(), module_id: policy.module_id.into(),
+        name: policy.resolve_name.into(),
+        description: policy.resolve_description.into(),
+        kind: policy.kind.into(), target_path: None, reference_source_path: None,
         drift: DriftSummary { content: true, mode: false, ownership: false },
         created_at: now.clone(), refreshed_at: now.clone(), available_at: Some(now.clone()),
         silenced: false, silenced_at: None, has_run: false, mode: None, owner: None, group: None,
         source_sha: None, target_sha: None, commits_behind: None, live_sha: None, reference_sha: None,
-        recognition_score: None, diff: Some("household timezone fact: stale -> refreshed".into()),
-        script: format!("harmonia interactable run {INTERACTABLE_ID}"),
-        show_only_if: "profile=homeserver;household-zone=stale".into(),
-        completion_check: "household-zone=fresh".into(), evidence: Value::Null,
+        recognition_score: None, diff: Some(policy.resolve_diff.into()),
+        script: format!("harmonia interactable run {}", policy.resolve_id),
+        show_only_if: policy.resolve_condition.into(),
+        completion_check: policy.resolve_completion.into(), evidence: Value::Null,
         extra: serde_json::Map::new(),
     });
     let staged_at = item.evidence.get("staged_at").cloned().unwrap_or_else(|| json!(now));
-    item.evidence = json!({"household_zone":zone,"observed_at":observed_at,"valid_until":valid_until,"staged_at":staged_at});
-    item.extra.insert(MARKER.into(), json!("resolve"));
+    item.evidence = json!({(policy.evidence_zone_key):zone,"observed_at":observed_at,"valid_until":valid_until,"staged_at":staged_at});
+    item.extra.insert(policy.marker.into(), json!("resolve"));
     if matching.len() == 1 && serde_json::to_value(matching[0]).ok() == serde_json::to_value(&item).ok() {
         return Ok(());
     }
@@ -135,34 +159,34 @@ fn reconcile(fact: Option<&Fact>) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn reconcile_for_update(profile: &Profile) {
-    if face_authority(profile).is_ok() {
-        let observed = observe_face();
+pub(crate) fn reconcile_for_update(policy: &ZonePolicy, profile: &Profile) {
+    if face_authority(policy, profile).is_ok() {
+        let observed = observe_face(policy);
         if let Err(reason) = &observed {
             let signal: String = reason.chars().flat_map(char::escape_default).take(700).collect();
-            eprintln!("actor=harmonia verb=observe target={SET_INTERACTABLE_ID} outcome=refused signal={signal}");
+            eprintln!("actor=harmonia verb=observe target={} outcome=refused signal={signal}", policy.set_id);
         }
-        if let Err(reason) = reconcile_set(observed.as_ref().ok()) {
-            eprintln!("actor=harmonia verb=reconcile target={SET_INTERACTABLE_ID} outcome=failed signal={reason}");
+        if let Err(reason) = reconcile_set(policy, observed.as_ref().ok()) {
+            eprintln!("actor=harmonia verb=reconcile target={} outcome=failed signal={reason}", policy.set_id);
         }
         return;
     }
-    if let Err(reason) = reconcile_set(None) {
-        eprintln!("actor=harmonia verb=reconcile target={SET_INTERACTABLE_ID} outcome=failed signal={reason}");
+    if let Err(reason) = reconcile_set(policy, None) {
+        eprintln!("actor=harmonia verb=reconcile target={} outcome=failed signal={reason}", policy.set_id);
     }
-    if authority(profile).is_err() { return; }
-    let fact = observe();
-    let result = reconcile(fact.as_ref().ok());
+    if authority(policy, profile).is_err() { return; }
+    let fact = observe(policy);
+    let result = reconcile(policy, fact.as_ref().ok());
     if let Err(reason) = fact.map(|_| ()).and(result) {
-        eprintln!("actor=harmonia verb=reconcile target={INTERACTABLE_ID} outcome=failed signal={reason}");
+        eprintln!("actor=harmonia verb=reconcile target={} outcome=failed signal={reason}", policy.resolve_id);
     }
 }
 
-fn face_authority(profile: &Profile) -> Result<(), String> {
-    if !matches!(crate::device_profile::certificate_product()?.as_str(), "hometv" | "homesi" | "homeconsole")
-        || !profile.modules.iter().any(|module| module == MODULE_ID)
+fn face_authority(policy: &ZonePolicy, profile: &Profile) -> Result<(), String> {
+    if !policy.follower_products.contains(&crate::device_profile::certificate_product()?.as_str())
+        || !profile.modules.iter().any(|module| module == policy.module_id)
     {
-        return Err("household-zone-face-authority-required".into());
+        return Err(policy.follower_authority_error.into());
     }
     Ok(())
 }
@@ -175,8 +199,8 @@ struct FaceFact {
     face_zone: String,
 }
 
-pub(crate) fn require_follow_mode() -> Result<(), String> {
-    let config: Value = serde_json::from_slice(&std::fs::read("/etc/appliance/config.json")
+pub(crate) fn require_follow_mode(policy: &ZonePolicy) -> Result<(), String> {
+    let config: Value = serde_json::from_slice(&crate::atoms::ask::bytes(Path::new(policy.mode_path))
         .map_err(|_| "household-zone-mode-unreadable")?)
         .map_err(|_| "household-zone-mode-invalid")?;
     let root = config.as_object().ok_or("household-zone-mode-invalid")?;
@@ -192,23 +216,23 @@ pub(crate) fn require_follow_mode() -> Result<(), String> {
 }
 
 // Unresolved authority never permits a retained face proposal or an action.
-pub(crate) fn reconcile_unavailable_profile() {
-    if let Err(reason) = reconcile_set(None) {
-        eprintln!("actor=harmonia verb=reconcile target={SET_INTERACTABLE_ID} outcome=failed signal={reason}");
+pub(crate) fn reconcile_unavailable_profile(policy: &ZonePolicy) {
+    if let Err(reason) = reconcile_set(policy, None) {
+        eprintln!("actor=harmonia verb=reconcile target={} outcome=failed signal={reason}", policy.set_id);
     }
 }
 
-fn observe_face() -> Result<FaceFact, String> {
-    require_follow_mode()?;
+fn observe_face(policy: &ZonePolicy) -> Result<FaceFact, String> {
+    require_follow_mode(policy)?;
     let (profile, profile_path) = crate::device_profile::resolve_certificate_profile()?;
-    face_authority(&profile)?;
-    let path = crate::default_module_root(&profile_path).join(MODULE_ID).join("manifest.json");
-    let manifest: Value = serde_json::from_slice(&std::fs::read(path)
+    face_authority(policy, &profile)?;
+    let path = crate::default_module_root(&profile_path).join(policy.module_id).join("manifest.json");
+    let manifest: Value = serde_json::from_slice(&crate::atoms::ask::bytes(&path)
         .map_err(|_| "household-zone-manifest-unreadable")?)
         .map_err(|_| "household-zone-manifest-invalid")?;
     let step = manifest.get("ladder").and_then(Value::as_array)
-        .and_then(|steps| steps.iter().find(|step| step.get("tool").and_then(Value::as_str) == Some("household-time")
-            && step.get("permutation").and_then(Value::as_str) == Some("watch-and-set")))
+        .and_then(|steps| steps.iter().find(|step| step.get("tool").and_then(Value::as_str) == Some(policy.tool_id)
+            && step.get("permutation").and_then(Value::as_str) == Some(policy.watch_operation)))
         .ok_or("household-zone-manifest-step-absent")?;
     let raw_url = step.pointer("/args/state_url").and_then(Value::as_str).ok_or("household-zone-url-absent")?;
     let url = if let Some(name) = raw_url.strip_prefix("$constants.") {
@@ -221,8 +245,8 @@ fn observe_face() -> Result<FaceFact, String> {
     }
     let timeout = step.pointer("/args/timeout_secs").and_then(Value::as_u64).unwrap_or(10);
     if timeout == 0 || timeout > 60 { return Err("household-zone-timeout-invalid".into()); }
-    let request = crate::atoms::r#do::set_clock::Request {
-        backend: "caduceus", operation: "watch-and-set", timezone: None,
+    let request = crate::set_clock::Request {
+        backend: policy.backend, operation: policy.watch_operation, timezone: None,
         state_url: Some(url), state_path: None, timeout_secs: timeout,
     };
     let observation = crate::atoms::ask::set_clock::clock(&request);
@@ -246,17 +270,17 @@ fn observe_face() -> Result<FaceFact, String> {
         valid_until: until, face_zone })
 }
 
-pub(crate) fn is_generated_set_proposal(item: &Interactable) -> bool {
-    item.id == SET_INTERACTABLE_ID && item.module_id == MODULE_ID && item.kind == "household-zone"
-        && item.target_path.as_deref() == Some(Path::new("/etc/localtime"))
-        && item.extra.get(MARKER).and_then(Value::as_str) == Some("set")
+pub(crate) fn is_generated_set_proposal(policy: &ZonePolicy, item: &Interactable) -> bool {
+    item.id == policy.set_id && item.module_id == policy.module_id && item.kind == policy.kind
+        && item.target_path.as_deref() == Some(Path::new(policy.target_path))
+        && item.extra.get(policy.marker).and_then(Value::as_str) == Some("set")
 }
 
-fn reconcile_set(fact: Option<&FaceFact>) -> Result<(), String> {
+fn reconcile_set(policy: &ZonePolicy, fact: Option<&FaceFact>) -> Result<(), String> {
     let path = crate::ledger::database_path();
-    let feed = super::load_feed_raw(&path)?;
-    let matching: Vec<_> = feed.interactables.iter().filter(|item| item.id == SET_INTERACTABLE_ID).collect();
-    if matching.iter().any(|item| !is_generated_set_proposal(item)) {
+    let feed = crate::interactables::load_feed_raw(&path)?;
+    let matching: Vec<_> = feed.interactables.iter().filter(|item| item.id == policy.set_id).collect();
+    if matching.iter().any(|item| !is_generated_set_proposal(policy, item)) {
         return Err("household-zone-set-proposal-id-collision".into());
     }
     let ids = matching.iter().map(|item| item.id.clone()).collect::<BTreeSet<_>>();
@@ -269,22 +293,22 @@ fn reconcile_set(fact: Option<&FaceFact>) -> Result<(), String> {
     };
     let now = crate::bands::config_propose::iso8601_now();
     let mut item = matching.first().map(|item| (*item).clone()).unwrap_or_else(|| Interactable {
-        id: SET_INTERACTABLE_ID.into(), module_id: MODULE_ID.into(), name: "Use the household timezone".into(),
-        description: "Set this device's timezone from the HomeServer.".into(), kind: "household-zone".into(),
-        target_path: Some("/etc/localtime".into()), reference_source_path: None,
+        id: policy.set_id.into(), module_id: policy.module_id.into(), name: policy.set_name.into(),
+        description: policy.set_description.into(), kind: policy.kind.into(),
+        target_path: Some(policy.target_path.into()), reference_source_path: None,
         drift: DriftSummary { content: true, mode: false, ownership: false },
         created_at: now.clone(), refreshed_at: now.clone(), available_at: Some(now.clone()),
         silenced: false, silenced_at: None, has_run: false, mode: None, owner: None, group: None,
         source_sha: None, target_sha: None, commits_behind: None, live_sha: None, reference_sha: None,
-        recognition_score: None, diff: None, script: format!("harmonia interactable run {SET_INTERACTABLE_ID}"),
-        show_only_if: "household-zone=follow-and-different".into(), completion_check: "household-zone=equal".into(),
+        recognition_score: None, diff: None, script: format!("harmonia interactable run {}", policy.set_id),
+        show_only_if: policy.set_condition.into(), completion_check: policy.set_completion.into(),
         evidence: Value::Null, extra: serde_json::Map::new(),
     });
     let staged_at = item.evidence.get("staged_at").cloned().unwrap_or_else(|| json!(now));
-    item.evidence = json!({"household_zone":fact.zone,"fact_observed_at":fact.observed_at,
+    item.evidence = json!({(policy.evidence_zone_key):fact.zone,"fact_observed_at":fact.observed_at,
         "fact_valid_until":fact.valid_until,"face_zone":fact.face_zone,"face_mode":"follow","staged_at":staged_at});
-    item.diff = Some(format!("/etc/localtime -> /usr/share/zoneinfo/{}  =>  /usr/share/zoneinfo/{}", fact.face_zone, fact.zone));
-    item.extra.insert(MARKER.into(), json!("set"));
+    item.diff = Some(format!("{} -> {}/{}  =>  {}/{}", policy.target_path, policy.zoneinfo_path, fact.face_zone, policy.zoneinfo_path, fact.zone));
+    item.extra.insert(policy.marker.into(), json!("set"));
     if matching.len() == 1 && serde_json::to_value(matching[0]).ok() == serde_json::to_value(&item).ok() { return Ok(()); }
     if !matching.is_empty() { item.refreshed_at = now; }
     crate::bands::config_propose::persist_feed_with_intent(&path,
@@ -293,57 +317,57 @@ fn reconcile_set(fact: Option<&FaceFact>) -> Result<(), String> {
 }
 
 #[allow(dead_code)] // Retained legacy printing adapter.
-pub(crate) fn run_set(
+pub(crate) fn run_set(policy: &ZonePolicy,
     path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
 ) -> Result<(), String> {
-    run_set_value(path, item, invocation).print_legacy()
+    run_set_value(policy, path, item, invocation).print_legacy()
 }
 
-pub(crate) fn run_set_value(
+pub(crate) fn run_set_value(policy: &ZonePolicy,
     path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
-) -> super::ActionOutcome {
-    match run_set_value_inner(path, item, invocation) {
+) -> ActionOutcome {
+    match run_set_value_inner(policy, path, item, invocation) {
         Ok(outcome) => outcome,
-        Err(reason) => super::ActionOutcome::failure(reason),
+        Err(reason) => ActionOutcome::failure(reason),
     }
 }
 
-fn run_set_value_inner(
+fn run_set_value_inner(policy: &ZonePolicy,
     _path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
-) -> Result<super::ActionOutcome, String> {
-    if !is_generated_set_proposal(item) { return Err("household-zone-set-binding-invalid".into()); }
+) -> Result<ActionOutcome, String> {
+    if !is_generated_set_proposal(policy, item) { return Err("household-zone-set-binding-invalid".into()); }
     let key = invocation.and_then(crate::Invocation::key).ok_or("household-zone-owner-invocation-required")?;
     let (profile, _) = match crate::device_profile::resolve_certificate_profile() {
         Ok(profile) => profile,
-        Err(reason) => { reconcile_unavailable_profile(); return Err(reason); }
+        Err(reason) => { reconcile_unavailable_profile(policy); return Err(reason); }
     };
-    face_authority(&profile)?;
-    let before = match observe_face() { Ok(fact) => fact, Err(reason) => { reconcile_set(None)?; return Err(reason); } };
+    face_authority(policy, &profile)?;
+    let before = match observe_face(policy) { Ok(fact) => fact, Err(reason) => { reconcile_set(policy, None)?; return Err(reason); } };
     if before.zone == before.face_zone {
-        reconcile_set(Some(&before))?;
-        return super::ActionOutcome::receipt(
-            json!({"id":SET_INTERACTABLE_ID,"ok":true,"changed":false,"converged":true}),
+        reconcile_set(policy, Some(&before))?;
+        return ActionOutcome::receipt(
+            json!({"id":policy.set_id,"ok":true,"changed":false,"converged":true}),
             false,
             None,
         );
     }
-    if let Err(reason) = require_follow_mode() {
-        reconcile_set(None)?;
+    if let Err(reason) = require_follow_mode(policy) {
+        reconcile_set(policy, None)?;
         return Err(reason);
     }
 
-    let request = crate::atoms::r#do::set_clock::Request {
-        backend: "caduceus", operation: "set-timezone", timezone: Some(&before.zone), state_url: None,
+    let request = crate::set_clock::Request {
+        backend: policy.backend, operation: policy.set_operation, timezone: Some(&before.zone), state_url: None,
         state_path: None, timeout_secs: 15,
     };
-    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press("household-zone-set", json!({"timezone":before.zone}), true);
-    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", MODULE_ID, "", "interactables", "set-clock", ""));
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(policy.set_id, json!({"timezone":before.zone}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", policy.module_id, "", "interactables", "set-clock", ""));
     let reads = std::cell::Cell::new(0);
     let readback = std::cell::RefCell::new(None);
     let movement = std::cell::RefCell::new(None);
@@ -351,7 +375,7 @@ fn run_set_value_inner(
         &mut envelope, Some(key),
         || {
             let fact = if reads.replace(reads.get() + 1) == 0 { before.clone() } else {
-                let result = observe_face();
+                let result = observe_face(policy);
                 *readback.borrow_mut() = Some(result.clone());
                 result?
             };
@@ -360,7 +384,7 @@ fn run_set_value_inner(
         |fact| Ok(if fact["zone"] == fact["face_zone"] { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
         |_| Ok(Value::Null), |_, _| Ok(None),
         |authorization, _, _, _, _| {
-            let result = crate::atoms::r#do::set_clock::command(authorization, *key, &request, "set-timezone", Some(&before.zone))?;
+            let result = crate::set_clock::authorized_command(authorization, *key, &request, policy.set_operation, Some(&before.zone))?;
             let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
             *movement.borrow_mut() = Some(result);
             Ok(value)
@@ -378,15 +402,15 @@ fn run_set_value_inner(
     let after = match readback.into_inner().ok_or("household-zone-readback-missing")? {
         Ok(fact) => fact,
         Err(reason) => {
-            reconcile_set(None)?;
-            let receipt = json!({"id":SET_INTERACTABLE_ID,"ok":false,"changed":changed,
+            reconcile_set(policy, None)?;
+            let receipt = json!({"id":policy.set_id,"ok":false,"changed":changed,
                 "converged":false,"first_missing_signal":reason});
-            return super::ActionOutcome::receipt(receipt, false, Some(reason));
+            return ActionOutcome::receipt(receipt, false, Some(reason));
         }
     };
-    reconcile_set(Some(&after))?;
+    reconcile_set(policy, Some(&after))?;
     let converged = after.face_zone == after.zone && after.zone == before.zone;
-    let receipt = json!({"id":SET_INTERACTABLE_ID,"ok":success && converged,"changed":changed,
+    let receipt = json!({"id":policy.set_id,"ok":success && converged,"changed":changed,
         "converged":converged,"proposal_removed":after.face_zone == after.zone});
     let error = if !success {
         Some("household-zone-set-failed".into())
@@ -395,56 +419,56 @@ fn run_set_value_inner(
     } else {
         None
     };
-    super::ActionOutcome::receipt(receipt, false, error)
+    ActionOutcome::receipt(receipt, false, error)
 }
 
 #[allow(dead_code)] // Retained legacy printing adapter.
-pub(crate) fn run(
+pub(crate) fn run(policy: &ZonePolicy,
     path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
 ) -> Result<(), String> {
-    run_value(path, item, invocation).print_legacy()
+    run_value(policy, path, item, invocation).print_legacy()
 }
 
-pub(crate) fn run_value(
+pub(crate) fn run_value(policy: &ZonePolicy,
     path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
-) -> super::ActionOutcome {
-    match run_value_inner(path, item, invocation) {
+) -> ActionOutcome {
+    match run_value_inner(policy, path, item, invocation) {
         Ok(outcome) => outcome,
-        Err(reason) => super::ActionOutcome::failure(reason),
+        Err(reason) => ActionOutcome::failure(reason),
     }
 }
 
-fn run_value_inner(
+fn run_value_inner(policy: &ZonePolicy,
     _path: &Path,
     item: &Interactable,
     invocation: Option<&crate::Invocation>,
-) -> Result<super::ActionOutcome, String> {
-    if !is_generated_proposal(item) { return Err("household-zone-binding-invalid".into()); }
+) -> Result<ActionOutcome, String> {
+    if !is_generated_proposal(policy, item) { return Err("household-zone-binding-invalid".into()); }
     let key = invocation.and_then(crate::Invocation::key).ok_or("household-zone-owner-invocation-required")?;
     let (profile, _) = crate::device_profile::resolve_certificate_profile()?;
-    authority(&profile)?;
-    let before = match observe() {
+    authority(policy, &profile)?;
+    let before = match observe(policy) {
         Ok(fact) => fact,
-        Err(reason) => { reconcile(None)?; return Err(reason); }
+        Err(reason) => { reconcile(policy, None)?; return Err(reason); }
     };
     if matches!(before, Fact::Fresh) {
-        reconcile(Some(&before))?;
-        return super::ActionOutcome::receipt(
-            json!({"id":INTERACTABLE_ID,"ok":true,"changed":false,"converged":true,"resolve":"skipped-already-fresh"}),
+        reconcile(policy, Some(&before))?;
+        return ActionOutcome::receipt(
+            json!({"id":policy.resolve_id,"ok":true,"changed":false,"converged":true,"resolve":"skipped-already-fresh"}),
             false,
             None,
         );
     }
-    let request = crate::atoms::r#do::set_clock::Request {
-        backend: "caduceus", operation: "resolve", timezone: None, state_url: None,
+    let request = crate::set_clock::Request {
+        backend: policy.backend, operation: policy.resolve_operation, timezone: None, state_url: None,
         state_path: None, timeout_secs: 15,
     };
-    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press("household-zone-resolve", json!({}), true);
-    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", MODULE_ID, "", "interactables", "set-clock", ""));
+    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(policy.resolve_id, json!({}), true);
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", policy.module_id, "", "interactables", "set-clock", ""));
     let reads = std::cell::Cell::new(0);
     let readback = std::cell::RefCell::new(None);
     let movement = std::cell::RefCell::new(None);
@@ -452,7 +476,7 @@ fn run_value_inner(
         &mut envelope, Some(key),
         || {
             let fact = if reads.replace(reads.get() + 1) == 0 { before.clone() } else {
-                let result = observe();
+                let result = observe(policy);
                 *readback.borrow_mut() = Some(result.clone());
                 result?
             };
@@ -461,17 +485,17 @@ fn run_value_inner(
         |fact| Ok(if fact["fresh"].as_bool() == Some(true) { crate::atoms::envelope::CompareOutcome::Current } else { crate::atoms::envelope::CompareOutcome::Different }),
         |_| Ok(Value::Null), |_, _| Ok(None),
         |authorization, _, _, _, _| {
-            let result = crate::atoms::r#do::set_clock::command(authorization, *key, &request, "resolve", None)?;
+            let result = crate::set_clock::authorized_command(authorization, *key, &request, policy.resolve_operation, None)?;
             let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
             *movement.borrow_mut() = Some(result);
             Ok(value)
         }, |_, _, _| Ok(()),
     );
-    let after = match readback.into_inner().unwrap_or_else(observe) {
+    let after = match readback.into_inner().unwrap_or_else(|| observe(policy)) {
         Ok(fact) => fact,
-        Err(reason) => { reconcile(None)?; return Err(reason); }
+        Err(reason) => { reconcile(policy, None)?; return Err(reason); }
     };
-    reconcile(Some(&after))?;
+    reconcile(policy, Some(&after))?;
     let result = match comparison? {
         crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or("household-zone-movement-missing")?,
         _ => return Err("household-zone-observation-changed".into()),
@@ -481,7 +505,7 @@ fn run_value_inner(
     let resolve_ok = result.ok && result.code == 0 && changed.is_some()
         && resolve_receipt.as_ref().and_then(|value| value.get("ok")).and_then(Value::as_bool) == Some(true);
     let fresh = matches!(after, Fact::Fresh);
-    let receipt = json!({"id":INTERACTABLE_ID,"ok":resolve_ok && fresh,"changed":changed,
+    let receipt = json!({"id":policy.resolve_id,"ok":resolve_ok && fresh,"changed":changed,
         "converged":fresh,"proposal_removed":fresh,"first_missing_signal":if !resolve_ok {"household-zone-resolve-failed"} else if !fresh {"household-zone-readback-stale"} else {"none"}});
     let error = if !resolve_ok {
         Some("household-zone-resolve-failed".into())
@@ -490,5 +514,5 @@ fn run_value_inner(
     } else {
         None
     };
-    super::ActionOutcome::receipt(receipt, false, error)
+    ActionOutcome::receipt(receipt, false, error)
 }
