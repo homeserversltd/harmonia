@@ -8,3 +8,5 @@ pub(crate) mod toolchain_ratchet;
 
 mod proposals;
 pub(crate) use proposals::*;
+pub(crate) mod catalog;
+pub(crate) mod workflow;
