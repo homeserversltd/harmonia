@@ -1,0 +1,1 @@
+hermes ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/cli.py ^keyman secret get [A-Za-z0-9._-]+( --raw)?$

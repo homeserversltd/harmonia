@@ -1,16 +1,23 @@
 ---
 name: keyman
-description: "Find guidance for household keys and secrets."
+description: "Find and use household keys safely."
 ---
 
 # Keyman
 
-Keyman is the household's encrypted vault for keys and secrets across HomeSI, HomeServer, and HomeTV.
-Search the local manual with GET /api/v1/docs/search?q=keyman.
-Read `how/keys.md` and `homesi/secrets-and-vault.md` using `read_url` or /opt/docs/docs.
-Follow relevant `doors` and read “For the assistant” boxes when present.
-Use the documented appliance doors or Admin → System → Secrets & Access to list or store user-managed keys.
-HTTP doors never return raw secret values; reading raw secrets stays owner-only.
-For web logins, use `browser_vault` if a saved login exists, or ask the owner to sign in or save the login.
-Never ask for, print, copy, or log passwords, PINs, keys, or tokens.
+Keyman is the household's encrypted vault for keys and secrets.
+Ask the owner to add a key in the appliance's Keys UI:
+HomeSI: Noesis → Admin → System → Secrets & Access → Your Keys.
+HomeServer: Coronatio → Admin → Keys. HomeTV or desktop: GTK Settings → Keys.
+Once the owner adds a key to the vault, the assistant can use it.
+
+List user-managed key names and notes via the Caduceus list door documented in the manual.
+HTTP returns names and notes only, never secret values.
+For a user-managed (`builtin: false`) key, read locally into memory with
+`sudo -n /usr/local/sbin/agathodaimon/cli.py keyman secret get <name> --raw`.
+Capture it in a variable or pipe it to a script, API call, or login; never echo it,
+print it in chat, log it, or write it to disk. System and built-in keys are refused.
+For web logins, use `browser_vault` if a saved login exists, or ask the owner to sign in.
+Search the manual with GET /api/v1/docs/search?q=keyman; read `how/keys.md` and
+`homesi/secrets-and-vault.md`, follow relevant `doors`, and read “For the assistant” boxes.
 If the appliance or its manual is unavailable, say so rather than inventing steps.
