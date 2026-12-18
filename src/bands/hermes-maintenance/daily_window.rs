@@ -6,11 +6,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -105,13 +105,13 @@ fn two_digits(bytes: &[u8]) -> u16 {
 }
 
 pub(crate) fn local_clock() -> Result<LocalClock, String> {
-    let zone = std::fs::metadata(LOCALTIME_PATH).map_err(|error| {
+    let zone = crate::atoms::ask::metadata(Path::new(LOCALTIME_PATH)).map_err(|error| {
         format!("hermes-maintenance-daily-window-timezone-unavailable: {error}")
     })?;
     if !zone.is_file() {
         return Err("hermes-maintenance-daily-window-timezone-invalid".into());
     }
-    let mut zone_file = File::open(LOCALTIME_PATH).map_err(|error| {
+    let mut zone_file = crate::atoms::ask::open_read_only(Path::new(LOCALTIME_PATH)).map_err(|error| {
         format!("hermes-maintenance-daily-window-timezone-unavailable: {error}")
     })?;
     let mut zone_header = [0_u8; 44];
@@ -299,10 +299,7 @@ impl Permit {
 
 impl SafeDirectories {
     fn open(install_owner_uid: u32) -> Result<Self, String> {
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open("/")
+        let root = crate::atoms::ask::open_read_only_with_flags(Path::new("/"), libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .map_err(|error| {
                 format!("hermes-maintenance-daily-window-record-base-unavailable: {error}")
             })?;
@@ -580,10 +577,7 @@ fn resolve_local_owner_uid(name: &str) -> Result<u32, String> {
     {
         return Err("hermes-maintenance-daily-window-owner-name-invalid".into());
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(PASSWD_PATH)
+    let mut file = crate::atoms::ask::open_read_only_with_flags(Path::new(PASSWD_PATH), libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .map_err(|error| {
             format!("hermes-maintenance-daily-window-owner-passwd-unavailable: {error}")
         })?;

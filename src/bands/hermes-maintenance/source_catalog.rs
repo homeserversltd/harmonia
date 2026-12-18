@@ -77,7 +77,7 @@ fn same_repo_url(a: &str, b: &str) -> bool {
 impl Catalog {
     pub fn load(component: &str, upstream_url: &str) -> Result<Self, String> {
         let path = crate::bands::source_authority::appliance_config_path();
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::atoms::ask::bytes(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::fallback(upstream_url)),
             Err(_) => return Err("source-declaration-unreadable".into()),

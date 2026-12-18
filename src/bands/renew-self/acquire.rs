@@ -187,7 +187,7 @@ pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::Sour
             .then(|| observed.stdout.trim().to_owned())
             .filter(|head| crate::atoms::git_artifact::is_lower_hex_sha(head));
         if head.is_none() {
-            match fs::symlink_metadata(plan.destination.join(".git")) {
+            match crate::atoms::ask::nofollow_metadata(&plan.destination.join(".git")) {
                 Ok(_) => return Err("engine-content-prior-head-unobservable".into()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("engine-content-prior-head-check-failed: {error}")),

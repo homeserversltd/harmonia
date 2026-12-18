@@ -40,7 +40,7 @@ fn canonical_path_with_missing_tail(path: &Path) -> Result<PathBuf, String> {
     }
     let mut existing = path;
     let mut tail = Vec::new();
-    while !existing.exists() {
+    while !crate::atoms::ask::exists(existing) {
         let name = existing
             .file_name()
             .ok_or_else(|| "renew-self-fixture-path-no-existing-ancestor".to_string())?;
@@ -49,7 +49,7 @@ fn canonical_path_with_missing_tail(path: &Path) -> Result<PathBuf, String> {
             .parent()
             .ok_or_else(|| "renew-self-fixture-path-no-existing-ancestor".to_string())?;
     }
-    let mut canonical = fs::canonicalize(existing)
+    let mut canonical = crate::atoms::ask::canonicalize_path(existing)
         .map_err(|error| format!("renew-self-fixture-path-canonicalize-failed: {error}"))?;
     for part in tail.iter().rev() {
         canonical.push(part);
@@ -72,10 +72,10 @@ fn run_ground_fixture_preflight(
         .ancestors()
         .find(|path| path.file_name().and_then(|name| name.to_str()) == Some("fixture-receipts"))
         .ok_or_else(|| "renew-self-fixture-receipts-root-absent".to_string())?;
-    let fixture_root = fs::canonicalize(fixture_root)
+    let fixture_root = crate::atoms::ask::canonicalize_path(fixture_root)
         .map_err(|error| format!("renew-self-fixture-root-canonicalize-failed: {error}"))?;
     let ground = std::env::current_dir()
-        .and_then(|path| fs::canonicalize(path))
+        .and_then(|path| crate::atoms::ask::canonicalize_path(&path))
         .map_err(|error| format!("renew-self-fixture-ground-canonicalize-failed: {error}"))?;
     if fixture_root != ground.join("fixture-receipts") {
         return Err("renew-self-fixture-root-not-current-ground".into());

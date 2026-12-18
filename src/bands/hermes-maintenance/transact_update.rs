@@ -87,7 +87,7 @@ pub(super) fn run_owner_command(owner: &OwnerContext,
 
 // Only names are observed; the upstream process owns the record and its bytes.
 fn restart_obligation_stands(dir: &Path) -> Result<bool, ()> {
-    let entries = match fs::read_dir(dir) {
+    let entries = match crate::atoms::ask::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err(()),
@@ -324,7 +324,7 @@ pub(super) fn apply(owner: &OwnerContext,
     if pre_sha != observed.anchor_sha {
         return Err("failed-stage=pre-action-source-changed predecessor=preserved".into());
     }
-    let launcher_bytes = fs::read(&observed.launcher).map_err(|error| {
+    let launcher_bytes = crate::atoms::ask::bytes(&observed.launcher).map_err(|error| {
         format!("failed-stage=pre-action-launcher-read predecessor=preserved: {error}")
     })?;
     if digest(&launcher_bytes) != observed.launcher_sha256 {
@@ -543,7 +543,7 @@ pub(super) fn apply(owner: &OwnerContext,
         if !source_status.status.success() {
             return Err("post-update-source-not-clean".into());
         }
-        let launcher_after = fs::read(&observed.launcher)
+        let launcher_after = crate::atoms::ask::bytes(&observed.launcher)
             .map_err(|error| format!("post-update-launcher-read-failed: {error}"))?;
         validate_launcher_binding(
             &observed.source_root,
@@ -707,7 +707,7 @@ fn snapshot_launchers(
     let source_bytes = source_root.as_os_str().as_bytes().to_vec();
     let mut launchers = Vec::new();
     let mut main_included = false;
-    let entries = fs::read_dir(&directory_path)
+    let entries = crate::atoms::ask::read_dir(&directory_path)
         .map_err(|error| format!("launcher-directory-census-failed: {error}"))?;
     for entry in entries {
         let entry =
@@ -728,7 +728,7 @@ fn snapshot_launchers(
             main_included = true;
             continue;
         }
-        let metadata = match fs::symlink_metadata(&path) {
+        let metadata = match crate::atoms::ask::nofollow_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("launcher-sibling-observe-failed: {error}")),
@@ -770,7 +770,7 @@ fn file_contains_bytes(path: &Path, needle: &[u8], owner_uid: u32) -> Result<boo
     if needle.is_empty() {
         return Ok(false);
     }
-    let before = match fs::symlink_metadata(path) {
+    let before = match crate::atoms::ask::nofollow_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(format!("launcher-census-stat-failed: {error}")),
@@ -782,10 +782,7 @@ fn file_contains_bytes(path: &Path, needle: &[u8], owner_uid: u32) -> Result<boo
     {
         return Ok(false);
     }
-    let mut file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
+    let mut file = match crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_CLOEXEC)
     {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -829,7 +826,7 @@ fn launcher_directory_snapshot(
     path: &Path,
     owner_uid: u32,
 ) -> Result<LauncherDirectorySnapshot, String> {
-    let metadata = fs::symlink_metadata(path)
+    let metadata = crate::atoms::ask::nofollow_metadata(path)
         .map_err(|error| format!("launcher-directory-observe-failed: {error}"))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata.uid() != owner_uid {
         return Err("launcher-directory-not-owner-controlled-real-directory".into());
@@ -864,7 +861,7 @@ fn read_owner_executable_launcher(
     path: &Path,
     owner_uid: u32,
 ) -> Result<(Vec<u8>, fs::Metadata), String> {
-    let before = fs::symlink_metadata(path)
+    let before = crate::atoms::ask::nofollow_metadata(path)
         .map_err(|error| format!("launcher-snapshot-stat-failed: {error}"))?;
     if !before.is_file()
         || before.file_type().is_symlink()
@@ -875,10 +872,7 @@ fn read_owner_executable_launcher(
     {
         return Err("launcher-snapshot-file-not-owner-controlled-executable".into());
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
+    let file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .map_err(|error| format!("launcher-snapshot-open-failed: {error}"))?;
     let opened = file
         .metadata()
@@ -899,7 +893,7 @@ fn read_owner_executable_launcher(
     if bytes.len() as u64 > LAUNCHER_MAX_BYTES {
         return Err("launcher-size-exceeds-bound".into());
     }
-    let after = fs::symlink_metadata(path)
+    let after = crate::atoms::ask::nofollow_metadata(path)
         .map_err(|error| format!("launcher-snapshot-readback-stat-failed: {error}"))?;
     if !after.is_file()
         || after.file_type().is_symlink()
@@ -986,17 +980,17 @@ fn snapshot_local_worktree(owner: &OwnerContext, root: &Path) -> Result<LocalWor
             return Err("stash-restore-untracked-path-invalid".into());
         }
         let path = root.join(relative);
-        let metadata = fs::symlink_metadata(&path)
+        let metadata = crate::atoms::ask::nofollow_metadata(&path)
             .map_err(|error| format!("stash-restore-untracked-stat-failed: {error}"))?;
         let symlink = metadata.file_type().is_symlink();
         let bytes = if symlink {
-            fs::read_link(&path)
+            crate::atoms::ask::read_link(&path)
                 .map_err(|error| format!("stash-restore-untracked-symlink-read-failed: {error}"))?
                 .as_os_str()
                 .as_bytes()
                 .to_vec()
         } else if metadata.is_file() {
-            fs::read(&path)
+            crate::atoms::ask::bytes(&path)
                 .map_err(|error| format!("stash-restore-untracked-file-read-failed: {error}"))?
         } else {
             return Err("stash-restore-untracked-entry-not-file-or-symlink".into());
@@ -1270,9 +1264,7 @@ fn restore_launcher(
         now_nanos()?,
         basename.to_string_lossy()
     ));
-    let parent = OpenOptions::new().read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&directory.path)
+    let parent = crate::atoms::ask::open_read_only_with_flags(&directory.path, libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .map_err(|error| format!("rollback-launcher-temp-create-failed: {error}"))?;
     let file = attest::engine_at_create_new(&parent, temp.file_name().ok_or("rollback-launcher-basename-missing")?, snapshot.mode, None)
         .map_err(|error| format!("rollback-launcher-temp-create-failed: {error}"))?;
@@ -1323,7 +1315,7 @@ fn restorable_launcher_identity(
     path: &Path,
     owner_uid: u32,
 ) -> Result<Option<(u64, u64)>, String> {
-    match fs::symlink_metadata(path) {
+    match crate::atoms::ask::nofollow_metadata(path) {
         Ok(metadata)
             if metadata.is_file()
                 && !metadata.file_type().is_symlink()
@@ -1489,8 +1481,7 @@ fn stage_isolated_native_dependency_selection(
     isolated_hermes_home: &Path,
     owner: &OwnerContext,
 ) -> Result<(), String> {
-    let canonical_root = source_root
-        .canonicalize()
+    let canonical_root = crate::atoms::ask::canonicalize_path(source_root)
         .map_err(|error| format!("isolated-native-source-root-unavailable: {error}"))?;
     let canonical_text = canonical_root
         .to_str()
@@ -1525,19 +1516,17 @@ fn stage_isolated_native_dependency_selection(
     let source_generations = source_install.join("environments");
     reject_symlink_components(&source_generations)
         .map_err(|_| "isolated-native-environments-path-not-real")?;
-    let canonical_generations = source_generations
-        .canonicalize()
+    let canonical_generations = crate::atoms::ask::canonicalize_path(&source_generations)
         .map_err(|error| format!("isolated-native-environments-unavailable: {error}"))?;
-    let canonical_environment = environment
-        .canonicalize()
+    let canonical_environment = crate::atoms::ask::canonicalize_path(environment)
         .map_err(|error| format!("isolated-native-dependency-environment-unavailable: {error}"))?;
-    let environment_metadata = fs::symlink_metadata(&canonical_environment)
+    let environment_metadata = crate::atoms::ask::nofollow_metadata(&canonical_environment)
         .map_err(|error| format!("isolated-native-dependency-environment-stat-failed: {error}"))?;
     if !canonical_environment.starts_with(&canonical_generations)
         || !environment_metadata.is_dir()
         || environment_metadata.file_type().is_symlink()
         || environment_metadata.uid() != owner.uid
-        || !canonical_environment.join("pyvenv.cfg").is_file()
+        || !crate::atoms::ask::metadata(&canonical_environment.join("pyvenv.cfg")).is_ok_and(|metadata| metadata.is_file())
     {
         return Err("isolated-native-dependency-environment-not-owner-controlled".into());
     }
@@ -1567,9 +1556,7 @@ fn write_isolated_owner_file(
     owner: &OwnerContext,
 ) -> Result<(), String> {
     let parent = path.parent().ok_or("isolated-native-facts-parent-missing")?;
-    let directory = OpenOptions::new().read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(parent)
+    let directory = crate::atoms::ask::open_read_only_with_flags(parent, libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .map_err(|error| format!("isolated-native-facts-create-failed: {error}"))?;
     let file = attest::engine_at_create_new(&directory, path.file_name().ok_or("isolated-native-facts-name-missing")?, 0o600, None)
         .map_err(|error| format!("isolated-native-facts-create-failed: {error}"))?;
@@ -1639,7 +1626,7 @@ fn create_owned_directory_tree_track(
     let mut created = Vec::new();
     for component in path.components() {
         current.push(component);
-        match fs::symlink_metadata(&current) {
+        match crate::atoms::ask::nofollow_metadata(&current) {
             Ok(metadata) => {
                 if !metadata.is_dir()
                     || metadata.file_type().is_symlink()
@@ -1664,10 +1651,10 @@ fn create_owned_directory_tree_track(
 }
 
 fn hash_optional_file(path: &Path) -> Result<Option<String>, String> {
-    match fs::symlink_metadata(path) {
+    match crate::atoms::ask::nofollow_metadata(path) {
         Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
             let bytes =
-                fs::read(path).map_err(|error| format!("config-hash-read-failed: {error}"))?;
+                crate::atoms::ask::bytes(path).map_err(|error| format!("config-hash-read-failed: {error}"))?;
             Ok(Some(digest(&bytes)))
         }
         Ok(_) => Err("config-hash-path-not-regular-file".into()),
@@ -1677,7 +1664,7 @@ fn hash_optional_file(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn latest_native_receipt(directory: &Path) -> Option<String> {
-    let entries = fs::read_dir(directory).ok()?;
+    let entries = crate::atoms::ask::read_dir(directory).ok()?;
     entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
@@ -1687,7 +1674,7 @@ fn latest_native_receipt(directory: &Path) -> Option<String> {
             if unique_name.is_empty() {
                 return None;
             }
-            let metadata = fs::symlink_metadata(entry.path()).ok()?;
+            let metadata = crate::atoms::ask::nofollow_metadata(&entry.path()).ok()?;
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 return None;
             }

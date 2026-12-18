@@ -60,7 +60,7 @@ pub(crate) fn reconcile_update_timer(
     let desired = TIMER_TEMPLATE
         .replace("{calendar}", &cadence.calendar)
         .into_bytes();
-    let observed = fs::read(&timer_path).ok();
+    let observed = crate::atoms::ask::bytes(&timer_path).ok();
     let drift = observed.as_deref() != Some(desired.as_slice());
     let mut movement = "none";
     let mut daemon_reload = false;
@@ -69,7 +69,7 @@ pub(crate) fn reconcile_update_timer(
             invocation.ok_or_else(|| "harmonia-timer-cadence-invocation-missing".to_string())?;
         let result = schedule_atom(
             "harmonia-timer-cadence", "write-file", serde_json::json!({"path": timer_path}), invocation,
-            || Ok(serde_json::json!({"current": fs::read(&timer_path).ok().as_deref() == Some(desired.as_slice())})),
+            || Ok(serde_json::json!({"current": crate::atoms::ask::bytes(&timer_path).ok().as_deref() == Some(desired.as_slice())})),
             |authorization, key| {
                 crate::tools::files::internal_file_write(
                     &authorization,
@@ -89,7 +89,7 @@ pub(crate) fn reconcile_update_timer(
         )?;
         if result == crate::atoms::envelope::CompareOutcome::Different {
             schedule_command("harmonia-timer-cadence-reload", invocation, &["daemon-reload"], true)?;
-            if fs::read(&timer_path).ok().as_deref() != Some(desired.as_slice()) {
+            if crate::atoms::ask::bytes(&timer_path).ok().as_deref() != Some(desired.as_slice()) {
                 let receipt = cadence_receipt(
                     &cadence.calendar,
                     cadence.source,
@@ -257,7 +257,7 @@ fn is_host_systemd_root(root: &Path) -> Result<bool, String> {
     if root == host {
         return Ok(true);
     }
-    let metadata = |path: &Path| match fs::metadata(path) {
+    let metadata = |path: &Path| match crate::atoms::ask::metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(Some(meta)),
         Ok(_) => Err(format!("harmonia-timer-root-not-directory {}", path.display())),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
@@ -329,7 +329,7 @@ fn valid_calendar_shape(value: &str) -> bool {
 }
 
 fn config_calendar(path: &Path) -> Result<String, String> {
-    let text = match fs::read_to_string(path) {
+    let text = match crate::atoms::ask::raw_text(path) {
         Ok(text) => text,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok("hourly".into()),
         Err(err) => return Err(format!("appliance-config-read-failed {}: {err}", path.display())),
@@ -347,7 +347,7 @@ fn config_calendar(path: &Path) -> Result<String, String> {
 }
 
 fn unit_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
-    match fs::symlink_metadata(path) {
+    match crate::atoms::ask::nofollow_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(format!("harmonia-timer-unit-stat-failed {}: {err}", path.display())),
@@ -361,7 +361,7 @@ fn unit_needs_write(path: &Path, desired: &[u8]) -> Result<bool, String> {
     if !meta.is_file() {
         return Err(format!("harmonia-timer-unit-not-regular {}", path.display()));
     }
-    let observed = fs::read(path)
+    let observed = crate::atoms::ask::bytes(path)
         .map_err(|err| format!("harmonia-timer-unit-read-failed {}: {err}", path.display()))?;
     Ok(observed != desired)
 }
@@ -602,11 +602,11 @@ fn install_timer_inner(
         let timer_action = enable
             && (files[1] || manager_state("is-enabled", TIMER_NAME).as_deref() != Some("enabled"));
         let changes = ScheduleDiff { files, timer_action, reload: reload && needs_reload(&files, timer_action) };
-        if changes.files.contains(&true) && !options.root.exists() {
+        if changes.files.contains(&true) && !crate::atoms::ask::exists(&options.root) {
             schedule_atom("harmonia-timer-root", "make-dir", serde_json::json!({"path": options.root}), invocation,
-                || Ok(serde_json::json!({"current": options.root.exists()})),
+                || Ok(serde_json::json!({"current": crate::atoms::ask::exists(&options.root)})),
                 |authorization, key| {
-                    if !options.root.exists() {
+                    if !crate::atoms::ask::exists(&options.root) {
                         crate::tools::files::internal_create_dir_all(&authorization, *key, &options.root)
                             .map_err(|err| format!("harmonia-timer-root-create-failed {}: {err}", options.root.display()))?;
                     }

@@ -176,7 +176,7 @@ pub(super) fn running_binary_fingerprint() -> Option<String> {
         return Some(fingerprint);
     }
     let proc_exe = Path::new("/proc/self/exe");
-    if fs::metadata(proc_exe).is_ok() {
+    if crate::atoms::ask::metadata(proc_exe).is_ok() {
         return install_bin_fingerprint(proc_exe);
     }
     install_bin_fingerprint(&env::current_exe().ok()?)
@@ -184,7 +184,7 @@ pub(super) fn running_binary_fingerprint() -> Option<String> {
 
 pub(super) fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file =
-        fs::File::open(path).map_err(|e| format!("sha256-open-failed {}: {e}", path.display()))?;
+        crate::atoms::ask::open_read_only(path).map_err(|e| format!("sha256-open-failed {}: {e}", path.display()))?;
     let mut h = Sha256::new();
     let mut buf = [0u8; 8192];
     loop {

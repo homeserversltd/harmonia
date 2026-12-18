@@ -1,10 +1,9 @@
 //! Read the owner's gateway's stop impact directly, without launching Hermes.
 use serde::{de::IgnoredAny, Deserialize};
-use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::mem::{offset_of, size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt, net::UnixStream};
+use std::os::unix::{ffi::OsStrExt, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -43,10 +42,7 @@ pub(super) fn active_work_hold(home: &Path, owner_uid: u32) -> Option<Hold> {
 }
 
 fn socket_path(home: &Path) -> io::Result<PathBuf> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(home.join("gateway.sock.path"))
+    let file = match crate::atoms::ask::open_read_only_with_flags(&home.join("gateway.sock.path"), libc::O_NONBLOCK | libc::O_NOFOLLOW)
     {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(home.join("gateway.sock")),
@@ -77,7 +73,7 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
     }
     if bytes.len() >= address.sun_path.len() {
         // A long home can have neither a default socket nor a fallback pointer.
-        fs::symlink_metadata(path)?;
+        crate::atoms::ask::nofollow_metadata(path)?;
         return Err(ErrorKind::InvalidData.into());
     }
     address.sun_family = libc::AF_UNIX as libc::sa_family_t;

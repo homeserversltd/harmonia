@@ -2,13 +2,13 @@ use super::*;
 use std::os::unix::fs::MetadataExt;
 
 pub(super) fn read_install_preimage(path: &Path) -> Result<(Option<Vec<u8>>, Option<u32>), String> {
-    let metadata = match fs::metadata(path) {
+    let metadata = match crate::atoms::ask::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
         Err(error) => return Err(format!("engine-install-preimage-metadata-failed: {error}")),
     };
     let bytes =
-        fs::read(path).map_err(|error| format!("engine-install-preimage-read-failed: {error}"))?;
+        crate::atoms::ask::bytes(path).map_err(|error| format!("engine-install-preimage-read-failed: {error}"))?;
     Ok((Some(bytes), Some(metadata.permissions().mode())))
 }
 
@@ -41,7 +41,7 @@ fn promote_staged_binary_with_identity(
     receipt_dir: &Path,
     promoted_identity: &mut Option<(u64, u64)>,
 ) -> Result<CmdResult, String> {
-    if !staged.exists() {
+    if !crate::atoms::ask::exists(staged) {
         return Ok(CmdResult {
             ok: false,
             code: -1,
@@ -61,9 +61,9 @@ fn promote_staged_binary_with_identity(
             stderr: String::new(),
         });
     }
-    let bytes = fs::read(staged)
+    let bytes = crate::atoms::ask::bytes(staged)
         .map_err(|e| format!("staged-binary-read-failed {}: {e}", staged.display()))?;
-    let prior_identity = fs::symlink_metadata(install_bin).ok().map(|m| (m.dev(), m.ino()));
+    let prior_identity = crate::atoms::ask::nofollow_metadata(install_bin).ok().map(|m| (m.dev(), m.ino()));
     let placed = crate::place_file::execute(crate::place_file::PlaceFileRequest {
         path: install_bin,
         declared_bytes: &bytes,
@@ -77,7 +77,7 @@ fn promote_staged_binary_with_identity(
         pre_write_validator: None,
     })?;
     if placed.receipt.ok && placed.movement.changed() {
-        *promoted_identity = fs::symlink_metadata(install_bin).ok()
+        *promoted_identity = crate::atoms::ask::nofollow_metadata(install_bin).ok()
             .filter(|m| m.is_file() && !m.file_type().is_symlink())
             .map(|m| (m.dev(), m.ino()))
             .filter(|identity| Some(*identity) != prior_identity);
@@ -546,7 +546,7 @@ pub(super) fn post_stage_preflight(
                         }
                         changed = false;
                     } else {
-                        let promoted = fs::symlink_metadata(install_bin).ok()
+                        let promoted = crate::atoms::ask::nofollow_metadata(install_bin).ok()
                             .filter(|m| m.is_file() && !m.file_type().is_symlink())
                             .map(|m| (m.dev(), m.ino()));
                         let installed_digest = install_bin_fingerprint(&install_bin);

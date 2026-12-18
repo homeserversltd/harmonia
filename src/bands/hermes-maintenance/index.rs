@@ -12,11 +12,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -96,10 +96,9 @@ fn resolve_owner_context(name: &str) -> Result<OwnerContext, String> {
     if effective_uid != 0 && effective_uid != uid {
         return Err("maintenance-custody-euid-does-not-match-declared-owner".into());
     }
-    let home = home
-        .canonicalize()
+    let home = crate::atoms::ask::canonicalize_path(&home)
         .map_err(|error| format!("owner-account-home-unavailable: {error}"))?;
-    let home_metadata = fs::symlink_metadata(&home)
+    let home_metadata = crate::atoms::ask::nofollow_metadata(&home)
         .map_err(|error| format!("owner-account-home-unavailable: {error}"))?;
     if home_metadata.file_type().is_symlink()
         || !home_metadata.is_dir()
@@ -665,7 +664,7 @@ fn receipt(owner: &OwnerContext,
             duration_ms: movement.duration_ms,
             native_update_receipt_path: movement.native_update_receipt_path.clone(),
             launcher_sha256_before: Some(observation.launcher_sha256.clone()),
-            launcher_sha256_after: fs::read(&observation.launcher)
+            launcher_sha256_after: crate::atoms::ask::bytes(&observation.launcher)
                 .ok()
                 .map(|bytes| digest(&bytes)),
             branch_before: observation.branch.clone(),
@@ -825,7 +824,7 @@ fn validate_receipt_shapes_readonly(request: &Request) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in request.receipt_dir.components() {
         current.push(component);
-        match fs::symlink_metadata(&current) {
+        match crate::atoms::ask::nofollow_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
                 return Err(format!(
@@ -843,7 +842,7 @@ fn validate_receipt_shapes_readonly(request: &Request) -> Result<(), String> {
 fn validate_receipt_output_custody(request: &Request) -> Result<(), String> {
     request.receipt_custody.validate_current()?;
     validate_receipt_shapes_readonly(request)?;
-    match fs::symlink_metadata(&request.receipt_dir) {
+    match crate::atoms::ask::nofollow_metadata(&request.receipt_dir) {
         Ok(metadata)
             if metadata.is_dir()
                 && !metadata.file_type().is_symlink()
@@ -880,7 +879,7 @@ fn validate_receipt_file_shape(
     custody: ReceiptCustody,
     label: &str,
 ) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
+    match crate::atoms::ask::nofollow_metadata(path) {
         Ok(metadata)
             if metadata.is_file()
                 && !metadata.file_type().is_symlink()
@@ -903,7 +902,7 @@ fn prepare_receipt_directory(path: &Path, custody: ReceiptCustody) -> Result<(),
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);
-        match fs::symlink_metadata(&current) {
+        match crate::atoms::ask::nofollow_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
                 return Err(format!(
@@ -919,7 +918,7 @@ fn prepare_receipt_directory(path: &Path, custody: ReceiptCustody) -> Result<(),
             Err(error) => return Err(format!("receipt-directory-observe-failed: {error}")),
         }
     }
-    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    let metadata = crate::atoms::ask::nofollow_metadata(path).map_err(|error| error.to_string())?;
     if !metadata.is_dir()
         || metadata.file_type().is_symlink()
         || metadata.uid() != custody.uid
@@ -931,10 +930,7 @@ fn prepare_receipt_directory(path: &Path, custody: ReceiptCustody) -> Result<(),
 }
 
 fn own_path(path: &Path, uid: u32, gid: u32, mode: u32, record: bool) -> Result<(), String> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
+    let file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .map_err(|error| error.to_string())?;
     let recorded = record.then_some(path);
     attest::engine_fd_owner(&file, uid, gid, recorded)
@@ -950,7 +946,7 @@ fn atomic_write_owned(
     gid: u32,
     mode: u32,
 ) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
+    match crate::atoms::ask::nofollow_metadata(path) {
         Ok(metadata)
             if metadata.is_file()
                 && !metadata.file_type().is_symlink()
@@ -967,9 +963,7 @@ fn atomic_write_owned(
         std::process::id(),
         now_nanos()?
     ));
-    let parent_fd = OpenOptions::new().read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(parent)
+    let parent_fd = crate::atoms::ask::open_read_only_with_flags(parent, libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .map_err(|error| format!("native-receipt-temp-create-failed: {error}"))?;
     let temp_name = temp.file_name().ok_or("native-receipt-temp-name-missing")?;
     let file = attest::engine_at_create_new(&parent_fd, temp_name, mode, None)

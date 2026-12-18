@@ -95,7 +95,7 @@ pub(super) fn observe(owner: &OwnerContext,
     if !status.status.success() {
         return Err("installed-source-status-failed".into());
     }
-    let launcher_meta = fs::symlink_metadata(&launcher)
+    let launcher_meta = crate::atoms::ask::nofollow_metadata(&launcher)
         .map_err(|error| format!("launcher-observe-failed: {error}"))?;
     if !launcher_meta.is_file()
         || launcher_meta.file_type().is_symlink()
@@ -106,7 +106,7 @@ pub(super) fn observe(owner: &OwnerContext,
         return Err("launcher-not-owner-controlled-executable-regular-file".into());
     }
     let launcher_bytes =
-        fs::read(&launcher).map_err(|error| format!("launcher-read-failed: {error}"))?;
+        crate::atoms::ask::bytes(&launcher).map_err(|error| format!("launcher-read-failed: {error}"))?;
     if launcher_bytes.len() > 1024 * 1024 {
         return Err("launcher-size-exceeds-bound".into());
     }
@@ -168,19 +168,19 @@ pub(super) fn observe(owner: &OwnerContext,
 
 pub(super) fn canonical_install_root(path: &Path, owner_uid: u32) -> Result<PathBuf, String> {
     let canonical = canonical_install_root_path(path)?;
-    let metadata = fs::symlink_metadata(&canonical)
+    let metadata = crate::atoms::ask::nofollow_metadata(&canonical)
         .map_err(|error| format!("hermes-install-root-stat-failed: {error}"))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata.uid() != owner_uid {
         return Err("hermes-install-root-not-owner-controlled".into());
     }
-    if !canonical.join(".git").exists() {
+    if !crate::atoms::ask::exists(&canonical.join(".git")) {
         return Err("hermes-install-not-installed".into());
     }
     Ok(canonical)
 }
 
 pub(super) fn canonical_install_root_path(path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize().map_err(|error| {
+    crate::atoms::ask::canonicalize_path(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             "hermes-install-not-installed".to_string()
         } else {
@@ -196,13 +196,12 @@ pub(super) fn canonical_parent_file(path: &Path) -> Result<PathBuf, String> {
     if path.file_name().and_then(OsStr::to_str) != Some("hermes") {
         return Err("launcher-basename-must-be-hermes".into());
     }
-    let parent = path
+    let parent = crate::atoms::ask::canonicalize_path(path
         .parent()
-        .ok_or("launcher-parent-missing")?
-        .canonicalize()
+        .ok_or("launcher-parent-missing")?)
         .map_err(|error| format!("launcher-parent-unavailable: {error}"))?;
     let full = parent.join(path.file_name().ok_or("launcher-basename-missing")?);
-    let metadata = fs::symlink_metadata(&full).map_err(|error| {
+    let metadata = crate::atoms::ask::nofollow_metadata(&full).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             "hermes-install-not-installed".to_string()
         } else {
@@ -414,7 +413,7 @@ fn raw_file_matches_head(owner: &OwnerContext, root: &Path, raw_path: &[u8]) -> 
     if relative.is_absolute() || relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
         return Ok(false);
     }
-    match fs::symlink_metadata(root.join(relative)) {
+    match crate::atoms::ask::nofollow_metadata(&root.join(relative)) {
         Ok(value) if value.is_file() && !value.file_type().is_symlink() => {},
         _ => return Ok(false),
     }
@@ -472,16 +471,14 @@ fn canonical_runtime_executable(path: &Path, owner: &OwnerContext) -> Result<Pat
         .parent()
         .ok_or("native-runtime-python-parent-missing")?;
     reject_symlink_components(parent).map_err(|_| "native-runtime-python-parent-not-real")?;
-    let canonical_parent = parent
-        .canonicalize()
+    let canonical_parent = crate::atoms::ask::canonicalize_path(parent)
         .map_err(|error| format!("native-runtime-python-parent-unavailable: {error}"))?;
-    let resolved = path
-        .canonicalize()
+    let resolved = crate::atoms::ask::canonicalize_path(path)
         .map_err(|error| format!("native-runtime-python-unavailable: {error}"))?;
     if !resolved.starts_with(&canonical_parent) {
         return Err("native-runtime-python-target-outside-runtime-bin".into());
     }
-    let metadata = fs::symlink_metadata(&resolved)
+    let metadata = crate::atoms::ask::nofollow_metadata(&resolved)
         .map_err(|error| format!("native-runtime-python-stat-failed: {error}"))?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
@@ -499,7 +496,7 @@ pub(super) fn read_owner_file(
     limit: u64,
     label: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    let metadata = match fs::symlink_metadata(path) {
+    let metadata = match crate::atoms::ask::nofollow_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{label}-observe-failed: {error}")),
@@ -513,7 +510,7 @@ pub(super) fn read_owner_file(
     {
         return Err(format!("{label}-not-owner-controlled-regular-file"));
     }
-    fs::read(path)
+    crate::atoms::ask::bytes(path)
         .map(Some)
         .map_err(|error| format!("{label}-read-failed: {error}"))
 }
@@ -525,7 +522,7 @@ pub(super) fn reject_symlink_components(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component);
-        match fs::symlink_metadata(&current) {
+        match crate::atoms::ask::nofollow_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(format!("managed-runtime-path-has-symlink-{}", current.display()))
             }
@@ -538,7 +535,7 @@ pub(super) fn reject_symlink_components(path: &Path) -> Result<(), String> {
 }
 
 pub(super) fn static_runnable_probe(launcher: &Path, bytes: &[u8]) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(launcher)
+    let metadata = crate::atoms::ask::nofollow_metadata(launcher)
         .map_err(|error| format!("launcher-runnable-stat-failed: {error}"))?;
     if !metadata.is_file()
         || metadata.file_type().is_symlink()
@@ -567,7 +564,7 @@ pub(super) fn static_runnable_probe(launcher: &Path, bytes: &[u8]) -> Result<(),
     } else {
         PathBuf::from(interpreter)
     };
-    let interpreter_meta = fs::metadata(&executable)
+    let interpreter_meta = crate::atoms::ask::metadata(&executable)
         .map_err(|error| format!("launcher-interpreter-unavailable: {error}"))?;
     if !interpreter_meta.is_file() || interpreter_meta.permissions().mode() & 0o111 == 0 {
         return Err("launcher-interpreter-not-executable".into());
@@ -578,12 +575,12 @@ pub(super) fn static_runnable_probe(launcher: &Path, bytes: &[u8]) -> Result<(),
 fn find_on_fixed_path(command: &str) -> Option<PathBuf> {
     if command.contains('/') {
         let path = PathBuf::from(command);
-        return path.is_file().then_some(path);
+        return crate::atoms::ask::metadata(&path).is_ok_and(|metadata| metadata.is_file()).then_some(path);
     }
     OWNER_PATH
         .split(':')
         .map(|directory| Path::new(directory).join(command))
-        .find(|path| path.is_file())
+        .find(|path| crate::atoms::ask::metadata(path).is_ok_and(|metadata| metadata.is_file()))
 }
 
 pub(super) fn validate_origin(owner: &OwnerContext, root: &Path, catalog: &source_catalog::Catalog) -> Result<String, String> {
@@ -599,7 +596,7 @@ pub(super) fn update_marker_present(root: &Path, owner: &OwnerContext) -> Result
         root.join(".hermes-update-in-progress"),
         owner.hermes_home.join(".hermes-update-in-progress"),
     ] {
-        match fs::symlink_metadata(&marker) {
+        match crate::atoms::ask::nofollow_metadata(&marker) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("native-update-marker-observe-failed: {error}")),
@@ -615,14 +612,10 @@ pub(super) fn updater_is_live(root: &Path, owner: &OwnerContext) -> Result<bool,
     } else {
         root.join(common)
     };
-    let common = common
-        .canonicalize()
+    let common = crate::atoms::ask::canonicalize_path(&common)
         .map_err(|error| format!("git-common-dir-unavailable: {error}"))?;
     let lock = common.join("hermes-update.lock");
-    match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&lock)
+    match crate::atoms::ask::open_read_only_with_flags(&lock, libc::O_NOFOLLOW | libc::O_CLOEXEC)
     {
         Ok(file) => {
             let metadata = file.metadata().map_err(|error| error.to_string())?;
@@ -684,7 +677,7 @@ fn read_update_marker_snapshot(
     path: &Path,
     owner_uid: u32,
 ) -> Result<Option<UpdateMarkerSnapshot>, String> {
-    let before = match fs::symlink_metadata(path) {
+    let before = match crate::atoms::ask::nofollow_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("native-update-marker-observe-failed: {error}")),
@@ -697,10 +690,7 @@ fn read_update_marker_snapshot(
     {
         return Err("native-update-marker-shape-invalid".into());
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
+    let file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .map_err(|error| format!("native-update-marker-open-failed: {error}"))?;
     let opened = file
         .metadata()
@@ -721,7 +711,7 @@ fn read_update_marker_snapshot(
     if bytes.len() as u64 > UPDATE_MARKER_MAX_BYTES {
         return Err("native-update-marker-size-exceeds-bound".into());
     }
-    let after = fs::symlink_metadata(path)
+    let after = crate::atoms::ask::nofollow_metadata(path)
         .map_err(|error| format!("native-update-marker-readback-stat-failed: {error}"))?;
     if !after.is_file()
         || after.file_type().is_symlink()
@@ -786,7 +776,7 @@ fn marker_claim_is_live(claim: &MarkerClaim, mtime: f64, now: f64) -> bool {
 }
 
 fn linux_process_identity(pid: i32) -> Option<LinuxProcessIdentity> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = crate::atoms::ask::raw_text(Path::new(&format!("/proc/{pid}/stat"))).ok()?;
     let close = stat.rfind(')')?;
     let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
     let state = *fields.first()?;
@@ -794,7 +784,7 @@ fn linux_process_identity(pid: i32) -> Option<LinuxProcessIdentity> {
         return None;
     }
     let start_ticks = fields.get(19)?.parse::<u64>().ok()?;
-    let boot_epoch = fs::read_to_string("/proc/stat")
+    let boot_epoch = crate::atoms::ask::raw_text(Path::new("/proc/stat"))
         .ok()?
         .lines()
         .find_map(|line| line.strip_prefix("btime "))?

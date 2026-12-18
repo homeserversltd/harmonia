@@ -290,6 +290,12 @@ pub(crate) fn open_read_only(path: &Path) -> std::io::Result<std::fs::File> {
     File::open(path)
 }
 
+#[cfg(unix)]
+pub(crate) fn open_read_only_with_flags(path: &Path, custom_flags: i32) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).custom_flags(custom_flags).open(path)
+}
+
 pub(crate) fn bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }

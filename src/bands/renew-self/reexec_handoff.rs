@@ -127,7 +127,7 @@ pub(super) fn write_self_update_reexec_handoff(
         .map_err(|error| format!("engine-reexec-handoff-write-failed: {error}"))?;
 
     let mut proof_paths = Vec::new();
-    for entry in fs::read_dir(preflight_dir)
+    for entry in crate::atoms::ask::read_dir(preflight_dir)
         .map_err(|error| format!("engine-reexec-proof-list-failed: {error}"))?
     {
         let entry = entry.map_err(|error| format!("engine-reexec-proof-list-entry-failed: {error}"))?;
@@ -156,7 +156,7 @@ pub(super) fn write_self_update_reexec_handoff(
             .and_then(|name| name.to_str())
             .ok_or_else(|| "engine-reexec-proof-receipt-name-invalid".to_string())?;
         let proof: Value = serde_json::from_slice(
-            &fs::read(&source).map_err(|error| format!("engine-reexec-proof-receipt-read-failed: {error}"))?,
+            &crate::atoms::ask::bytes(&source).map_err(|error| format!("engine-reexec-proof-receipt-read-failed: {error}"))?,
         ).map_err(|error| format!("engine-reexec-proof-receipt-parse-failed: {error}"))?;
         if proof.get("schema").and_then(Value::as_str) != Some("harmonia.command_receipt.v1")
             || proof.get("name").and_then(Value::as_str) != Some(name.trim_end_matches(".json"))
@@ -166,28 +166,28 @@ pub(super) fn write_self_update_reexec_handoff(
             return Err(format!("engine-reexec-proof-receipt-unproven: {name}"));
         }
         let target = preflight_dir.join(format!("{name}.generation-1"));
-        let bytes = fs::read(&source)
+        let bytes = crate::atoms::ask::bytes(&source)
             .map_err(|error| format!("engine-reexec-proof-receipt-read-failed: {error}"))?;
         crate::atoms::attest::write_receipt_bytes_atomic(&target, &bytes)
             .map_err(|error| format!("engine-reexec-proof-receipt-preserve-failed: {error}"))?;
     }
     let promotion_source = preflight_dir.join("promote-successor.json");
     let promotion: Value = serde_json::from_slice(
-        &fs::read(&promotion_source).map_err(|error| format!("engine-reexec-promotion-receipt-read-failed: {error}"))?,
+        &crate::atoms::ask::bytes(&promotion_source).map_err(|error| format!("engine-reexec-promotion-receipt-read-failed: {error}"))?,
     ).map_err(|error| format!("engine-reexec-promotion-receipt-parse-failed: {error}"))?;
     if promotion.get("ok").and_then(Value::as_bool) != Some(true)
         || !promotion.get("stdout").and_then(Value::as_str).is_some_and(|stdout| stdout.contains("changed=true") && stdout.contains("atomic placement"))
     {
         return Err("engine-reexec-promotion-receipt-unproven".into());
     }
-    let promotion_bytes = fs::read(&promotion_source)
+    let promotion_bytes = crate::atoms::ask::bytes(&promotion_source)
         .map_err(|error| format!("engine-reexec-promotion-receipt-read-failed: {error}"))?;
     crate::atoms::attest::write_receipt_bytes_atomic(
         &preflight_dir.join("promote-successor.generation-1.json"),
         &promotion_bytes,
     )
     .map_err(|error| format!("engine-reexec-promotion-receipt-preserve-failed: {error}"))?;
-    fs::canonicalize(&record_path)
+    crate::atoms::ask::canonicalize_path(&record_path)
         .map_err(|error| format!("engine-reexec-handoff-path-absolute-failed: {error}"))
 }
 
@@ -207,7 +207,7 @@ pub(super) fn read_self_update_reexec_handoff(
     {
         return Err("engine-reexec-handoff-path-foreign".into());
     }
-    let canonical_record = fs::canonicalize(&record_path)
+    let canonical_record = crate::atoms::ask::canonicalize_path(&record_path)
         .map_err(|_| "engine-reexec-handoff-path-foreign".to_string())?;
     let first_preflight_dir = canonical_record
         .parent()
@@ -217,7 +217,7 @@ pub(super) fn read_self_update_reexec_handoff(
     {
         return Err("engine-reexec-handoff-path-foreign".into());
     }
-    let current_preflight_dir = fs::canonicalize(preflight_dir)
+    let current_preflight_dir = crate::atoms::ask::canonicalize_path(preflight_dir)
         .map_err(|error| format!("engine-reexec-current-receipt-path-canonicalize-failed: {error}"))?;
     let same_directory = first_preflight_dir == current_preflight_dir;
     let first_run_dir = first_preflight_dir.parent();
@@ -235,7 +235,7 @@ pub(super) fn read_self_update_reexec_handoff(
     }
     let preflight_dir = first_preflight_dir;
     let handoff: SelfUpdateReexecHandoff = serde_json::from_slice(
-        &fs::read(&record_path)
+        &crate::atoms::ask::bytes(&record_path)
             .map_err(|error| format!("engine-reexec-handoff-read-failed: {error}"))?,
     )
     .map_err(|error| format!("engine-reexec-handoff-parse-failed: {error}"))?;
@@ -258,7 +258,7 @@ pub(super) fn read_self_update_reexec_handoff(
     }
     let promotion_path = preflight_dir.join("promote-successor.generation-1.json");
     let promotion: Value = serde_json::from_slice(
-        &fs::read(&promotion_path)
+        &crate::atoms::ask::bytes(&promotion_path)
             .map_err(|error| format!("engine-reexec-first-promotion-read-failed: {error}"))?,
     )
     .map_err(|error| format!("engine-reexec-first-promotion-parse-failed: {error}"))?;
@@ -273,11 +273,11 @@ pub(super) fn read_self_update_reexec_handoff(
     }
     let replace_path = preflight_dir.join("replace-process.json");
     let replace: Value = serde_json::from_slice(
-        &fs::read(&replace_path)
+        &crate::atoms::ask::bytes(&replace_path)
             .map_err(|error| format!("engine-reexec-replace-receipt-read-failed: {error}"))?,
     )
     .map_err(|error| format!("engine-reexec-replace-receipt-parse-failed: {error}"))?;
-    let replace_path_abs = fs::canonicalize(&replace_path)
+    let replace_path_abs = crate::atoms::ask::canonicalize_path(&replace_path)
         .map_err(|error| format!("engine-reexec-replace-path-canonicalize-failed: {error}"))?;
     if replace.get("schema").and_then(Value::as_str) != Some("harmonia.replace-process.v1")
         || replace.get("guard_name").and_then(Value::as_str) != Some(SELF_UPDATE_REEXEC_ENV)
@@ -287,7 +287,7 @@ pub(super) fn read_self_update_reexec_handoff(
         || replace.get("synced").and_then(Value::as_bool) != Some(true)
         || replace.get("proof").and_then(Value::as_bool) != Some(false)
         || replace.get("successor_canonical").and_then(Value::as_str)
-            != Some(fs::canonicalize(engine_install_bin())
+            != Some(crate::atoms::ask::canonicalize_path(&engine_install_bin())
                 .map_err(|error| format!("engine-reexec-installed-path-canonicalize-failed: {error}"))?
                 .to_string_lossy().as_ref())
     {
