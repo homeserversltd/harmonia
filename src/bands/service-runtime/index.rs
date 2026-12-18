@@ -3,6 +3,7 @@ pub(crate) mod lowering;
 pub(crate) mod source_steps;
 pub(crate) mod ratchet_steps;
 pub(crate) mod service_steps;
+pub(crate) mod xenia;
 
 pub(crate) use lowering::{
     binary_content_matches, finalize_installed_state_proof,

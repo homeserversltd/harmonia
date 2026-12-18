@@ -107,3 +107,29 @@ fn ask_for_hermes_stillness() -> Result<(), String> {
         Err(signal.as_str().unwrap_or(UNANSWERED).into())
     }
 }
+/// Bounded read-only Xenia health or legacy status GET. Never follow redirects.
+pub(crate) fn xenia_get(url: &str, timeout: Duration) -> Result<(u16, Value), String> {
+    if !url.starts_with("http://") { return Err("xenia-http-scheme-unsupported".into()); }
+    let seconds = format!("{:.3}", timeout.as_secs_f64());
+    let args = vec!["-q".into(), "--noproxy".into(), "*".into(), "-sS".into(),
+        "--max-time".into(), seconds, "--write-out".into(), "\n%{http_code}".into(), url.into()];
+    let observed = super::read_only_command_with_timeout_and_limit(
+        "/usr/bin/curl", &args, timeout, super::DOOR_REPLY_LIMIT);
+    if !observed.ok { return Err("xenia-observe-unreachable".into()); }
+    let (body, status) = observed.stdout.rsplit_once('\n').ok_or("xenia-http-malformed")?;
+    let status = status.trim().parse().map_err(|_| "xenia-http-status-missing")?;
+    Ok((status, serde_json::from_str(body).unwrap_or(Value::Null)))
+}
+
+/// The named runtime census is a read-only POST; old Caduceus exposes a GET.
+pub(crate) fn xenia_status(base: &str, id: &str) -> Result<(u16, Value), String> {
+    let path = "/api/v1/appliance/xenia-guest-register/status-one-guest-xenos-runtime-census-by-its-id";
+    let body = serde_json::json!({"id": id}).to_string();
+    let (status, reply) = caduceus_http_at(base, path, Some(&body), &["-q", "--noproxy", "*"])
+        .map_err(|_| "xenia-observe-unreachable".to_string())?;
+    if matches!(status, 404 | 405) {
+        xenia_get(&format!("{base}/api/v1/xenia/status/{id}"), Duration::from_secs(3))
+    } else {
+        Ok((status, serde_json::from_str(&reply).unwrap_or(Value::Null)))
+    }
+}

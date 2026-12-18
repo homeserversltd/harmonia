@@ -170,10 +170,11 @@ fn execute_routine_tool(
                 invocation,
             )
         }
-        "xenia-runtime" => crate::tools::xenia::execute_routine_child(
+        "xenia-runtime" => crate::bands::service_runtime::xenia::execute_routine_child(
             requested_permutation.unwrap_or(""),
             args,
             apply,
+            invocation,
         ),
         "service-runtime" => Err("service-runtime-execution-removed".into()),
         _ => Err(format!("routine-tool-not-summonable-{tool}")),
@@ -248,7 +249,7 @@ pub(crate) fn execute_validated_step_with_source(
             command: None,
         }),
         ("xenia-runtime", "refusal") => {
-            crate::tools::xenia::execute_refusal(&step.args, software_apply)
+            crate::bands::service_runtime::xenia::execute_refusal(&step.args, software_apply)
         }
 
         ("package", _) | ("venv", "converge") => crate::bands::package_set::execute_step(

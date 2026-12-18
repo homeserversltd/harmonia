@@ -70,10 +70,10 @@ pub(crate) fn execute_routine_child(
     let name = tool.to_string();
     match tool {
         "check-health" if args.get("xenia_health_read").and_then(Value::as_bool) == Some(true) => {
-            crate::tools::xenia::execute_health_read(args)
+            super::xenia::execute_health_read(args)
         }
         "check-health" if permutation.name == "status-door" => {
-            crate::tools::xenia::execute_status_door(args)
+            super::xenia::execute_status_door(args)
         }
         "check-health" => {
             let url = args
