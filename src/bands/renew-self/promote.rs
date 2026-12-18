@@ -30,6 +30,17 @@ pub(crate) fn promote_staged_binary(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     receipt_dir: &Path,
 ) -> Result<CmdResult, String> {
+    promote_staged_binary_with_identity(staged, install_bin, apply, invocation, receipt_dir, &mut None)
+}
+
+fn promote_staged_binary_with_identity(
+    staged: &Path,
+    install_bin: &Path,
+    apply: bool,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    receipt_dir: &Path,
+    promoted_identity: &mut Option<(u64, u64)>,
+) -> Result<CmdResult, String> {
     if !staged.exists() {
         return Ok(CmdResult {
             ok: false,
@@ -52,6 +63,7 @@ pub(crate) fn promote_staged_binary(
     }
     let bytes = fs::read(staged)
         .map_err(|e| format!("staged-binary-read-failed {}: {e}", staged.display()))?;
+    let prior_identity = fs::symlink_metadata(install_bin).ok().map(|m| (m.dev(), m.ino()));
     let placed = crate::place_file::execute(crate::place_file::PlaceFileRequest {
         path: install_bin,
         declared_bytes: &bytes,
@@ -64,6 +76,12 @@ pub(crate) fn promote_staged_binary(
         invocation,
         pre_write_validator: None,
     })?;
+    if placed.receipt.ok && placed.movement.changed() {
+        *promoted_identity = fs::symlink_metadata(install_bin).ok()
+            .filter(|m| m.is_file() && !m.file_type().is_symlink())
+            .map(|m| (m.dev(), m.ino()))
+            .filter(|identity| Some(*identity) != prior_identity);
+    }
     if !placed.receipt.ok || placed.movement.changed() {
         crate::atoms::attest::attest(&receipt_dir.join("harmonia"), &placed.receipt, &[], placed.movement.changed())?;
     }
@@ -491,13 +509,13 @@ pub(super) fn post_stage_preflight(
                         rollback_mode,
                     );
                     let mut rollback_done = false;
-                    let prior_identity = fs::symlink_metadata(install_bin).ok().map(|m| (m.dev(), m.ino()));
-                    promote = match promote_staged_binary(
+                    promote = match promote_staged_binary_with_identity(
                         &staged,
                         &install_bin,
                         true,
                         invocation,
                         &preflight_dir,
+                        &mut rollback_plan.promoted_identity,
                     ) {
                         Ok(result) => result,
                         Err(error) => {
@@ -531,9 +549,6 @@ pub(super) fn post_stage_preflight(
                         let promoted = fs::symlink_metadata(install_bin).ok()
                             .filter(|m| m.is_file() && !m.file_type().is_symlink())
                             .map(|m| (m.dev(), m.ino()));
-                        if promote.stdout.contains("changed=true") {
-                            rollback_plan.promoted_identity = promoted.filter(|identity| Some(*identity) != prior_identity);
-                        }
                         let installed_digest = install_bin_fingerprint(&install_bin);
                         if promote.stdout.contains("changed=true") && promoted.is_none() {
                             first_missing_signal = rollback_after_install(
