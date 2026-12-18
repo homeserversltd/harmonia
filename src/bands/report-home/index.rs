@@ -1,3 +1,5 @@
+pub(crate) mod plan_receipts;
+
 use super::Band;
 use crate::bands::stage_profile::ProfileProjection;
 use crate::module_dispatch::ModuleExecution;

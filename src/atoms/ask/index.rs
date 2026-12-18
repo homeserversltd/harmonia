@@ -221,6 +221,66 @@ pub(crate) fn file(path: &Path) -> Result<FileObservation, String> {
     ask_file(path)
 }
 
+pub(crate) fn bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+pub(crate) fn nofollow_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(path)
+}
+
+pub(crate) fn raw_text(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+pub(crate) fn is_dir(path: &Path) -> bool {
+    path.is_dir()
+}
+
+pub(crate) fn canonicalize_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    std::fs::canonicalize(path)
+}
+
+pub(crate) fn sha256_regular_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let metadata = std::fs::metadata(path).map_err(|e| format!("installed-state-read-failed: {e}"))?;
+    if !metadata.is_file() { return Err("installed-state-not-regular-file".into()); }
+    let mut file = File::open(path).map_err(|e| format!("installed-state-read-failed: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let read = file.read(&mut buffer).map_err(|e| format!("installed-state-read-failed: {e}"))?;
+        if read == 0 { break; }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+pub(crate) fn directory_entries_if_present(path: &Path) -> std::io::Result<Option<std::fs::ReadDir>> {
+    match std::fs::read_dir(path) {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => return Err(error),
+    }
+}
+
+pub(crate) fn read_regular_nofollow_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    let mut file = match options.open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
+        Err(error) => return Err(format!("legacy-feed-open-failed: {error}")),
+        Ok(file) => file,
+    };
+    if !file.metadata().map_err(|error| format!("legacy-feed-metadata-failed: {error}"))?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|error| format!("legacy-feed-read-failed: {error}"))?;
+    Ok(Some(bytes))
+}
+
 pub(crate) fn line_count(path: &Path) -> Result<u64, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
     Ok(BufReader::new(file).lines().count() as u64)

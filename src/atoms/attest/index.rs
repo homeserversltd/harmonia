@@ -399,6 +399,25 @@ pub(crate) fn open_engine_lock(path: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
+pub(crate) fn ensure_engine_mode_if_needed(path: &Path, mode: u32) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| "harmonia-state-mode-observe-failed")?;
+    if metadata.file_type().is_symlink() { return Err("harmonia-state-symlink-refused".into()); }
+    if metadata.permissions().mode() & 0o7777 != mode {
+        set_engine_mode(path, mode).map_err(|_| "harmonia-state-public-mode-failed")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn parent_is_readonly(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(parent) = path.parent() else { return false; };
+    let Ok(parent) = std::ffi::CString::new(parent.as_os_str().as_bytes()) else { return false; };
+    if unsafe { libc::faccessat(libc::AT_FDCWD, parent.as_ptr(), libc::W_OK, libc::AT_EACCESS) } == 0 {
+        return false;
+    }
+    matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EACCES | libc::EPERM | libc::EROFS))
+}
+
 pub(crate) fn set_engine_mode(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     // Preserve the original leaf-symlink refusal signal.

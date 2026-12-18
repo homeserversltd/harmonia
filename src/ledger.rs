@@ -40,11 +40,11 @@ pub(crate) fn database_path() -> PathBuf {
 
 pub(crate) fn reader() -> Result<Option<Connection>, String> {
     let database = database_path();
-    match std::fs::symlink_metadata(&database) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    match crate::atoms::ask::path_kind(&database) {
+        Ok(None) => return Ok(None),
         Err(error) => return Err(format!("harmonia-state-observe-failed: {error}")),
-        Ok(metadata) if !metadata.file_type().is_file() => return Err("harmonia-state-not-regular".into()),
-        Ok(_) => {}
+        Ok(Some(crate::atoms::ask::PathKind::RegularFile)) => {}
+        Ok(Some(_)) => return Err("harmonia-state-not-regular".into()),
     }
     let connection = Connection::open_with_flags(
         &database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -62,14 +62,7 @@ pub(crate) fn reader() -> Result<Option<Connection>, String> {
 }
 
 fn public_mode(path: &Path, mode: u32) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::symlink_metadata(path).map_err(|_| "harmonia-state-mode-observe-failed")?;
-    if metadata.file_type().is_symlink() { return Err("harmonia-state-symlink-refused".into()); }
-    if metadata.permissions().mode() & 0o7777 != mode {
-        crate::atoms::attest::set_engine_mode(path, mode)
-            .map_err(|_| "harmonia-state-public-mode-failed")?;
-    }
-    Ok(())
+    crate::atoms::attest::ensure_engine_mode_if_needed(path, mode)
 }
 
 pub(crate) fn writer() -> Result<Connection, String> {
@@ -77,14 +70,14 @@ pub(crate) fn writer() -> Result<Connection, String> {
     let parent = database.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     // Preserve the public-mode refusal even though the directory helper now
     // refuses a symlink before public_mode is reached.
-    if std::fs::symlink_metadata(parent).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+    if matches!(crate::atoms::ask::path_kind(parent), Ok(Some(crate::atoms::ask::PathKind::Symlink))) {
         return Err("harmonia-state-symlink-refused".into());
     }
     crate::atoms::attest::ensure_engine_dir(parent).map_err(|error| format!("harmonia-state-parent-failed: {error}"))?;
     public_mode(parent, 0o755)?;
-    match std::fs::symlink_metadata(&database) {
-        Ok(metadata) if !metadata.file_type().is_file() => return Err("harmonia-state-not-regular".into()),
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("harmonia-state-observe-failed: {error}")),
+    match crate::atoms::ask::path_kind(&database) {
+        Ok(Some(crate::atoms::ask::PathKind::Symlink | crate::atoms::ask::PathKind::Other)) => return Err("harmonia-state-not-regular".into()),
+        Err(error) => return Err(format!("harmonia-state-observe-failed: {error}")),
         _ => {}
     }
     let mut connection = Connection::open(&database).map_err(database_error)?;
@@ -169,29 +162,14 @@ fn migrate_proposal_documents(connection: &Connection, database: &Path) -> Resul
     // leaves old indexed rows without documents until observation re-mints them.
     const LEGACY_FILE: &str = "interactables.json";
     let legacy = database.parent().unwrap_or_else(|| Path::new(".")).join(LEGACY_FILE);
-    let imported = {
-        use std::io::Read;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-        match options.open(&legacy) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ELOOP) => None,
-            Err(error) => return Err(format!("legacy-feed-open-failed: {error}")),
-            Ok(mut file) => {
-                if !file.metadata().map_err(|error| format!("legacy-feed-metadata-failed: {error}"))?.is_file() {
-                    None
-                } else {
-                    let mut bytes = Vec::new();
-                    file.read_to_end(&mut bytes).map_err(|error| format!("legacy-feed-read-failed: {error}"))?;
-                    match serde_json::from_slice::<crate::interactables::InteractablesFeed>(&bytes) {
-                        Err(_) => None, // A2: an unparseable feed imports nothing, never a refusal.
-                        Ok(feed) if feed.schema == crate::interactables::FEED_SCHEMA
-                            || feed.schema == crate::interactables::LEGACY_FEED_SCHEMA => Some(feed),
-                        Ok(feed) => return Err(format!("legacy-feed-schema-unsupported {}", feed.schema)),
-                    }
-                }
-            }
-        }
+    let imported = match crate::atoms::ask::read_regular_nofollow_optional(&legacy)? {
+        None => None,
+        Some(bytes) => match serde_json::from_slice::<crate::interactables::InteractablesFeed>(&bytes) {
+            Err(_) => None, // An unparseable feed imports nothing, never a refusal.
+            Ok(feed) if feed.schema == crate::interactables::FEED_SCHEMA
+                || feed.schema == crate::interactables::LEGACY_FEED_SCHEMA => Some(feed),
+            Ok(feed) => return Err(format!("legacy-feed-schema-unsupported {}", feed.schema)),
+        },
     };
     if let Some(feed) = imported {
         let mut seen = std::collections::BTreeSet::new();
@@ -392,7 +370,7 @@ pub(crate) fn record(
         // A first all-current observation is not a deed. Recovery from a failed
         // outcome is a state transition, even when no software bytes moved.
         if !entry.changed && (same_state || (entry.ok && prior.is_none())) { continue; }
-        let receipt_ref = std::fs::canonicalize(entry.receipt_dir)
+        let receipt_ref = crate::atoms::ask::canonicalize_path(entry.receipt_dir)
             .map_err(|error| format!("ledger-receipt-reference-observe-failed: {error}"))?;
         let receipt_ref = receipt_ref.to_str().ok_or("ledger-receipt-reference-not-utf8")?;
         let row = json!({

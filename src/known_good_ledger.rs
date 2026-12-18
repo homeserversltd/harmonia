@@ -1,8 +1,6 @@
 //! Append-only, proof-gated known-good state for installed surfaces.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -123,7 +121,7 @@ fn committed_transaction_evidence(
     let mut directory = Some(receipt_boundary);
     while let Some(dir) = directory {
         let path = dir.join("update-set.json");
-        let value = carried.clone().or_else(|| fs::read(&path).ok()
+        let value = carried.clone().or_else(|| crate::atoms::ask::bytes(&path).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()));
         if let Some(value) = value {
                 let sha = value.get("syzygy_sha").and_then(|v| v.as_str()).map(str::to_owned);
@@ -188,23 +186,7 @@ fn surface_dir(root: &Path, surface: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
-    let metadata = fs::metadata(path).map_err(|e| format!("installed-state-read-failed: {e}"))?;
-    if !metadata.is_file() {
-        return Err("installed-state-not-regular-file".into());
-    }
-    let mut file = File::open(path).map_err(|e| format!("installed-state-read-failed: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|e| format!("installed-state-read-failed: {e}"))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
+    crate::atoms::ask::sha256_regular_file(path)
 }
 
 /// Stable, collision-free ledger surface for an installed path.
@@ -316,7 +298,7 @@ fn read_rung(dir: &Path, identity: &str) -> Result<KnownGoodRung, String> {
         return Err("known-good-rung-identity-invalid".into());
     }
     let rung: KnownGoodRung =
-        serde_json::from_slice(&fs::read(rung_path(dir, identity)).map_err(|e| e.to_string())?)
+        serde_json::from_slice(&crate::atoms::ask::bytes(&rung_path(dir, identity)).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     if rung.schema != RUNG_SCHEMA || rung.identity != identity {
         return Err("known-good-rung-schema-invalid".into());
@@ -326,7 +308,7 @@ fn read_rung(dir: &Path, identity: &str) -> Result<KnownGoodRung, String> {
 
 fn read_current_inner(root: &Path, surface: &str) -> Result<Option<KnownGoodRung>, String> {
     let dir = surface_dir(root, surface)?;
-    let pointer = match fs::read_to_string(current_path(&dir)) {
+    let pointer = match crate::atoms::ask::raw_text(&current_path(&dir)) {
         Ok(v) => v.trim().to_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -366,11 +348,8 @@ pub(crate) fn read_prior(root: &Path, surface: &str) -> Result<Option<KnownGoodR
 
 pub(crate) fn read_history(root: &Path, surface: &str) -> Result<Vec<KnownGoodRung>, String> {
     let dir = surface_dir(root, surface)?;
-    let entries = match fs::read_dir(dir.join("rungs")) {
-        Ok(v) => v,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.to_string()),
-    };
+    let Some(entries) = crate::atoms::ask::directory_entries_if_present(&dir.join("rungs"))
+        .map_err(|e| e.to_string())? else { return Ok(Vec::new()); };
     let mut history = Vec::new();
     for entry in entries {
         let path = entry.map_err(|e| e.to_string())?.path();
@@ -437,7 +416,7 @@ pub(crate) fn refusal_receipt(
 fn validate_aggregate_proof(proof: &InstalledStateProof) -> Result<(), String> {
     let path = Path::new(&proof.aggregate_receipt_ref);
     let receipt: AggregateProofReceipt = serde_json::from_slice(
-        &fs::read(path).map_err(|e| format!("known-good-aggregate-receipt-read-failed: {e}"))?,
+        &crate::atoms::ask::bytes(path).map_err(|e| format!("known-good-aggregate-receipt-read-failed: {e}"))?,
     )
     .map_err(|e| format!("known-good-aggregate-receipt-invalid: {e}"))?;
     if receipt.schema != "harmonia.known_good.aggregate_proof.v1"
@@ -449,7 +428,7 @@ fn validate_aggregate_proof(proof: &InstalledStateProof) -> Result<(), String> {
         || receipt.proof_battery != proof.proof_battery
         || !receipt.converged
         || receipt.reference != proof.installed_path
-        || !Path::new(&receipt.boundary).is_dir()
+        || !crate::atoms::ask::is_dir(Path::new(&receipt.boundary))
     {
         return Err("known-good-aggregate-receipt-mismatch".into());
     }
@@ -605,7 +584,7 @@ pub(crate) fn prepare_pointer_move(
     let rung_bytes = serde_json::to_vec_pretty(&rung).map_err(|e| e.to_string())?;
     let rung_file = rung_path(&dir, &identity);
     if let Err(e) = crate::atoms::attest::create_engine_file_exclusive(&rung_file, &rung_bytes, 0o644) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists && fs::read(&rung_file).is_ok_and(|actual| actual == rung_bytes) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists && crate::atoms::ask::bytes(&rung_file).is_ok_and(|actual| actual == rung_bytes) {
             return Err(format!("known-good-rung-written {}: {e}", rung_file.display()));
         }
         return Err(e.to_string());
@@ -714,7 +693,7 @@ fn report_pointer_put(
     result: std::io::Result<()>,
 ) -> Result<KnownGoodReceipt, String> {
     if let Err(error) = result {
-        if !fs::read_to_string(current_path(dir)).is_ok_and(|value| value.trim() == rung.identity) {
+        if !crate::atoms::ask::raw_text(&current_path(dir)).is_ok_and(|value| value.trim() == rung.identity) {
             return Err(error.to_string());
         }
         let mut receipt = move_pointer(dir, rung, proof_battery, aggregate_receipt_ref)?;
@@ -734,7 +713,7 @@ fn move_pointer(
     proof_battery: Vec<String>,
     aggregate_receipt_ref: String,
 ) -> Result<KnownGoodReceipt, String> {
-    let readback = match fs::read_to_string(current_path(dir)) {
+    let readback = match crate::atoms::ask::raw_text(&current_path(dir)) {
         Ok(value) if value.trim() == rung.identity => None,
         Ok(_) => Some("known-good-pointer-readback-mismatch".to_string()),
         Err(e) => Some(format!("known-good-pointer-readback-failed: {e}")),
