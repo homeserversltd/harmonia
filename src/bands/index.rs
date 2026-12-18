@@ -13,6 +13,7 @@ pub(crate) mod renew_self;
 pub(crate) mod migrations;
 pub(crate) mod module_artifact_debt;
 pub(crate) mod routine;
+pub(crate) mod update_dispatch;
 pub(crate) mod source_authority;
 pub(crate) mod intent_walk;
 pub(crate) use intent_walk::run_single_intent_breath;

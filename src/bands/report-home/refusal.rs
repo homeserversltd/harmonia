@@ -98,3 +98,26 @@ pub(crate) fn write_profile_update_refusal(
         "update-refusal-receipt-failed",
     )
 }
+
+pub(crate) fn write_cli_run_refusal(
+    receipt_dir: &Path,
+    fallback_stem: &str,
+    apply: bool,
+    profile_id: Option<&str>,
+    reason: &str,
+) -> Result<(), String> {
+    let receipt = json!({
+        "schema": "harmonia.run_profile.v1", "ok": false, "changed": false,
+        "mutation": apply, "mode": "refused", "profile_id": profile_id,
+        "identity": serde_json::Value::Null,
+        "identity_source": run_identity_source(),
+        "first_missing_signal": reason,
+    });
+    persist_fixed_refusal(
+        receipt_dir,
+        fallback_stem,
+        &receipt,
+        reason,
+        "run-refusal-receipt-failed",
+    )
+}

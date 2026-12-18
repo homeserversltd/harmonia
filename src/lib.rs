@@ -286,6 +286,64 @@ pub(crate) use bands::{
     run_profile_engine, run_profile_engine_with_preflight, run_profile_engine_with_projection,
 };
 pub(crate) use device_profile::*;
+
+pub(crate) use bands::update_dispatch::{UpdateModuleArgs, update_module_typed, plan_run_value};
+use bands::update_dispatch::ProfileUpdatePolicy;
+fn homeserver_update() -> ProfileUpdatePolicy {
+    ProfileUpdatePolicy { expected: "homeserver", normalize: false, refusal_stem: "homeserver-update", lock_path: homeserver_update_lock_path, materialize_receipt: materialize_homeserver_receipt_dir, acquire_lock: try_acquire_homeserver_update_lock }
+}
+fn homeconsole_update() -> ProfileUpdatePolicy {
+    ProfileUpdatePolicy { expected: "homeconsole", normalize: false, refusal_stem: "homeconsole-update", lock_path: homeconsole_update_lock_path, materialize_receipt: materialize_homeconsole_receipt_dir, acquire_lock: try_acquire_homeconsole_update_lock }
+}
+fn hometv_update() -> ProfileUpdatePolicy {
+    ProfileUpdatePolicy { expected: "hometv", normalize: true, refusal_stem: "hometv-update", lock_path: hometv_update_lock_path, materialize_receipt: materialize_hometv_receipt_dir, acquire_lock: try_acquire_hometv_update_lock }
+}
+fn policy(expected: &'static str) -> Option<ProfileUpdatePolicy> {
+    Some(match expected {
+        "homeserver" => homeserver_update(),
+        "homeconsole" => homeconsole_update(),
+        "hometv" => hometv_update(),
+        _ => return None,
+    })
+}
+fn profile_policy(profile: &Profile) -> Option<ProfileUpdatePolicy> {
+    if profile.id == "homeserver" && profile.identity == "homeserver" { policy("homeserver") }
+    else if profile.id == "homeconsole" && profile.identity == "homeconsole" { policy("homeconsole") }
+    else if device_profile::is_hometv_update_profile(profile) { policy("hometv") }
+    else { None }
+}
+fn profile_refusal_stem(id: &str) -> &'static str {
+    match id {
+        "homeserver" => "homeserver-update",
+        "homeconsole" => "homeconsole-update",
+        "hometv" => "hometv-update",
+        _ => "run-profile",
+    }
+}
+fn certificate_policy(profile: &Profile) -> ProfileUpdatePolicy {
+    match profile.id.as_str() { "homeserver" => policy("homeserver").unwrap(), "homeconsole" => policy("homeconsole").unwrap(), _ => policy("hometv").unwrap() }
+}
+fn certificate_before(profile: &Profile) { interactables::homeserver_clock_utc::reconcile_for_update(profile); interactables::household_zone::reconcile_for_update(profile); }
+fn certificate_after(profile: &Profile) { interactables::household_zone::reconcile_for_update(profile); }
+pub(crate) fn run_certificate_update_typed(apply: bool, dir: &Path, invocation: Invocation) -> Result<(), String> {
+    bands::update_dispatch::run_certificate_update_typed(apply, dir, invocation, certificate_policy, interactables::household_zone::reconcile_unavailable_profile, certificate_before, certificate_after)
+}
+pub(crate) fn run_profile_typed(path: &str, dir: &Path, apply: bool, require: bool, invocation: &Invocation) -> Result<(),String> {
+    bands::update_dispatch::run_profile_typed(path, dir, apply, require, invocation, profile_policy, profile_refusal_stem, interactables::reconcile_for_profile_run)
+}
+pub(crate) fn asserted_update_typed(path: &str, dir: &Path, apply: bool, asserted: &str, invocation: &Invocation) -> Result<(),String> {
+    let policy = policy(match asserted { "homeserver" => "homeserver", "homeconsole" => "homeconsole", "hometv" => "hometv", _ => return Err(format!("update-asserted-profile-invalid:{asserted}")) }).unwrap();
+    fn household(profile: &Profile) { interactables::household_zone::reconcile_for_update(profile); }
+    let reconcile = if asserted == "homeserver" { certificate_before } else { household };
+    bands::update_dispatch::asserted_update_typed(path, dir, apply, asserted, invocation, &policy, reconcile)
+}
+pub(crate) fn homeconsole_sync_typed(path: &str, module: &str, dir: &Path, apply: bool, invocation: &Invocation) -> Result<(),String> {
+    bands::update_dispatch::run_single_module_sync_typed(path, module, dir, apply, invocation, "homeconsole", "homeconsole-sync", "harmonia.homeconsole_sync.v1")
+}
+pub(crate) fn inspect_profile_value(path: &str) -> Result<serde_json::Value,String> {
+    bands::update_dispatch::inspect_profile_value(path, &[("caduceus","caduceus"),("sbin","sbin"),("sudoers","sudoers"),("keyman","keyman")])
+}
+
 pub(crate) use interactables::*;
 pub(crate) use module_dispatch::*;
 pub(crate) use receipts::*;
@@ -354,7 +412,7 @@ pub fn invoke_with_exit_code(mut args: Vec<String>) -> i32 {
         return code;
     }
 
-    match invoke_command(args) {
+    match fallback(&args) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("harmonia_error={err}");
@@ -371,95 +429,14 @@ pub fn invoke(mut args: Vec<String>) -> Result<(), String> {
     if let Some(code) = crate::atoms::ask::update_check::invoke_check(&args) {
         return if matches!(code, 0 | 7) { Ok(()) } else { Err("update-check-failed".into()) };
     }
-    invoke_command(args)
+    fallback(&args)
 }
 
-#[derive(Default)]
-struct CliRunReceiptOptions<'a> {
-    json: bool,
-    intent_id: Option<&'a str>,
-    error: Option<&'static str>,
-}
-
-impl<'a> CliRunReceiptOptions<'a> {
-    fn from_args(args: &'a [String]) -> Self {
-        let mut options = Self::default();
-        let Some((command, tail)) = args.split_first() else {
-            return options;
-        };
-        let allow_json = matches!(command.as_str(), "update" | "update-module");
-        if !allow_json && !matches!(command.as_str(), "run-profile" | "homeconsole-update") {
-            return options;
-        }
-        let mut args = tail.iter().map(String::as_str).peekable();
-        while let Some(arg) = args.next() {
-            match arg {
-                "--receipt-dir" if command == "update-module" => {
-                    args.next_if(|value| !value.is_empty() && !value.starts_with('-'));
-                }
-                "--receipt-dir" => {
-                    args.next();
-                }
-                "--module" if command == "update-module" => {
-                    args.next_if(|value| !value.is_empty() && !value.starts_with('-'));
-                }
-                "--json" if allow_json => {
-                    if std::mem::replace(&mut options.json, true) {
-                        options.error.get_or_insert("duplicate --json");
-                    }
-                }
-                "--intent-id" => {
-                    match args.next_if(|value| !value.is_empty() && !value.starts_with('-')) {
-                        Some(value) if options.intent_id.is_none() => options.intent_id = Some(value),
-                        Some(_) => {
-                            options.error.get_or_insert("duplicate --intent-id");
-                        }
-                        None => {
-                            options.error.get_or_insert("--intent-id requires <id>");
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        options
+fn fallback(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("--help" | "-h" | "help") | None => usage(),
+        Some(command) => { usage()?; Err(format!("unknown-command:{command}")) }
     }
-}
-
-fn invoke_command(args: Vec<String>) -> Result<(), String> {
-    // Each actual consumer loads its seat lazily. Quiet commands ask no doors.
-    let invocation = invocation_face::mint(&args);
-    let options = CliRunReceiptOptions::from_args(&args);
-    if !options.json && options.intent_id.is_none() {
-        return match options.error {
-            Some(error) => Err(error.into()),
-            None => run(args, invocation),
-        };
-    }
-
-    let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| match args[0].as_str() {
-        "update" => PathBuf::from("/var/lib/harmonia/receipts/update-latest"),
-        "update-module" => PathBuf::from("/var/lib/harmonia/receipts/update-module-latest"),
-        "homeconsole-update" => homeconsole_update_receipt_latest(),
-        _ => PathBuf::from("target/harmonia-run-profile"),
-    });
-    let run_id = invocation
-        .context()
-        .map(|context| context.run_id.clone())
-        .unwrap_or_else(run_id_from_stamp);
-    let _run_id = RunIdGuard::enter(&run_id);
-    let _intent_id = IntentIdGuard::enter(options.intent_id);
-    let _json_stdout = JsonRunStdoutGuard::enter(options.json);
-    let apply = if args[0] == "update" {
-        update_apply_requested(&args, &invocation)
-    } else {
-        invocation.key().is_some()
-    };
-    let result = match options.error {
-        Some(error) => Err(error.into()),
-        None => run(args, invocation),
-    };
-    bands::report_home::finish_cli_run_receipt(&receipt_dir, apply, result)
 }
 
 /// Validate a member-scoped update target without touching the filesystem.
@@ -493,163 +470,6 @@ fn diagnostic_value(lines: Vec<String>) -> serde_json::Value {
     serde_json::Value::Object(object)
 }
 
-fn print_diagnostic(value: &serde_json::Value) {
-    if let Some(lines) = value.get("legacy_lines").and_then(serde_json::Value::as_array) {
-        for line in lines { if let Some(line) = line.as_str() { println!("{line}"); } }
-    }
-}
-
-pub(crate) fn inspect_profile_value(path: &str) -> Result<serde_json::Value, String> {
-    let mut lines = Vec::<String>::new();
-    let profile_path = Path::new(path);
-    let profile = load_profile(profile_path).map_err(|e| e.to_string())?;
-    let module_root = default_module_root(profile_path);
-    let projection = load_profile_projection(
-        &profile, &module_root, &std::collections::BTreeSet::new(),
-    )?;
-    if let Some((id, error)) = projection.errors.iter().next() {
-        return Err(format!("module-unresolved id={id} {error}"));
-    }
-    let module_seats = profile
-        .modules
-        .iter()
-        .map(|module_id| {
-            let module_dir =
-                crate::bands::stage_profile::resolve_module_dir(&module_root, module_id)?;
-            if !lawful_module_manifest_exists(&module_dir) {
-                return Err(format!(
-                    "module-missing id={} local_root={} shared_root={}",
-                    module_id,
-                    module_root.display(),
-                    crate::bands::stage_profile::shared_module_root(&module_root)
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "none".to_string())
-                ));
-            }
-            let seat = if projection.authority_excluded.contains(module_id) {
-                "authority-excluded"
-            } else if crate::bands::stage_profile::module_uses_shared_seat(
-                &module_root,
-                &module_dir,
-            ) {
-                "shared"
-            } else {
-                "profile"
-            };
-            Ok(format!("{module_id}:{seat}"))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let extension = crate::bands::stage_profile::profile_extends(&module_root)?;
-    let excluded_module_ids =
-        crate::bands::stage_profile::profile_excludes(&module_root)?;
-    let plan = projection.derive_standing_update_plan(&profile, &module_root)?;
-    let module_is_member = |member: &str, module_id: &str| {
-        plan.member_modules
-            .get(member)
-            .is_some_and(|modules| modules.iter().any(|id| id.as_str() == module_id))
-    };
-    let pinned_module_membership = profile
-        .modules
-        .iter()
-        .map(|module_id| {
-            let classification = if module_is_member("caduceus", module_id) {
-                "caduceus"
-            } else if module_is_member("sbin", module_id) {
-                "sbin"
-            } else if module_is_member("sudoers", module_id) {
-                "sudoers"
-            } else if module_is_member("keyman", module_id) {
-                "keyman"
-            } else if plan
-                .gui_member
-                .as_deref()
-                .is_some_and(|member| module_is_member(member, module_id))
-            {
-                "gui-face"
-            } else {
-                "unpinned"
-            };
-            format!("{module_id}:{classification}")
-        })
-        .collect::<Vec<_>>();
-    lines.push(format!("schema=harmonia.profile.inspect.v1"));
-    lines.push(format!("ok=true"));
-    lines.push(format!("profile_id={}", profile.id));
-    lines.push(format!("identity={}", profile.identity));
-    lines.push(format!("module_count={}", profile.modules.len()));
-    if let Some(base_id) = extension.as_deref() {
-        lines.push(format!("extends={base_id}"));
-        lines.push(format!("base_profile_id={base_id}"));
-        lines.push(format!("union_module_count={}", profile.modules.len()));
-    }
-    if let Some(module_ids) = excluded_module_ids.as_ref() {
-        lines.push(format!("excluded_module_ids={}", module_ids.join(",")));
-    }
-    if let Some(authority) = &profile.package_authority {
-        lines.push(format!("package_authority={}/{}", authority.os_family, authority.package_manager));
-    }
-    lines.push(format!("modules={}", profile.modules.join(",")));
-    lines.push(format!("module_seats={}", module_seats.join(",")));
-    lines.push(format!("module_status={}", profile.modules.iter().map(|id| {
-        let status = if projection.authority_excluded.contains(id) {
-            "authority-excluded"
-        } else {
-            "resolved"
-        };
-        format!("{id}:{status}")
-    }).collect::<Vec<_>>().join(",")));
-    lines.push(format!(
-        "pinned_module_membership={}",
-        pinned_module_membership.join(",")
-    ));
-    let safe_modules = crate::bands::stage_profile::groups::read_device_module_policy()
-        .map(|policy| policy.safe_modules)?;
-    let census = profile.modules.iter()
-        .filter(|id| !projection.outside_set(id, true) && projection.modules.contains_key(*id))
-        .map(|id| {
-            let targets = plan.targets.iter().filter(|target| &target.module == id && safe_modules.contains(id)).count();
-            let services = plan.services.iter().filter(|service| &service.module == id && safe_modules.contains(id)).count();
-            format!("{id}:{targets}/{services}")
-        }).collect::<Vec<_>>();
-    lines.push(format!("census={}", census.join(",")));
-    Ok(diagnostic_value(lines))
-}
-
-pub(crate) fn plan_run_value(path: &str, receipt_dir: PathBuf, require_categories: bool) -> Result<serde_json::Value, String> {
-    let mut lines = Vec::<String>::new();
-    let profile_path = Path::new(path);
-    let profile = load_profile(profile_path).map_err(|e| e.to_string())?;
-    let module_root = default_module_root(profile_path);
-    let profile_requires_categories = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| {
-            value
-                .get("categories_required")
-                .and_then(serde_json::Value::as_bool)
-        })
-        .unwrap_or(false);
-    validate_profile_managed_file_categories(
-        &profile,
-        &module_root,
-        profile_requires_categories || require_categories,
-    )?;
-    let observe = UpdateMode::Observe;
-    crate::bands::stage_profile::reconcile_legacy_module_seats(
-        &profile,
-        &module_root,
-        &receipt_dir,
-        &observe,
-    )?;
-    write_plan_receipts(&profile, &module_root, &receipt_dir).map_err(|e| e.to_string())?;
-    lines.push(format!("schema=harmonia.plan_run.v1"));
-    lines.push(format!("ok=true"));
-    lines.push(format!("profile_id={}", profile.id));
-    lines.push(format!("receipt_dir={}", receipt_dir.display()));
-    lines.push(format!("mutation=false"));
-    Ok(diagnostic_value(lines))
-}
-
 pub(crate) fn validate_ladder_value(path: &str, require_categories: bool, profile_index: Option<&Path>) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
     let manifest = load_ladder_manifest_with_context(Path::new(path), require_categories, profile_index)
         .map_err(|error| (error, None))?;
@@ -677,116 +497,6 @@ pub(crate) fn xenia_plan_value(register: &Path, schema_base: Option<&str>) -> Re
         .join("profiles/homeserver/modules/xenia/manifest.json"))
 }
 
-fn xenia_command(args: &[String]) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        Some("plan") => {
-            let register = value_arg(args, "--register").ok_or("xenia plan requires --register <path>")?;
-            let schema_base = value_arg_string(args, "--schema-base");
-            let manifest = xenia_plan_value(&register, schema_base.as_deref())?;
-            println!("{}", serde_json::to_string_pretty(&manifest)
-                .map_err(|e| format!("xenia-plan-serialize-failed: {e}"))?);
-            Ok(())
-        }
-        _ => Err("xenia requires plan".into()),
-    }
-}
-
-fn update_apply_requested(args: &[String], invocation: &Invocation) -> bool {
-    invocation.key().is_some()
-        && device_profile::parse_update_mode(&args[1..], invocation.key())
-            .is_ok_and(|mode| mode.is_software_apply())
-}
-
-fn write_cli_run_refusal(
-    receipt_dir: &Path,
-    fallback_stem: &str,
-    apply: bool,
-    profile_id: Option<&str>,
-    reason: &str,
-) -> Result<(), String> {
-    let receipt = json!({
-        "schema": "harmonia.run_profile.v1", "ok": false, "changed": false,
-        "mutation": apply, "mode": "refused", "profile_id": profile_id,
-        "identity": serde_json::Value::Null,
-        "identity_source": device_profile::run_identity_source(),
-        "first_missing_signal": reason,
-    });
-    device_profile::persist_fixed_refusal(
-        receipt_dir,
-        fallback_stem,
-        &receipt,
-        reason,
-        "run-refusal-receipt-failed",
-    )
-}
-
-fn touch_command(args: &[String]) -> Result<(), String> {
-    if args.first().map(String::as_str) != Some("check") {
-        return Err("touch requires check <path> [--profile <id>] [--root <dir>]".into());
-    }
-    let mut root = None;
-    let mut profile = None;
-    let mut path = None;
-    let mut index = 1;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--root" | "--profile" => {
-                let value = args.get(index + 1).ok_or("touch check option requires a value")?;
-                if args[index] == "--root" {
-                    if root.replace(PathBuf::from(value)).is_some() { return Err("touch check duplicate --root".into()); }
-                } else if profile.replace(value.clone()).is_some() {
-                    return Err("touch check duplicate --profile".into());
-                }
-                index += 2;
-            }
-            option if option.starts_with('-') => return Err(format!("touch check unknown option: {option}")),
-            value => {
-                if path.replace(value.to_owned()).is_some() { return Err("touch check requires one path".into()); }
-                index += 1;
-            }
-        }
-    }
-    let path = path.ok_or("touch check requires a path")?;
-    let profile = match profile {
-        Some(value) => value,
-        None => device_profile::certificate_profile()?,
-    };
-    let declaration = match root {
-        Some(root) => crate::atoms::touch::load(&root, &profile),
-        None => crate::atoms::touch::load_cooked(&profile),
-    };
-    println!("{}", crate::atoms::touch::check(&declaration, &path));
-    Ok(())
-}
-
-fn rollback_dismiss_command(args: &[String]) -> Result<(), String> {
-    let mut run_id = None;
-    let mut json_requested = false;
-    let mut args = args.iter().map(String::as_str);
-    while let Some(arg) = args.next() {
-        match arg {
-            "--run-id" if run_id.is_none() => {
-                run_id = Some(
-                    args.next()
-                        .filter(|value| !value.is_empty() && !value.starts_with('-'))
-                        .ok_or("rollback-dismiss requires --run-id <id>")?,
-                );
-            }
-            "--json" if !json_requested => json_requested = true,
-            "--run-id" | "--json" => return Err(format!("rollback-dismiss duplicate flag: {arg}")),
-            _ => return Err(format!("rollback-dismiss unexpected argument: {arg}")),
-        }
-    }
-    let run_id = run_id.ok_or("rollback-dismiss requires --run-id <id>")?;
-    let receipt = rollback_dismiss_value(run_id)?;
-    if json_requested {
-        println!("{}", receipt);
-    } else {
-        println!("ok=true\nrun_id={run_id}\ndismissed=true\nremoved_shadows={}", receipt["removed_shadows"]);
-    }
-    Ok(())
-}
-
 pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, String> {
     if run_id.is_empty() || run_id.starts_with('-') {
         return Err("rollback-dismiss requires --run-id <id>".into());
@@ -804,553 +514,10 @@ pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, 
     }))
 }
 
-pub(crate) fn run_certificate_update_typed(apply: bool, receipt_dir: &Path, invocation: Invocation) -> Result<(), String> {
-    let authorized_apply = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key()).is_software_apply();
-    if env::var("HARMONIA_TOOLCHAIN_RATCHET_HANDOFF").ok().as_deref() != Some("1") {
-        schedule::reconcile_update_timer(authorized_apply, invocation.key())?;
-    }
-    device_profile::update_from_certificate_typed(apply, receipt_dir, invocation)
-}
-
-pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool, require_categories: bool,
-    invocation: &Invocation) -> Result<(), String> {
-    let module_root = default_module_root(Path::new(path));
-    let profile = match load_profile(Path::new(path)) {
-        Ok(profile) => profile,
-        Err(error) => {
-            let reason = error.to_string();
-            write_cli_run_refusal(
-                receipt_dir,
-                "run-profile",
-                apply,
-                None,
-                &reason,
-            )?;
-            return Err(reason);
-        }
-    };
-    let fallback_stem = match profile.id.as_str() {
-        "hometv" => "hometv-update",
-        "homeconsole" => "homeconsole-update",
-        "homeserver" => "homeserver-update",
-        _ => "run-profile",
-    };
-    let mode = UpdateMode::from_apply_flag_with_invocation(
-        apply,
-        invocation.key(),
-    );
-    let profile_requires_categories = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| {
-            value
-                .get("categories_required")
-                .and_then(serde_json::Value::as_bool)
-        })
-        .unwrap_or(false);
-    let require_categories =
-        require_categories || profile_requires_categories;
-    if let Err(reason) =
-        validate_profile_managed_file_categories(&profile, &module_root, require_categories)
-    {
-        write_cli_run_refusal(
-            receipt_dir,
-            fallback_stem,
-            mode.is_software_apply(),
-            Some(&profile.id),
-            &reason,
-        )?;
-        return Err(reason);
-    }
-    let _proposal_observation = crate::receipts::ProposalObservationGuard::enter();
-    let run_rolling: fn(&Profile, &Path, &Path, UpdateMode<'_>) -> Result<(), String> =
-        if profile.id == "homeserver" && profile.identity == "homeserver" {
-            homeserver_update
-        } else if profile.id == "homeconsole" && profile.identity == "homeconsole" {
-            homeconsole_update
-        } else if is_hometv_update_profile(&profile) {
-            hometv_update
-        } else {
-            return run_profile_engine(&profile, &module_root, receipt_dir, mode);
-        };
-    crate::interactables::reconcile_for_profile_run(&profile);
-    run_rolling(&profile, &module_root, receipt_dir, mode)
-}
-
-pub(crate) fn asserted_update_typed(path: &str, receipt_dir: &Path, apply: bool, asserted: &str, invocation: &Invocation) -> Result<(), String> {
-    verify_asserted_profile(asserted)?;
-    let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-    let module_root = default_module_root(Path::new(path));
-    let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
-    if asserted == "homeserver" {
-        crate::interactables::homeserver_clock_utc::reconcile_for_update(&profile);
-    }
-    crate::interactables::household_zone::reconcile_for_update(&profile);
-    match asserted {
-        "homeserver" => homeserver_update(&profile, &module_root, receipt_dir, mode),
-        "homeconsole" => homeconsole_update(&profile, &module_root, receipt_dir, mode),
-        "hometv" => hometv_update(&profile, &module_root, receipt_dir, mode),
-        _ => Err(format!("update-asserted-profile-invalid:{asserted}")),
-    }
-}
-
-pub(crate) fn homeconsole_sync_typed(path: &str, module_path: &str, receipt_dir: &Path, apply: bool, invocation: &Invocation) -> Result<(), String> {
-    let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
-    let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-    if profile.id != "homeconsole" || profile.identity != "homeconsole" {
-        return Err(format!("homeconsole-sync requires homeconsole/homeconsole profile, got {}/{}", profile.id, profile.identity));
-    }
-    let module = load_module(Path::new(module_path))?;
-    let module_root = default_module_root(Path::new(path));
-    let harmonia_root = harmonia_root_from_module_root(&module_root);
-    let run_started = std::time::Instant::now();
-    let execution = execute_profile_module(&module, &module_root, receipt_dir, mode.software_authorization(),
-        &harmonia_root, mode.invocation(), Some("homeconsole-sync"))?;
-    let module_steps = [crate::bands::report_home::closing_module_step(
-        &module.id, &execution, receipt_dir, &crate::receipts::run_id_from_stamp())];
-    write_engine_run_receipt_with_duration_and_steps(receipt_dir, &profile, mode.is_software_apply(),
-        execution.ok, execution.changed, 1, execution.operation_count,
-        execution.first_missing_signal.as_deref().unwrap_or("none"), &module_root, execution.ok,
-        run_started.elapsed().as_millis(), Some(&module_steps))?;
-    hyalos::forward_receipt("schema=harmonia.homeconsole_sync.v1",
-        &format!("schema=harmonia.homeconsole_sync.v1 ok={}", execution.ok),
-        Some(json!({"schema":"harmonia.homeconsole_sync.v1", "ok":execution.ok})),
-        Some(execution.ok), None);
-    if execution.ok { Ok(()) } else {
-        Err(execution.first_missing_signal.unwrap_or_else(|| "homeconsole-sync-failed".to_owned()))
-    }
-}
-
-pub(crate) fn run(args: Vec<String>, invocation: Invocation) -> Result<(), String> {
-    run_inner(args, invocation, false)
-}
-
-fn run_inner(args: Vec<String>, invocation: Invocation, envelope_update: bool) -> Result<(), String> {
-    // Read routes share one invocation-local boundary, including their helpers.
-    // Mixed command families are classified by their subcommand instead.
-    let read_only = match args.first().map(String::as_str) {
-        Some("explain" | "toolbelt" | "list-tools" | "validate-ladder" | "inspect-profile"
-            | "plan-run" | "beam" | "xenia" | "subscription" | "ledger") => true,
-        Some("touch") => matches!(args.get(1).map(String::as_str), Some("check")),
-        Some("interactable" | "config-proposal") =>
-            matches!(args.get(1).map(String::as_str), Some("list" | "inspect")),
-        Some("capsule") => args.get(1).is_some_and(|arg| arg == "verify"),
-        Some("run-profile") => !args.iter().any(|arg| arg == "--apply"),
-        Some("ruyi") => matches!(args.get(1).map(String::as_str), None | Some("show")),
-        _ => false,
-    };
-    let _read_forwarding = (!envelope_update).then(|| hyalos::ReadGuard::enter(read_only));
-    let _read_deeds = (!envelope_update).then(|| deeds::ObservationGuard::enter(read_only));
-    let run_id = crate::receipts::run_id_from_stamp();
-    let _run_id_guard = crate::receipts::RunIdGuard::enter(&run_id);
-    let _receipt_scope = receipt_dir_arg(&args).map(|path| crate::receipts::ReceiptScopeGuard::enter(&path));
-    match args.first().map(String::as_str) {
-        Some("version") => {
-            println!("{}", version_payload());
-            Ok(())
-        }
-        Some("touch") => touch_command(&args[1..]),
-        Some("ledger") => ledger::command(&args[1..]),
-        Some("rollback-dismiss") => rollback_dismiss_command(&args[1..]),
-        Some("interactable") | Some("config-proposal") => {
-            interactable_command(&args[1..], Some(&invocation))
-        }
-        Some("install-timer") => bands::renew_self::schedule::install_timer(
-            &args[1..],
-            invocation
-                .key()
-                .ok_or_else(|| "schedule-invocation-key-missing".to_string())?,
-        ),
-        Some("uninstall-timer") => bands::renew_self::schedule::uninstall_timer(
-            &args[1..],
-            invocation
-                .key()
-                .ok_or_else(|| "schedule-invocation-key-missing".to_string())?,
-        ),
-        Some("renew-self") => renew_self_command(&args[1..], &invocation),
-        Some("update") => {
-            device_profile::validate_update_dispatch(&args[1..], invocation.key())?;
-            let apply = update_apply_requested(&args, &invocation);
-            if env::var("HARMONIA_TOOLCHAIN_RATCHET_HANDOFF").ok().as_deref() != Some("1") {
-                schedule::reconcile_update_timer(apply, invocation.key())?;
-            }
-            update_from_certificate(&args[1..], invocation)
-        }
-        Some("beam") => beam_command(&args[1..]),
-        Some("ruyi") => ruyi_command(&args[1..]),
-        Some("xenia") => xenia_command(&args[1..]),
-        Some("explain") => explain(),
-        Some("toolbelt") | Some("list-tools") => toolbelt(),
-        Some("validate-ladder") => {
-            let path = args.get(1).ok_or("validate-ladder requires <manifest.json>")?;
-            let selected = value_arg(&args, "--profile-index");
-            match validate_ladder_value(path, args.iter().any(|arg| arg == "--require-categories"), selected.as_deref()) {
-                Ok(value) => { print_diagnostic(&value); Ok(()) }
-                Err((error, payload)) => { if let Some(value) = payload { print_diagnostic(&value); } Err(error) }
-            }
-        }
-        Some("inspect-profile") => {
-            let path = args.get(1).ok_or("inspect-profile requires <profile-index-json>")?;
-            let value = inspect_profile_value(path)?;
-            print_diagnostic(&value);
-            Ok(())
-        }
-        Some("plan-run") => {
-            let path = args.get(1).ok_or("plan-run requires <profile-index-json>")?;
-            let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
-            let value = plan_run_value(path, receipt_dir, args.iter().any(|arg| arg == "--require-categories"))?;
-            print_diagnostic(&value);
-            Ok(())
-        }
-        Some("run-profile") => {
-            let receipt_dir = receipt_dir_arg(&args)
-                .unwrap_or_else(|| PathBuf::from("target/harmonia-run-profile"));
-            let apply = args.iter().any(|arg| arg == "--apply");
-            let Some(path) = args.get(1) else {
-                let reason = "run-profile requires <profile-index-json>";
-                write_cli_run_refusal(&receipt_dir, "run-profile", apply, None, reason)?;
-                return Err(reason.into());
-            };
-            run_profile_typed(path, &receipt_dir, apply,
-                args.iter().any(|arg| arg == "--require-categories"), &invocation)
-        }
-        Some("capsule") => {
-            let action = args
-                .get(1)
-                .ok_or("capsule requires <pack|verify|install>")?;
-            match action.as_str() {
-                "pack" => {
-                    let profile_id = args.get(2).ok_or("capsule pack requires <profile-id>")?;
-                    let output_dir =
-                        value_arg(&args, "--out").ok_or("capsule pack requires --out <dir>")?;
-                    let harmonia_root = value_arg(&args, "--harmonia-root")
-                        .unwrap_or_else(|| PathBuf::from(SOURCE_ROOT));
-                    capsule_pack_with_invocation(
-                        profile_id,
-                        &output_dir,
-                        &harmonia_root,
-                        invocation
-                            .key()
-                            .ok_or_else(|| "capsule-pack-invocation-key-missing".to_string())?,
-                    )
-                }
-                "verify" => {
-                    let capsule_dir = args.get(2).ok_or("capsule verify requires <dir>")?;
-                    capsule_verify(Path::new(capsule_dir)).map(|_| ())
-                }
-                "install" => {
-                    let capsule_dir = args.get(2).ok_or("capsule install requires <dir>")?;
-                    let apply = args.iter().any(|arg| arg == "--apply");
-                    let config_dir = value_arg(&args, "--config-dir")
-                        .unwrap_or_else(|| PathBuf::from("/etc/harmonia"));
-                    capsule_install_with_invocation(
-                        Path::new(capsule_dir),
-                        &config_dir,
-                        apply,
-                        invocation.key(),
-                    )
-                }
-                other => Err(format!("capsule-action-unsupported-{other}")),
-            }
-        }
-        Some("subscription") => {
-            let action = args.get(1).ok_or("subscription requires <show>")?;
-            match action.as_str() {
-                "show" => subscription_show(&subscription_path()),
-                other => Err(format!("subscription-action-unsupported-{other}")),
-            }
-        }
-        Some("molt") => {
-            let profile_id = args.get(1).ok_or("molt requires <profile-id>")?;
-            let output_dir = value_arg(&args, "--out").ok_or("molt requires --out <path>")?;
-            let harmonia_root =
-                value_arg(&args, "--harmonia-root").unwrap_or_else(|| PathBuf::from(SOURCE_ROOT));
-            let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| output_dir.join("receipts"));
-            let mode = MoltMode::parse(value_arg_string(&args, "--mode"))?;
-            molt(&harmonia_root, profile_id, &output_dir, &receipt_dir, mode)
-        }
-        Some("homeserver-update") => {
-            let path = args
-                .get(1)
-                .ok_or("homeserver-update requires <profile-index-json>")?;
-            let receipt_dir =
-                receipt_dir_arg(&args).unwrap_or_else(homeserver_update_receipt_latest);
-            let mode = UpdateMode::from_apply_flag_with_invocation(
-                args.iter().any(|arg| arg == "--apply"),
-                invocation.key(),
-            );
-            verify_asserted_profile("homeserver")?;
-            let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-            let module_root = default_module_root(Path::new(path));
-            crate::interactables::homeserver_clock_utc::reconcile_for_update(&profile);
-            crate::interactables::household_zone::reconcile_for_update(&profile);
-            homeserver_update(&profile, &module_root, &receipt_dir, mode)
-        }
-        Some("homeconsole-update") => {
-            let path = args
-                .get(1)
-                .ok_or("homeconsole-update requires <profile-index-json>")?;
-            let receipt_dir =
-                receipt_dir_arg(&args).unwrap_or_else(homeconsole_update_receipt_latest);
-            let mode = UpdateMode::from_apply_flag_with_invocation(
-                args.iter().any(|arg| arg == "--apply"),
-                invocation.key(),
-            );
-            verify_asserted_profile("homeconsole")?;
-            let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-            let module_root = default_module_root(Path::new(path));
-            crate::interactables::household_zone::reconcile_for_update(&profile);
-            homeconsole_update(&profile, &module_root, &receipt_dir, mode)
-        }
-        Some("tv-update") => {
-            if args.get(1).is_some_and(|arg| arg == "--help") {
-                println!("usage: harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");
-                return Ok(());
-            }
-            let path = args
-                .get(1)
-                .ok_or("tv-update requires <profile-index-json>")?;
-            let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(hometv_update_receipt_latest);
-            let mode = UpdateMode::from_apply_flag_with_invocation(
-                args.iter().any(|arg| arg == "--apply"),
-                invocation.key(),
-            );
-            verify_asserted_profile("hometv")?;
-            let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-            let module_root = default_module_root(Path::new(path));
-            crate::interactables::household_zone::reconcile_for_update(&profile);
-            hometv_update(&profile, &module_root, &receipt_dir, mode)
-        }
-        Some("update-module") => update_module_command(&args, invocation.key(), envelope_update),
-        Some("homeconsole-sync") => {
-            let path = args
-                .get(1)
-                .ok_or("homeconsole-sync requires <profile-index-json>")?;
-            let module_path =
-                value_arg(&args, "--module").ok_or("homeconsole-sync requires --module <path>")?;
-            let receipt_dir = receipt_dir_arg(&args).unwrap_or_else(|| {
-                PathBuf::from("/var/lib/harmonia/receipts/homeconsole-sync-latest")
-            });
-            let mode = UpdateMode::from_apply_flag_with_invocation(
-                args.iter().any(|arg| arg == "--apply"),
-                invocation.key(),
-            );
-            let apply = mode.is_software_apply();
-            let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-            if profile.id != "homeconsole" || profile.identity != "homeconsole" {
-                return Err(format!(
-                    "homeconsole-sync requires homeconsole/homeconsole profile, got {}/{}",
-                    profile.id, profile.identity
-                ));
-            }
-            let module = load_module(Path::new(&module_path))?;
-            let module_root = default_module_root(Path::new(path));
-            let harmonia_root = harmonia_root_from_module_root(&module_root);
-            let run_started = std::time::Instant::now();
-            let execution = execute_profile_module(
-                &module,
-                &module_root,
-                &receipt_dir,
-                mode.software_authorization(),
-                &harmonia_root,
-                mode.invocation(),
-                Some("homeconsole-sync"),
-            )?;
-            let module_steps = [crate::bands::report_home::closing_module_step(
-                &module.id, &execution, &receipt_dir, &crate::receipts::run_id_from_stamp(),
-            )];
-            write_engine_run_receipt_with_duration_and_steps(
-                &receipt_dir,
-                &profile,
-                apply,
-                execution.ok,
-                execution.changed,
-                1,
-                execution.operation_count,
-                execution.first_missing_signal.as_deref().unwrap_or("none"),
-                &module_root,
-                execution.ok,
-                run_started.elapsed().as_millis(),
-                Some(&module_steps),
-            )?;
-            println!("schema=harmonia.homeconsole_sync.v1");
-            hyalos::forward_receipt(
-                "schema=harmonia.homeconsole_sync.v1",
-                &format!("schema=harmonia.homeconsole_sync.v1 ok={}", execution.ok),
-                Some(
-                    serde_json::json!({"schema": "harmonia.homeconsole_sync.v1", "ok": execution.ok}),
-                ),
-                Some(execution.ok),
-                None,
-            );
-            println!("ok={}", execution.ok);
-            println!("changed={}", execution.changed);
-            println!("profile_id={}", profile.id);
-            println!("operation_count={}", execution.operation_count);
-            println!(
-                "first_missing_signal={}",
-                execution.first_missing_signal.as_deref().unwrap_or("none")
-            );
-            println!("receipt_dir={}", receipt_dir.display());
-            if execution.ok {
-                Ok(())
-            } else {
-                Err(execution
-                    .first_missing_signal
-                    .unwrap_or_else(|| "homeconsole-sync-failed".to_string()))
-            }
-        }
-        Some("--help" | "-h" | "help") | None => usage(),
-        Some(command) => { usage()?; Err(format!("unknown-command:{command}")) },
-    }
-}
-
-pub(crate) fn toolbelt() -> Result<(), String> {
-    println!("schema=harmonia.toolbelt.v1");
-    println!("ok=true");
-    println!("tool_count={}", tools::all().len());
-    for declaration in tools::declaration::all()? {
-        println!(
-            "declaration={} deed={} comparison={:?} attest={:?} inputs={}",
-            declaration.tool,
-            declaration.deed.map(|d| d.name()).unwrap_or("ask"),
-            declaration.comparison,
-            declaration.attest,
-            declaration.inputs.len()
-        );
-    }
-    for tool in tools::all() {
-        let permutations: Vec<&str> = tool.permutations.iter().map(|p| p.name).collect();
-        let placements: std::collections::BTreeSet<&str> = tool
-            .permutations
-            .iter()
-            .filter_map(|permutation| permutation.placement.map(|placement| placement.name()))
-            .collect();
-        println!(
-            "tool={} permutations={} placements={} act_rung={} primitive_family={}",
-            tool.name,
-            permutations.join(","),
-            if placements.is_empty() {
-                "none".to_string()
-            } else {
-                placements.into_iter().collect::<Vec<_>>().join(",")
-            },
-            tools::act_rung(tool.name).as_str(),
-            tool.description,
-        );
-        for permutation in tool.permutations {
-            let args: Vec<String> = permutation
-                .args
-                .iter()
-                .map(|arg| {
-                    format!(
-                        "{}:{}:{}",
-                        arg.name,
-                        arg.kind.name(),
-                        if arg.required { "required" } else { "optional" }
-                    )
-                })
-                .collect();
-            println!(
-                "tool={} permutation={} band={} args={}",
-                tool.name,
-                permutation.name,
-                permutation
-                    .placement
-                    .map(|placement| placement.name())
-                    .unwrap_or("none"),
-                args.join(",")
-            );
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn explain() -> Result<(), String> {
-    let cadence = bands::stage_profile::read_device_update_cadence()?;
-    let stamp = atoms::ask::collective_stamp::current_with_fire_seal();
-    let mut effective_targets = stamp
-        .declared_members
-        .iter()
-        .filter_map(|member| {
-            stamp
-                .target(member)
-                .map(|target| (member.clone(), serde_json::json!(target)))
-        })
-        .collect::<serde_json::Map<String, serde_json::Value>>();
-    effective_targets
-        .entry("caduceus".to_owned())
-        .or_insert(serde_json::Value::Null);
-    println!("schema=harmonia.explain.v1");
-    println!("ok=true");
-    println!("name=harmonia");
-    println!("version={}", VERSION);
-    println!("compiled_component={}", COMPILED_COMPONENT);
-    println!("update_interval={}", cadence.calendar);
-    println!("update_interval_source={}", cadence.source);
-    let stamp_source_label = stamp
-        .stamp_source
-        .as_deref()
-        .map(atoms::ask::collective_stamp::safe_source_label)
-        .unwrap_or_else(|| "none".to_owned());
-    println!("wukong_staff_stamp_source={stamp_source_label}");
-    println!(
-        "wukong_staff_stamp_key_id={}",
-        stamp.key_id.as_deref().unwrap_or("none")
-    );
-    println!(
-        "wukong_staff_stamp_verdict={}",
-        stamp.verdict.as_deref().unwrap_or("UNAVAILABLE")
-    );
-    println!("wukong_staff_stamp_signal={}", stamp.signal);
-    println!(
-        "wukong_staff_stamp_sha={}",
-        stamp.stamp_sha.as_deref().unwrap_or("none")
-    );
-    let mut printed_members = std::collections::HashSet::new();
-    for member in &stamp.declared_members {
-        if printed_members.insert(member) {
-            println!("mode_{member}={}", stamp.member_mode(member));
-        }
-    }
-    if let Some(fire_seal) = stamp.fire_seal.as_ref() {
-        println!("wukong_fire_seal_profile={}", fire_seal.profile);
-        println!("wukong_fire_seal_status={}", fire_seal.status);
-        println!(
-            "wukong_fire_seal_band={}",
-            fire_seal.band.as_deref().unwrap_or("none")
-        );
-        println!("wukong_fire_seal_signal={}", fire_seal.signal);
-        for (member, target) in effective_targets {
-            println!(
-                "effective_target_{member}={}",
-                target.as_str().unwrap_or("none")
-            );
-        }
-    }
-    println!("covenant=Rust update manager and appliance-profile execution engine");
-    println!("shell=bootstrap-only");
-    println!("python_helper_lane=false");
-    println!("profiles=homeserver,homesi,hometv");
-    println!("homeconsole_identity=homeconsole");
-    Ok(())
-}
-
 pub(crate) fn version_payload() -> serde_json::Value {
     let marker = std::hint::black_box(env!("HARMONIA_LIVENESS_MARKER"));
     let sha = marker.strip_prefix("harmonia.liveness.v1").unwrap_or("unknown");
     json!({"binary": "harmonia", "component": COMPILED_COMPONENT, "source_sha": sha})
-}
-
-fn ruyi_command(args: &[String]) -> Result<(), String> {
-    let output = match args.first().map(String::as_str) {
-        None | Some("show") if args.len() <= 1 => serde_json::to_string_pretty(&ruyi_show_value()?),
-        Some("announce") if args.len() == 1 => serde_json::to_string(&ruyi_announce_value()?),
-        _ => return Err("usage: harmonia ruyi [show|announce]".into()),
-    }
-    .map_err(|e| e.to_string())?;
-    println!("{output}");
-    Ok(())
 }
 
 pub(crate) fn ruyi_show_value() -> Result<serde_json::Value, String> {
@@ -1370,37 +537,6 @@ pub(crate) fn ruyi_announce_value() -> Result<serde_json::Value, String> {
         deed.insert("staff_start_wait_ms".into(), json!(wait_ms));
     }
     Ok(serde_json::Value::Object(deed))
-}
-
-fn beam_command(args: &[String]) -> Result<(), String> {
-    let mut lock_path = None;
-    let mut door_url = None;
-    let mut index = 0;
-    while index < args.len() {
-        let name = args[index].as_str();
-        if name != "--lock" && name != "--door-url" {
-            return Err(format!("beam-unknown-argument-{name}"));
-        }
-        if index + 1 >= args.len() {
-            return Err(format!("{name} requires value"));
-        }
-        let value = args[index + 1].clone();
-        if name == "--lock" {
-            if lock_path.is_some() {
-                return Err("beam-duplicate---lock".into());
-            }
-            lock_path = Some(PathBuf::from(value));
-        } else {
-            if door_url.is_some() {
-                return Err("beam-duplicate---door-url".into());
-            }
-            door_url = Some(value);
-        }
-        index += 2;
-    }
-    let (receipt, result) = beam_value(lock_path.as_deref(), door_url.as_deref())?;
-    println!("{}", serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?);
-    result
 }
 
 pub(crate) fn beam_value(lock_path: Option<&Path>, door_url: Option<&str>) -> Result<(bands::beam::BeamCompareReceipt, Result<(), String>), String> {
@@ -1451,14 +587,7 @@ pub(crate) fn usage() -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct UpdateModuleArgs {
-    pub(crate) profile_path: PathBuf,
-    pub(crate) module_id: String,
-    pub(crate) receipt_dir: Option<PathBuf>,
-    pub(crate) apply: bool,
-}
-
+#[cfg(test)]
 fn parse_update_module_args(args: &[String]) -> Result<UpdateModuleArgs, String> {
     let mut profile_path = None;
     let mut module_id = None;
@@ -1525,171 +654,6 @@ fn parse_update_module_args(args: &[String]) -> Result<UpdateModuleArgs, String>
     })
 }
 
-fn update_module_command(
-    args: &[String],
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    envelope_update: bool,
-) -> Result<(), String> {
-    update_module_typed(parse_update_module_args(args)?, invocation, envelope_update)
-}
-
-pub(crate) fn update_module_typed(
-    parsed: UpdateModuleArgs,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    envelope_update: bool,
-) -> Result<(), String> {
-    let mut profile = load_profile(&parsed.profile_path).map_err(|e| e.to_string())?;
-    if !profile.modules.iter().any(|id| id == &parsed.module_id) {
-        return Err(format!("module-not-in-profile-spine-{}", parsed.module_id));
-    }
-
-    let policy = read_device_module_policy()?;
-    profile.syzygy_declaration = policy.syzygy_declaration.clone();
-    let module_root = default_module_root(&parsed.profile_path);
-    let projection =
-        load_profile_projection(&profile, &module_root, &std::collections::BTreeSet::new())?;
-    let update_plan = projection.derive_update_plan(&profile, &module_root)?;
-    if update_plan
-        .member_modules
-        .values()
-        .any(|members| members.iter().any(|member| member == &parsed.module_id))
-    {
-        return Err(format!(
-            "module-is-pinned-syzygy-member-{}",
-            parsed.module_id
-        ));
-    }
-    if policy.disabled_modules.contains(&parsed.module_id) {
-        return Err(format!("module-disabled-{}", parsed.module_id));
-    }
-
-    let receipt_dir = parsed
-        .receipt_dir
-        .as_deref()
-        .unwrap_or_else(|| Path::new("/var/lib/harmonia/receipts/update-module-latest"));
-    let profile_receipt = json_run_stdout() || active_intent_id().is_some();
-    if projection.authority_excluded.contains(&parsed.module_id) {
-        if profile_receipt {
-            let mut receipt = json!({
-                "schema": "harmonia.run_profile.v1", "run_id": run_id_from_stamp(),
-                "ok": true, "changed": false, "module_id": parsed.module_id,
-                "profile_id": profile.id, "identity": profile.identity,
-                "mutation": false, "mode": "skipped", "status": "authority-excluded",
-                "first_missing_signal": "none",
-            });
-            bind_run_intent(&mut receipt);
-            write_json(&receipt_dir.join("run.json"), &receipt)?;
-        }
-        println!("ok=true");
-        println!("module_id={}", parsed.module_id);
-        println!("status=authority-excluded");
-        return Ok(());
-    }
-    projection.modules.get(&parsed.module_id).ok_or_else(|| {
-        projection
-            .errors
-            .get(&parsed.module_id)
-            .cloned()
-            .unwrap_or_else(|| format!("module-not-in-projection-{}", parsed.module_id))
-    })?;
-    crate::bands::stage_profile::resolve_module_dir(&module_root, &parsed.module_id)?;
-    let mode = UpdateMode::from_apply_flag_with_invocation(parsed.apply, invocation);
-    if mode.is_software_apply() {
-        crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
-    }
-    let mut intent_profile = profile.clone();
-    intent_profile.modules = vec![parsed.module_id.clone()];
-    let execution = crate::bands::run_single_intent_breath(
-        &intent_profile,
-        &module_root,
-        receipt_dir,
-        &mode,
-        &projection,
-        &policy.disabled_modules,
-        None,
-        None,
-        None,
-        &[crate::bands::Band::BackfillFiles, crate::bands::Band::ProposeEdits],
-    )?;
-    let first_missing_signal = execution.first_missing_signal.as_deref().unwrap_or("none");
-    let mut receipt = json!({
-        "schema": "harmonia.update_module.v1",
-        "module_id": parsed.module_id,
-        "profile_id": profile.id,
-        "identity": profile.identity,
-        "ok": execution.ok,
-        "changed": execution.changed,
-        "operation_count": execution.operation_count,
-        "first_missing_signal": first_missing_signal,
-    });
-    if profile_receipt {
-        receipt["schema"] = json!("harmonia.run_profile.v1");
-        receipt["run_id"] = json!(run_id_from_stamp());
-        receipt["identity_source"] = json!(device_profile::run_identity_source());
-        receipt["mutation"] = json!(mode.is_software_apply());
-        receipt["mode"] = json!(if mode.is_software_apply() {
-            "apply"
-        } else {
-            "report-only"
-        });
-        receipt["module_count"] = json!(1);
-        bind_run_intent(&mut receipt);
-    }
-    if envelope_update {
-        let mut stamps = serde_json::to_value(&execution.stamps)
-            .map_err(|error| format!("update-module-stamps-serialize-failed: {error}"))?
-            .as_array().cloned().unwrap_or_default();
-        stamps.push(json!({"by":"harmonia", "at":crate::bands::config_propose::iso8601_now()}));
-        receipt["final_receipt"] = json!({
-            "ok": execution.ok, "converged": null, "stamps": stamps,
-        });
-    }
-    write_json(&receipt_dir.join("run.json"), &receipt)?;
-    println!("schema=harmonia.update_module.v1");
-    hyalos::forward_receipt(
-        "schema=harmonia.update_module.v1",
-        &format!("schema=harmonia.update_module.v1 ok={}", execution.ok),
-        Some(serde_json::json!({
-            "schema": "harmonia.update_module.v1",
-            "ok": execution.ok
-        })),
-        Some(execution.ok),
-        None,
-    );
-    println!("module_id={}", parsed.module_id);
-    println!("profile_id={}", profile.id);
-    println!("identity={}", profile.identity);
-    println!("ok={}", execution.ok);
-    println!("changed={}", execution.changed);
-    println!("operation_count={}", execution.operation_count);
-    println!("first_missing_signal={}", first_missing_signal);
-    println!("receipt_dir={}", receipt_dir.display());
-    if execution.ok {
-        Ok(())
-    } else {
-        Err(first_missing_signal.to_string())
-    }
-}
-
-fn renew_self_command(args: &[String], invocation: &Invocation) -> Result<(), String> {
-    if args == ["--help"] {
-        println!("usage: harmonia renew-self (--plan|--apply) --receipt-dir <path> [--module-root <path>]");
-        return Ok(());
-    }
-    let apply = args.iter().any(|a| a == "--apply");
-    let receipt_dir =
-        value_arg(args, "--receipt-dir").ok_or("renew-self-requires---receipt-dir-<path>")?;
-    let module_root = value_arg(args, "--module-root").unwrap_or_default();
-    let result = renew_self_value(&receipt_dir, &module_root, apply, invocation);
-    if let Ok(output) | Err((_, Some(output))) = &result {
-        // A preflight that could not return an execution never printed a legacy summary.
-        if !output["operation_count"].is_null() {
-            println!("{}", serde_json::to_string_pretty(output).map_err(|e| e.to_string())?);
-        }
-    }
-    result.map(|_| ()).map_err(|(signal, _)| signal)
-}
-
 pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: &Path, apply: bool, invocation: &Invocation) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
     let execution = bands::renew_self::run(module_root, receipt_dir, apply, invocation.key())
         .map_err(|signal| {
@@ -1702,10 +666,6 @@ pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: &Path, apply: bo
     } else {
         Err((execution.first_missing_signal.unwrap_or_else(|| "engine-preflight-failed".into()), Some(output)))
     }
-}
-
-pub(crate) fn receipt_dir_arg(args: &[String]) -> Option<PathBuf> {
-    value_arg(args, "--receipt-dir")
 }
 
 pub(crate) fn value_arg(args: &[String], name: &str) -> Option<PathBuf> {

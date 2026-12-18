@@ -902,3 +902,82 @@ pub(crate) fn finalize_deferred_terminal(
     println!("receipt_dir={}", receipt_dir.display());
     Ok((deed, receipt))
 }
+
+pub(crate) fn report_single_module_sync(profile: &Profile, module: &crate::ModuleManifest, execution: &ModuleExecution, module_root: &Path, receipt_dir: &Path, mode: &crate::UpdateMode<'_>, duration: u128, schema: &str) -> Result<(), String> {
+    let module_steps = [closing_module_step(&module.id, execution, receipt_dir, &crate::receipts::run_id_from_stamp())];
+    crate::receipts::write_engine_run_receipt_with_duration_and_steps(receipt_dir, profile, mode.is_software_apply(), execution.ok, execution.changed, 1, execution.operation_count, execution.first_missing_signal.as_deref().unwrap_or("none"), module_root, execution.ok, duration, Some(&module_steps))?;
+    crate::hyalos::forward_receipt(&format!("schema={schema}"), &format!("schema={schema} ok={}", execution.ok), Some(json!({"schema":schema, "ok":execution.ok})), Some(execution.ok), None);
+    Ok(())
+}
+
+pub(crate) fn report_excluded_module(profile: &Profile, module_id: &str, receipt_dir: &Path, profile_receipt: bool) -> Result<(), String> {
+    if profile_receipt {
+        let mut receipt = json!({"schema":"harmonia.run_profile.v1", "run_id":crate::run_id_from_stamp(), "ok":true, "changed":false, "module_id":module_id, "profile_id":profile.id, "identity":profile.identity, "mutation":false, "mode":"skipped", "status":"authority-excluded", "first_missing_signal":"none"});
+        crate::bind_run_intent(&mut receipt);
+        write_json(&receipt_dir.join("run.json"), &receipt)?;
+    }
+    println!("ok=true"); println!("module_id={module_id}"); println!("status=authority-excluded");
+    Ok(())
+}
+
+pub(crate) fn report_updated_module(profile: &Profile, module_id: &str, execution: &ModuleExecution, receipt_dir: &Path, mode: &crate::UpdateMode<'_>, profile_receipt: bool, envelope_update: bool) -> Result<(), String> {
+    use crate::*;
+    let first_missing_signal = execution.first_missing_signal.as_deref().unwrap_or("none");
+    let mut receipt = json!({
+        "schema": "harmonia.update_module.v1",
+        "module_id": module_id,
+        "profile_id": profile.id,
+        "identity": profile.identity,
+        "ok": execution.ok,
+        "changed": execution.changed,
+        "operation_count": execution.operation_count,
+        "first_missing_signal": first_missing_signal,
+    });
+    if profile_receipt {
+        receipt["schema"] = json!("harmonia.run_profile.v1");
+        receipt["run_id"] = json!(run_id_from_stamp());
+        receipt["identity_source"] = json!(device_profile::run_identity_source());
+        receipt["mutation"] = json!(mode.is_software_apply());
+        receipt["mode"] = json!(if mode.is_software_apply() {
+            "apply"
+        } else {
+            "report-only"
+        });
+        receipt["module_count"] = json!(1);
+        bind_run_intent(&mut receipt);
+    }
+    if envelope_update {
+        let mut stamps = serde_json::to_value(&execution.stamps)
+            .map_err(|error| format!("update-module-stamps-serialize-failed: {error}"))?
+            .as_array().cloned().unwrap_or_default();
+        stamps.push(json!({"by":"harmonia", "at":crate::bands::config_propose::iso8601_now()}));
+        receipt["final_receipt"] = json!({
+            "ok": execution.ok, "converged": null, "stamps": stamps,
+        });
+    }
+    write_json(&receipt_dir.join("run.json"), &receipt)?;
+    println!("schema=harmonia.update_module.v1");
+    hyalos::forward_receipt(
+        "schema=harmonia.update_module.v1",
+        &format!("schema=harmonia.update_module.v1 ok={}", execution.ok),
+        Some(serde_json::json!({
+            "schema": "harmonia.update_module.v1",
+            "ok": execution.ok
+        })),
+        Some(execution.ok),
+        None,
+    );
+    println!("module_id={}", module_id);
+    println!("profile_id={}", profile.id);
+    println!("identity={}", profile.identity);
+    println!("ok={}", execution.ok);
+    println!("changed={}", execution.changed);
+    println!("operation_count={}", execution.operation_count);
+    println!("first_missing_signal={}", first_missing_signal);
+    println!("receipt_dir={}", receipt_dir.display());
+    if execution.ok {
+        Ok(())
+    } else {
+        Err(first_missing_signal.to_string())
+    }
+}
