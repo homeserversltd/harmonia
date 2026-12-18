@@ -1,4 +1,5 @@
 //! One-call receipt custody: redact, serialize locally, then forward the same redacted value.
+pub(crate) mod ledger_store;
 #[path = "ruyi.rs"]
 pub(crate) mod ruyi;
 
