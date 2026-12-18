@@ -201,45 +201,15 @@
     },
     {
       "module": "hermes-household-skills",
-      "path": "/opt/hermes/household-skills/appliance-doors/SKILL.md",
+      "path": "/opt/hermes/household-skills",
       "step": "household-skills",
-      "tool": "files.converge"
+      "tool": "files.source-shelf-sweep"
     },
     {
       "module": "hermes-household-skills",
-      "path": "/opt/hermes/household-skills/desktop-assistance/SKILL.md",
+      "path": "/opt/hermes/household-skills/**",
       "step": "household-skills",
-      "tool": "files.converge"
-    },
-    {
-      "module": "hermes-household-skills",
-      "path": "/opt/hermes/household-skills/household-tabs-and-cicd/SKILL.md",
-      "step": "household-skills",
-      "tool": "files.converge"
-    },
-    {
-      "module": "hermes-household-skills",
-      "path": "/opt/hermes/household-skills/keyman/SKILL.md",
-      "step": "household-skills",
-      "tool": "files.converge"
-    },
-    {
-      "module": "hermes-household-skills",
-      "path": "/opt/hermes/household-skills/models-and-memory/SKILL.md",
-      "step": "household-skills",
-      "tool": "files.converge"
-    },
-    {
-      "module": "hermes-household-skills",
-      "path": "/opt/hermes/household-skills/walk-the-manual/SKILL.md",
-      "step": "household-skills",
-      "tool": "files.converge"
-    },
-    {
-      "module": "hermes-household-skills",
-      "path": "/opt/hermes/household-skills/web-search/SKILL.md",
-      "step": "household-skills",
-      "tool": "files.converge"
+      "tool": "files.source-shelf-sweep"
     },
     {
       "module": "noesis",
@@ -353,6 +323,12 @@
       "module": "documentation",
       "path": "/var/lib/harmonia/state/documentation-docs-sweep.json",
       "step": "documentation-docs-sweep",
+      "tool": "files.source-shelf-sweep"
+    },
+    {
+      "module": "hermes-household-skills",
+      "path": "/var/lib/harmonia/state/hermes-household-skills-sweep.json",
+      "step": "household-skills",
       "tool": "files.source-shelf-sweep"
     },
     {

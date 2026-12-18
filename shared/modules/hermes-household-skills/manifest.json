@@ -12,23 +12,18 @@
     {
       "step_id": "household-skills",
       "tool": "files",
-      "permutation": "converge",
+      "permutation": "source-shelf-sweep",
       "args": {
         "source_root": "files_root",
-        "target_root": "/",
-        "files": [
-          "opt/hermes/household-skills/walk-the-manual/SKILL.md",
-          "opt/hermes/household-skills/appliance-doors/SKILL.md",
-          "opt/hermes/household-skills/household-tabs-and-cicd/SKILL.md",
-          "opt/hermes/household-skills/desktop-assistance/SKILL.md",
-          "opt/hermes/household-skills/models-and-memory/SKILL.md",
-          "opt/hermes/household-skills/web-search/SKILL.md",
-          "opt/hermes/household-skills/keyman/SKILL.md"
-        ],
-        "mode": 420,
-        "owner": "root",
-        "group": "root",
-        "receipt_name": "hermes-household-skills"
+        "shelf_source": "opt/hermes/household-skills",
+        "target_shelf": "/opt/hermes/household-skills",
+        "shelf_owner": "root",
+        "shelf_group": "root",
+        "shelf_directory_mode": 493,
+        "shelf_file_mode": 420,
+        "prune": true,
+        "owned_recursive": true,
+        "provenance_state": "/var/lib/harmonia/state/hermes-household-skills-sweep.json"
       },
       "on_failure": "stop"
     }
