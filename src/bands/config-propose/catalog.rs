@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use crate::interactables::{is_ruyi_born_kind, reconcile_value, FEED_SCHEMA};
+use crate::interactables::{is_ruyi_born_kind, FEED_SCHEMA};
 use crate::bands::config_propose::json_key;
 
 pub(crate) struct CatalogPolicy {
@@ -143,46 +143,33 @@ pub(crate) struct DriftSummary {
     pub(crate) ownership: bool,
 }
 
-/// A value produced by an interactable action. The legacy adapter alone emits
-/// `legacy_stdout`; envelope callers consume `value` and `error` without I/O.
+/// A value produced by an interactable action without writing to stdout.
 #[derive(Debug, Clone)]
 pub(crate) struct ActionOutcome {
     pub(crate) value: Option<Value>,
     pub(crate) error: Option<String>,
-    legacy_stdout: Option<String>,
 }
 
 impl ActionOutcome {
     pub(crate) fn no_output() -> Self {
-        Self { value: None, error: None, legacy_stdout: None }
+        Self { value: None, error: None }
     }
 
     pub(crate) fn failure(error: impl Into<String>) -> Self {
-        Self { value: None, error: Some(error.into()), legacy_stdout: None }
+        Self { value: None, error: Some(error.into()) }
     }
 
     pub(crate) fn value_failure(value: Value, error: impl Into<String>) -> Self {
-        Self { value: Some(value), error: Some(error.into()), legacy_stdout: None }
+        Self { value: Some(value), error: Some(error.into()) }
     }
 
     pub(crate) fn receipt(value: Value, pretty: bool, error: Option<String>) -> Result<Self, String> {
-        let mut stdout = if pretty {
+        if pretty {
             serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
         } else {
             serde_json::to_string(&value).map_err(|e| e.to_string())?
         };
-        stdout.push('\n');
-        Ok(Self { value: Some(value), error, legacy_stdout: Some(stdout) })
-    }
-
-    pub(crate) fn print_legacy(self) -> Result<(), String> {
-        if let Some(stdout) = self.legacy_stdout {
-            print!("{stdout}");
-        }
-        match self.error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        Ok(Self { value: Some(value), error })
     }
 }
 pub(crate) fn make_feed(interactables: Vec<Interactable>) -> InteractablesFeed {
@@ -235,23 +222,6 @@ pub(crate) fn pending_config_proposal_count() -> usize {
         })
         .unwrap_or(0)
 }
-pub(crate) fn interactable_command(
-    args: &[String],
-    invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        Some("list") => interactable_list(&args[1..]),
-        Some("inspect") => interactable_inspect(&args[1..]),
-        Some("reconcile") => reconcile_value(&args[1..]).print_legacy(),
-        Some("silence") => interactable_set_silenced(&args[1..], true),
-        Some("unsilence") => interactable_set_silenced(&args[1..], false),
-        Some("run") | Some("accept") | Some("swap") => interactable_run(&args[1..], invocation),
-        _ => Err(
-            "interactable requires list [--json] [--silenced], inspect <id> [--json], reconcile, run <id>, silence <id>, or unsilence <id>".to_string(),
-        ),
-    }
-}
-
 /// Return proposals without writing or printing. `None` includes both states;
 /// `Some(true)` selects silenced rows and `Some(false)` selects active rows.
 pub(crate) fn list_value(silenced: Option<bool>) -> Result<InteractablesFeed, String> {
@@ -260,43 +230,6 @@ pub(crate) fn list_value(silenced: Option<bool>) -> Result<InteractablesFeed, St
         silenced.map_or(true, |wanted| item.silenced == wanted) && !json_key::is_satisfied(item)
     });
     Ok(feed)
-}
-
-fn interactable_list(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg != "--json" && arg != "--silenced") {
-        return Err("config-proposal list accepts only --json and --silenced".to_string());
-    }
-    let silenced = args.iter().any(|arg| arg == "--silenced");
-    let json = args.iter().any(|arg| arg == "--json");
-    // Legacy `--json` includes both active and silenced rows; the human view
-    // selects active rows unless `--silenced` was explicitly requested.
-    let filter = if silenced { Some(true) } else if json { None } else { Some(false) };
-    let filtered_feed = list_value(filter)?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&filtered_feed).map_err(|error| error.to_string())?
-        );
-    } else {
-        println!("schema={FEED_SCHEMA}");
-        println!("proposal_count={}", filtered_feed.interactables.len());
-        for item in filtered_feed.interactables {
-            println!(
-                "id={} module_id={} kind={} target={} name={} evidence={}",
-                item.id,
-                item.module_id,
-                item.kind,
-                item.target_path
-                    .as_deref()
-                    .map(Path::display)
-                    .map(|path| path.to_string())
-                    .unwrap_or_default(),
-                item.name,
-                serde_json::to_string(&item.evidence).map_err(|error| error.to_string())?
-            );
-        }
-    }
-    Ok(())
 }
 
 pub(crate) fn silence_value(id: &str, silenced: bool) -> Result<Value, String> {
@@ -323,57 +256,12 @@ pub(crate) fn silence_value(id: &str, silenced: bool) -> Result<Value, String> {
     }))
 }
 
-fn interactable_set_silenced(args: &[String], silenced: bool) -> Result<(), String> {
-    if args.len() != 1 {
-        return Err(format!(
-            "interactable {} requires exactly one <id>",
-            if silenced { "silence" } else { "unsilence" }
-        ));
-    }
-    let receipt = silence_value(&args[0], silenced)?;
-    println!("{}", receipt);
-    Ok(())
-}
-
 pub(crate) fn inspect_value(id: &str) -> Result<Interactable, String> {
     let item = crate::ledger::load_proposal(id)?
         .ok_or_else(|| format!("interactable-unknown-id {id}"))?;
     item.diff.as_deref()
         .ok_or_else(|| format!("interactable-diff-absent {id}"))?;
     Ok(item)
-}
-
-fn interactable_inspect(args: &[String]) -> Result<(), String> {
-    let (id, json) = match args {
-        [id] => (id, false),
-        [id, flag] if flag == "--json" => (id, true),
-        _ => {
-            return Err(
-                "interactable inspect requires exactly <id> followed optionally by --json"
-                    .to_string(),
-            )
-        }
-    };
-    let item = inspect_value(id)?;
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&item).map_err(|error| error.to_string())?
-        );
-    } else {
-        print!("{}", item.diff.as_deref().expect("validated interactable diff"));
-    }
-    Ok(())
-}
-
-fn interactable_run(
-    args: &[String],
-    invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
-    match args {
-        [id] => run_value(id, invocation).print_legacy(),
-        _ => interactable_run_args_value(args, invocation).print_legacy(),
-    }
 }
 
 /// Execute one interactable and return its receipt without writing to stdout.

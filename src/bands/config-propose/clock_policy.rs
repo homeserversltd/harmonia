@@ -276,12 +276,6 @@ impl ClockPolicy {
         }
     }
 
-    #[allow(dead_code)] // Retained legacy printing adapter.
-    pub(crate) fn reconcile_from_certificate(&self, args: &[String]) -> Result<(), String> {
-
-        self.reconcile_from_certificate_value(args).print_legacy()
-    }
-
     pub(crate) fn reconcile_from_certificate_value(&self, args: &[String]) -> ActionOutcome {
 
         match self.reconcile_from_certificate_inner(args) {
@@ -675,16 +669,6 @@ impl ClockPolicy {
             false,
             true,
         )
-    }
-
-    #[allow(dead_code)] // Retained legacy printing adapter.
-    pub(crate) fn run(&self,
-        path: &Path,
-        item: &Interactable,
-        invocation: Option<&crate::Invocation>,
-    ) -> Result<(), String> {
-
-        self.run_value(path, item, invocation).print_legacy()
     }
 
     pub(crate) fn run_value(&self,

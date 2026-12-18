@@ -44,11 +44,7 @@ pub(crate) mod homeserver_clock_utc {
     pub(crate) fn proposal_eligible_for_profile(profile: &crate::Profile) -> bool { POLICY.proposal_eligible_for_profile(profile) }
     pub(crate) fn is_generated_proposal(item: &Interactable) -> bool { POLICY.is_generated_proposal(item) }
     pub(crate) fn reconcile_for_update(profile: &crate::Profile) { POLICY.reconcile_for_update(profile) }
-    #[allow(dead_code)]
-    pub(crate) fn reconcile_from_certificate(args: &[String]) -> Result<(), String> { POLICY.reconcile_from_certificate(args) }
     pub(crate) fn reconcile_from_certificate_value(args: &[String]) -> ActionOutcome { POLICY.reconcile_from_certificate_value(args) }
-    #[allow(dead_code)]
-    pub(crate) fn run(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> Result<(), String> { POLICY.run(path, item, invocation) }
     pub(crate) fn run_value(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> ActionOutcome { POLICY.run_value(path, item, invocation) }
 }
 pub(crate) mod household_zone {
@@ -142,7 +138,7 @@ pub(crate) fn operator_hand() -> OperatorHand {
     OperatorHand(())
 }
 
-pub(crate) use crate::bands::config_propose::catalog::{ActionOutcome, DriftSummary, Interactable, InteractablesFeed, RecognitionCandidate, RecognitionResult, normalized_line_score, recognize_against_known_goods, make_feed, load_feed, load_feed_raw, ruyi_born_proposals, pending_config_proposal_count, interactable_command, list_value, silence_value, inspect_value, run_value};
+pub(crate) use crate::bands::config_propose::catalog::{ActionOutcome, DriftSummary, Interactable, InteractablesFeed, RecognitionCandidate, RecognitionResult, normalized_line_score, recognize_against_known_goods, make_feed, load_feed, load_feed_raw, ruyi_born_proposals, pending_config_proposal_count, list_value, silence_value, inspect_value, run_value};
 
 pub(crate) const CATALOG_POLICY: crate::bands::config_propose::catalog::CatalogPolicy = crate::bands::config_propose::catalog::CatalogPolicy {
     silence_schema: "harmonia.interactables.silence.receipt.v1",

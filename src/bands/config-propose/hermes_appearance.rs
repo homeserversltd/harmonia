@@ -118,15 +118,6 @@ pub(crate) fn execute_validated_step(
     })
 }
 
-#[allow(dead_code)] // Retained legacy printing adapter for existing in-crate callers.
-pub(crate) fn run_interactable(
-    state_path: &Path,
-    item: &Interactable,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<(), String> {
-    run_interactable_value(state_path, item, invocation).print_legacy()
-}
-
 pub(crate) fn run_interactable_value(
     state_path: &Path,
     item: &Interactable,

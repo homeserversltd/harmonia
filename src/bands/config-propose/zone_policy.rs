@@ -330,15 +330,6 @@ fn reconcile_set(policy: &ZonePolicy, fact: Option<&FaceFact>) -> Result<(), Str
     Ok(())
 }
 
-#[allow(dead_code)] // Retained legacy printing adapter.
-pub(crate) fn run_set(policy: &ZonePolicy,
-    path: &Path,
-    item: &Interactable,
-    invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
-    run_set_value(policy, path, item, invocation).print_legacy()
-}
-
 pub(crate) fn run_set_value(policy: &ZonePolicy,
     path: &Path,
     item: &Interactable,
@@ -434,15 +425,6 @@ fn run_set_value_inner(policy: &ZonePolicy,
         None
     };
     ActionOutcome::receipt(receipt, false, error)
-}
-
-#[allow(dead_code)] // Retained legacy printing adapter.
-pub(crate) fn run(policy: &ZonePolicy,
-    path: &Path,
-    item: &Interactable,
-    invocation: Option<&crate::Invocation>,
-) -> Result<(), String> {
-    run_value(policy, path, item, invocation).print_legacy()
 }
 
 pub(crate) fn run_value(policy: &ZonePolicy,
