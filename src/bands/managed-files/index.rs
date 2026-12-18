@@ -13,6 +13,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "test-facade")]
+pub(crate) mod filesystem_facade;
+
 mod dispatch;
 mod make_symlink;
 mod fragments;

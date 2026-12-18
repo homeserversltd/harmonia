@@ -1,3 +1,5 @@
+pub(crate) mod subscription;
+
 use super::Band;
 use crate::*;
 use sha2::{Digest, Sha256};

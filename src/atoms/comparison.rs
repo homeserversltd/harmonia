@@ -149,8 +149,8 @@ where
 /// Runs one bounded plan command after a real comparison. This is for
 /// planners whose dry-run action is intentionally non-converging: the action
 /// still receives authorization only when the observed state differs.
-#[cfg(any(test, feature = "test-facade"))]
-pub(crate) fn execute_once<Observed, Movement, Error>(
+#[cfg(test)]
+fn execute_once<Observed, Movement, Error>(
     _operation: &str,
     mut observe: impl FnMut() -> Result<Observed, Error>,
     mut compare: impl FnMut(&Observed) -> DiffDecision,
