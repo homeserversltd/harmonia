@@ -25,8 +25,6 @@ pub(crate) mod service_runtime;
 pub(crate) mod stage_profile;
 #[path = "hermes-maintenance/index.rs"]
 pub(crate) mod hermes_maintenance;
-#[path = "dot-files/index.rs"]
-pub(crate) mod dot_files;
 #[path = "systemd-units/index.rs"]
 pub(crate) mod systemd_units;
 

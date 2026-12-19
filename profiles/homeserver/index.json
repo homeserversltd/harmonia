@@ -88,7 +88,6 @@
     "journal-vacuum",
     "sshd-pq-kex"
   ],
-  "scaffold_status": "public product profile; executable Coronatio, Caduceus, Forgejo, Jellyfin, Synapse and Cinny service modules, and the shared sudoers policy module; remaining homeserver ghosts stay README-only for later slices",
   "public_module_scaffold": [
     "caduceus",
     "dot-files",

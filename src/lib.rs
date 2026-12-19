@@ -47,8 +47,7 @@ pub(crate) const SOURCE_ROOT: &str = "/opt/harmonia/source";
 pub(crate) mod model;
 pub use model::CmdResult;
 pub(crate) use model::{Profile, SyzygyDeclaration, PackageAuthority, PackageBackend,
-    ManagedFileManifest, TemplateFileManifest, ModuleManifest, PinnedArtifactsLock,
-    PinnedArtifact, PinnedArtifactStatus, OperationOutcome};
+    ManagedFileManifest, TemplateFileManifest, ModuleManifest, OperationOutcome};
 
 #[path = "bands/index.rs"]
 mod bands;
@@ -374,18 +373,6 @@ pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: &Path, apply: bo
     } else {
         Err((execution.first_missing_signal.unwrap_or_else(|| "engine-preflight-failed".into()), Some(output)))
     }
-}
-
-pub(crate) fn value_arg(args: &[String], name: &str) -> Option<PathBuf> {
-    args.windows(2)
-        .find(|pair| pair[0] == name)
-        .map(|pair| PathBuf::from(&pair[1]))
-}
-
-pub(crate) fn value_arg_string(args: &[String], name: &str) -> Option<String> {
-    args.windows(2)
-        .find(|pair| pair[0] == name)
-        .map(|pair| pair[1].clone())
 }
 
 pub(crate) fn default_module_root(profile_path: &Path) -> PathBuf {

@@ -178,40 +178,6 @@ pub struct CmdResult {
     pub(crate) stderr: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct PinnedArtifactsLock {
-    pub(crate) schema: String,
-    pub(crate) profile: String,
-    pub(crate) artifacts: HashMap<String, PinnedArtifact>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub(crate) struct PinnedArtifact {
-    pub(crate) version: String,
-    pub(crate) path: String,
-    pub(crate) sha256: String,
-    #[serde(default = "known_good_policy")]
-    pub(crate) policy: String,
-    #[serde(default)]
-    pub(crate) source: Option<String>,
-}
-
-fn known_good_policy() -> String {
-    "known-good".to_string()
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct PinnedArtifactStatus {
-    pub(crate) name: String,
-    pub(crate) version: String,
-    pub(crate) path: String,
-    pub(crate) expected_sha256: String,
-    pub(crate) actual_sha256: Option<String>,
-    pub(crate) exists: bool,
-    pub(crate) ok: bool,
-    pub(crate) policy: String,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct OperationOutcome {
     pub(crate) ok: bool,
