@@ -21,11 +21,6 @@ pub(crate) fn owner_fd_chown(
     crate::atoms::r#do::projectio::act_fd_owner(witness, fd, uid, gid, path)
 }
 
-#[allow(dead_code)]
-pub(crate) fn scratch_chown(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path, uid: libc::uid_t, gid: libc::gid_t) -> std::io::Result<()> {
-    let _ = invocation;
-    crate::atoms::r#do::projectio::act_scratch_chown(&authorization, path, uid, gid)
-}
 #[derive(Debug, Clone)]
 pub(crate) struct Plan {
     pub path: PathBuf,

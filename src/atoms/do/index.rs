@@ -1,5 +1,4 @@
 //! Authorized mutation atom index.
-#![allow(dead_code, unused_imports)]
 
 pub(crate) mod projectio;
 

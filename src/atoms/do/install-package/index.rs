@@ -8,7 +8,7 @@ use crate::atoms::package::{
 };
 use crate::atoms::ask::install_package::PackageObservation;
 use crate::atoms::attest::install_package::{
-    package_receipt_fields, write_keyring_receipt, write_package_receipt,
+    package_receipt_fields, write_keyring_receipt,
     write_package_receipt_with_backend,
 };
 use crate::write_json;
@@ -167,30 +167,6 @@ pub(crate) fn capture_overwrite_preimage(
     crate::write_json(
         &receipt_dir.join("pacman-overwrite-preimage.json"),
         &serde_json::json!({"schema":"harmonia.pacman_overwrite_preimage.v1", "paths": entries}),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn pacman_mutate_packages_with_options(
-    authorization: &ActionAuthorization,
-    invocation: InvocationKey,
-    receipt_dir: &Path,
-    sync: bool,
-    packages: &[String],
-    conflict_policy: Option<&str>,
-    conflict_paths: &[String],
-    timeout_secs: u64,
-) -> Result<CmdResult, String> {
-    pacman_mutate_packages_with_ignores(
-        authorization,
-        invocation,
-        receipt_dir,
-        sync,
-        packages,
-        &[],
-        conflict_policy,
-        conflict_paths,
-        timeout_secs,
     )
 }
 
@@ -524,7 +500,7 @@ fn command_evidence(o: &CommandObservation, timeout: std::time::Duration) -> Cei
     CeilingCommandEvidence { program: o.program.clone(), args: o.args.clone(), ok: o.ok, code: o.code, stdout: o.stdout.clone(), stderr: o.stderr.clone(), timeout_secs: timeout.as_secs(), timeout: timed_out, timeout_effect: if timed_out { "incomparable".into() } else { "none".into() } }
 }
 
-fn evaluate_package_ceiling<F>(action: &str, packages: &[String], ceilings: &std::collections::BTreeMap<String, String>, timeout: std::time::Duration, runner: &mut F) -> (Vec<CeilingEntry>, Option<String>)
+fn evaluate_package_ceiling<F>(_action: &str, packages: &[String], ceilings: &std::collections::BTreeMap<String, String>, timeout: std::time::Duration, runner: &mut F) -> (Vec<CeilingEntry>, Option<String>)
 where F: FnMut(&str, &[String], std::time::Duration) -> Result<CommandObservation, String> {
     let mut entries = Vec::new();
     for package in ceilings.keys().cloned().collect::<Vec<_>>() {
@@ -588,8 +564,8 @@ fn package_tool_with_policy_for_backend_and_pins_inner(
     action: &str,
     packages: &[String],
     apply: bool,
-    conflict_policy: Option<&str>,
-    conflict_paths: &[String],
+    _conflict_policy: Option<&str>,
+    _conflict_paths: &[String],
     timeout_secs: u64,
     backend: PackageBackend,
     invocation: Option<crate::atoms::r#do::InvocationKey>,
@@ -1717,11 +1693,6 @@ fn apt_release_info_change_accepted(result: &CmdResult) -> bool {
     }
     let combined = format!("{}\n{}", result.stdout, result.stderr);
     combined.contains(" changed its '") && combined.contains("' value from ")
-}
-
-fn apt_stdout_indicates_change(stdout: &str) -> bool {
-    let lower = stdout.to_ascii_lowercase();
-    lower.contains("the following packages will be") || lower.contains("setting up ")
 }
 
 pub(crate) fn keyring_repair_tool(

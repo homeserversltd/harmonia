@@ -15,7 +15,6 @@ pub(crate) struct Observation {
     pub(crate) artifact_present: bool,
     pub(crate) artifact_build_sha: Option<String>,
     pub(crate) artifact_environment_sha: Option<String>,
-    pub(crate) artifact_digest: Option<String>,
     pub(crate) artifact_executable: bool,
     pub(crate) identity_mode: IdentityMode,
 }
@@ -38,34 +37,6 @@ impl Observation {
             }
         }
     }
-}
-
-pub(crate) fn build_identity(
-    source_build_sha: &str,
-    installed_build_sha: Option<&str>,
-    artifact: &Path,
-) -> Result<Observation, String> {
-    build_identity_with_mode(
-        source_build_sha,
-        installed_build_sha,
-        artifact,
-        IdentityMode::EmbeddedSourceSha,
-    )
-}
-
-pub(crate) fn build_identity_with_mode(
-    source_build_sha: &str,
-    installed_build_sha: Option<&str>,
-    artifact: &Path,
-    identity_mode: IdentityMode,
-) -> Result<Observation, String> {
-    build_identity_with_environment(
-        source_build_sha,
-        installed_build_sha,
-        artifact,
-        identity_mode,
-        &[],
-    )
 }
 
 pub(crate) fn build_identity_with_environment(
@@ -150,10 +121,6 @@ pub(crate) fn build_identity_with_environment_and_component(
         .and_then(|stamp| fs::read_to_string(stamp).ok())
         .map(|stamp| stamp.trim().to_string())
         .filter(|stamp| stamp == &environment_sha(environment));
-    let artifact_digest = (identity_mode == IdentityMode::RegularExecutable)
-        .then(|| bytes.as_deref())
-        .flatten()
-        .map(atoms::file_sha256);
     let artifact_executable = artifact_present
         && fs::metadata(artifact)
             .map(|metadata| {
@@ -166,7 +133,6 @@ pub(crate) fn build_identity_with_environment_and_component(
         artifact_present,
         artifact_build_sha,
         artifact_environment_sha,
-        artifact_digest,
         artifact_executable,
         identity_mode,
     })

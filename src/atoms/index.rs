@@ -39,22 +39,6 @@ pub(crate) struct CommandObservation {
     pub stdout: String,
     pub stderr: String,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct UnitObservation {
-    pub unit: String,
-    pub active: bool,
-    pub enabled: bool,
-    pub state: String,
-    pub active_query: CommandObservation,
-    pub enabled_query: CommandObservation,
-    pub show_query: CommandObservation,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct HttpObservation {
-    pub url: String,
-    pub reachable: bool,
-    pub status: Option<u16>,
-}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Drift {
     Current,

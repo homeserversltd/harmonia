@@ -66,16 +66,6 @@ impl FireSealObservation {
         })
     }
 
-    pub(crate) fn ruyi_value(&self) -> Value {
-        if self.status != "VALID" {
-            return Value::Null;
-        }
-        json!({
-            "band": self.band,
-            "licensee": self.licensee,
-            "issued": self.issued,
-        })
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -247,17 +237,6 @@ pub(crate) fn current_with_fire_seal() -> StampObservation {
 
 pub(crate) fn target_sha(member: &str) -> Option<String> {
     current_with_fire_seal().target(member).map(str::to_owned)
-}
-
-pub(crate) fn write_receipt(receipt_dir: &std::path::Path) -> Result<(), String> {
-    let observation = current();
-    if !observation.declared {
-        return Ok(());
-    }
-    crate::write_json(
-        &receipt_dir.join("wukong-staff-stamp.json"),
-        &observation.as_json(),
-    )
 }
 
 fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObservation {
@@ -603,7 +582,7 @@ fn fetch_fixture_stamp_file(
         http_status: None,
     })?;
     let selected_release = "test-facade-file".to_owned();
-    let mut file = crate::atoms::attest::open_nofollow_read(&path).map_err(|_| CandidateFailure {
+    let file = crate::atoms::attest::open_nofollow_read(&path).map_err(|_| CandidateFailure {
         verdict: "UNAVAILABLE".into(),
         signal: "wukong-staff-stamp-unreachable".into(),
         selected_release: selected_release.clone(),
@@ -910,7 +889,7 @@ fn read_locator(locator: &str, max_bytes: usize) -> Result<HttpResponse, String>
             return Err("wukong-staff-local-file-invalid".into());
         }
         #[cfg(unix)]
-        let mut file = crate::atoms::attest::open_nofollow_read(&path)
+        let file = crate::atoms::attest::open_nofollow_read(&path)
             .map_err(|_| "wukong-staff-local-file-unavailable".to_string())?;
         #[cfg(not(unix))]
         let mut file = std::fs::File::open(&path)
@@ -956,6 +935,8 @@ struct FetchedStamp {
 }
 
 enum MirrorBase {
+    // Constructed only by the local test-facade stamp reader.
+    #[allow(dead_code)]
     None,
     HttpsFile(String),
     LocalRoot(std::path::PathBuf),
@@ -1190,7 +1171,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
                 Err((_, signal)) => last_unknown = Some(signal),
             },
             Err(KeyReadFailure::Unavailable(signal)) => last_unavailable = signal,
-            Err(KeyReadFailure::Unknown(signal)) | Err(KeyReadFailure::Invalid(signal)) => {
+            Err(KeyReadFailure::Unknown(signal)) => {
                 last_unknown = Some(signal)
             }
         }
@@ -1667,7 +1648,7 @@ fn verify_parsed_stamp(
                 }));
                 last_unavailable = signal;
             }
-            Err(KeyReadFailure::Unknown(signal)) | Err(KeyReadFailure::Invalid(signal)) => {
+            Err(KeyReadFailure::Unknown(signal)) => {
                 key_attempts.push(json!({
                     "source":source_kind,
                     "disposition":"unknown",
@@ -1810,24 +1791,6 @@ fn is_file_url(locator: &str) -> bool {
     !path.is_empty()
         && !path.ends_with('/')
         && path.rsplit('/').next().is_some_and(|name| !name.is_empty())
-}
-
-fn stamp_key_id_hint_from_bytes(bytes: &[u8]) -> Option<String> {
-    let line = trim_extraction_padding(bytes)?;
-    stamp_key_id_hint(line)
-}
-
-fn stamp_key_id_hint(line: &str) -> Option<String> {
-    if !line.starts_with("MGLA1|") {
-        return None;
-    }
-    let body = line.split_once("|sig=").map_or(line, |(body, _)| body);
-    let fields = body.split('|').collect::<Vec<_>>();
-    if fields.len() != 8 || fields[0] != "MGLA1" {
-        return None;
-    }
-    let (name, key_id) = fields[7].split_once('=')?;
-    (name == "key" && lower_hex(key_id, 16)).then(|| key_id.to_owned())
 }
 
 fn trim_extraction_padding(bytes: &[u8]) -> Option<&str> {
@@ -2052,7 +2015,6 @@ fn verify_collective_stamp(
 enum KeyReadFailure {
     Unavailable(String),
     Unknown(String),
-    Invalid(String),
 }
 
 fn read_key_candidate(candidate: &str) -> Result<String, KeyReadFailure> {

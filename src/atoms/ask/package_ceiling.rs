@@ -51,6 +51,7 @@ fn evidence(
         refused,
     }
 }
+#[cfg(test)]
 pub(crate) fn compare_debian_versions(
     desired: &str,
     current: &str,

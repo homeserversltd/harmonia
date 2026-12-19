@@ -549,29 +549,6 @@ pub(crate) fn pinned_pkg_tar(
     }
 }
 
-pub(crate) fn current_pkg_tar(build_dir: &Path, package: &str) -> Result<Option<PathBuf>, String> {
-    let mut packages = Vec::new();
-    let expected_prefix = format!("{package}-");
-    let debug_prefix = format!("{package}-debug-");
-    for entry in fs::read_dir(build_dir).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let path = entry.path();
-        let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
-        if name.starts_with(&expected_prefix)
-            && !name.starts_with(&debug_prefix)
-            && name.contains(".pkg.tar")
-        {
-            packages.push(path);
-        }
-    }
-    packages.sort();
-    match packages.len() {
-        0 => Ok(None),
-        1 => Ok(packages.pop()),
-        _ => Err(format!("aur-produced-package-ambiguous package={package}")),
-    }
-}
-
 fn prepare_build_dir_for_builder(authorization: &ActionAuthorization, invocation: InvocationKey, build_dir: &Path, builder: &str) -> Result<(), String> {
     // The copy-tree act carries links; do not let them reach makepkg even
     // when no ownership change is needed for a non-root builder.

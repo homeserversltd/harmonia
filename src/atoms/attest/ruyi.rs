@@ -5,92 +5,11 @@ use serde_json::{json, Value};
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
 /// Persist one validated local row through the attestation engine.
 pub(crate) fn write_row(row: &RuyiRow) -> Result<super::StateReceipt, String> {
     let bytes = serialize_row(row)?;
-    super::write_state_bytes_atomic(&ruyi_path(), &bytes)
-}
-
-/// Build and persist the row created by a committed apply transaction.
-pub(crate) fn write_committed_state(
-    profile: &crate::Profile,
-    run_id: &str,
-    receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
-    mint: &crate::atoms::attest::SyzygyMint,
-    identity: &LocalIdentity,
-) -> Result<super::StateReceipt, String> {
-    if receipt.state != crate::atoms::r#do::transaction::TransactionState::Committed {
-        return Err("ruyi-transaction-not-committed".into());
-    }
-    if let Some(error) = mint_error(mint) {
-        return Err(error);
-    }
-    if !valid_run_id(run_id) {
-        return Err("ruyi-run-id-invalid".into());
-    }
-    let last_seen = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "ruyi-clock-invalid".to_string())?
-        .as_secs();
-    let row = RuyiRow {
-        schema: ROW_SCHEMA.into(),
-        mac: identity.mac.clone(),
-        hostname: identity.hostname.clone(),
-        canonical_name: canonical_name(&identity.hostname),
-        ipv4: identity.ipv4.clone(),
-        profile: profile.id.clone(),
-        gui_face: receipt.gui.clone(),
-        caduceus_port: registrant::caduceus_port(),
-        caduceus_sha: mint.caduceus_sha.clone(),
-        env_sha: mint.env_sha.clone(),
-        rustc_version: None,
-        harmonia_rustc_version: None,
-        rustc_installed: None,
-        harmonia_sha: HARMONIA_BUILD_SHA.unwrap_or_default().to_owned(),
-        syzygy_sha: if mint.signal == "none" {
-            mint.syzygy_sha.clone()
-        } else {
-            None
-        },
-        stamp_sha: None,
-        release_identity: None,
-        last_seen,
-        last_update: LastUpdate {
-            run_id: run_id.into(),
-            converged: true,
-        },
-    };
-    validate_row(&row)?;
-    let mut value = serde_json::to_value(&row).map_err(|error| error.to_string())?;
-    value["syzygy_signal"] = serde_json::json!(mint.signal);
-    if row.caduceus_sha.is_empty() {
-        value["caduceus_sha"] = serde_json::Value::Null;
-    }
-    if row.env_sha.is_empty() {
-        value["env_sha"] = serde_json::Value::Null;
-    }
-    // Preserve additive fields in the existing raw envelope, including nested
-    // last_update evidence. Old digest bytes are overwritten even on absence.
-    let mut raw = match fs::read(ruyi_path()) {
-        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-            .map_err(|_| "ruyi-state-json-invalid".to_string())?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            serde_json::json!({"schema": ROW_SCHEMA})
-        }
-        Err(error) => return Err(format!("ruyi-state-read-failed: {error}")),
-    };
-    if raw.get("schema").and_then(serde_json::Value::as_str) != Some(ROW_SCHEMA) {
-        return Err("ruyi-schema-invalid".into());
-    }
-    merge_fields(&mut raw, value);
-    if row.caduceus_port.is_none() {
-        raw.as_object_mut()
-            .expect("Ruyi state is assembled as an object")
-            .remove("caduceus_port");
-    }
-    let bytes = serde_json::to_vec(&raw).map_err(|error| error.to_string())?;
     super::write_state_bytes_atomic(&ruyi_path(), &bytes)
 }
 

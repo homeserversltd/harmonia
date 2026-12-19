@@ -1,5 +1,4 @@
 //! Typed, bounded, non-blocking observation atoms.
-#![allow(dead_code)]
 pub(crate) mod device_profile;
 pub(crate) mod update_check;
 pub(crate) mod update_check_releases;
@@ -43,31 +42,25 @@ pub(crate) mod copy_file;
 pub(crate) mod install_package;
 #[path = "package_ceiling.rs"]
 pub(crate) mod package_ceiling;
-#[path = "make_dir.rs"]
-pub(crate) mod make_dir;
 #[path = "make_link.rs"]
 pub(crate) mod make_link;
 #[path = "remove_dir.rs"]
 pub(crate) mod remove_dir;
 #[path = "remove_file.rs"]
 pub(crate) mod remove_file;
-#[path = "rename.rs"]
-pub(crate) mod rename;
 #[path = "build_aur_pinned.rs"]
 pub(crate) mod build_aur_pinned;
 #[path = "install_aur_pinned.rs"]
 pub(crate) mod install_aur_pinned;
-#[path = "run_command.rs"]
-pub(crate) mod run_command;
 #[path = "replace_process.rs"]
 pub(crate) mod replace_process;
 #[path = "set_clock.rs"]
 pub(crate) mod set_clock;
 #[path = "write_file.rs"]
 pub(crate) mod write_file;
-use super::{ask_file, CommandObservation, FileObservation, HttpObservation, UnitObservation};
+use super::{ask_file, CommandObservation, FileObservation};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -135,7 +128,6 @@ pub(crate) fn check_at_identity(dir: &File, name: &std::ffi::OsStr, file: &File,
 const OUTPUT_LIMIT: usize = 16 * 1024;
 /// Bounds a door's honest reply.
 pub(crate) const DOOR_REPLY_LIMIT: usize = 4 * 1024 * 1024;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// The unlock failure is distinguishable from a failure to acquire the probe.
 #[derive(Debug)]
@@ -356,11 +348,6 @@ pub(crate) fn read_regular_nofollow_optional(path: &Path) -> Result<Option<Vec<u
     Ok(Some(bytes))
 }
 
-pub(crate) fn line_count(path: &Path) -> Result<u64, String> {
-    let file = File::open(path).map_err(|error| error.to_string())?;
-    Ok(BufReader::new(file).lines().count() as u64)
-}
-
 pub(crate) fn text(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path)
         .map_err(|error| format!("ask-text-read {}: {error}", path.display()))
@@ -468,10 +455,6 @@ pub(crate) fn capture_bounded_bytes(
     Ok(bytes)
 }
 
-pub(crate) fn read_only_command(program: &str, args: &[String]) -> CommandObservation {
-    read_only_command_with_timeout(program, args, COMMAND_TIMEOUT)
-}
-
 pub(crate) fn read_only_command_with_timeout(
     program: &str,
     args: &[String],
@@ -564,53 +547,6 @@ fn read_only_command_with_env_timeout_and_limit(
 
 fn bounded_read<R: Read>(mut reader: R, limit: usize) -> String {
     crate::atoms::command::read_bounded_output(&mut reader, limit).text
-}
-
-pub(crate) fn unit_state(unit: &str) -> UnitObservation {
-    let systemctl = systemctl_program();
-    let active = read_only_command(&systemctl, &["is-active".into(), unit.into()]);
-    let enabled = read_only_command(&systemctl, &["is-enabled".into(), unit.into()]);
-    let show = read_only_command(
-        &systemctl,
-        &["show".into(), unit.into(), "-p".into(), "SubState".into()],
-    );
-    let state = format!(
-        "active={:?}; enabled={:?}; show={:?}",
-        active.stdout.trim(),
-        enabled.stdout.trim(),
-        show.stdout.trim()
-    );
-    UnitObservation {
-        unit: unit.into(),
-        active: active.ok && active.stdout.trim() == "active",
-        enabled: enabled.ok && enabled.stdout.trim() == "enabled",
-        state,
-        active_query: active,
-        enabled_query: enabled,
-        show_query: show,
-    }
-}
-
-pub(crate) fn http_probe(url: &str) -> HttpObservation {
-    let result = read_only_command(
-        "/usr/bin/curl",
-        &[
-            "-sS".into(),
-            "-o".into(),
-            "/dev/null".into(),
-            "-w".into(),
-            "%{http_code}".into(),
-            "--max-time".into(),
-            "10".into(),
-            url.into(),
-        ],
-    );
-    let status = result.stdout.trim().parse::<u16>().ok().filter(|s| *s != 0);
-    HttpObservation {
-        url: url.into(),
-        reachable: result.ok && status.is_some(),
-        status,
-    }
 }
 
 #[cfg(any(test, feature = "test-facade"))]
@@ -926,12 +862,6 @@ pub(crate) fn parent_identity(path: &Path) -> Result<ParentIdentity, String> {
         identity: fs_preimage(p)?.identity,
     })
 }
-pub(crate) fn same_filesystem(a: &FsPreimage, b: &FsPreimage) -> bool {
-    a.identity
-        .zip(b.identity)
-        .is_some_and(|(x, y)| x.device == y.device)
-}
-
 #[cfg(test)]
 mod capture_limit_tests {
     use super::{read_only_command_with_timeout, read_only_command_with_timeout_and_limit, OUTPUT_LIMIT};

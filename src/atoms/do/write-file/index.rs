@@ -267,7 +267,6 @@ pub(crate) fn atomic_write_bytes_with_ownership(
     put(authorization, target, bytes, mode, uid, gid)
         .map_err(|error| format!("files-atomic-promote-failed {}: {error}", target.display()))
 }
-#[allow(dead_code)]
 pub(crate) fn owner_create_new_at(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
@@ -281,7 +280,6 @@ pub(crate) fn owner_create_new_at(
     crate::atoms::r#do::projectio::act_at_create_new(witness, dir, name, mode, path)
 }
 
-#[allow(dead_code)]
 pub(crate) fn owner_fd_write(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
@@ -294,7 +292,6 @@ pub(crate) fn owner_fd_write(
     crate::atoms::r#do::projectio::act_fd_write(witness, fd, bytes, path)
 }
 
-#[allow(dead_code)]
 pub(crate) fn owner_strike(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
@@ -304,7 +301,6 @@ pub(crate) fn owner_strike(
     crate::atoms::r#do::projectio::strike(request)
 }
 
-#[allow(dead_code)]
 pub(crate) fn owner_create_absent(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
@@ -314,7 +310,6 @@ pub(crate) fn owner_create_absent(
     projectio::create_absent(request)
 }
 
-#[allow(dead_code)]
 pub(crate) fn owner_strike_if_current(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
@@ -326,7 +321,6 @@ pub(crate) fn owner_strike_if_current(
     projectio::strike_if_current(request, bytes, metadata)
 }
 
-#[allow(dead_code)]
 pub(crate) fn put_with_metadata(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
@@ -338,14 +332,4 @@ pub(crate) fn put_with_metadata(
 ) -> std::io::Result<()> {
     let _ = invocation;
     crate::atoms::r#do::projectio::act_put(&authorization, target, bytes, mode, uid, gid)
-}
-
-#[allow(dead_code)]
-pub(crate) fn sync_path(
-    authorization: crate::atoms::comparison::ActionAuthorization,
-    invocation: crate::atoms::r#do::InvocationKey,
-    path: &std::path::Path,
-) -> std::io::Result<()> {
-    let _ = invocation;
-    crate::atoms::r#do::projectio::act_sync(&authorization, path)
 }

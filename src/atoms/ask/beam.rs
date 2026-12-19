@@ -87,6 +87,8 @@ struct ReleaseFlag {
     flagged_at: String,
     pipeline_url: String,
     #[serde(default)]
+    // Wire compatibility: release.flag may carry this additional field.
+    #[allow(dead_code)]
     rustc_version: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -169,6 +171,7 @@ pub(crate) fn parse_lock(raw: &str) -> Result<BeamLock, String> {
     let lock = serde_json::from_str(raw).map_err(|_| "beam-lock-malformed".to_string())?;
     validate_lock(lock)
 }
+#[cfg(test)]
 pub(crate) fn parse_lock_optional(raw: Option<&str>) -> Result<Option<BeamLock>, String> {
     raw.map(parse_lock).transpose()
 }
@@ -402,6 +405,7 @@ pub(crate) fn resolve_slot_with_credential_path(
     })
 }
 
+#[cfg(test)]
 fn resolve_slot_with_credential_source(
     slot: &BeamLock,
     resolve_credential: impl FnOnce(

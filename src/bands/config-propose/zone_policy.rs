@@ -261,7 +261,7 @@ fn observe_face(policy: &ZonePolicy) -> Result<FaceFact, String> {
     if timeout == 0 || timeout > 60 { return Err(policy.signal("timeout-invalid").into()); }
     let request = crate::set_clock::Request {
         backend: policy.backend, operation: policy.watch_operation, timezone: None,
-        state_url: Some(url), state_path: None, timeout_secs: timeout,
+        state_url: Some(url), timeout_secs: timeout,
     };
     let observation = crate::atoms::ask::set_clock::clock(&request);
     let remote = observation.remote_state.ok_or(policy.signal("peer-unreadable"))?;
@@ -369,7 +369,7 @@ fn run_set_value_inner(policy: &ZonePolicy,
 
     let request = crate::set_clock::Request {
         backend: policy.backend, operation: policy.set_operation, timezone: Some(&before.zone), state_url: None,
-        state_path: None, timeout_secs: 15,
+        timeout_secs: 15,
     };
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(policy.set_id, json!({"timezone":before.zone}), true);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", policy.module_id, "", "interactables", "set-clock", ""));
@@ -461,7 +461,7 @@ fn run_value_inner(policy: &ZonePolicy,
     }
     let request = crate::set_clock::Request {
         backend: policy.backend, operation: policy.resolve_operation, timezone: None, state_url: None,
-        state_path: None, timeout_secs: 15,
+        timeout_secs: 15,
     };
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(policy.resolve_id, json!({}), true);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", policy.module_id, "", "interactables", "set-clock", ""));

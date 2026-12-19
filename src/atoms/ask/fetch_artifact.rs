@@ -347,7 +347,6 @@ pub(crate) struct ReleaseFlagCandidate {
     pub tag_name: String,
     pub target_commitish: String,
     pub metadata_url: String,
-    pub created_at: Option<String>,
     pub flag: Result<Value, String>,
 }
 fn release_api(r: &ReleaseRequest) -> String {
@@ -654,7 +653,6 @@ pub(crate) fn read_pinned_member_release_flag(
             tag_name: format!("sha-{pinned_source_sha}"),
             target_commitish: metadata.target_commitish,
             metadata_url,
-            created_at: metadata.created_at,
             flag,
         }])
     })();
@@ -726,7 +724,6 @@ pub(crate) fn read_member_release_flags(
                     tag_name: "latest".into(),
                     target_commitish: String::new(),
                     metadata_url,
-                    created_at: None,
                     flag: Err(format!(
                         "release-flag-http-status-404 provider={provider}"
                     )),
@@ -743,7 +740,6 @@ pub(crate) fn read_member_release_flags(
                 tag_name: tag,
                 target_commitish: metadata.target_commitish,
                 metadata_url,
-                created_at: metadata.created_at,
                 flag,
             }]);
         }
@@ -765,7 +761,6 @@ pub(crate) fn read_member_release_flags(
             }
             let expected_sha = tag_sha.to_owned();
             let tag = release.tag_name.clone();
-            let created_at = Some(release.created_at.clone());
             let metadata_url = release_metadata_url_for_request(
                 &release_api(&request),
                 &request.owner,
@@ -813,7 +808,6 @@ pub(crate) fn read_member_release_flags(
                 tag_name: tag,
                 target_commitish: release.target_commitish.unwrap_or_default(),
                 metadata_url,
-                created_at,
                 flag: candidate_flag,
             });
         }
@@ -851,6 +845,7 @@ pub(crate) fn fetch_release_assets(
 ) -> Result<Option<ReleaseAssets>, String> {
     fetch_release_assets_inner(r, tag, asset_name, sidecar_name, false, true, false)
 }
+#[cfg(test)]
 pub(crate) fn fetch_release_assets_for_inspection(
     r: &ReleaseRequest,
     tag: &str,
@@ -928,14 +923,6 @@ fn fetch_release_asset_set_from_metadata(
     Ok((releases, created_at))
 }
 
-fn fetch_release_assets_for_pinned_inspection(
-    r: &ReleaseRequest,
-    tag: &str,
-    asset_name: &str,
-    sidecar_name: &str,
-) -> Result<Option<ReleaseAssets>, String> {
-    fetch_release_assets_inner(r, tag, asset_name, sidecar_name, true, false, true)
-}
 fn fetch_release_assets_inner(
     r: &ReleaseRequest,
     tag: &str,
@@ -1013,61 +1000,6 @@ fn fetch_release_assets_inner_with_created_at(
     )))
 }
 
-pub(crate) fn fetch_release_asset(
-    request: &ReleaseRequest,
-    tag: &str,
-    asset_name: &str,
-    apply: bool,
-) -> Result<crate::CmdResult, String> {
-    if !matches!(request.kind.as_str(), "forgejo-release" | "github-release")
-        || !safe_release_segment(tag)
-        || !safe_release_segment(&request.owner)
-        || !safe_release_segment(&request.repo)
-        || !safe_asset_name(asset_name)
-    {
-        return Ok(miss("release-declaration-incomplete"));
-    }
-    if !apply {
-        return Ok(crate::CmdResult {
-            ok: true,
-            code: 0,
-            stdout: format!("release-asset-planned tag={tag} asset={asset_name}"),
-            stderr: String::new(),
-        });
-    }
-    let Some(metadata) = (match lookup_release_metadata(request, tag) {
-        Ok(v) => v,
-        Err(e) => return Ok(miss(e)),
-    }) else {
-        return Ok(miss(format!("release-absent tag={tag}")));
-    };
-    if metadata.target_commitish != source_sha_from_release_tag(tag).unwrap_or(tag) {
-        return Ok(miss("fetch-artifact-release-commit-mismatch"));
-    }
-    let url = match release_asset_url(&metadata, tag, asset_name) {
-        Ok(v) => v,
-        Err(e) => return Ok(miss(e)),
-    };
-    let destination = request.cache_dir.join(asset_name);
-    let temp = request
-        .cache_dir
-        .join(format!(".{asset_name}.download-{}", unique_temp_suffix()));
-    let bytes = match download_release_asset(request, &url, asset_name, false) {
-        Ok(v) => v,
-        Err(e) => return Ok(miss(e)),
-    };
-    if let Err(e) = attest::scratch_write_new(&temp, &bytes, 0o644)
-        .and_then(|_| attest::engine_rename(&temp, &destination, true, true)) {
-        let _ = attest::scratch_remove(&temp);
-        return Ok(miss(format!("release-asset-promote-failed: {e}")));
-    }
-    Ok(crate::CmdResult {
-        ok: true,
-        code: 0,
-        stdout: String::new(),
-        stderr: String::new(),
-    })
-}
 fn release_metadata_url_for_request(api: &str, owner: &str, repo: &str, tag: &str) -> String {
     format!("{api}/repos/{owner}/{repo}/releases/tags/{tag}")
 }
@@ -1121,15 +1053,6 @@ fn inspection_curl_args(url: &str, output: &str) -> Vec<String> {
         url.into(),
     ]
 }
-fn miss(message: impl Into<String>) -> crate::CmdResult {
-    crate::CmdResult {
-        ok: false,
-        code: 22,
-        stdout: String::new(),
-        stderr: message.into(),
-    }
-}
-
 fn safe_release_segment(value: &str) -> bool {
     !value.is_empty()
         && value != "."
@@ -2017,6 +1940,7 @@ pub(crate) fn download_xenia_release(
 /// self-update lane. A flagless exact-SHA release is deliberately reported as
 /// absent so the caller can use its pinned source fallback; a present flag
 /// must be complete and bound to the exact admitted source SHA.
+#[cfg(test)]
 pub(crate) fn download_engine_release(
     component: &str,
     release_repo: &str,
@@ -2253,59 +2177,6 @@ pub(crate) fn download_release(
         other => other,
     }
 }
-pub(crate) fn download_latest_release(
-    component: &str,
-    release_repo: &str,
-    api_root: &str,
-    asset_name: &str,
-    sidecar_name: &str,
-    identity: &str,
-    release_schema_base: Option<&str>,
-) -> Result<Option<Download>, String> {
-    let mut download = download_latest_engine_release_for_assets(
-        component,
-        release_repo,
-        api_root,
-        asset_name,
-        sidecar_name,
-        None,
-        None,
-        release_schema_base,
-        None,
-    )?;
-    if let Some(download) = download.as_mut() {
-        download.identity = identity.to_owned();
-    }
-    Ok(download)
-}
-
-pub(crate) fn download_pinned_release(
-    component: &str,
-    release_repo: &str,
-    api_root: &str,
-    asset_name: &str,
-    sidecar_name: &str,
-    identity: &str,
-    pinned_release_sha: &str,
-    release_schema_base: Option<&str>,
-) -> Result<Download, String> {
-    if !validate_source_sha(pinned_release_sha) {
-        return Err("fetch-artifact-pinned-release-sha-invalid".into());
-    }
-    let pinned_release_sha = pinned_release_sha.to_ascii_lowercase();
-    download_release_with_pin(
-        component,
-        release_repo,
-        api_root,
-        asset_name,
-        sidecar_name,
-        identity,
-        release_schema_base,
-        Some(&pinned_release_sha),
-    )?
-    .ok_or_else(|| "fetch-artifact-pinned-release-missing".into())
-}
-
 const CADUCEUS_RELEASE_PROFILES: [&str; 5] = ["homeserver", "homeconsole", "hometv", "homesi", "specula"];
 
 fn fetch_exact_pinned_asset_set(
@@ -3222,187 +3093,6 @@ fn module_release_candidate_refusal(error: &str) -> bool {
         || error.starts_with("fetch-artifact-release-")
 }
 
-fn download_release_with_pin(
-    component: &str,
-    release_repo: &str,
-    api_root: &str,
-    asset_name: &str,
-    sidecar_name: &str,
-    identity: &str,
-    release_schema_base: Option<&str>,
-    pinned_release_sha: Option<&str>,
-) -> Result<Option<Download>, String> {
-    let (owner, repo) = release_repo
-        .split_once('/')
-        .ok_or_else(|| "fetch-artifact-release-repo-invalid".to_string())?;
-    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
-        return Err("fetch-artifact-release-repo-invalid".into());
-    }
-    validate_segment(component, "component")?;
-    validate_segment(asset_name, "asset-name")?;
-    validate_segment(sidecar_name, "sidecar-name")?;
-    let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
-    let credential_scope_found = credential.is_some();
-    let request = ReleaseRequest { own_forge: false,
-        kind: "forgejo-release".into(),
-        base_url: api_root.into(),
-        owner: owner.into(),
-        repo: repo.into(),
-        credential,
-        credential_host: crate::atoms::forge_credential::url_host(api_root),
-        credential_scope_found,
-        cache_dir: std::env::temp_dir().join(format!(
-            "harmonia-latest-release-{}",
-            unique_temp_suffix()
-        )),
-    };
-    let result = (|| {
-        let mut releases = lookup_published_releases(&request)?;
-        releases.sort_by(|left, right| {
-            right
-                .created_at_order
-                .cmp(&left.created_at_order)
-                .then_with(|| right.id.cmp(&left.id))
-        });
-        let mut saw_pinned_target = false;
-        for candidate in releases {
-            if let Some(pinned_release_sha) = pinned_release_sha {
-                if candidate.target_commitish.as_deref() != Some(pinned_release_sha) {
-                    continue;
-                }
-                saw_pinned_target = true;
-            }
-            if candidate.draft
-                || !candidate.has_asset(asset_name)
-                || !candidate.has_asset(sidecar_name)
-                || !candidate.has_asset("release.flag")
-            {
-                continue;
-            }
-            let expected_source_sha = if let Some(pinned_release_sha) = pinned_release_sha {
-                pinned_release_sha
-            } else {
-                let Some(tagged_source_sha) = source_sha_from_release_tag(&candidate.tag_name)
-                else {
-                    continue;
-                };
-                tagged_source_sha
-            };
-            let release_result = if pinned_release_sha.is_some() {
-                fetch_release_assets_for_pinned_inspection(
-                    &request,
-                    &candidate.tag_name,
-                    asset_name,
-                    sidecar_name,
-                )
-            } else {
-                fetch_release_assets_for_inspection(
-                    &request,
-                    &candidate.tag_name,
-                    asset_name,
-                    sidecar_name,
-                )
-            };
-            let release = match release_result {
-                Ok(Some(release)) => release,
-                Ok(None) => continue,
-                Err(error) if ineligible_release_error(&error) => continue,
-                Err(error) => return Err(error),
-            };
-            if release.target_commitish != expected_source_sha {
-                continue;
-            }
-            let Some(flag_bytes) = release.release_flag.as_deref() else {
-                continue;
-            };
-            let (source_sha, _version) =
-                match release_source_revision(&release, repo, release_schema_base) {
-                    Ok(value) => value,
-                    Err(_) => continue,
-                };
-            if source_sha != expected_source_sha {
-                continue;
-            }
-            let digest = crate::atoms::file_sha256(&release.artifact);
-            let Ok(sidecar_text) = String::from_utf8(release.sidecar) else {
-                continue;
-            };
-            if sidecar_text.trim_end_matches(['\r', '\n']) != format!("{digest}  {asset_name}") {
-                continue;
-            }
-            let flag: Value = match serde_json::from_slice(flag_bytes) {
-                Ok(flag) => flag,
-                Err(_) => continue,
-            };
-            let flag_digest_matches = if pinned_release_sha.is_some() {
-                flag.get("sha256")
-                    .map_or(true, |value| value.as_str() == Some(digest.as_str()))
-            } else {
-                flag.get("sha256")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| is_hex(value, 64))
-            };
-            let flag_environment_is_valid = if pinned_release_sha.is_some() {
-                flag.get("env_sha").map_or(true, |value| {
-                    value.as_str().is_some_and(|value| is_hex(value, 64))
-                })
-            } else {
-                flag.get("env_sha")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| is_hex(value, 64))
-            };
-            if !flag_digest_matches
-                || !flag_environment_is_valid
-                || !flag
-                    .get("pipeline_url")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.trim().is_empty())
-            {
-                continue;
-            }
-            return Ok(Some(Download {
-                manifest: Manifest {
-                    schema: MANIFEST_SCHEMA.into(),
-                    component: component.into(),
-                    source_sha,
-                    target: BUILD_TARGET.into(),
-                    sha256: digest,
-                    built_at: candidate.created_at,
-                    pipeline_url: release.metadata_url,
-                    env_sha: flag
-                        .get("env_sha")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    rustc_version: flag
-                        .get("rustc_version")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                },
-                bytes: release.artifact,
-                identity: identity.into(),
-            }));
-        }
-        if pinned_release_sha.is_some() && saw_pinned_target {
-            return Err("fetch-artifact-pinned-release-mismatch".into());
-        }
-        if pinned_release_sha.is_some() {
-            return Err("fetch-artifact-pinned-release-missing".into());
-        }
-        Ok(None)
-    })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
-    match result {
-        Err(error) if !credential_scope_found => {
-            let metadata_url = format!(
-                "{}/repos/{release_repo}/releases",
-                release_api_root(api_root)
-            );
-            Err(normalize_auth_required_error(&error, &metadata_url).unwrap_or(error))
-        }
-        other => other,
-    }
-}
-
 pub(crate) fn download_latest_engine_release(
     component: &str,
     release_repo: &str,
@@ -3644,6 +3334,7 @@ fn ineligible_release_error(error: &str) -> bool {
     .any(|prefix| error.starts_with(prefix))
 }
 
+#[cfg(test)]
 pub(crate) fn destination_identity(destination: &Path, source_sha: &str) -> bool {
     identity_matches(destination, source_sha, "liveness-marker", "caduceus")
 }

@@ -175,7 +175,6 @@ mod invocation_face {
         let key = super::atoms::r#do::InvocationKey::from_apply_or_timer(applies, Mint(()));
         let context = key.as_ref().map(|_| super::RunContext {
             run_id: super::run_id_from_stamp(),
-            profile: "production".into(),
             face: face.to_owned(),
             carrier: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::atoms::r#do::transaction::RunCarrier::default(),

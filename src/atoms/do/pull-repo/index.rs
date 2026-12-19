@@ -5,17 +5,19 @@
 //! declarations and compatibility types are exposed through the tool facade.
 
 use crate::atoms::git_artifact::{
-    self, scoped_request, source_attempt, CommandReceipt, Outcome, Request, SourceAttemptReceipt,
-    SourceCandidate, SourceCandidateKind, SourceOutcome, SourcePlan, SourceReceipt,
+    self, scoped_request, source_attempt, CommandReceipt, Request, SourceAttemptReceipt,
+    SourceCandidateKind, SourceOutcome, SourcePlan, SourceReceipt,
 };
+#[cfg(feature = "test-facade")]
+use crate::atoms::git_artifact::Outcome;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::atoms::git_artifact::{
-    credential_scope, git_command_context,
-};
+use crate::atoms::git_artifact::git_command_context;
+#[cfg(feature = "test-facade")]
+use crate::atoms::git_artifact::credential_scope;
 
 fn capture_git(request: &Request, args: &[&str], cwd: Option<&str>) -> CommandReceipt {
     let context = match git_command_context(request) {
@@ -37,6 +39,14 @@ fn capture_git(request: &Request, args: &[&str], cwd: Option<&str>) -> CommandRe
     )
 }
 
+#[derive(Debug, Default)]
+struct BearerPathPreparation {
+    changed: bool,
+    transcript: Vec<String>,
+}
+
+// Compatibility helper shared by pull-repo filesystem paths.
+#[cfg(feature = "test-facade")]
 pub(crate) fn preserved_non_git_path(path: &Path) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -49,6 +59,8 @@ pub(crate) fn preserved_non_git_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.non-git-preserved-{stamp}"))
 }
 
+// Compatibility implementation shared by pull-repo filesystem paths.
+#[cfg(feature = "test-facade")]
 pub(crate) fn apply(
     authorization: &crate::atoms::comparison::ActionAuthorization,
     _invocation: crate::atoms::r#do::InvocationKey,
@@ -65,17 +77,13 @@ pub(crate) fn apply(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(feature = "test-facade")]
 struct SyncResult {
     command: CommandReceipt,
     changed: bool,
 }
 
-#[derive(Debug, Default)]
-struct BearerPathPreparation {
-    changed: bool,
-    transcript: Vec<String>,
-}
-
+#[cfg(feature = "test-facade")]
 fn ownership_prepared_result(
     mut command: CommandReceipt,
     changed: bool,
@@ -92,29 +100,8 @@ fn ownership_prepared_result(
     SyncResult { command, changed }
 }
 
-fn clobber_dirty_destination(
-    request: &Request,
-    destination: &Path,
-    commit: &str,
-    paths: &[String],
-) -> Result<String, String> {
-    let cwd = destination
-        .to_str()
-        .ok_or_else(|| "destination-path-not-utf8".to_string())?;
-    let reset = capture_git(request, &["reset", "--hard", commit], Some(cwd));
-    if !reset.ok {
-        return Err(format!("dirty-destination-reset-failed: {}", reset.stderr));
-    }
-    let clean = capture_git(request, &["clean", "-fd"], Some(cwd));
-    if !clean.ok {
-        return Err(format!("dirty-destination-clean-failed: {}", clean.stderr));
-    }
-    Ok(format!(
-        "clobbered-dirty-destination; discarded_paths={}",
-        paths.join(", ")
-    ))
-}
-
+// Compatibility implementation shared by pull-repo filesystem paths.
+#[cfg(feature = "test-facade")]
 fn sync_repo(authorization: &crate::atoms::comparison::ActionAuthorization, request: &Request, observation: &crate::atoms::ask::pull_repo::PullRepoObservation) -> SyncResult {
     let mut initial_transcript = vec![
         format!("destination_type={}", observation.destination_kind),
@@ -371,6 +358,32 @@ fn sync_repo(authorization: &crate::atoms::comparison::ActionAuthorization, requ
     }
 }
 
+fn clobber_dirty_destination(
+    request: &Request,
+    destination: &Path,
+    commit: &str,
+    paths: &[String],
+) -> Result<String, String> {
+    let cwd = destination
+        .to_str()
+        .ok_or_else(|| "destination-path-not-utf8".to_string())?;
+    let reset = capture_git(request, &["reset", "--hard", commit], Some(cwd));
+    if !reset.ok {
+        return Err(format!("dirty-destination-reset-failed: {}", reset.stderr));
+    }
+    let clean = capture_git(request, &["clean", "-fd"], Some(cwd));
+    if !clean.ok {
+        return Err(format!("dirty-destination-clean-failed: {}", clean.stderr));
+    }
+    Ok(format!(
+        "clobbered-dirty-destination; discarded_paths={}",
+        paths.join(", ")
+    ))
+}
+
+
+// Ownership preparation shared by pull-repo filesystem paths.
+#[cfg(feature = "test-facade")]
 fn prepare_bearer_writable_path(authorization: &crate::atoms::comparison::ActionAuthorization, request: &Request) -> Result<BearerPathPreparation, String> {
     if unsafe { libc::geteuid() } != 0 {
         return Ok(BearerPathPreparation::default());
@@ -392,6 +405,7 @@ fn bearer_ids(bearer: &str) -> Result<(u32, u32), String> {
     Ok((passwd.pw_uid, passwd.pw_gid))
 }
 
+#[cfg(feature = "test-facade")]
 fn repair_tree_owned_by_bearer(
     authorization: &crate::atoms::comparison::ActionAuthorization,
     path: &Path,
@@ -1035,17 +1049,6 @@ fn source_hard_red(attempts: Vec<SourceAttemptReceipt>, changed: bool) -> Source
     }
 }
 
-pub(crate) fn git_pull(
-    authorization: &crate::atoms::comparison::ActionAuthorization,
-    invocation: crate::atoms::r#do::InvocationKey,
-    callback: impl FnOnce(
-        &crate::atoms::comparison::ActionAuthorization,
-        crate::atoms::r#do::InvocationKey,
-    ) -> Outcome,
-) -> Outcome {
-    callback(authorization, invocation)
-}
-
 pub(crate) fn git_acquire(
     authorization: &crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,
@@ -1079,7 +1082,7 @@ pub(crate) fn xenia_owner_ids(owner: &str) -> Result<(u32, u32), String> {
 
 /// Source orchestration is owned by the pull-repo Do atom.
 pub(crate) mod source_orchestration {
-    use crate::atoms::git_artifact::{self, Outcome, Request, SourceOutcome, SourcePlan, SourceCandidate, SourceCandidateKind, SourceReceipt, source_attempt};
+    use crate::atoms::git_artifact::{self, SourceOutcome, SourcePlan, SourceCandidateKind, source_attempt};
     use std::cell::RefCell;
     use std::path::PathBuf;
     use crate::{tools::comparison::{self}, CmdResult};
@@ -1107,27 +1110,6 @@ pub(crate) mod source_orchestration {
     }
     fn paths(value: &serde_json::Value) -> Result<Vec<String>, String> {
         serde_json::from_value(value.get("dirty_paths").cloned().unwrap_or(serde_json::Value::Null)).map_err(|error| format!("pull-repo-envelope-observation-invalid:dirty_paths:{error}"))
-    }
-    impl EnvelopeObservation for crate::atoms::ask::pull_repo::PullRepoObservation {
-        fn value(&self) -> serde_json::Value {
-            serde_json::json!({"destination_exists": self.destination_exists, "destination_kind": self.destination_kind,
-                "dirty": self.dirty, "local_head": self.local_head, "remote_head": self.remote_head,
-                "remote_url_matches": self.remote_url_matches, "destination_status": self.destination_status,
-                "dirty_paths": self.dirty_paths, "prior_branch": self.prior_branch, "remote_configured": self.remote_configured,
-                "local_credential_helpers_present": self.local_credential_helpers_present,
-                "credential_helpers_status_ok": self.credential_helpers_status_ok})
-        }
-        fn from_value(v: &serde_json::Value) -> Result<Self, String> {
-            let kind = match v.get("destination_kind").and_then(serde_json::Value::as_str) {
-                Some("git-checkout") => "git-checkout", Some("other") => "other", Some("absent") => "absent",
-                _ => return Err("pull-repo-envelope-observation-invalid:destination_kind".into()),
-            };
-            Ok(Self { destination_exists: boolean(v,"destination_exists")?, destination_kind: kind,
-                dirty: boolean(v,"dirty")?, local_head: optional_string(v,"local_head"), remote_head: optional_string(v,"remote_head"),
-                remote_url_matches: boolean(v,"remote_url_matches")?, destination_status: command(&v["destination_status"])?,
-                dirty_paths: paths(v)?, prior_branch: optional_string(v,"prior_branch"), remote_configured: boolean(v,"remote_configured")?,
-                local_credential_helpers_present: boolean(v,"local_credential_helpers_present")?, credential_helpers_status_ok: boolean(v,"credential_helpers_status_ok")? })
-        }
     }
     impl EnvelopeObservation for crate::atoms::ask::pull_repo::SourceObservation {
         fn value(&self) -> serde_json::Value {
@@ -1195,36 +1177,6 @@ pub(crate) mod source_orchestration {
             Err(error) => Err(error),
         }
     }
-pub(crate) fn plan(request: &Request) -> Outcome {
-    crate::atoms::ask::pull_repo::plan(request)
-}
-pub(crate) fn apply(
-    request: &Request,
-    invocation: crate::atoms::r#do::InvocationKey,
-) -> Outcome {
-    if !request.path.exists() {
-        let signal = format!("pull-repo-destination-absent {}; birth places the destination", request.path.display());
-        return Outcome { ok: false, changed: false, message: signal.clone(), command: CmdResult { ok: false, code: 2, stdout: String::new(), stderr: signal } };
-    }
-    let run = pull_envelope(
-        "pull-repo", &request.path, invocation, false,
-        || Ok::<_, String>(crate::atoms::ask::pull_repo::observe_request(request)),
-        crate::atoms::ask::pull_repo::compare_pull_repo,
-        |authorization, observation| Ok(crate::atoms::r#do::pull_repo::git_pull(
-            &authorization, invocation,
-            |authorization, invocation| crate::atoms::r#do::pull_repo::apply(authorization, invocation, request, observation),
-        )),
-        |outcome| serde_json::json!({"ok": outcome.ok, "changed": outcome.changed, "message": outcome.message, "command": outcome.command}),
-    );
-    match run {
-        Ok(crate::atoms::comparison::ComparisonRun::Current { .. }) => Outcome {
-            ok: true, changed: false, message: format!("git-artifact sync {} already current", request.path.display()),
-            command: CmdResult { ok: true, code: 0, stdout: "already-current".into(), stderr: String::new() },
-        },
-        Ok(crate::atoms::comparison::ComparisonRun::Moved { movement, .. }) => movement,
-        Err(error) => Outcome { ok: false, changed: false, message: error, command: CmdResult { ok: false, code: -1, stdout: String::new(), stderr: String::new() } },
-    }
-}
 pub(crate) fn acquire_source(
     plan: &SourcePlan,
     invocation: Option<crate::atoms::r#do::InvocationKey>,
@@ -1456,10 +1408,6 @@ fn parse_staged_marker(promotion: &str) -> Option<(usize, PathBuf)> {
     let index = promotion.lines().find_map(|line| line.strip_prefix("staged-source-index=")?.parse().ok())?;
     let path = promotion.lines().find_map(|line| line.strip_prefix("staged-source-path=").map(PathBuf::from))?;
     Some((index, path))
-}
-
-pub(crate) fn observe_source(plan: &SourcePlan) -> Option<SourceOutcome> {
-    crate::atoms::ask::pull_repo::observe_source_current(plan)
 }
 
 pub(crate) fn attest_source(log: &std::path::Path, value: &SourceOutcome) -> Result<(), String> {

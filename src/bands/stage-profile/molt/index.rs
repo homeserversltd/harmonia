@@ -1355,6 +1355,7 @@ fn export_one(
                             uid: None,
                             gid: None,
                             no_follow: source_tail.no_follow,
+                            #[cfg(feature = "test-facade")]
                             restore: None,
                         },
                     )

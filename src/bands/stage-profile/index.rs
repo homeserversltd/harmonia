@@ -596,11 +596,7 @@ fn materialize_from_source(
         &source_head,
         &safe_modules,
     )?;
-    let refreshed_identity = crate::atoms::r#do::transaction::RefreshedProfileIdentity {
-        profile_id: refreshed.id.clone(),
-        identity: refreshed.identity.clone(),
-        source_head: source_head.clone(),
-    };
+    let refreshed_identity = crate::atoms::r#do::transaction::RefreshedProfileIdentity {};
     let transaction_census = crate::atoms::r#do::transaction::TransactionCensus {
         profile_id: refreshed.id.clone(),
         profile_identity: refreshed.identity.clone(),
@@ -720,14 +716,11 @@ fn materialize_from_source(
     )?;
     if let Some(target_carrier) = carrier.or_else(|| context.map(|value| &value.carrier)) {
         let mut value = target_carrier.borrow_mut();
-        value.module_root_consistency =
-            Some(crate::atoms::r#do::transaction::ModuleRootConsistency {
-                source_root: source_modules_root.display().to_string(),
-                installed_root: installed_module_root.display().to_string(),
-                source_tree_sha256: source_tree_sha256.clone(),
-                installed_tree_sha256: installed_tree_sha256.clone(),
-                matches: source_tree_sha256 == installed_tree_sha256,
-            });
+        value.module_root_consistency = Some({
+            // The carrier records presence; retain the already computed proof inputs.
+            let _ = (&source_modules_root, &source_tree_sha256, &installed_tree_sha256);
+            crate::atoms::r#do::transaction::ModuleRootConsistency {}
+        });
     }
     Ok(refreshed)
 }

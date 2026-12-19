@@ -166,18 +166,6 @@ impl Seat {
         self.validate_kernel(&self.raw, envelope, self.id, false)
     }
 
-    pub(crate) fn validate_compatible(
-        &self,
-        envelope: &Value,
-        compatible_ids: &[&str],
-    ) -> Result<(), String> {
-        let declared = envelope.get("schema").and_then(Value::as_str);
-        if declared != Some(self.id) && !compatible_ids.iter().any(|id| Some(*id) == declared) {
-            return Err(format!("schema-foreign {}", self.id));
-        }
-        self.validate_kernel(&self.raw, envelope, self.id, true)
-    }
-
     /// Only the loaded seat names the frozen kernel. Additive fields are not
     /// projected away and schema-version equality is deliberately not a gate.
     pub(crate) fn validate(&self, envelope: &Value) -> Result<(), String> {
@@ -305,7 +293,6 @@ pub(crate) const DNS_RECORD_RECEIPT: &str = "harmonia.interactables.dns_record.r
 pub(crate) const HERMES_APPEARANCE_RECEIPT: &str = "harmonia.interactables.hermes_appearance.receipt.v1";
 #[derive(Debug)]
 pub(crate) struct InteractableSeats {
-    pub(crate) feed: Result<Seat, String>,
     pub(crate) ruyi_bump_receipt: Result<Seat, String>,
     pub(crate) dns_record_receipt: Result<Seat, String>,
     pub(crate) hermes_appearance_receipt: Result<Seat, String>,
@@ -315,25 +302,10 @@ static INTERACTABLE_SEATS: OnceLock<InteractableSeats> = OnceLock::new();
 
 pub(crate) fn interactables_at_start() -> &'static InteractableSeats {
     INTERACTABLE_SEATS.get_or_init(|| InteractableSeats {
-        feed: load_with_local_first(INTERACTABLE_FEED),
         ruyi_bump_receipt: load_with_local_first(RUYI_BUMP_RECEIPT),
         dns_record_receipt: load_with_local_first(DNS_RECORD_RECEIPT),
         hermes_appearance_receipt: load_with_local_first(HERMES_APPEARANCE_RECEIPT),
     })
-}
-
-pub(crate) fn emit_interactable_seat_signals() {
-    let seats = interactables_at_start();
-    for (id, seat) in [
-        (INTERACTABLE_FEED, &seats.feed),
-        (RUYI_BUMP_RECEIPT, &seats.ruyi_bump_receipt),
-        (DNS_RECORD_RECEIPT, &seats.dns_record_receipt),
-        (HERMES_APPEARANCE_RECEIPT, &seats.hermes_appearance_receipt),
-    ] {
-        if seat.is_err() {
-            eprintln!("schema-seat-unreachable {id}");
-        }
-    }
 }
 
 #[derive(Debug)]

@@ -3,11 +3,6 @@ use crate::CmdResult;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn probe(request: &crate::atoms::health::ProbeRequest<'_>) -> CmdResult {
-    let result = crate::atoms::health::curl_probe(request);
-    result
-}
-
 /// Explicit engine proof request.  The health organ owns the proof battery;
 /// renew-self only decides whether this request is required.
 pub(crate) struct ProofBatteryRequest<'a> {

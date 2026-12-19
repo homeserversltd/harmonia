@@ -9,7 +9,6 @@ pub(crate) struct Request<'a> {
     pub operation: &'a str,
     pub timezone: Option<&'a str>,
     pub state_url: Option<&'a str>,
-    pub state_path: Option<&'a str>,
     pub timeout_secs: u64,
 }
 
@@ -196,7 +195,6 @@ pub(crate) fn execute(
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
         }),
-        state_path: args.get("state_path").and_then(serde_json::Value::as_str),
         timeout_secs: timeout,
     };
     let result = run(&request, apply, invocation)?;

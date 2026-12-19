@@ -184,6 +184,8 @@ fn git_command_context_for_credential_source(
     Ok(GitCommandContext { env, config_args })
 }
 
+// Used by the feature-gated filesystem facade's pull-repo outcome.
+#[cfg(feature = "test-facade")]
 pub(crate) fn credential_scope(request: &Request) -> String {
     let credential = request
         .repo

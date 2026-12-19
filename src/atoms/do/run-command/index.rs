@@ -199,7 +199,6 @@ fn run_raw_bytes_with_timeout_and_limit(
 }
 
 fn set_nonblocking<T: std::os::fd::AsRawFd>(pipe: &T) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
     let fd = pipe.as_raw_fd();
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 {

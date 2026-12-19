@@ -5,9 +5,9 @@ use super::super::git_artifact::{
 };
 use crate::atoms::comparison::DiffDecision;
 use std::path::{Path, PathBuf};
-use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+// Constructed by the managed-files test facade and the retained pull-repo adapter.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PullRepoObservation {
     pub destination_exists: bool,
@@ -61,6 +61,8 @@ fn observe_head(request: &git_artifact::Request, cwd: Option<&str>) -> Option<St
     result.ok.then(|| result.stdout.trim().to_string()).filter(|v| git_artifact::is_lower_hex_sha(v))
 }
 
+// The managed-files test facade exercises this legacy comparison contract.
+#[allow(dead_code)]
 pub(crate) fn compare_pull_repo(observation: &PullRepoObservation) -> DiffDecision {
     if observation.destination_exists
         && !observation.dirty
@@ -72,6 +74,8 @@ pub(crate) fn compare_pull_repo(observation: &PullRepoObservation) -> DiffDecisi
     { DiffDecision::Empty } else { DiffDecision::Different }
 }
 
+// The managed-files test facade exercises this observation contract.
+#[allow(dead_code)]
 pub(crate) fn observe_request(request: &git_artifact::Request) -> PullRepoObservation {
     let destination_exists = request.path.join(".git").exists();
     let destination_kind = if request.path.join(".git").is_dir() { "git-checkout" } else if request.path.exists() { "other" } else { "absent" };
@@ -143,99 +147,6 @@ pub(crate) fn observe_source_candidate(plan: &SourcePlan, candidate: &git_artifa
         _ => false,
     };
     SourceObservation { dirty, local_head, remote_head, remote_url_matches, destination_status, destination_is_git_checkout, dirty_paths, expected_matches, destination_is_ancestor }
-}
-
-pub(crate) fn observe_request_current(
-    request: &crate::atoms::git_artifact::Request,
-) -> Option<crate::atoms::git_artifact::Outcome> {
-    if !request.path.join(".git").exists() {
-        return None;
-    }
-    let cwd = request.path.to_str()?;
-    let before = git_observe(request, &["rev-parse", "HEAD"], Some(cwd));
-    if !before.ok {
-        return None;
-    }
-    let dirty = git_observe(
-        request,
-        &["status", "--porcelain", "--", ".", ":(exclude).worktrees"],
-        Some(cwd),
-    );
-    if !dirty.ok || !dirty.stdout.trim().is_empty() {
-        return None;
-    }
-    let configured = git_observe(request, &["remote", "get-url", &request.remote], Some(cwd));
-    if !configured.ok
-        || request
-            .repo
-            .as_deref()
-            .is_some_and(|repo| configured.stdout.trim() != repo)
-    {
-        return None;
-    }
-    let remote_url = configured.stdout.trim().to_string();
-    let helpers = git_observe(
-        request,
-        &["config", "--local", "--get-all", "credential.helper"],
-        Some(cwd),
-    );
-    if helpers.ok && !helpers.stdout.trim().is_empty() {
-        return None;
-    }
-    if !helpers.ok && helpers.code != 1 {
-        return None;
-    }
-    let reference = format!("refs/heads/{}", request.branch);
-    let remote = git_observe(
-        request,
-        &["ls-remote", "--refs", &remote_url, &reference],
-        None,
-    );
-    let remote_sha = remote
-        .ok
-        .then(|| crate::atoms::git_artifact::parse_declared_remote_head(&remote.stdout, &reference))
-        .flatten()?;
-    if remote_sha != before.stdout.trim() {
-        return None;
-    }
-    Some(crate::atoms::git_artifact::Outcome {
-        ok: true,
-        changed: false,
-        message: format!("git-artifact sync {}", request.path.display()),
-        command: crate::atoms::git_artifact::CommandReceipt {
-            ok: true,
-            code: 0,
-            stdout: format!(
-                "before={}\\nafter={}\\nls-remote --refs {} {}\\nno fetch; already current",
-                before.stdout.trim(),
-                before.stdout.trim(),
-                remote_url,
-                reference
-            ),
-            stderr: String::new(),
-        },
-    })
-}
-
-pub(crate) fn plan(
-    request: &crate::atoms::git_artifact::Request,
-) -> crate::atoms::git_artifact::Outcome {
-    let command = if request.path.join(".git").exists() {
-        git_observe(request, &["status", "--short"], request.path.to_str())
-    } else {
-        crate::atoms::git_artifact::CommandReceipt {
-            ok: true,
-            code: 0,
-            stdout: format!("planned clone/update path={}", request.path.display()),
-            stderr: String::new(),
-        }
-    };
-    crate::atoms::git_artifact::Outcome {
-        ok: command.ok,
-        changed: false,
-        message: format!("git-artifact planned {}", request.path.display()),
-        command,
-    }
 }
 
 // Git observation lives in Ask.  The pull-repo deed may consume these

@@ -27,55 +27,8 @@ fn fail_step(modules: &mut std::collections::BTreeMap<String, ModuleObservation>
     errors.push(json!({"module":module,"step":step,"signal":signal}));
 }
 
-fn response_error(signal: &'static str) -> Value {
-    json!({"schema":"harmonia.update.check.v1","ok":false,"pending":null,
-        "first_missing_signal":signal,"checked_at":checked_at(),
-        "wearing":{"profile":null,"harmonia_sha":option_env!("HARMONIA_BUILD_SHA"),"caduceus_sha":null,"set_digest":null},
-        "modules":null,"software":null,"config":null,"interactables":null,"last_run":null,
-        "freshness":"relative-to-cached-package-indexes","index_refresh":"never",
-        "coverage":"profile could not be resolved"})
-}
-
 fn checked_at() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
-}
-
-fn emit(value: Value, code: i32) -> i32 {
-    println!("{}", value);
-    code
-}
-
-/// Intercept before any invocation seats or apply dispatch can be reached.
-pub(crate) fn invoke_check(args: &[String]) -> Option<i32> {
-    if args.first().map(String::as_str) != Some("update") || !args.iter().any(|a| a == "--check") {
-        return None;
-    }
-    Some(match parse_check_args(&args[1..]) {
-        Ok(()) => match observe_value() {
-            Ok(value) => {
-                let code = if value["pending"] == true { 0 } else { 7 };
-                emit(value, code)
-            }
-            Err(_) => emit(response_error("update-check-profile-unavailable"), 1),
-        },
-        Err(_) => emit(response_error("update-check-arguments-invalid"), 1),
-    })
-}
-
-fn parse_check_args(args: &[String]) -> Result<(), String> {
-    let mut check_count = 0;
-    let mut apply = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--check" => { check_count += 1; i += 1; }
-            "--apply" => { apply = true; i += 1; }
-            "--receipt-dir" => return Err("update-check-receipt-dir-unsupported-no-write-query".into()),
-            _ => return Err("update-check-argument-unsupported".into()),
-        }
-    }
-    if check_count != 1 || apply { return Err("update-check-arguments-invalid".into()); }
-    Ok(())
 }
 
 fn interactables() -> Result<Option<Value>, String> {

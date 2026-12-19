@@ -2,7 +2,6 @@
 use super::transaction::{Target, UpdatePlan};
 use crate::atoms::r#do::InvocationKey;
 use crate::atoms::ask::change_unit::ServiceStateSnapshot;
-use crate::*;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1660,6 +1659,8 @@ pub(crate) enum TransactionState {
     Committed,
     RolledBack,
     RollbackIncomplete,
+    // Retained because the public update-set schema lists this exact wire value.
+    #[allow(dead_code)]
     RefusedForeignPostImage,
 }
 #[derive(Clone, Debug, Serialize)]

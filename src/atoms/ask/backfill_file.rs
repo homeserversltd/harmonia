@@ -60,7 +60,6 @@ pub(crate) struct HotfixFileBackfillOutcome {
 
 #[derive(Debug)]
 pub(crate) struct BackfillFileOutcome {
-    pub observation: BackfillFileObservation,
     pub movement: BackfillFileMovement,
     pub receipt: Receipt,
     pub hotfix_receipt: HotfixFileBackfillOutcome,

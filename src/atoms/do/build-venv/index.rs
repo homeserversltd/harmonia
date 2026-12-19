@@ -1,19 +1,7 @@
 //! Build-venv atom: owns dependency installation and state custody.
 use crate::atoms::r#do::InvocationKey;
 use crate::atoms::comparison::ActionAuthorization;
-use crate::OperationOutcome;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-#[derive(Debug, Clone)]
-pub(crate) struct Plan {
-    pub venv: PathBuf,
-    pub source_root: PathBuf,
-    pub source_patterns: Vec<String>,
-    pub receipt_dir: PathBuf,
-    pub receipt_name: String,
-    pub timeout_secs: u64,
-}
 
 pub(crate) fn converge(
     authorization: &ActionAuthorization,

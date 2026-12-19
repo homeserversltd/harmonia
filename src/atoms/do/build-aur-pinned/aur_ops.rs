@@ -1,6 +1,4 @@
-pub(crate) use crate::atoms::ask::build_aur_pinned::{
-    ArtifactLockObservation, Observation, Verdict,
-};
+pub(crate) use crate::atoms::ask::build_aur_pinned::{Observation, Verdict};
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use crate::OperationOutcome;
 use std::collections::BTreeMap;

@@ -1,6 +1,5 @@
 //! Typed copy-file actuator: explicit authorization, invocation, and mutation inputs.
 use crate::atoms::r#do::InvocationKey;
-use crate::atoms::{Drift, Receipt};
 use crate::atoms::comparison::ActionAuthorization;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
@@ -20,6 +19,9 @@ pub(crate) struct Plan {
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub no_follow: bool,
+    // The feature-gated filesystem facade still constructs this field.
+    #[cfg(feature = "test-facade")]
+    #[allow(dead_code)]
     pub restore: Option<PathBuf>,
 }
 pub(crate) fn copy(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Result<(), String> {

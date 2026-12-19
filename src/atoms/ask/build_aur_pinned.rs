@@ -1,6 +1,6 @@
 use std::path::Path;
 
-pub(crate) use probe::{ArtifactLockObservation, Observation, Verdict};
+pub(crate) use probe::{Observation, Verdict};
 
 pub(crate) fn check(
     package: &str,
@@ -122,19 +122,11 @@ pub(crate) mod probe {
         InstalledPackageObservation::Installed(version.to_string())
     }
 
-    pub(crate) fn installed_version(package: &str) -> Option<String> {
-        match observe_installed_package(package) {
-            InstalledPackageObservation::Installed(version) => Some(version),
-            InstalledPackageObservation::Absent | InstalledPackageObservation::ProbeFailed(_) => None,
-        }
-    }
-
     #[derive(Debug, Clone)]
     pub(crate) struct ArtifactLockObservation {
         pub ok: bool,
         pub artifact_count: usize,
         pub first_missing_signal: String,
-        pub artifacts: Vec<serde_json::Value>,
         pub receipt: serde_json::Value,
     }
 
@@ -202,21 +194,8 @@ pub(crate) mod probe {
             ok,
             artifact_count: entries.len(),
             first_missing_signal,
-            artifacts: receipt["artifacts"].as_array().cloned().unwrap_or_default(),
             receipt,
         })
     }
 
-    fn sanitize(value: &str) -> String {
-        value
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || character == '-' {
-                    character
-                } else {
-                    '-'
-                }
-            })
-            .collect()
-    }
 }

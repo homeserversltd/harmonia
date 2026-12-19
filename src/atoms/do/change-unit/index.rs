@@ -1,6 +1,6 @@
 use crate::atoms::comparison::ActionAuthorization;
 use crate::atoms::r#do::InvocationKey;
-use crate::atoms::{CommandObservation, Drift, Receipt};
+use crate::atoms::CommandObservation;
 #[cfg(any(test, feature = "test-facade"))]
 use std::env;
 use std::time::Duration;
@@ -50,38 +50,6 @@ fn systemctl_program() -> String {
     "/usr/bin/systemctl".into()
 }
 
-pub(crate) fn unit_change(
-    authorization: ActionAuthorization,
-    invocation: InvocationKey,
-    unit: &str,
-    verb: UnitVerb,
-) -> Result<Receipt, String> {
-    let program = systemctl_program();
-    let args = verb
-        .argv()
-        .iter()
-        .map(|arg| (*arg).to_owned())
-        .chain(verb.targets_unit().then(|| unit.to_owned()))
-        .collect::<Vec<_>>();
-    let result = unit_change_scoped(
-        authorization,
-        invocation,
-        unit,
-        verb,
-        false,
-        None,
-        30,
-    )?;
-    Ok(Receipt {
-        atom: "do".into(),
-        ok: result.ok,
-        drift: Drift::Current,
-        message: format!(
-            "program={program}; args={args:?}; code={:?}; stdout={:?}; stderr={:?}",
-            result.code, result.stdout, result.stderr
-        ),
-    })
-}
 pub(crate) fn restore_service_state(
     invocation: InvocationKey,
     state_before: &crate::atoms::ask::change_unit::ServiceStateSnapshot,

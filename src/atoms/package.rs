@@ -140,6 +140,7 @@ pub(crate) enum IdentityChange {
     Incomparable { before: String, after: String, first_blocker: String },
 }
 
+#[cfg(test)]
 pub(crate) fn identity_change(before: &str, after: &str) -> IdentityChange {
     if before == after { return IdentityChange::Unchanged; }
     if before.trim().is_empty() || after.trim().is_empty() {

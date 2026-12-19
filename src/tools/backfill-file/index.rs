@@ -177,7 +177,6 @@ pub(crate) fn execute(request: BackfillFileRequest<'_>) -> Result<BackfillFileOu
     let receipt = receipt::receipt(request.path, drift, &movement);
     let hotfix_receipt = receipt::hotfix_receipt(request.path, movement.changed());
     Ok(BackfillFileOutcome {
-        observation,
         movement,
         receipt,
         hotfix_receipt,

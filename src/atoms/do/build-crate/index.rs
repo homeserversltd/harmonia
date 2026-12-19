@@ -1,6 +1,6 @@
-use crate::atoms::comparison::{self, ActionAuthorization};
+use crate::atoms::comparison::ActionAuthorization;
 use crate::atoms::r#do::InvocationKey;
-use crate::atoms::{CommandObservation, Drift, Receipt};
+use crate::atoms::CommandObservation;
 use std::path::Path;
 use std::time::Duration;
 

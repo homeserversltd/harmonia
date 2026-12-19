@@ -283,6 +283,7 @@ pub(crate) fn validate_perspective(perspective: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn seed_perspective_for(
     identity: LocalIdentity,
     profile: crate::Profile,

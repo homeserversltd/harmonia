@@ -1,10 +1,4 @@
-//! Compatibility forwarding for the pull-repo tool.
-pub(crate) fn plan(request: &crate::atoms::git_artifact::Request) -> crate::atoms::git_artifact::Outcome {
-    crate::atoms::r#do::pull_repo::source_orchestration::plan(request)
-}
-pub(crate) fn apply(request: &crate::atoms::git_artifact::Request, invocation: &crate::atoms::r#do::InvocationKey) -> crate::atoms::git_artifact::Outcome {
-    crate::atoms::r#do::pull_repo::source_orchestration::apply(request, *invocation)
-}
+//! Pull-repo source acquisition tool boundary.
 pub(crate) fn acquire_source(plan: &crate::atoms::git_artifact::SourcePlan, invocation: Option<&crate::atoms::r#do::InvocationKey>) -> crate::atoms::git_artifact::SourceOutcome {
     crate::atoms::r#do::pull_repo::source_orchestration::acquire_source(plan, invocation.copied())
 }

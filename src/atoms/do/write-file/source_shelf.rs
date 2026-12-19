@@ -2,7 +2,7 @@
 use crate::atoms::comparison::ActionAuthorization;
 use crate::atoms::r#do::InvocationKey;
 use crate::atoms::{Drift, Receipt};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
@@ -92,15 +92,6 @@ fn sweep_envelope<Movement: SweepMovement>(
     }
 }
 
-fn receipt(message: String) -> Receipt {
-    Receipt {
-        atom: "do".into(),
-        ok: true,
-        drift: Drift::Current,
-        message,
-    }
-}
-
 pub(crate) fn remove_file(
     a: &ActionAuthorization,
     i: &InvocationKey,
@@ -173,7 +164,6 @@ fn remove_tree(
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use similar::TextDiff;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, PathBuf};
 

@@ -8,8 +8,6 @@ use std::path::Path;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CollisionPolicy {
     Refuse,
-    ReplaceRegularFile,
-    ReplaceEmptyDirectory,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outcome {
@@ -80,17 +78,6 @@ fn converge_with_scratch(
             return Err("make-link-target-collision-directory".into());
         }
         ("other", _) => return Err("make-link-target-collision-other".into()),
-        ("directory", CollisionPolicy::ReplaceEmptyDirectory)
-            if fs::read_dir(link)
-                .map_err(|e| e.to_string())?
-                .next()
-                .is_some() =>
-        {
-            return Err("make-link-target-directory-not-empty".into());
-        }
-        ("directory", CollisionPolicy::ReplaceRegularFile) => {
-            return Err("make-link-target-collision-directory".into());
-        }
         _ => {}
     }
     let n = link.file_name().and_then(|v| v.to_str()).unwrap_or("link");

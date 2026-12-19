@@ -270,7 +270,7 @@ pub(crate) fn owner_acceptance(
 }
 
 /// Capability confined to safe-mode shadow construction and cleanup.
-pub(super) struct ShadowWitness(());
+pub(crate) struct ShadowWitness(());
 
 pub(super) fn shadow_witness() -> ShadowWitness {
     ShadowWitness(())
@@ -451,19 +451,6 @@ pub(crate) fn cleanup_stale_temporaries_for_target(target: &Path) -> Result<usiz
 }
 
 static ENGINE_STATE_BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-fn engine_state_backup_path(target: &Path) -> PathBuf {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    let name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("state");
-    let sequence = ENGINE_STATE_BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    parent.join(format!(
-        ".projectio-engine-state-{}-{sequence}-{name}.backup",
-        std::process::id()
-    ))
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileIdentity {
@@ -1117,39 +1104,6 @@ fn restore_existing_engine_state(
     result
 }
 
-fn restore_created_engine_state(
-    target: &Path,
-    backup_path: &Path,
-    target_identity: Option<FileIdentity>,
-    backup_created: bool,
-) -> Result<(), String> {
-    match target_identity {
-        Some(identity) => match fs::symlink_metadata(target) {
-            Ok(metadata) if metadata.file_type().is_file() && file_identity(&metadata) == identity => {
-                fs::remove_file(target).map_err(|error| io_error("state-restore-target", target, error))?;
-            }
-            Ok(_) => return Err(format!("projectio-state-restore-target-changed {}", target.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error("state-restore-target-stat", target, error)),
-        },
-        None => return Err(format!("projectio-state-restore-target-identity-unavailable {}", target.display())),
-    }
-    if let Some(parent) = target.parent() {
-        fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| io_error("state-restore-parent-sync", parent, error))?;
-    }
-    match fs::symlink_metadata(target) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(_) => return Err(format!("projectio-state-restore-target-remains {}", target.display())),
-        Err(error) => return Err(io_error("state-restore-target-recheck", target, error)),
-    }
-    if backup_created {
-        remove_engine_state_backup(backup_path)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn act_strike(
     auth: &crate::atoms::comparison::ActionAuthorization,
     target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32,
@@ -1413,16 +1367,6 @@ pub(crate) fn act_fd_write<'a>(w: impl Into<PenWitness<'a>>, file: &File, bytes:
         }
     }
     Ok(())
-}
-
-pub(crate) fn act_at_open_write<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name: &std::ffi::OsStr) -> std::io::Result<File> {
-    let name = pen_name(name)?;
-    let _ = w.into().lane();
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDWR | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
-    if fd < 0 { return Err(std::io::Error::last_os_error()); }
-    let file = unsafe { File::from_raw_fd(fd) };
-    if !file.metadata()?.is_file() { return Err(pen_error("open-write-at", None)); }
-    Ok(file)
 }
 
 fn cleanup_created_at(dir: &File, name: &std::ffi::CString, file: &File, directory: bool) {
@@ -1718,21 +1662,6 @@ pub(crate) fn act_scratch_link_owner<'a>(w: impl Into<ScratchWitness<'a>>, path:
     Ok(())
 }
 
-/// Restore a mode under the sealed rollback witness, recording real changes.
-pub(crate) fn rollback_mode(_w: &RollbackWitness, path: &Path, mode: u32) -> std::io::Result<()> {
-    check_act_path(path)?;
-    let before = fs::symlink_metadata(path)?;
-    if before.file_type().is_symlink() { return Err(std::io::Error::other(format!("projectio-mode-symlink-refused {}", path.display()))); }
-    let changed = before.mode() & 0o7777 != mode & 0o7777;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    let matches = fs::symlink_metadata(path).is_ok_and(|after| !after.file_type().is_symlink()
-        && after.dev() == before.dev() && after.ino() == before.ino()
-        && after.mode() & 0o7777 == mode & 0o7777);
-    if changed { crate::atoms::touch::record_lane(path, "known-good"); }
-    if !matches { return Err(act_mismatch("mode", path)); }
-    Ok(())
-}
-
 pub(crate) fn act_scratch_write_new<'a>(w: impl Into<ScratchWitness<'a>>, path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     w.into().hold(); check_act_path(path)?;
     let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
@@ -1851,61 +1780,6 @@ fn put_file(target: &Path, bytes: &[u8], mode: u32, uid: Option<u32>, gid: Optio
     result
 }
 
-// Unlike create_dir_all, each successful mkdir is recorded before readback.
-fn witnessed_directories(path: &Path, lane: &'static str) -> std::io::Result<()> {
-    check_act_path(path)?;
-    let mut missing = Vec::new();
-    for p in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-        match fs::symlink_metadata(p) {
-            Ok(m) if m.is_dir() => break,
-            Ok(_) => return Err(std::io::Error::other(format!("projectio-parent-not-directory {}", p.display()))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(p.to_path_buf()),
-            Err(e) => return Err(e),
-        }
-    }
-    for p in missing.iter().rev() {
-        match fs::create_dir(p) {
-            Ok(()) => crate::atoms::touch::record_made_directory(p, lane),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) => continue,
-            Err(e) => return Err(e),
-        }
-        if !fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) { return Err(act_mismatch("make-dir", p)); }
-    }
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) { return Err(act_mismatch("make-dir", path)); }
-    Ok(())
-}
-
-pub(crate) fn rollback_make_dir(_w: &RollbackWitness, path: &Path) -> std::io::Result<()> { witnessed_directories(path, "known-good") }
-
-pub(crate) fn rollback_symlink(w: &RollbackWitness, text: &Path, path: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    check_act_path(path)?;
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    let temp = loop {
-        let sequence = ENGINE_STATE_BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!(".projectio-link-{}-{sequence}", std::process::id()));
-        check_act_path(&temp)?;
-        match std::os::unix::fs::symlink(text, &temp) {
-            Ok(()) => break temp,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
-    let result = (|| {
-        let c = std::ffi::CString::new(temp.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        if unsafe { libc::lchown(c.as_ptr(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
-        let staged = fs::symlink_metadata(&temp)?;
-        if !staged.file_type().is_symlink() || (uid != !0 && staged.uid() != uid) || (gid != !0 && staged.gid() != gid) || fs::read_link(&temp)? != text { return Err(act_mismatch("symlink-stage", &temp)); }
-        fs::rename(&temp, path)?;
-        crate::atoms::touch::record_lane(path, "known-good");
-        let actual = fs::symlink_metadata(path)?;
-        if !actual.file_type().is_symlink() || file_identity(&actual) != file_identity(&staged) || (uid != !0 && actual.uid() != uid) || (gid != !0 && actual.gid() != gid) || fs::read_link(path)? != text { return Err(act_mismatch("symlink", path)); }
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::remove_file(&temp); }
-    let _ = w;
-    result
-}
 pub(crate) fn owner_remove_if_current(_w: &OwnerAcceptance, path: &Path, expected: &[u8], scratch: bool) -> std::io::Result<()> { remove_if_claimed(path, expected, scratch, "interactable") }
 
 pub(crate) fn act_put(_auth: &crate::atoms::comparison::ActionAuthorization, target: &Path, bytes: &[u8], mode: Option<u32>, uid: Option<u32>, gid: Option<u32>) -> std::io::Result<()> {

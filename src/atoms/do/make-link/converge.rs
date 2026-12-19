@@ -73,14 +73,6 @@ fn check_rename_paths(left: &Path, right: &Path) -> Result<(), String> {
         .map_err(|_| "symlink-converge-rename-path-invalid".to_string())?;
     Ok(())
 }
-pub(crate) fn remove_file(
-    a: &ActionAuthorization,
-    i: &InvocationKey,
-    path: &Path,
-) -> Result<(), String> {
-    crate::atoms::r#do::projectio::act_remove(a, path, false).map_err(|e| e.to_string())?;
-    receipt(a, i, format!("removed file {}", path.display()))
-}
 pub(crate) fn remove_scratch_file(a: &ActionAuthorization, i: &InvocationKey, path: &Path) -> Result<(), String> {
     crate::atoms::r#do::projectio::act_remove(a, path, true).map_err(|e| e.to_string())?;
     receipt(a, i, format!("removed file {}", path.display()))

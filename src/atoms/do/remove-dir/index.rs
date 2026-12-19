@@ -1,6 +1,5 @@
 //! Exact directory image capture/removal/restoration; symlink-safe and byte-preserving.
 use crate::atoms::r#do::InvocationKey;
-use crate::atoms::{Drift, Receipt};
 use crate::atoms::comparison::ActionAuthorization;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -15,21 +14,9 @@ pub(crate) fn remove_tree(authorization: ActionAuthorization, invocation: Invoca
 }
 
 #[allow(dead_code)]
-pub(crate) fn remove_empty(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
-    let _ = invocation;
-    crate::atoms::r#do::projectio::act_remove_tree(&authorization, path, crate::atoms::r#do::projectio::RemoveTree::Empty, false)
-}
-
-#[allow(dead_code)]
 pub(crate) fn remove_scratch_tree(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
     crate::atoms::r#do::projectio::act_scratch_remove_tree(&authorization, path)
-}
-
-#[allow(dead_code)]
-pub(crate) fn remove_scratch_dir(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
-    let _ = invocation;
-    crate::atoms::r#do::projectio::act_scratch_remove_dir(&authorization, path)
 }
 
 static RESTORE_LINK_NONCE: AtomicU64 = AtomicU64::new(0);

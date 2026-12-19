@@ -118,16 +118,6 @@ pub(crate) fn write_guard_receipts(
     write_json(&receipt_dir.join(format!("{name}.json")), &standard)
 }
 
-
-pub(crate) fn write_package_receipt(
-    receipt_dir: &Path,
-    name: &str,
-    action: &str,
-    outcome: &OperationOutcome,
-) -> Result<(), String> {
-    write_package_receipt_with_backend(receipt_dir, name, action, outcome, PackageBackend::Pacman)
-}
-
 pub(crate) fn write_package_receipt_with_backend(
     receipt_dir: &Path,
     name: &str,

@@ -137,8 +137,6 @@ pub(crate) mod install_aur_pinned;
 pub(crate) mod replace_process;
 #[path = "set_clock.rs"]
 pub(crate) mod set_clock;
-#[path = "write_file.rs"]
-pub(crate) mod write_file;
 use super::Receipt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -255,61 +253,6 @@ pub(crate) fn scratch_write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io
     Ok(())
 }
 
-/// Copy a regular source to a newly published, verified scratch inode.
-pub(crate) fn scratch_copy(source: &Path, target: &Path, mode: Option<u32>) -> std::io::Result<()> {
-    use std::io::Read;
-    use std::os::unix::ffi::OsStrExt;
-
-    fn read_regular(path: &Path) -> std::io::Result<(Vec<u8>, fs::Metadata)> {
-        scratch_check_path(path)?;
-        let mut file = OpenOptions::new().read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() { return Err(std::io::Error::other("projectio-source-not-regular")); }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok((bytes, metadata))
-    }
-
-    scratch_check_path(source)?;
-    scratch_check_path(target)?;
-    let (bytes, source_metadata) = read_regular(source)?;
-    let mode = mode.unwrap_or(source_metadata.mode() & 0o7777);
-    let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("target");
-    let mut temporary = None;
-    for sequence in 0..1000u32 {
-        let path = parent.join(format!(".projectio-{}-{sequence}-{name}", std::process::id()));
-        match OpenOptions::new().write(true).read(true).create_new(true).open(&path) {
-            Ok(file) => { temporary = Some((file, path)); break; }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(std::io::Error::other(format!("projectio-temp-create {}: {error}", path.display()))),
-        }
-    }
-    let (mut file, path) = temporary.ok_or_else(|| std::io::Error::other(format!("projectio-temp-create-exhausted {}", parent.display())))?;
-    let result = (|| {
-        file.write_all(&bytes)?;
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
-        file.sync_all()?;
-        let staged = file.metadata()?;
-        let from = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        let to = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        #[cfg(target_os = "linux")]
-        let rc = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
-        #[cfg(not(target_os = "linux"))]
-        let rc = { let _ = (from, to); -1 };
-        if rc != 0 { return Err(std::io::Error::last_os_error()); }
-        File::open(parent)?.sync_all()?;
-        let (actual, metadata) = read_regular(target)?;
-        if actual != bytes || (metadata.dev(), metadata.ino()) != (staged.dev(), staged.ino())
-            || metadata.mode() & 0o7777 != mode & 0o7777 {
-            return Err(scratch_mismatch("put", target));
-        }
-        Ok(())
-    })();
-    if result.is_err() { let _ = fs::remove_file(&path); }
-    result
-}
 fn scratch_file_readback(path: &Path, bytes: &[u8], mode: u32) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o7777 == mode & 0o7777)
         && fs::read(path).is_ok_and(|b| b == bytes)
@@ -740,16 +683,12 @@ pub(crate) fn engine_at_rename(from_dir: &File, from_name: &std::ffi::OsStr, to_
 }
 
 pub(crate) fn put_engine_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
-    engine_put_file_owned(target, bytes, mode, uid, gid, false)
+    engine_put_file_owned(target, bytes, mode, uid, gid)
 }
 
-pub(crate) fn replace_engine_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
-    engine_put_file_owned(target, bytes, mode, uid, gid, true)
-}
-
-fn engine_put_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32, allow_leaf_symlink: bool) -> std::io::Result<()> {
+fn engine_put_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: u32) -> std::io::Result<()> {
     use std::io::Read;
-    engine_check_path(target, allow_leaf_symlink)?;
+    engine_check_path(target, false)?;
     cleanup_engine_temporaries(target).map_err(std::io::Error::other)?;
     let parent = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("target");
@@ -1688,83 +1627,6 @@ fn transaction_value(
     }
     if let Some(step) = failed_step { value["failed_step"] = json!(step); }
     value
-}
-
-pub(crate) fn augment_run_json_with_stamp(
-    dir: &Path,
-    evidence: &SyzygyEvidence,
-) -> Result<(), String> {
-    let path = dir.join("run.json");
-    let bytes = fs::read(&path).map_err(|error| {
-        format!(
-            "transaction-run-json-read-failed {}: {error}",
-            path.display()
-        )
-    })?;
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-        format!(
-            "transaction-run-json-parse-failed {}: {error}",
-            path.display()
-        )
-    })?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| format!("transaction-run-json-not-object {}", path.display()))?;
-    object.insert(
-        "stamp_verdict".into(),
-        evidence
-            .stamp_verdict
-            .clone()
-            .map(serde_json::Value::String)
-            .unwrap_or(serde_json::Value::Null),
-    );
-    object.insert(
-        "stamp_sha".into(),
-        evidence
-            .stamp_sha
-            .clone()
-            .map(serde_json::Value::String)
-            .unwrap_or(serde_json::Value::Null),
-    );
-    object.insert(
-        "stamp_signal".into(),
-        serde_json::Value::String(evidence.stamp_signal.clone()),
-    );
-    object.insert(
-        "wukong_staff_stamp".into(),
-        evidence
-            .observations
-            .get("wukong_staff_stamp")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null),
-    );
-    if let Some(fire_seal) = evidence.observations.get("wukong_fire_seal") {
-        object.insert("wukong_fire_seal".into(), fire_seal.clone());
-    } else {
-        object.remove("wukong_fire_seal");
-    }
-    object.insert(
-        "wukong_staff_member_sources".into(),
-        evidence
-            .observations
-            .get("wukong_staff_member_sources")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null),
-    );
-    object.insert(
-        "syzygy_sha".into(),
-        evidence
-            .mint
-            .syzygy_sha
-            .clone()
-            .map(serde_json::Value::String)
-            .unwrap_or(serde_json::Value::Null),
-    );
-    object.insert(
-        "syzygy_signal".into(),
-        serde_json::Value::String(evidence.mint.signal.clone()),
-    );
-    write_json_atomic(&path, &value)
 }
 
 pub(crate) fn write_transaction_receipt(

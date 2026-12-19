@@ -249,7 +249,6 @@ pub(crate) fn try_acquire_homeconsole_update_lock(
 }
 }
 
-use self::convergence_lock::*;
 use crate::Profile;
 use crate::*;
 use std::{
@@ -262,18 +261,10 @@ use std::{
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RefreshedProfileIdentity {
-    pub profile_id: String,
-    pub identity: String,
-    pub source_head: String,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ModuleRootConsistency {
-    pub source_root: String,
-    pub installed_root: String,
-    pub source_tree_sha256: String,
-    pub installed_tree_sha256: String,
-    pub matches: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -339,30 +330,6 @@ pub(crate) struct UpdatePlan {
     pub pinned_members: Option<Vec<String>>,
     pub member_modules: BTreeMap<String, Vec<String>>,
 }
-pub(crate) fn derive_plan(
-    profile: &Profile,
-    module_root: &Path,
-    projection_root: Option<&Path>,
-) -> Result<UpdatePlan, String> {
-    let projection = crate::bands::stage_profile::projection::load_profile_projection(
-        profile,
-        module_root,
-        &BTreeSet::new(),
-    )?;
-    let mut plan = projection.derive_standing_update_plan(profile, module_root)?;
-    if let Some(scratch) = projection_root {
-        for target in &mut plan.targets {
-            let rel = target
-                .path
-                .strip_prefix("/")
-                .map_err(|_| "projection-target-not-absolute")?;
-            target.path = scratch.join(rel);
-        }
-        plan.services.clear();
-    }
-    Ok(plan)
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RunCarrier {
     pub device_module_policy: Option<crate::bands::stage_profile::groups::DeviceModulePolicy>,
@@ -391,7 +358,6 @@ pub(crate) type RunCarrierRef = Rc<RefCell<RunCarrier>>;
 #[derive(Debug)]
 pub(crate) struct RunContext {
     pub run_id: String,
-    pub profile: String,
     pub face: String,
     pub(crate) carrier: RunCarrierRef,
 }
@@ -522,10 +488,13 @@ fn append_errors(target: &mut String, errors: &[String]) {
 // Compatibility/profile entrypoints remain here; the durable transaction owner lives in ritual.rs.
 pub(crate) use super::ritual::{
     apply_projection, commit_projection, compute_syzygy_sha, project_update_set_v1,
-    rollback_projection, seal_projection, snapshot, snapshot_services, transaction_receipt,
-    validate_exact_root, validate_exact_root_at, validate_member_scoped_target, ProjectionChild,
-    ProjectionTransaction, SealedProjection, Snapshot, TransactionReceipt, TransactionState,
+    rollback_projection, seal_projection, transaction_receipt, validate_member_scoped_target,
+    ProjectionTransaction, Snapshot, TransactionReceipt, TransactionState,
 };
+#[cfg(feature = "test-facade")]
+pub(crate) use super::ritual::{validate_exact_root, validate_exact_root_at};
+#[cfg(test)]
+pub(crate) use super::ritual::ProjectionChild;
 
 fn content_seat_apply_failure(preflight: &ModuleExecution, apply: bool) -> Option<&str> {
     (apply)
@@ -1599,47 +1568,6 @@ fn stable_transaction_signal(value: &str) -> bool {
         && value.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
-}
-
-pub(crate) fn rolling_update_from_certificate_with_context(
-    profile: &Profile,
-    module_root: &Path,
-    receipt_dir: &Path,
-    mode: UpdateMode<'_>,
-    context: Option<&crate::RunContext>,
-) -> Result<(), String> {
-    let (lock_path, materialize, acquire_lock): (
-        PathBuf,
-        fn(&Path, &str) -> Result<PathBuf, String>,
-        fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockBusy>,
-    ) = match profile.id.as_str() {
-        "homeserver" => (
-            homeserver_update_lock_path(),
-            materialize_homeserver_receipt_dir,
-            try_acquire_homeserver_update_lock,
-        ),
-        "homeconsole" => (
-            homeconsole_update_lock_path(),
-            materialize_homeconsole_receipt_dir,
-            try_acquire_homeconsole_update_lock,
-        ),
-        _ => (
-            hometv_update_lock_path(),
-            materialize_hometv_receipt_dir,
-            try_acquire_hometv_update_lock,
-        ),
-    };
-    rolling_update_run(
-        profile,
-        module_root,
-        receipt_dir,
-        mode,
-        context,
-        enforce_update_suite(profile, module_root)?,
-        lock_path,
-        materialize,
-        acquire_lock,
-    )
 }
 
 #[cfg(test)]

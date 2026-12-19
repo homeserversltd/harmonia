@@ -8,13 +8,8 @@ use crate::atoms::files::{
 };
 use crate::atoms::{self, Drift, Receipt};
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeclaredOwnership {
@@ -144,19 +139,6 @@ pub(crate) fn update_existing_xenia(request: PlaceFileRequest<'_>) -> Result<Pla
     execute_with_authority(request, Authority::XeniaExisting)
 }
 
-pub(crate) fn execute_with_operator_hand(
-    request: PlaceFileRequest<'_>,
-    operator_hand: crate::interactables::OperatorHand,
-) -> Result<PlaceFileOutcome, String> {
-    execute_with_authority(request, Authority::OperatorHand(operator_hand))
-}
-
-pub(crate) fn execute_estate_owned_declared_sudoers_fragment(
-    request: PlaceFileRequest<'_>,
-) -> Result<PlaceFileOutcome, String> {
-    execute_estate_owned_declared_sudoers_fragment_at(request, Path::new("/etc/sudoers.d"))
-}
-
 fn execute_estate_owned_declared_sudoers_fragment_at(
     request: PlaceFileRequest<'_>,
     target_root: &Path,
@@ -178,7 +160,6 @@ fn execute_estate_owned_declared_sudoers_fragment_at(
 enum Authority {
     Machine,
     XeniaExisting,
-    OperatorHand(crate::interactables::OperatorHand),
     EstateOwnedDeclaredSudoers,
 }
 
@@ -299,124 +280,6 @@ fn execute_with_authority(
 }
 
 
-/// Strict metadata request. Unlike the compatibility request above, all metadata
-/// is explicit and xattrs are compared by name and value without following links.
-pub(crate) struct StrictPlaceFileRequest<'a> {
-    pub path: &'a Path,
-    pub declared_bytes: &'a [u8],
-    pub mode: u32,
-    pub uid: u32,
-    pub gid: u32,
-    pub xattrs: &'a BTreeMap<Vec<u8>, Vec<u8>>,
-    pub backup: BackupPolicy<'a>,
-    pub invocation: &'a atoms::r#do::InvocationKey,
-    pub fail_after_action: bool,
-}
-
-#[derive(Clone)]
-struct StrictPreimage {
-    existed: bool,
-    bytes: Vec<u8>,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    xattrs: BTreeMap<Vec<u8>, Vec<u8>>,
-}
-
-#[cfg(unix)]
-fn strict_xattrs(path: &Path) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, String> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-    let n = unsafe { libc::llistxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
-    if n < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    let mut names = vec![0u8; n as usize];
-    if n > 0
-        && unsafe { libc::llistxattr(c.as_ptr(), names.as_mut_ptr() as *mut _, names.len()) } < 0
-    {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    let mut out = BTreeMap::new();
-    for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let cn = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
-        let z = unsafe { libc::lgetxattr(c.as_ptr(), cn.as_ptr(), std::ptr::null_mut(), 0) };
-        if z < 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let mut value = vec![0u8; z as usize];
-        if z > 0
-            && unsafe {
-                libc::lgetxattr(
-                    c.as_ptr(),
-                    cn.as_ptr(),
-                    value.as_mut_ptr() as *mut _,
-                    value.len(),
-                )
-            } < 0
-        {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        out.insert(name.to_vec(), value);
-    }
-    Ok(out)
-}
-#[cfg(not(unix))]
-fn strict_xattrs(_path: &Path) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, String> {
-    Ok(BTreeMap::new())
-}
-
-#[cfg(unix)]
-fn strict_set_xattrs(authorization: &crate::atoms::comparison::ActionAuthorization, path: &Path, wanted: &BTreeMap<Vec<u8>, Vec<u8>>) -> Result<(), String> {
-    use std::os::unix::ffi::OsStrExt;
-    let current = strict_xattrs(path)?;
-    for name in current.keys().filter(|n| !wanted.contains_key(*n)) {
-        crate::atoms::r#do::projectio::act_xattr_remove(authorization, path, std::ffi::OsStr::from_bytes(name))
-            .map_err(|e| e.to_string())?;
-    }
-    for (name, value) in wanted {
-        crate::atoms::r#do::projectio::act_xattr_set(authorization, path, std::ffi::OsStr::from_bytes(name), value)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-#[cfg(not(unix))]
-fn strict_set_xattrs(_authorization: &crate::atoms::comparison::ActionAuthorization, _path: &Path, _wanted: &BTreeMap<Vec<u8>, Vec<u8>>) -> Result<(), String> {
-    Ok(())
-}
-
-fn strict_preimage(path: &Path) -> Result<StrictPreimage, String> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if !m.file_type().is_file() => Err(format!(
-            "place-file-target-collision-{} {}",
-            collision_kind(&m),
-            path.display()
-        )),
-        Ok(m) => Ok(StrictPreimage {
-            existed: true,
-            bytes: fs::read(path).map_err(|e| e.to_string())?,
-            mode: m.permissions().mode() & 0o7777,
-            #[cfg(unix)]
-            uid: m.uid(),
-            #[cfg(not(unix))]
-            uid: 0,
-            #[cfg(unix)]
-            gid: m.gid(),
-            #[cfg(not(unix))]
-            gid: 0,
-            xattrs: strict_xattrs(path)?,
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StrictPreimage {
-            existed: false,
-            bytes: Vec::new(),
-            mode: 0,
-            uid: 0,
-            gid: 0,
-            xattrs: BTreeMap::new(),
-        }),
-        Err(e) => Err(e.to_string()),
-    }
-}
 fn collision_kind(m: &fs::Metadata) -> &'static str {
     if m.file_type().is_symlink() {
         "symlink"
@@ -426,135 +289,6 @@ fn collision_kind(m: &fs::Metadata) -> &'static str {
         "non-regular"
     }
 }
-fn strict_restore(authorization: &crate::atoms::comparison::ActionAuthorization, path: &Path, old: &StrictPreimage) -> Result<(), String> {
-    if old.existed {
-        match fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_file() => {},
-            Ok(_) => return Err("place-file-rollback-collision".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-            Err(e) => return Err(e.to_string()),
-        }
-        crate::atoms::r#do::projectio::act_put(authorization, path, &old.bytes, Some(old.mode), Some(old.uid), Some(old.gid))
-            .map_err(|e| e.to_string())?;
-        strict_set_xattrs(authorization, path, &old.xattrs)
-    } else {
-        match fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_file() => crate::atoms::r#do::projectio::act_remove(authorization, path, false).map_err(|e| e.to_string()),
-            Ok(_) => Err("place-file-rollback-collision".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-}
-
-pub(crate) fn execute_strict(
-    request: StrictPlaceFileRequest<'_>,
-) -> Result<PlaceFileOutcome, String> {
-    let old = strict_preimage(request.path)?;
-    if !old.existed {
-        return Err("place-file-strict-target-absent".into());
-    }
-    let desired_equal = old.existed
-        && old.bytes == request.declared_bytes
-        && old.mode == request.mode
-        && old.uid == request.uid
-        && old.gid == request.gid
-        && old.xattrs == *request.xattrs;
-    if desired_equal {
-        return execute(PlaceFileRequest {
-            path: request.path,
-            declared_bytes: request.declared_bytes,
-            mode: Some(request.mode),
-            ownership: DeclaredOwnership {
-                uid: Some(request.uid),
-                gid: Some(request.gid),
-            },
-            backup: request.backup,
-            invocation: Some(request.invocation),
-            pre_write_validator: None,
-        });
-    }
-    let written = std::cell::RefCell::new(None);
-    let action_failed = std::cell::Cell::new(false);
-    let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
-        "place-file-strict", json!({"path": request.path}), true,
-    );
-    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", "place-file-strict", ""));
-    let result = crate::atoms::comparison::execute_envelope(
-        &mut envelope, Some(request.invocation),
-        || {
-            let image = strict_preimage(request.path)?;
-            Ok(json!({"existed": image.existed, "sha256": atoms::file_sha256(&image.bytes),
-                "mode": image.mode, "uid": image.uid, "gid": image.gid, "xattrs": image.xattrs.into_iter().collect::<Vec<_>>() }))
-        },
-        |observed| Ok(if observed["existed"] == true
-            && observed["sha256"] == atoms::file_sha256(request.declared_bytes)
-            && observed["mode"] == request.mode && observed["uid"] == request.uid
-            && observed["gid"] == request.gid && observed["xattrs"] == json!(request.xattrs.iter().collect::<Vec<_>>()) {
-                crate::atoms::envelope::CompareOutcome::Current
-            } else { crate::atoms::envelope::CompareOutcome::Different }),
-        |_| Ok(serde_json::Value::Null), |_, _| Ok(Some(json!({"existed": old.existed,
-            "bytes": old.bytes, "mode": old.mode, "uid": old.uid, "gid": old.gid,
-            "xattrs": old.xattrs.iter().collect::<Vec<_>>() }))),
-        |authorization, _, _, _, _| {
-    let result: Result<PlaceFileOutcome, String> = (|| {
-        let out = execute(PlaceFileRequest {
-            path: request.path,
-            declared_bytes: request.declared_bytes,
-            mode: Some(request.mode),
-            ownership: DeclaredOwnership {
-                uid: Some(request.uid),
-                gid: Some(request.gid),
-            },
-            backup: request.backup,
-            invocation: Some(request.invocation),
-            pre_write_validator: None,
-        })?;
-        strict_set_xattrs(&authorization, request.path, request.xattrs)?;
-        if request.fail_after_action {
-            return Err("place-file-injected-post-action-failure".into());
-        }
-        let now = strict_preimage(request.path)?;
-        if !now.existed
-            || now.bytes != request.declared_bytes
-            || now.mode != request.mode
-            || now.uid != request.uid
-            || now.gid != request.gid
-            || now.xattrs != *request.xattrs
-        {
-            return Err("place-file-readback-mismatch".into());
-        }
-        Ok(out)
-    })();
-    match result {
-        Ok(v) => { *written.borrow_mut() = Some(v); Ok(json!({"changed": true})) },
-        Err(e) => {
-            action_failed.set(true);
-            let rollback = strict_restore(&authorization, request.path, &old);
-            match rollback {
-                Ok(()) => Err(format!("{e}; exact-rollback=ok")),
-                Err(r) => Err(format!("{e}; exact-rollback=failed:{r}")),
-            }
-        }
-    }
-        },
-        |authorization, _, _| {
-            if action_failed.get() { return Ok(()); }
-            let now = strict_preimage(request.path).map_err(|_| "rollback-refused-foreign-image".to_string())?;
-            if !now.existed || atoms::file_sha256(&now.bytes) != atoms::file_sha256(request.declared_bytes)
-                || now.mode != request.mode || now.uid != request.uid || now.gid != request.gid
-                || now.xattrs != *request.xattrs {
-                return Err("rollback-refused-foreign-image".into());
-            }
-            strict_restore(authorization, request.path, &old)
-        },
-    );
-    match result? {
-        crate::atoms::envelope::CompareOutcome::Different => written.into_inner().ok_or_else(|| "place-file-strict-movement-missing".into()),
-        _ => Err("place-file-strict-unexpected-current".into()),
-    }
-}
-
 mod probe {
     use super::*;
     #[cfg(unix)]
@@ -613,6 +347,8 @@ mod probe {
 mod mutation {
     use super::*;
     use crate::atoms::comparison::ActionAuthorization;
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::MetadataExt;
 
     #[cfg(target_os = "linux")]
     pub(super) fn update_existing_xenia(
@@ -1420,21 +1156,7 @@ fn write_convergence_projection_after_attest(
     write_convergence_projection(receipt_dir, request, &projection)
 }
 
-pub(crate) fn converge_files_authorized(
-    request: &FileConvergenceRequest,
-    receipt_dir: &Path,
-    authorization: Option<&crate::SoftwareApplyAuthorization>,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<FileConvergenceOutcome, String> {
-    converge_files_authorized_with_interactable_policy(
-        request,
-        receipt_dir,
-        authorization,
-        invocation,
-        crate::atoms::files::InteractablePolicy::Default,
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn converge_declared_sudoers_fragments_authorized(
     request: &FileConvergenceRequest,
     receipt_dir: &Path,
@@ -1450,6 +1172,7 @@ pub(crate) fn converge_declared_sudoers_fragments_authorized(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn converge_declared_sudoers_fragments_authorized_at(
     request: &FileConvergenceRequest,
     receipt_dir: &Path,
@@ -2049,107 +1772,4 @@ mod declared_sudoers_convergence_tests {
         assert_eq!(error, "declared-sudoers-forced-clobber-invocation-required");
     }
 
-
-}
-
-pub(crate) fn hard_stamp_interactable(
-    id: &str,
-    source: &Path,
-    target: &Path,
-    mode: Option<u32>,
-    owner: Option<&str>,
-    group: Option<&str>,
-    backup_root: &Path,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    operator_hand: crate::interactables::OperatorHand,
-) -> Result<serde_json::Value, String> {
-    crate::atoms::files::validate_interactable_target(target)?;
-    if !source.is_file() {
-        return Err(format!(
-            "interactable-reference-source-missing {}",
-            source.display()
-        ));
-    }
-    let metadata = fs::symlink_metadata(target).map_err(|error| {
-        format!(
-            "interactable-target-inspection-failed {}: {error}",
-            target.display()
-        )
-    })?;
-    if !metadata.file_type().is_file() {
-        return Err(format!(
-            "interactable-target-not-regular-file {}",
-            target.display()
-        ));
-    }
-    let desired_uid = owner.map(crate::atoms::files::resolve_uid).transpose()?;
-    let desired_gid = group.map(crate::atoms::files::resolve_gid).transpose()?;
-    let desired_bytes = fs::read(source).map_err(|error| {
-        format!(
-            "interactable-reference-source-read-failed {}: {error}",
-            source.display()
-        )
-    })?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos().to_string())
-        .unwrap_or_else(|_| "0".to_string());
-    let backup = backup_root.join(id).join(format!(
-        "{}-{}",
-        stamp,
-        target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("target")
-    ));
-    let place = crate::place_file::execute_with_operator_hand(
-        crate::place_file::PlaceFileRequest {
-            path: target,
-            declared_bytes: &desired_bytes,
-            mode: mode.or_else(|| crate::atoms::files::source_mode(source).ok()),
-            ownership: crate::place_file::DeclaredOwnership {
-                uid: desired_uid,
-                gid: desired_gid,
-            },
-            backup: crate::place_file::BackupPolicy::To(&backup),
-            invocation,
-            pre_write_validator: None,
-        },
-        operator_hand,
-    )?;
-    let changed = place.movement.changed();
-    let backed_up_to = place.movement.backed_up;
-    let before_sha256 = backed_up_to
-        .as_ref()
-        .map(|path| {
-            fs::read(path)
-                .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
-                .map_err(|error| error.to_string())
-        })
-        .transpose()?;
-    let reference_sha256 = format!("{:x}", Sha256::digest(&desired_bytes));
-    let target_sha256 = format!(
-        "{:x}",
-        Sha256::digest(fs::read(target).map_err(|error| error.to_string())?)
-    );
-    if target_sha256 != reference_sha256 {
-        return Err(format!(
-            "interactable-hard-stamp-readback-failed {}",
-            target.display()
-        ));
-    }
-    Ok(json!({
-        "schema": "harmonia.interactables.hard_stamp.receipt.v1",
-        "ok": true,
-        "id": id,
-        "kind": "hard-stamp",
-        "backup_path": backed_up_to,
-        "backed_up_to": backed_up_to,
-        "before_sha256": before_sha256,
-        "reference_sha256": reference_sha256,
-        "target_sha256": target_sha256,
-        "target": target,
-        "reference_source": source,
-        "changed": changed,
-    }))
 }

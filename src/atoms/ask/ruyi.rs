@@ -198,6 +198,7 @@ pub(crate) fn validate_row(row: &RuyiRow) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn serialize_row(row: &RuyiRow) -> Result<Vec<u8>, String> {
     validate_row(row)?;
     serde_json::to_vec(row).map_err(|error| format!("ruyi-row-serialize-failed: {error}"))
@@ -304,6 +305,7 @@ fn route_identity(hostname: &str, route: &str, addresses: &str) -> Result<LocalI
     )
 }
 
+#[cfg(test)]
 pub(crate) fn mint_error(mint: &crate::atoms::attest::SyzygyMint) -> Option<String> {
     if !mint.caduceus_sha.is_empty() && !valid_hex(&mint.caduceus_sha, 40) {
         return Some("ruyi-syzygy-mint-caduceus-invalid".into());
@@ -436,6 +438,7 @@ pub(crate) fn merge_fields(raw: &mut serde_json::Value, current: serde_json::Val
     }
 }
 
+#[cfg(test)]
 pub(crate) fn read_row() -> Result<RuyiRow, String> {
     let path = ruyi_path();
     let bytes = fs::read(&path).map_err(|error| format!("ruyi-state-read-failed: {error}"))?;
