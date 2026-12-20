@@ -14,10 +14,12 @@ Once the owner adds a key to the vault, the assistant can use it.
 
 List user-managed key names and notes via the Caduceus list door documented in the manual.
 HTTP returns names and notes only, never secret values.
-For a user-managed (`builtin: false`) key, read locally into memory with
-`sudo -n /usr/local/sbin/agathodaimon/cli.py keyman secret get <name> --raw`.
-Capture it in a variable or pipe it to a script, API call, or login; never echo it,
-print it in chat, log it, or write it to disk. System and built-in keys are refused.
+For a user-managed (`builtin: false`) key, use the blind runner:
+`sudo -n /usr/local/sbin/agathodaimon/cli.py keyman secret run <name> <ENV_VAR> -- <cmd...>`.
+The runner injects `$ENV_VAR` into the child command's environment only, drops
+privileges back to `hermes`, and scrubs stdout and stderr so the assistant never
+sees raw secret bytes. Never print secrets in chat, log them, or write them to disk.
+System and built-in keys are refused.
 For web logins, use `browser_vault` if a saved login exists, or ask the owner to sign in.
 Search the manual with GET /api/v1/docs/search?q=keyman; read `how/keys.md` and
 `homesi/secrets-and-vault.md`, follow relevant `doors`, and read “For the assistant” boxes.
