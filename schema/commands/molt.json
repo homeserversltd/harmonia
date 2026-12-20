@@ -88,9 +88,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.molt.v1",
-    "stdout_format": "Schema-tagged key/value summary; the full receipt records exported artifacts, refreshed/untouched/pruned modules and paths, subscription status, and first_missing_signal."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.molt.v1 payload."
   },
   "receipt_writes": [
     {
@@ -115,7 +115,7 @@
     "admitted": "Requires profile_id and --out; --harmonia-root, --mode, and --receipt-dir are optional. First adjacent value pairs are used; unknown trailing tokens are not rejected.",
     "struck": "Always runs as an apply through an internally minted invocation: copies or symlinks artifacts into the selected output tree, prunes eligible retired staged modules, and updates subscription state; there is no dry-run flag.",
     "done": "Emits harmonia.molt.v1 evidence with output, artifacts, mode, prunes, subscription status, and first_missing_signal=molt-none on success.",
-    "received": "Writes <receipt-dir>/molt.json and may update the configured subscription record; generic harmonia.receipt.v1 is future and not emitted.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; writes <receipt-dir>/molt.json and may update the configured subscription record.",
     "home": "Default source root is /opt/harmonia/source; output is caller-selected; receipt root defaults to <out>/receipts; subscription defaults to /var/lib/harmonia/subscription.json."
   },
   "source": {

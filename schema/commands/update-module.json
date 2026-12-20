@@ -84,7 +84,7 @@
     "admitted": "Public harmonia module executor. Canonical invocation requires one profile-index path and --module <id>; homeconsole-sync is a distinct compatibility route requiring the homeconsole profile and --module <manifest-path>.",
     "struck": "--apply is authority-gated. Canonical update-module refuses modules outside the profile spine, pinned syzygy members, and disabled modules; it does not cross the pinned appliance update set.",
     "done": "Loads and projects the selected module ladder, observes or executes its file/proposal bands, and writes run.json under the selected receipt directory; authority-excluded modules are skipped. homeconsole-sync executes one selected module for homeconsole and emits its own sync payload.",
-    "received": "Canonical stdout payload schema is harmonia.update_module.v1; homeconsole-sync emits harmonia.homeconsole_sync.v1 and persisted run receipts may use harmonia.run_profile.v1. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the run receipt; persisted run receipts may use harmonia.run_profile.v1.",
     "home": "Public harmonia. File schema/commands/update-module.json; source src/lib.rs:1036-1114, 1384-1629."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",

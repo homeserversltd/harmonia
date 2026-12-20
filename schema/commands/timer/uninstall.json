@@ -16,7 +16,7 @@
       "systemd_root": {
         "type": "path",
         "default": "/etc/systemd/system",
-        "meaning": "Selected by --systemd-root/--systemd-dir or, as a fallback, HARMONIA_SYSTEMD_ROOT. Only a root explicitly supplied by CLI flags defaults to apply when non-host; --dry-run overrides it."
+        "meaning": "Selected by --systemd-root or, as a fallback, HARMONIA_SYSTEMD_ROOT."
       },
       "units": {
         "type": "array",
@@ -32,9 +32,7 @@
     "required": [],
     "optional": [
       "--systemd-root",
-      "--systemd-dir",
       "--apply",
-      "--dry-run",
       "--no-reload",
       "-h",
       "--help",
@@ -46,18 +44,9 @@
         "value": "<dir>",
         "meaning": "Alternate unit directory; accepts --flag=value form."
       },
-      "--systemd-dir": {
-        "type": "path",
-        "value": "<dir>",
-        "alias_of": "--systemd-root"
-      },
       "--apply": {
         "type": "boolean",
-        "meaning": "Apply at the host root; an explicit non-host root already defaults to apply."
-      },
-      "--dry-run": {
-        "type": "boolean",
-        "meaning": "Forces report-only even when --apply or explicit alternate root is present."
+        "meaning": "Apply changes; without --apply the command reports only."
       },
       "--no-reload": {
         "type": "boolean",
@@ -86,10 +75,10 @@
   },
   "six_lines": {
     "declared": "Tier 1 path commands/timer/uninstall (no .json); exact CLI tokens are harmonia uninstall-timer; --debug is global and accepted in any position.",
-    "admitted": "Public timer-unit manager. Host /etc/systemd/system mutation requires --apply; an explicitly selected alternate directory defaults to file-only apply unless --dry-run.",
+    "admitted": "Public timer-unit manager; --apply is required for changes at both host and alternate roots.",
     "struck": "Removes only harmonia.timer and harmonia.service. At the host root it may disable --now the timer and daemon-reload; it does not roll back profile or package state.",
     "done": "Comparison-checks unit presence, disables the host timer when needed, removes timer and service files, verifies their absence, and reloads systemd when requested and needed; alternate roots are files-only.",
-    "received": "Current output is a plan/status line schema=harmonia.installer.timer_plan.v1 plus plan lines, not a harmonia.receipt.v1 object. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.installer.timer_plan.v1 payload.",
     "home": "Public harmonia. File schema/commands/timer/uninstall.json; source src/lib.rs:638-643; src/bands/renew-self/schedule.rs:164-241, 497-567."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

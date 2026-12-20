@@ -54,9 +54,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.ladder.validate.v1",
-    "stdout_format": "Schema-tagged key/value text with ok, module_id, version, step_count on success, and first_missing_signal on validation failure; invalid ladder returns an error after printing the failure fields."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.ladder.validate.v1 payload."
   },
   "receipt_writes": [],
   "six_lines": {
@@ -64,7 +64,7 @@
     "admitted": "Requires a manifest at argv position 2; --require-categories is presence-based and --profile-index takes a path. Extra/unknown tokens are not rejected by this dispatcher.",
     "struck": "Loads and validates manifest/profile-input data and tool declarations without running ladder steps or changing appliance state.",
     "done": "Emits schema=harmonia.ladder.validate.v1 with module/version and validated step count, or the concrete first missing signal.",
-    "received": "No receipt file is written; harmonia.receipt.v1 is a future wrapper not emitted by this command.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; no receipt file is written.",
     "home": "The supplied manifest controls the module; an optional profile index is used only as loading context."
   },
   "source": {

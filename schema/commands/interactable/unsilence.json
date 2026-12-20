@@ -46,7 +46,7 @@
     "admitted": "Public proposal-ledger state change; exactly one ID is accepted and unknown IDs refuse.",
     "struck": "Changes only the proposal's silenced state and clears silenced_at; it does not run or accept the proposal.",
     "done": "Uses a proposal transaction to set silenced=false and silenced_at=null, then prints the shared silence receipt payload.",
-    "received": "Current JSON payload schema is harmonia.interactables.silence.receipt.v1 for both silence directions. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the unsilence result.",
     "home": "Public harmonia. File schema/commands/interactable/unsilence.json; source src/interactables.rs:381-399, 452-481."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

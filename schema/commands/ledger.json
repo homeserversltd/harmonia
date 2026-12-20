@@ -29,19 +29,18 @@
     }
   },
   "flags": {
-    "required": [
-      "--json"
-    ],
+    "required": [],
     "optional": [
+      "--module",
       "--page",
       "--per-page",
       "--debug"
     ],
     "fields": {
-      "--json": {
-        "type": "boolean",
-        "required": true,
-        "meaning": "Required to select the JSON page output."
+      "--module": {
+        "type": "string",
+        "value": "<id>",
+        "meaning": "Filter by module id."
       },
       "--page": {
         "type": "positive-integer",
@@ -67,17 +66,17 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "caduceus.receipts.ledger.v1",
-    "stdout_format": "One JSON page with schema, ledgerPath, module, page, perPage, totalEntries, totalPages, entries, ok, and firstMissingSignal; entries carry harmonia.ledger.entry.v1 records."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper containing a caduceus.receipts.ledger.v1 page payload."
   },
   "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read command for the appliance ledger, with an optional module_id filter.",
-    "admitted": "Requires --json; accepts one --module, positive --page, and positive --per-page; unknown and duplicate module flags are rejected, while repeated page controls use the last value.",
+    "admitted": "Accepts --module, positive --page, and positive --per-page; duplicate options are rejected. JSON is emitted without requiring --json.",
     "struck": "Opens the ledger database through the read path, counts and pages records, and validates returned entries/page against any declared Ruyi seats; it does not write the ledger.",
     "done": "Prints caduceus.receipts.ledger.v1 JSON; an empty page is still ok=true and carries firstMissingSignal=caduceus-ledger-empty.",
-    "received": "The harmonia.receipt.v1 envelope is a future contract and is not emitted here; no command receipt file is written.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the ledger page; no command receipt file is written.",
     "home": "Ledger storage defaults to /var/lib/harmonia/harmonia.sqlite3; paging defaults to page 1 and 25 rows."
   },
   "source": {

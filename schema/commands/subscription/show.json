@@ -41,9 +41,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.subscription.v1",
-    "stdout_format": "Pretty JSON with schema, ok, path, record, and first_missing_signal; absent record returns ok=false and command error subscription-record-absent."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.subscription.v1 payload."
   },
   "receipt_writes": [],
   "six_lines": {
@@ -51,7 +51,7 @@
     "admitted": "Requires the show subcommand; extra trailing values are not checked by the dispatcher.",
     "struck": "Reads and parses the configured record if present; malformed content is an error, and absence is reported as subscription-record-absent.",
     "done": "Prints harmonia.subscription.v1 JSON containing the original record or null and its path.",
-    "received": "No persistent receipt is written; harmonia.receipt.v1 is a future wrapper and is not emitted.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "The path is HARMONIA_SUBSCRIPTION_PATH when configured, else /var/lib/harmonia/subscription.json."
   },
   "source": {

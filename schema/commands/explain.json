@@ -41,7 +41,7 @@
     "admitted": "Public harmonia read command; it reports current build and device-stamp observations without requesting invocation authority.",
     "struck": "Read-only: no update dispatch, package operation, timer write, or interactable action is performed.",
     "done": "Reads device update cadence and the collective stamp/fire seal, then reports build identity, version, modes, effective targets, and explanatory covenant fields.",
-    "received": "Current stdout is key/value text beginning schema=harmonia.explain.v1. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper containing the harmonia.explain.v1 payload.",
     "home": "Public harmonia. File schema/commands/explain.json; source src/lib.rs:604-620, 657-658, 1180-1248; global --debug source src/lib.rs:341-360."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

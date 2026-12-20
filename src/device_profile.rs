@@ -110,34 +110,6 @@ impl<'a> UpdateMode<'a> {
     }
 }
 
-pub(crate) fn parse_update_mode<'a>(
-    args: &[String],
-    invocation: Option<&'a crate::atoms::r#do::InvocationKey>,
-) -> Result<UpdateMode<'a>, String> {
-    let mut apply = false;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--apply" if !apply => {
-                apply = true;
-                index += 1;
-            }
-            "--receipt-dir" if index + 1 < args.len() => index += 2,
-            "--json" => index += 1,
-            "--intent-id" => {
-                args.get(index + 1)
-                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
-                    .ok_or("--intent-id requires <id>")?;
-                index += 2;
-            }
-            _ => return Err("update accepts [--apply] and --receipt-dir only".to_string()),
-        }
-    }
-    Ok(UpdateMode::from_apply_flag_with_invocation(
-        apply, invocation,
-    ))
-}
-
 pub(crate) fn is_hometv_update_profile(profile: &Profile) -> bool {
     normalize_profile_id(&profile.id) == "hometv" && normalize_profile_id(&profile.identity) == "hometv"
 }

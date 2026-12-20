@@ -107,7 +107,6 @@ fn timer_payload(envelope: &Value, installing: bool) -> Result<Value, String> {
         config: field("config", "--config")?,
         no_enable: flag(envelope, "no_enable", "--no-enable").and_then(Value::as_bool) == Some(true),
         no_reload: flag(envelope, "no_reload", "--no-reload").and_then(Value::as_bool) == Some(true),
-        no_start: flag(envelope, "no_start", "--no-start").and_then(Value::as_bool) == Some(true),
         help: flag(envelope, "help", "--help").and_then(Value::as_bool) == Some(true),
         apply: flag(envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true),
         dry_run: flag(envelope, "dry_run", "--dry-run").and_then(Value::as_bool) == Some(true),

@@ -35,7 +35,6 @@
     ],
     "optional": [
       "--apply",
-      "--plan",
       "--module-root",
       "--help",
       "--debug"
@@ -51,10 +50,6 @@
         "type": "boolean",
         "default": false,
         "meaning": "Enables the guarded engine self-update preflight act; omitted means report-only."
-      },
-      "--plan": {
-        "type": "boolean-token",
-        "meaning": "Appears in usage, but the handler does not inspect it; it is not required and does not select a distinct mode."
       },
       "--module-root": {
         "type": "path",
@@ -78,9 +73,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.engine.preflight.v1",
-    "stdout_format": "Pretty JSON with ok, apply, changed, operation_count, first_missing_signal, receipt_dir, module_root, authority=engine-preflight-only, and module_bands=false."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.engine.preflight.v1 payload."
   },
   "receipt_writes": [
     {
@@ -111,10 +106,10 @@
   ],
   "six_lines": {
     "declared": "Tier 2 self-renewal entry point; it runs the engine preflight only and does not enter profile module bands.",
-    "admitted": "--receipt-dir is required; --apply is the only mode selector read by the handler. The displayed --plan token is not inspected, and the handler does not enforce the usage line's plan/apply exclusivity.",
+    "admitted": "--receipt-dir is required; --apply selects mutation; without it the command reports only.",
     "struck": "Without --apply it observes/plans; with --apply it can build or promote the engine executable and re-exec under the preflight's guards.",
-    "done": "Prints harmonia.engine.preflight.v1 JSON with status, change, operation-count, and first-missing-signal evidence.",
-    "received": "Writes engine-preflight/run.json and conditional source/build/proof/promotion/command evidence under the selected receipt tree; apply may store prior binary bytes at backups/prior-binary; the generic harmonia.receipt.v1 wrapper is future and not emitted.",
+    "done": "Returns a harmonia.engine.preflight.v1 payload with status, change, operation-count, and first-missing-signal evidence.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; writes engine-preflight/run.json and conditional stage evidence under the selected receipt tree; apply may store prior binary bytes at backups/prior-binary.",
     "home": "Receipt root is caller-selected; source root defaults to /var/lib/harmonia/engine-source and installed executable to /usr/local/bin/harmonia (test/facade overrides exist)."
   },
   "source": {

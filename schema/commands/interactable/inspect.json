@@ -51,7 +51,7 @@
     "admitted": "Public read-only lookup by proposal ID; the command requires exactly one ID and at most one trailing --json.",
     "struck": "No ledger writes or proposal execution. Both output modes require an existing proposal with a non-null diff.",
     "done": "Loads one proposal from the ledger, rejects unknown IDs or absent diffs, and prints either raw diff text or the serialized interactable object.",
-    "received": "Current output is diff text or an Interactable JSON object without its own versioned schema, so payload_schema is null. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the inspect payload.",
     "home": "Public harmonia. File schema/commands/interactable/inspect.json; source src/interactables.rs:381-386, 484-509; dispatcher read-only classification src/lib.rs:604-621."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

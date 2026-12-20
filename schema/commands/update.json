@@ -100,7 +100,7 @@
     "admitted": "Public harmonia command. Canonical update resolves the active certificate profile; apply still requires the existing invocation/software authorization path.",
     "struck": "No software apply by default. --apply may run the profile software plane; cadence reconciliation may rewrite /etc/systemd/system/harmonia.timer and daemon-reload on drift. This declaration does not authorize shipping absent software or direct identity-plane changes.",
     "done": "Canonical update validates the active certificate and declared sources, optionally executes the rolling profile update, and reconciles timer cadence plus household-zone proposals. The four aliases take a profile-index positional target; run-profile also accepts --require-categories; tv-update has --help.",
-    "received": "Current persisted CLI run receipts use harmonia.run_profile.v1; current stdout remains command text/forwarded receipts. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the run receipt; persisted run receipts use harmonia.run_profile.v1.",
     "home": "Public harmonia. File schema/commands/update.json; source src/lib.rs:341-455, 645-652, 984-1035; src/device_profile.rs:479-648; src/bands/renew-self/schedule.rs:56-147."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",

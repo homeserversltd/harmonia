@@ -42,9 +42,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.profile.inspect.v1",
-    "stdout_format": "Schema-tagged key/value text describing profile identity, module count/list, seats/status, pinned membership, extension/exclusions, package authority, and safe-module census."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.profile.inspect.v1 payload."
   },
   "receipt_writes": [],
   "six_lines": {
@@ -52,7 +52,7 @@
     "admitted": "Requires a profile-index path at argv position 2; trailing tokens are not consumed or rejected.",
     "struck": "Reads the profile, modules, update projection, device module policy, and extension/exclusion data; it does not execute update steps or write receipts.",
     "done": "Prints schema=harmonia.profile.inspect.v1 and the resolved profile/module observations; unresolved modules return an error.",
-    "received": "No persistent receipt is written; the generic harmonia.receipt.v1 envelope is not emitted yet.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "The module root is derived as <profile-index-parent>/modules; source and policy defaults are resolved by the projection helpers."
   },
   "source": {

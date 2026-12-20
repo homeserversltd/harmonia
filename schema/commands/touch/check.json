@@ -59,9 +59,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.touch.check.v1",
-    "stdout_format": "One JSON decision with path, source, source_revision, declaration, profile, decision, ok, allowed, declared, target, normalized, matched_allow, matched_never, lanes, notes, and failure."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.touch.check.v1 payload."
   },
   "receipt_writes": [],
   "six_lines": {
@@ -69,7 +69,7 @@
     "admitted": "Requires exactly one path; --profile and --root each accept one value, duplicate instances and unknown options are errors.",
     "struck": "Reads the resolved declaration and evaluates matching rules only; it never invokes a write operation or records a touch receipt.",
     "done": "Prints harmonia.touch.check.v1 with allowed/undeclared/absent/malformed/invalid-path decision evidence.",
-    "received": "The harmonia.receipt.v1 envelope is not emitted yet; this command writes no persistent receipt.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "Default root is the engine source root and the default profile comes from the device certificate; the resolved file is schema/touch/resolved/<profile>.json."
   },
   "source": {

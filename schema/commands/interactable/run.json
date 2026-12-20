@@ -46,7 +46,7 @@
     "admitted": "Public owner-action route guarded by the current profile invocation key and unarmed-act policy; the selected proposal kind determines the actuator.",
     "struck": "Mutation is allowed only through the existing proposal-specific guards. This is not a generic arbitrary command runner; unsupported kinds and unknown IDs refuse.",
     "done": "Imports the feed before lookup, dispatches supported clock, timezone, file, command, DNS, toolchain, Ruyi, or trust actions, and best-effort writes a touch receipt to /var/lib/harmonia/receipts/interactable-latest/touch.json.",
-    "received": "Current result shapes depend on proposal kind; there is no single stable payload schema, so payload_schema is null. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the proposal result.",
     "home": "Public harmonia. File schema/commands/interactable/run.json; source src/interactables.rs:381-405, 512-618; dispatch and read-only classification src/lib.rs:604-631."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

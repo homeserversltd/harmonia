@@ -54,7 +54,7 @@
     "admitted": "Public stale-rollback cleanup; requires an exact run ID, a dead shadow owner, and exclusive cleanup custody on the existing rollback ledger.",
     "struck": "Dismisses dead shadow roots and deletes the matching rollback press only; it refuses a live owner or mismatched run ID and does not perform rollback restoration.",
     "done": "Checks owner liveness, acquires the ledger cleanup lock, re-reads the press to bind PID/start ticks, removes shadow roots, deletes the press, and records a transaction dismissal deed.",
-    "received": "Current JSON/text result has no schema tag (ok, run_id, dismissed, removed_shadows, firstMissingSignal), so payload_schema is null. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the dismissal result.",
     "home": "Public harmonia. File schema/commands/rollback-dismiss.json; source src/lib.rs:564-601; src/atoms/do/ritual.rs:351-417."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

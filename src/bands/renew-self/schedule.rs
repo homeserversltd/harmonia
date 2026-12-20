@@ -198,42 +198,6 @@ struct TimerOptions {
 }
 
 impl TimerOptions {
-    fn parse(args: &[String], installing: bool, force_dry_run: bool) -> Result<Option<Self>, String> {
-        let action = if installing { "install-timer" } else { "uninstall-timer" };
-        let (mut root, mut config, mut calendar) = (None, None, None);
-        let (mut apply, mut dry_run, mut enable, mut reload) = (false, false, true, true);
-        let mut args = args.iter().map(String::as_str);
-        while let Some(arg) = args.next() {
-            let (flag, inline) = arg
-                .split_once('=')
-                .map_or((arg, None), |(key, value)| (key, Some(value)));
-            let mut value = || {
-                inline
-                    .or_else(|| args.next().filter(|value| !value.starts_with('-')))
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| format!("{action}: {flag} requires a value"))
-            };
-            match flag {
-                "--systemd-root" | "--systemd-dir" => root = Some(PathBuf::from(value()?)),
-                "--config" if installing => config = Some(PathBuf::from(value()?)),
-                "--calendar" if installing => calendar = Some(value()?.to_owned()),
-                _ if inline.is_some() => {
-                    return Err(format!("{action}: unexpected argument {arg}"));
-                }
-                "--apply" => apply = true,
-                "--dry-run" => dry_run = true,
-                "--no-enable" if installing => enable = false,
-                // Installation enables the timer without starting it. Never turn
-                // an existing --apply invocation into an immediate update.
-                "--no-start" if installing => {}
-                "--no-reload" => reload = false,
-                "-h" | "--help" => return Ok(None),
-                _ => return Err(format!("{action}: unexpected argument {arg}")),
-            }
-        }
-        Self::resolve(root, calendar, config, apply, dry_run, enable, reload, action, force_dry_run).map(Some)
-    }
-
     fn resolve(root: Option<PathBuf>, calendar: Option<String>, config: Option<PathBuf>,
         apply: bool, dry_run: bool, enable: bool, reload: bool, action: &str,
         force_dry_run: bool) -> Result<Self, String> {
@@ -270,7 +234,6 @@ pub(crate) struct TimerRequest {
     pub config: Option<String>,
     pub no_enable: bool,
     pub no_reload: bool,
-    pub no_start: bool,
     pub help: bool,
     pub apply: bool,
     pub dry_run: bool,
@@ -292,7 +255,6 @@ impl TimerRequest {
         if !installing && self.config.is_some() { return Err(format!("{action}: unexpected argument --config")); }
         let config = value("config", self.config)?.map(PathBuf::from);
         if !installing && self.no_enable { return Err(format!("{action}: unexpected argument --no-enable")); }
-        if !installing && self.no_start { return Err(format!("{action}: unexpected argument --no-start")); }
         if self.help { return Ok(None); }
         TimerOptions::resolve(root, calendar, config, self.apply, self.dry_run,
             !self.no_enable, !self.no_reload, action, force_dry_run).map(Some)
@@ -566,12 +528,12 @@ fn timer_header_lines(apply: bool) -> Vec<String> {
 fn timer_help_lines(installing: bool) -> Vec<String> {
     let action = if installing { "install-timer" } else { "uninstall-timer" };
     let install_flags = if installing {
-        " [--calendar <expr> | --config <path>] [--no-enable] [--no-start]"
+        " [--calendar <expr> | --config <path>] [--no-enable]"
     } else {
         ""
     };
     let mut lines = vec![
-        format!("harmonia {action} [--systemd-root <dir>] [--apply | --dry-run] [--no-reload]{install_flags}"),
+        format!("harmonia {action} [--systemd-root <dir>] [--apply] [--no-reload]{install_flags}"),
         "The host unit directory requires --apply. An explicitly selected alternate directory changes files only.".into(),
     ];
     if installing {
@@ -584,14 +546,6 @@ fn emit_timer_lines(lines: &[String], legacy: bool) {
     if legacy {
         for line in lines { println!("{line}"); }
     }
-}
-
-pub(crate) fn install_timer_value(
-    args: &[String],
-    invocation: &InvocationKey,
-    force_dry_run: bool,
-) -> TimerCommandResult {
-    install_timer_inner(TimerOptions::parse(args, true, force_dry_run), invocation, false)
 }
 
 pub(crate) fn install_timer_options(request: TimerRequest, invocation: &InvocationKey, force_dry_run: bool) -> TimerCommandResult {
@@ -691,14 +645,6 @@ fn install_timer_inner(
     ))
 }
 
-pub(crate) fn uninstall_timer_value(
-    args: &[String],
-    invocation: &InvocationKey,
-    force_dry_run: bool,
-) -> TimerCommandResult {
-    uninstall_timer_inner(TimerOptions::parse(args, false, force_dry_run), invocation, false)
-}
-
 pub(crate) fn uninstall_timer_options(request: TimerRequest, invocation: &InvocationKey, force_dry_run: bool) -> TimerCommandResult {
     uninstall_timer_inner(request.resolve(false, force_dry_run), invocation, false)
 }
@@ -788,14 +734,6 @@ fn uninstall_timer_inner(
         true,
         stdout,
     ))
-}
-
-pub(crate) fn install_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
-    install_timer_inner(TimerOptions::parse(args, true, false), invocation, true).map(|_| ()).map_err(|failure| failure.signal)
-}
-
-pub(crate) fn uninstall_timer(args: &[String], invocation: &InvocationKey) -> Result<(), String> {
-    uninstall_timer_inner(TimerOptions::parse(args, false, false), invocation, true).map(|_| ()).map_err(|failure| failure.signal)
 }
 
 #[cfg(test)]

@@ -35,17 +35,17 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.toolbelt.v1",
-    "stdout_format": "Schema-tagged key/value text enumerating tool declarations, permutations, placements, act rung, and primitive family; this is not a JSON object."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.toolbelt.v1 payload."
   },
   "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read-only inventory of registered Harmonia tools and their declared permutations.",
     "admitted": "The route is toolbelt; trailing tokens are ignored by the handler rather than parsed as flags.",
     "struck": "Reads the in-process tool and declaration registries and prints their metadata; it dispatches no tool deed.",
-    "done": "Emits schema=harmonia.toolbelt.v1, tool_count, declaration summaries, and per-tool permutation/placement data as line-oriented text.",
-    "received": "No persistent receipt is written; the generic harmonia.receipt.v1 envelope is a future contract and is not emitted.",
+    "done": "Returns a harmonia.toolbelt.v1 payload with declarations and tool metadata.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "The inventory comes from the compiled tools registry and declaration catalog, not a profile-selected target."
   },
   "source": {

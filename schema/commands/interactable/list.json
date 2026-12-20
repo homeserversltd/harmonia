@@ -53,7 +53,7 @@
     "admitted": "Public read-only projection of the existing proposal feed; it does not accept or execute proposals.",
     "struck": "No ledger writes. Filtering always excludes proposals whose JSON key is already satisfied; text mode hides silenced entries unless --silenced selects them, while JSON mode includes them unless --silenced is set.",
     "done": "Loads the ledger feed and returns either proposal summary lines or the filtered feed JSON; --silenced filters to silenced items.",
-    "received": "Current JSON payload and text schema token are harmonia.config_proposals.feed.v1. harmonia.receipt.v1 is the declared future envelope only; this implementation does not emit it.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.config_proposals.feed.v1 payload.",
     "home": "Public harmonia. File schema/commands/interactable/list.json; source src/interactables.rs:381-449; dispatcher read-only classification src/lib.rs:604-621."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

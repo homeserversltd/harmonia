@@ -61,9 +61,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.module.ladder.v1",
-    "stdout_format": "Pretty-printed homeserver Xenia ladder manifest from profiles/homeserver/modules/xenia/manifest.json."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.module.ladder.v1 payload."
   },
   "receipt_writes": [],
   "six_lines": {
@@ -71,7 +71,7 @@
     "admitted": "Requires xenia plan and --register <path>; --schema-base <url> is optional. Value lookup takes the first matching pair and unrelated trailing tokens are not explicitly rejected.",
     "struck": "Sets HARMONIA_XENIA_REGISTER in this process and optionally sets the debug schema base, then reads and serializes the repository's homeserver Xenia manifest; it does not converge Xenia guests.",
     "done": "Prints the manifest using the harmonia.module.ladder.v1 schema.",
-    "received": "No command receipt file or harmonia.receipt.v1 envelope is emitted; the generic envelope is future.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; no command receipt file is written.",
     "home": "Manifest source is profiles/homeserver/modules/xenia/manifest.json; register defaults are not substituted because --register is mandatory."
   },
   "source": {

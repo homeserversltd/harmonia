@@ -68,9 +68,9 @@
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "receipt_emitted": false,
+    "receipt_emitted": true,
     "payload_schema": "harmonia.beam-compare.v1",
-    "stdout_format": "Pretty JSON BeamCompareReceipt containing state, convergence, lock/door projections, lock source, optional resolved release, credential state, divergent member, authorization, and first missing signal."
+    "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.beam-compare.v1 payload."
   },
   "receipt_writes": [],
   "six_lines": {
@@ -78,7 +78,7 @@
     "admitted": "Accepts only one --lock <path> and one --door-url <url>; unknown arguments, missing values, and duplicate flags fail.",
     "struck": "Reads the lock and performs bounded network GET observations; a slot lock can resolve release flags into temporary scratch that is removed. It grants no convergence authorization and does not write an appliance receipt file.",
     "done": "Prints harmonia.beam-compare.v1, including divergence or pre-declaration signals instead of applying a beam change.",
-    "received": "No persistent command receipt is written; harmonia.receipt.v1 is a future wrapper not emitted by this command.",
+    "received": "Emits a harmonia.receipt.v1 wrapper around the beam payload; no persistent command receipt is written.",
     "home": "The default lock is the embedded locks/beam.json; the default door is derived from the declared Caduceus base URL."
   },
   "source": {

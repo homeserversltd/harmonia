@@ -6,7 +6,6 @@ fn touch_cli(args: &[String]) -> Result<(Value, Value), String> {
     let mut index = 2;
     while index < args.len() {
         match args[index].as_str() {
-            "--json" => index += 1,
             "--root" | "--profile" => {
                 let value = args.get(index + 1).filter(|v| !v.is_empty() && !v.starts_with('-'))
                     .ok_or_else(|| format!("option-value-missing:{}", args[index]))?;
@@ -34,18 +33,17 @@ fn timer_cli(args: &[String]) -> Result<(Value, Value), String> {
     while let Some(arg) = iter.next() {
         let (key, inline) = arg.split_once('=').map_or((arg, None), |(k, v)| (k, Some(v)));
         match key {
-            "--json" if inline.is_none() => {},
             "--help" | "-h" if inline.is_none() => { flags.insert("help".into(), json!(true)); break; },
-            "--systemd-root" | "--systemd-dir" | "--calendar" | "--config" => {
+            "--systemd-root" | "--calendar" | "--config" => {
                 let value = inline.or_else(|| iter.next().filter(|v| !v.starts_with('-')))
                     .filter(|v| !v.is_empty()).ok_or_else(|| format!("timer-option-value-missing:{key}"))?;
-                if matches!(key, "--systemd-root" | "--systemd-dir") {
+                if key == "--systemd-root" {
                     target.insert("systemd_root".into(), json!(value));
                 } else {
                     flags.insert(key.trim_start_matches("--").into(), json!(value));
                 }
             }
-            "--apply" | "--dry-run" | "--no-enable" | "--no-start" | "--no-reload" if inline.is_none() => {
+            "--apply" | "--no-enable" | "--no-reload" if inline.is_none() => {
                 flags.insert(key.trim_start_matches("--").replace('-', "_"), json!(true));
             }
             _ => return Err(format!("timer-option-invalid:{arg}")),
@@ -106,7 +104,6 @@ pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), 
             ("capsule/install", "--config-dir") => ("config_dir", true, false),
             ("molt", "--mode") => ("mode", true, false),
             ("renew-self", "--module-root") => ("module_root", true, false),
-            ("renew-self", "--plan") => ("plan", false, true),
             ("renew-self", "--help") | ("update", "--help") if first == "tv-update" || first == "renew-self" => ("help", false, true),
             _ => return Err(format!("unexpected-option:{arg}")),
         };
