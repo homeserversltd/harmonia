@@ -19,7 +19,7 @@ Documentation=file:/var/lib/harmonia/receipts/update-latest/run.json
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/harmonia update --apply --receipt-dir /var/lib/harmonia/receipts/update-latest
+ExecStart=/bin/sh -c '/usr/bin/curl -fsS --max-time 10 --unix-socket /run/caduceus/staff.sock -X POST http://localhost/api/v1/appliance/harmonia-update-engine/converge-this-appliance-to-the-latest-harmonia-sources-now >/dev/null 2>&1 || exec /usr/local/bin/harmonia update --apply --receipt-dir /var/lib/harmonia/receipts/update-latest'
 Nice=10
 IOSchedulingClass=idle
 ";
@@ -62,8 +62,13 @@ pub(crate) fn reconcile_update_timer(
         .into_bytes();
     let observed = crate::atoms::ask::bytes(&timer_path).ok();
     let drift = observed.as_deref() != Some(desired.as_slice());
+    let service_path = timer_path.with_file_name(SERVICE_NAME);
+    let observed_service = crate::atoms::ask::bytes(&service_path).ok();
+    let service_drift = observed_service.is_some()
+        && observed_service.as_deref() != Some(SERVICE_UNIT.as_bytes());
     let mut movement = "none";
     let mut daemon_reload = false;
+    let mut needs_daemon_reload = false;
     if apply && drift {
         let invocation =
             invocation.ok_or_else(|| "harmonia-timer-cadence-invocation-missing".to_string())?;
@@ -88,7 +93,7 @@ pub(crate) fn reconcile_update_timer(
             },
         )?;
         if result == crate::atoms::envelope::CompareOutcome::Different {
-            schedule_command("harmonia-timer-cadence-reload", invocation, &["daemon-reload"], true)?;
+            needs_daemon_reload = true;
             if crate::atoms::ask::bytes(&timer_path).ok().as_deref() != Some(desired.as_slice()) {
                 let receipt = cadence_receipt(
                     &cadence.calendar,
@@ -104,8 +109,50 @@ pub(crate) fn reconcile_update_timer(
                 return Err("harmonia-timer-cadence-readback-mismatch".into());
             }
             movement = "written";
-            daemon_reload = true;
         }
+    }
+    if apply && service_drift {
+        let invocation =
+            invocation.ok_or_else(|| "harmonia-service-unit-invocation-missing".to_string())?;
+        let result = schedule_atom(
+            "harmonia-service-unit", "write-file", serde_json::json!({"path": service_path}), invocation,
+            || {
+                let observed = crate::atoms::ask::bytes(&service_path)
+                    .map_err(|_| "harmonia-service-unit-disappeared".to_string())?;
+                Ok(serde_json::json!({"current": observed.as_slice() == SERVICE_UNIT.as_bytes()}))
+            },
+            |authorization, key| {
+                if crate::atoms::ask::bytes(&service_path).is_err() {
+                    return Err("harmonia-service-unit-disappeared".into());
+                }
+                crate::tools::files::internal_file_write(
+                    &authorization,
+                    *key,
+                    &service_path,
+                    SERVICE_UNIT.as_bytes(),
+                    FileWriteOptions {
+                        write_bytes: true,
+                        mode: Some(0o644),
+                        uid: None,
+                        gid: None,
+                        backup_to: None,
+                    },
+                )?;
+                Ok(())
+            },
+        )?;
+        if result == CompareOutcome::Different {
+            needs_daemon_reload = true;
+            if crate::atoms::ask::bytes(&service_path).ok().as_deref() != Some(SERVICE_UNIT.as_bytes()) {
+                return Err("harmonia-service-unit-readback-mismatch".into());
+            }
+        }
+    }
+    if needs_daemon_reload {
+        let invocation =
+            invocation.ok_or_else(|| "harmonia-timer-cadence-invocation-missing".to_string())?;
+        schedule_command("harmonia-timer-cadence-reload", invocation, &["daemon-reload"], true)?;
+        daemon_reload = true;
     }
     let receipt = cadence_receipt(
         &cadence.calendar,
