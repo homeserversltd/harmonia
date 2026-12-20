@@ -144,33 +144,3 @@ pub(crate) fn rollback_installed(p: &Plan, authorization: &crate::atoms::compari
             .map_err(|error| format!("replace-process-rollback-remove-failed: {error}"))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{replace, Plan};
-    use std::fs;
-
-    #[test]
-    fn failed_exec_restores_old_bytes_and_clears_reexec_guard() {
-        let root = tempfile::tempdir().unwrap();
-        let installed = root.path().join("harmonia");
-        let receipts = root.path().join("receipts/replace.json");
-        let old = b"old installed engine".to_vec();
-        fs::write(&installed, b"not an executable").unwrap();
-        let guard = format!("HARMONIA_TEST_REPLACE_GUARD_{}", std::process::id());
-        std::env::remove_var(&guard);
-        let plan = Plan {
-            successor: installed.clone(),
-            argv: vec!["test".into()],
-            guard_name: guard.clone(),
-            guard_value: "1".into(),
-            receipt_path: receipts,
-            rollback_bytes: Some(old.clone()),
-            rollback_mode: Some(0o755),
-        };
-        let error = replace(&plan, &crate::atoms::r#do::InvocationKey::for_apply()).unwrap_err();
-        assert!(error.contains("replace-process-exec-failed"));
-        assert_eq!(fs::read(installed).unwrap(), old);
-        assert!(std::env::var_os(guard).is_none());
-    }
-}

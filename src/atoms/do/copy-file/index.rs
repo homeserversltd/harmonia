@@ -6,7 +6,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)]
 pub(crate) fn scratch_copy(authorization: ActionAuthorization, invocation: InvocationKey, source: &Path, target: &Path, mode: Option<u32>) -> std::io::Result<()> {
     let _ = invocation;
     crate::atoms::r#do::projectio::act_scratch_copy(&authorization, source, target, mode)
@@ -21,7 +20,6 @@ pub(crate) struct Plan {
     pub no_follow: bool,
     // The feature-gated filesystem facade still constructs this field.
     #[cfg(feature = "test-facade")]
-    #[allow(dead_code)]
     pub restore: Option<PathBuf>,
 }
 pub(crate) fn copy(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Result<(), String> {

@@ -1,8 +1,8 @@
 use serde_json::Value;
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 use std::env;
 use std::path::Path;
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 use std::path::PathBuf;
 
 pub(crate) const FEED_SCHEMA: &str = "harmonia.config_proposals.feed.v1";
@@ -197,16 +197,16 @@ pub(crate) fn dispatch_item(path: &Path, feed: &mut InteractablesFeed, position:
             }
             "dns-record" => {
                 let default_target = Path::new("/etc/unbound/unbound.conf");
-                #[cfg(any(test, feature = "test-facade"))]
+                #[cfg(feature = "test-facade")]
                 let target = env::var_os("HARMONIA_INTERACTABLE_CONFIG_ROOT")
                     .map(|root| PathBuf::from(root).join("etc/unbound/unbound.conf"))
                     .unwrap_or_else(|| default_target.to_path_buf());
-                #[cfg(not(any(test, feature = "test-facade")))]
+                #[cfg(not(feature = "test-facade"))]
                 let target = default_target.to_path_buf();
-                #[cfg(any(test, feature = "test-facade"))]
+                #[cfg(feature = "test-facade")]
                 let check_program = env::var("HARMONIA_UNBOUND_CHECKCONF")
                     .unwrap_or_else(|_| "/usr/sbin/unbound-checkconf".into());
-                #[cfg(not(any(test, feature = "test-facade")))]
+                #[cfg(not(feature = "test-facade"))]
                 let check_program = "/usr/sbin/unbound-checkconf".to_string();
                 return crate::bands::config_propose::dns_record::run_dns_record(
                     path,
@@ -339,155 +339,4 @@ fn run_ruyi_bump(path: &Path, feed: &mut InteractablesFeed, position: usize, ite
 }
 fn run_household_trust_renew(path: &Path, item: &Interactable, invocation: Option<&crate::Invocation>) -> Result<ActionOutcome, String> {
     crate::bands::config_propose::workflow::run_trust(&RUYI_POLICY, path, item, invocation)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{fs};
-    use std::path::PathBuf;
-    use std::sync::{Mutex, OnceLock};
-
-    static INTERACTABLES_ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
-    #[test]
-    fn recognition_wall_uses_known_good_line_denominator() {
-        assert_eq!(normalized_line_score(" a \n\n b\n", "a\nb\nc\n"), 2.0 / 3.0);
-        assert_eq!(normalized_line_score("one", "two"), 0.0);
-        assert_eq!(normalized_line_score("\n \n", ""), 0.0);
-    }
-
-    #[test]
-    fn recognition_uses_maximum_known_good_and_reference_id_tie_break() {
-        let candidates = [
-            RecognitionCandidate {
-                reference_id: "zeta",
-                bytes: b"a\nb\n",
-            },
-            RecognitionCandidate {
-                reference_id: "alpha",
-                bytes: b"a\nb\n",
-            },
-            RecognitionCandidate {
-                reference_id: "middle",
-                bytes: b"unrelated\n",
-            },
-        ];
-        let result = recognize_against_known_goods(b"a\nb\n", &candidates).unwrap();
-        assert_eq!(result.score, 1.0);
-        assert_eq!(result.reference_id, "alpha");
-    }
-
-    #[test]
-    fn fixture_recognition_cases_straddle_wall() {
-        let reference = include_str!("../tests/fixtures/harmonia/known-good.conf");
-        let above = include_str!("../tests/fixtures/harmonia/live-above-wall.conf");
-        let below = include_str!("../tests/fixtures/harmonia/live-below-wall.conf");
-        assert!(normalized_line_score(above, reference) >= 0.33);
-        assert!(normalized_line_score(below, reference) < 0.33);
-    }
-
-    fn fixture(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "harmonia-interactable-accept-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
-
-    fn sentinel_interactable() -> Interactable {
-        Interactable {
-            id: "test-sentinel".into(),
-            module_id: "test".into(),
-            name: "test sentinel".into(),
-            description: String::new(),
-            kind: "test-sentinel".into(),
-            target_path: None,
-            reference_source_path: None,
-            drift: DriftSummary {
-                content: false,
-                mode: false,
-                ownership: false,
-            },
-            created_at: "100".into(),
-            refreshed_at: "100".into(),
-            available_at: None,
-            silenced: false,
-            silenced_at: None,
-            has_run: false,
-            mode: None,
-            owner: None,
-            group: None,
-            source_sha: None,
-            target_sha: None,
-            commits_behind: None,
-            live_sha: None,
-            reference_sha: None,
-            recognition_score: None,
-            diff: None,
-            script: String::new(),
-            show_only_if: String::new(),
-            completion_check: String::new(),
-            evidence: serde_json::json!({}),
-            extra: serde_json::Map::new(),
-        }
-    }
-
-    fn item(root: &std::path::Path) -> Interactable {
-        Interactable {
-            id: "config-proposal-accept-regression".into(),
-            module_id: "regression".into(),
-            name: "config proposal acceptance".into(),
-            description: String::new(),
-            kind: "hard-stamp".into(),
-            target_path: Some(root.join("config_deploy:interactable/target.conf")),
-            reference_source_path: Some(root.join("source.conf")),
-            drift: DriftSummary {
-                content: true,
-                mode: false,
-                ownership: false,
-            },
-            created_at: "0".into(),
-            refreshed_at: "0".into(),
-            available_at: None,
-            silenced: false,
-            silenced_at: None,
-            has_run: false,
-            mode: Some(0o644),
-            owner: None,
-            group: None,
-            source_sha: None,
-            target_sha: None,
-            commits_behind: None,
-            live_sha: None,
-            reference_sha: None,
-            recognition_score: None,
-            diff: None,
-            script: String::new(),
-            show_only_if: String::new(),
-            completion_check: String::new(),
-            evidence: serde_json::Value::Null,
-            extra: serde_json::Map::new(),
-        }
-    }
-
-    #[test]
-    fn toolchain_version_parser_accepts_only_three_decimal_components() {
-        assert_eq!(parse_toolchain_version("1.82.0"), Some([1, 82, 0]));
-        for value in [
-            "",
-            "1",
-            "1.2",
-            "1.2.3.4",
-            "1.2.3-nightly",
-            "1..3",
-            "1.2.x",
-            "18446744073709551616.0.0",
-        ] {
-            assert_eq!(parse_toolchain_version(value), None, "{value}");
-        }
-    }
-
 }

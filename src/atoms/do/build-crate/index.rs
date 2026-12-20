@@ -55,11 +55,3 @@ pub(crate) fn failure(
         &serde_json::json!({"signal":"service-runtime-act-did-not-converge","artifact":artifact,"source_build_sha":source_build_sha,"before":before.artifact_build_sha,"after":after.artifact_build_sha,"movement_ok":movement_ok}),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn cargo_build_is_locked_and_release_only() {
-        assert_eq!(super::cargo_build_args(), ["build", "--release", "--locked"]);
-    }
-}

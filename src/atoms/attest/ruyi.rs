@@ -6,12 +6,6 @@ use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
-/// Persist one validated local row through the attestation engine.
-pub(crate) fn write_row(row: &RuyiRow) -> Result<super::StateReceipt, String> {
-    let bytes = serialize_row(row)?;
-    super::write_state_bytes_atomic(&ruyi_path(), &bytes)
-}
 
 impl DeclaredServices {
     fn save_receipt(&self, dir: &Path, mut value: Value) -> Result<Value, String> {
@@ -609,11 +603,11 @@ pub(crate) fn finalize(
 /// StaffStart uses the existing self envelope; it never applies or moves a rung.
 pub(crate) fn prepare_announce() -> Result<RuyiPreparation, String> {
     let services = DeclaredServices::read();
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     let receipt_root = std::env::var_os("HARMONIA_RECEIPTS_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/var/lib/harmonia/receipts"));
-    #[cfg(not(any(test, feature = "test-facade")))]
+    #[cfg(not(feature = "test-facade"))]
     let receipt_root = PathBuf::from("/var/lib/harmonia/receipts");
     let dir = receipt_root.join("ruyi-staff-start");
     let seed_absent = match fs::symlink_metadata(ruyi_path()) {

@@ -936,7 +936,7 @@ struct FetchedStamp {
 
 enum MirrorBase {
     // Constructed only by the local test-facade stamp reader.
-    #[allow(dead_code)]
+    #[cfg(feature = "test-facade")]
     None,
     HttpsFile(String),
     LocalRoot(std::path::PathBuf),
@@ -968,6 +968,7 @@ impl FetchedStamp {
             return None;
         }
         match &self.mirror_base {
+            #[cfg(feature = "test-facade")]
             MirrorBase::None => None,
             MirrorBase::HttpsFile(stamp_url) => {
                 let rest = stamp_url.strip_prefix("https://")?;
@@ -992,6 +993,7 @@ impl FetchedStamp {
     fn fire_seal_locator(&self, profile: &str) -> Option<String> {
         let asset = format!("fire-{profile}.mgla");
         match &self.mirror_base {
+            #[cfg(feature = "test-facade")]
             MirrorBase::None => None,
             MirrorBase::HttpsFile(stamp_url) => https_sibling(stamp_url, &asset),
             MirrorBase::LocalRoot(root) => Some(local_file_url(
@@ -1678,6 +1680,7 @@ fn mirror_base_key_url(mirror_base: &MirrorBase, key_id: &str) -> Option<String>
         return None;
     }
     match mirror_base {
+        #[cfg(feature = "test-facade")]
         MirrorBase::None => None,
         MirrorBase::HttpsFile(stamp_url) => {
             let rest = stamp_url.strip_prefix("https://")?;

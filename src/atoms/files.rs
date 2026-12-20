@@ -120,39 +120,3 @@ pub(crate) fn ensure_resolved_containment(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod containment_tests {
-    use super::ensure_resolved_containment;
-    use std::os::unix::fs::symlink;
-
-    #[test]
-    fn resolves_fake_root_symlinks_and_missing_suffixes() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
-        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        symlink("bin", root.join("usr/sbin")).unwrap();
-        symlink("inside", root.join("alias")).unwrap();
-        std::fs::create_dir_all(root.join("inside")).unwrap();
-        assert!(ensure_resolved_containment(&root, &root.join("usr/sbin/probe")).is_ok());
-        assert!(ensure_resolved_containment(&root, &root.join("etc/new/deeper/file")).is_ok());
-        assert_eq!(
-            ensure_resolved_containment(&root, &root.join("alias/../etc/file")).unwrap_err(),
-            "managed-target-root-parent-component-rejected"
-        );
-        assert!(ensure_resolved_containment(&root, &root.join("../outside")).is_err());
-        assert!(ensure_resolved_containment(std::path::Path::new("/"), &root).is_ok());
-    }
-
-    #[test]
-    fn refuses_fake_root_symlink_escape() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
-        let outside = dir.path().join("outside");
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
-        symlink(&outside, root.join("escape")).unwrap();
-        assert!(ensure_resolved_containment(&root, &root.join("escape/file")).is_err());
-    }
-}

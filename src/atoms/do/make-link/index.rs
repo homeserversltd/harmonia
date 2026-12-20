@@ -179,7 +179,6 @@ pub(crate) fn symlink(
 ) -> Result<(), String> {
     Err("make-link-unsupported".into())
 }
-#[allow(dead_code)]
 pub(crate) fn owner_fd_link_at(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: crate::atoms::r#do::InvocationKey,

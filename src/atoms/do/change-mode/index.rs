@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)]
 pub(crate) fn owner_fd_chmod(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
@@ -20,7 +19,6 @@ pub(crate) fn owner_fd_chmod(
     crate::atoms::r#do::projectio::act_fd_mode(witness, fd, mode, path)
 }
 
-#[allow(dead_code)]
 pub(crate) fn scratch_mode(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path, mode: u32) -> std::io::Result<()> {
     let _ = invocation;
     crate::atoms::r#do::projectio::act_scratch_mode(&authorization, path, mode)

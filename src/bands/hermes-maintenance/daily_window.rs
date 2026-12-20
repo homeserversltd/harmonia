@@ -1,7 +1,7 @@
 //! Optional local-time admission and durable once-per-local-day proof for
 //! Hermes maintenance. The date is read through GNU `date` with an explicit
 //! `TZ=:/etc/localtime`; the inherited TZ environment never selects the zone.
-use crate::atoms::attest::{self, EngineLinkPromotion};
+use crate::atoms::attest;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -500,7 +500,7 @@ impl SafeDirectories {
         drop(file);
         if let Err(error) = attest::engine_at_rename(
             days, OsStr::new(&temp_name), days, OsStr::new(file_name),
-            EngineLinkPromotion::Rename, Some(Path::new(record_path)), None,
+            Some(Path::new(record_path)), None,
         ) {
             let _ = attest::engine_at_unlink(days, OsStr::new(&temp_name), false, None);
             return Err(format!(

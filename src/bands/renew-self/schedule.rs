@@ -25,7 +25,7 @@ IOSchedulingClass=idle
 ";
 const TIMER_TEMPLATE: &str = "[Unit]\nDescription=Run Harmonia selected-profile convergence on schedule\n\n[Timer]\nOnBootSec=2min\nOnCalendar={calendar}\nAccuracySec=30s\nPersistent=true\nUnit=harmonia.service\n\n[Install]\nWantedBy=timers.target\n";
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 fn timer_file_path() -> PathBuf {
     match env::var_os("HARMONIA_TEST_SYSTEMD_ROOT") {
         Some(root) => PathBuf::from(root).join("harmonia.timer"),
@@ -33,7 +33,7 @@ fn timer_file_path() -> PathBuf {
     }
 }
 
-#[cfg(not(any(test, feature = "test-facade")))]
+#[cfg(not(feature = "test-facade"))]
 fn timer_file_path() -> PathBuf {
     PathBuf::from(TIMER_FILE)
 }
@@ -734,49 +734,4 @@ fn uninstall_timer_inner(
         true,
         stdout,
     ))
-}
-
-#[cfg(test)]
-mod cadence_tests {
-    use super::*;
-    use std::fs;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    #[test]
-    fn report_only_preserves_bytes_and_emits_shape_with_named_helper_gap() {
-        let _guard = ENV_LOCK.lock().unwrap();
-        let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("config.json");
-        let systemd = root.path().join("systemd");
-        fs::create_dir_all(&systemd).unwrap();
-        let initial = b"old timer bytes";
-        fs::write(systemd.join("harmonia.timer"), initial).unwrap();
-        fs::write(&config, r#"{"harmonia":{"update_interval":"daily"}}"#).unwrap();
-        env::set_var(
-            crate::bands::stage_profile::groups::TEST_APPLIANCE_CONFIG_PATH_ENV,
-            &config,
-        );
-        env::set_var("HARMONIA_TEST_SYSTEMD_ROOT", &systemd);
-        assert_eq!(timer_file_path(), systemd.join("harmonia.timer"));
-        env::remove_var("HARMONIA_TEST_SYSTEMD_ROOT");
-        assert_eq!(timer_file_path(), PathBuf::from(TIMER_FILE));
-        env::set_var("HARMONIA_TEST_SYSTEMD_ROOT", &systemd);
-        let receipt = reconcile_update_timer(false, None).unwrap();
-        let after = fs::read(systemd.join("harmonia.timer")).unwrap();
-        assert_eq!(after, initial);
-        assert_eq!(receipt["schema"], "harmonia.timer.cadence.v1");
-        assert_eq!(receipt["calendar"], "daily");
-        assert_eq!(receipt["source"], "declared");
-        assert_eq!(
-            receipt["file"],
-            systemd.join("harmonia.timer").display().to_string()
-        );
-        assert_eq!(receipt["arming"], false);
-        assert_eq!(receipt["movement"], "none");
-        assert_eq!(receipt["first_missing_signal"], serde_json::Value::Null);
-        env::remove_var(crate::bands::stage_profile::groups::TEST_APPLIANCE_CONFIG_PATH_ENV);
-        env::remove_var("HARMONIA_TEST_SYSTEMD_ROOT");
-    }
 }

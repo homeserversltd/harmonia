@@ -3,7 +3,6 @@ use crate::atoms::comparison::ActionAuthorization;
 
 use std::path::Path;
 
-#[allow(dead_code)]
 pub(crate) fn rename_lanes(
     authorization: ActionAuthorization,
     invocation: InvocationKey,

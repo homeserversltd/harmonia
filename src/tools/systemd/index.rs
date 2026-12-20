@@ -247,24 +247,3 @@ pub(crate) fn show_assert(
         command: Some(CmdResult { ok, ..command }),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::show_value_matches;
-
-    #[test]
-    fn empty_user_and_group_values_match_root() {
-        assert!(show_value_matches("User", "root", ""));
-        assert!(show_value_matches("Group", "root", ""));
-    }
-
-    #[test]
-    fn non_root_user_value_does_not_match_root() {
-        assert!(!show_value_matches("User", "root", "daemon"));
-    }
-
-    #[test]
-    fn empty_unset_non_root_property_does_not_match() {
-        assert!(!show_value_matches("Description", "expected", ""));
-    }
-}

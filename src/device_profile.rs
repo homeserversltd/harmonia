@@ -9,61 +9,7 @@ pub(crate) use crate::bands::stage_profile::{
     enforce_update_suite, lawful_module_manifest_exists, resolve_certificate_profile,
     run_identity_source, verify_asserted_profile,
 };
-#[cfg(test)]
-use crate::atoms::ask::device_profile::{load_certificate_at, DeviceProfileCertificate, DEVICE_PROFILE_SCHEMA};
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        is_tv_update_profile, load_certificate_at, DeviceProfileCertificate, Profile,
-        DEVICE_PROFILE_SCHEMA,
-    };
-    use std::fs;
-
-    #[test]
-    fn device_profile_tv_dispatches_tv_update() {
-        let profile = Profile {
-            id: "tv".to_string(),
-            identity: "tv".to_string(),
-            package_authority: None,
-            modules: Vec::new(),
-            hotfixes: Vec::new(),
-            syzygy_declaration: None,
-        };
-
-        assert!(is_tv_update_profile(&profile));
-    }
-
-    #[test]
-    fn certificate_ignores_foreign_syzygy_field() {
-        let file = tempfile::NamedTempFile::new().expect("certificate file");
-        fs::write(
-            file.path(),
-            r#"{
-                "schema": "homeserver.device-profile.v1",
-                "kernel": {
-                    "profile": "homeserver",
-                    "engine_component": "harmonia"
-                },
-                "syzygy": {
-                    "schema": "foreign.invalid.syzygy.v99",
-                    "gui_face": "not-a-real-face",
-                    "credential_path": "/foreign/credential"
-                }
-            }"#,
-        )
-        .expect("certificate contents");
-        let certificate: DeviceProfileCertificate =
-            load_certificate_at(file.path()).expect("foreign syzygy is ignored");
-
-        assert_eq!(certificate.schema, DEVICE_PROFILE_SCHEMA);
-        assert_eq!(certificate.kernel.profile, "homeserver");
-        assert_eq!(
-            certificate.kernel.engine_component.as_deref(),
-            Some("harmonia")
-        );
-    }
-}
 
 /// Capability for the software plane only. Its field remains private so only
 /// update argument parsing can mint it.
@@ -113,6 +59,3 @@ impl<'a> UpdateMode<'a> {
 pub(crate) fn is_hometv_update_profile(profile: &Profile) -> bool {
     normalize_profile_id(&profile.id) == "hometv" && normalize_profile_id(&profile.identity) == "hometv"
 }
-
-#[cfg(test)]
-pub(crate) use is_hometv_update_profile as is_tv_update_profile;

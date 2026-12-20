@@ -166,16 +166,16 @@ pub(super) fn engine_release_api_root(
     provider: EngineReleaseProvider,
     production_root: &str,
 ) -> Result<String, String> {
-    #[cfg(not(any(test, feature = "test-facade")))]
+    #[cfg(not(feature = "test-facade"))]
     let _ = provider;
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     if let Some(root) = test_engine_release_api_root(provider)? {
         return Ok(root);
     }
     Ok(production_root.to_owned())
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 pub(super) fn test_engine_release_api_root(provider: EngineReleaseProvider) -> Result<Option<String>, String> {
     let variable = match provider {
         EngineReleaseProvider::Forgejo => "HARMONIA_TEST_FORGEJO_RELEASE_API_BASE",
@@ -1257,10 +1257,6 @@ pub(super) fn download_engine_release_for_preflight(
     pinned_release_sha: Option<&str>,
     observation: Option<&crate::atoms::ask::fetch_artifact::ReleaseObservation>,
 ) -> Result<Option<crate::atoms::ask::fetch_artifact::Download>, String> {
-    #[cfg(test)]
-    if let Some(injected) = injected_engine_release() {
-        return Ok(injected);
-    }
     if let Some(source_sha) = pinned_release_sha {
         let download = crate::atoms::ask::fetch_artifact::download_pinned_engine_release_for_provider(
             source.provider.name(),

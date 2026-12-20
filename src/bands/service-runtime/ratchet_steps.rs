@@ -256,27 +256,3 @@ pub(crate) fn execute_routine_child_with_staging(
         _ => Err(format!("routine-tool-not-summonable-{tool}")),
     }
 }
-
-#[cfg(test)]
-pub(crate) fn select_fetch_artifact_output(
-    outcome: &crate::OperationOutcome,
-    args: &std::collections::BTreeMap<String, serde_json::Value>,
-) -> Value {
-    if !outcome.skipped {
-        return args.get("destination").cloned().unwrap_or(Value::Null);
-    }
-    if outcome.message != "fetch-artifact-current" {
-        return args.get("installed_binary").cloned().unwrap_or(Value::Null);
-    }
-    let destination = args.get("destination").and_then(Value::as_str);
-    let source_sha = args.get("source_build_sha").and_then(Value::as_str);
-    if let (Some(destination), Some(source_sha)) = (destination, source_sha) {
-        let destination = Path::new(destination);
-        if destination.exists()
-            && crate::atoms::ask::fetch_artifact::destination_identity(destination, source_sha)
-        {
-            return Value::String(destination.to_string_lossy().into_owned());
-        }
-    }
-    args.get("installed_binary").cloned().unwrap_or(Value::Null)
-}

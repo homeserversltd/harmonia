@@ -52,13 +52,6 @@ struct Allow {
     note: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-struct Operation {
-    kind: String,
-    match_value: String,
-}
-
 /// A loaded, absent, or malformed touch declaration.
 ///
 /// Fields remain private so declarations are created through the loaders,
@@ -70,7 +63,6 @@ pub struct Declaration {
     source_revision: Option<String>,
     profile: String,
     allow: Vec<Allow>,
-    operations: Vec<Operation>,
     failure: Option<String>,
 }
 
@@ -88,7 +80,6 @@ impl Declaration {
             source_revision,
             profile: profile.to_owned(),
             allow: Vec::new(),
-            operations: Vec::new(),
             failure: failure.map(str::to_owned),
         }
     }
@@ -97,7 +88,6 @@ impl Declaration {
 #[derive(Debug)]
 struct ParsedDocument {
     allow: Vec<Allow>,
-    operations: Vec<Operation>,
 }
 
 #[derive(Debug)]
@@ -242,7 +232,7 @@ fn parse_resolved_allow(value: &Value, lane: &str) -> Result<Allow, &'static str
     Ok(Allow { original, pattern, lanes: vec![lane.to_owned()], note: optional_note(object)? })
 }
 
-fn parse_resolved_operation(value: &Value) -> Result<Operation, &'static str> {
+fn parse_resolved_operation(value: &Value) -> Result<(), &'static str> {
     let object = value.as_object().ok_or("touch-operation-not-object")?;
     for key in ["module", "step"] {
         required_nullable_string(object, key)?;
@@ -272,7 +262,7 @@ fn parse_resolved_operation(value: &Value) -> Result<Operation, &'static str> {
         }
         _ => {}
     }
-    Ok(Operation { kind: kind.to_owned(), match_value: match_value.to_owned() })
+    Ok(())
 }
 
 fn parse_document(value: Value, profile: &str) -> Result<ParsedDocument, &'static str> {
@@ -293,10 +283,10 @@ fn parse_document(value: Value, profile: &str) -> Result<ParsedDocument, &'stati
             allow.push(parse_resolved_allow(row, lane)?);
         }
     }
-    let operations = object.get("operations").and_then(Value::as_array)
+    object.get("operations").and_then(Value::as_array)
         .ok_or("touch-operations-missing-or-not-array")?.iter()
-        .map(parse_resolved_operation).collect::<Result<Vec<_>, _>>()?;
-    Ok(ParsedDocument { allow, operations })
+        .try_for_each(parse_resolved_operation)?;
+    Ok(ParsedDocument { allow })
 }
 
 fn malformed(
@@ -348,7 +338,6 @@ pub fn load_cooked(profile: &str) -> Declaration {
         source_revision: None,
         profile: profile.to_owned(),
         allow: document.allow,
-        operations: document.operations,
         failure: None,
     }
 }
@@ -375,7 +364,6 @@ pub fn load(root: &Path, profile: &str) -> Declaration {
         source_revision: revision,
         profile: profile.to_owned(),
         allow: document.allow,
-        operations: document.operations,
         failure: None,
     }
 }

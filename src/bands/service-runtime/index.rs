@@ -9,8 +9,6 @@ pub(crate) use lowering::{
     binary_content_matches, finalize_installed_state_proof,
     service_runtime_material_gates, xenia_source_sha_changed,
 };
-#[cfg(test)]
-pub(crate) use crate::tools::service_runtime::{lower_service_runtime_converge_steps, lower_service_runtime_file_steps};
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

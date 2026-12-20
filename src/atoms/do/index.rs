@@ -52,7 +52,7 @@ pub(crate) mod write_file;
 pub(crate) struct InvocationKey(());
 
 impl InvocationKey {
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     pub(crate) fn for_apply() -> Self {
         Self(())
     }

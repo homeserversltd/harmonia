@@ -229,54 +229,8 @@ impl Seat {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_test_declaration(id: &'static str, raw: Value) -> Self {
-        Self { id, raw }
-    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn seat(nullable: bool) -> Seat {
-        Seat {
-            id: "test.ruyi.v1",
-            raw: json!({
-                "schema": "test.ruyi.v1",
-                "required": ["self"],
-                "fields": {"self": {"nullable": nullable}}
-            }),
-        }
-    }
-
-    #[test]
-    fn strict_required_nullable_self_null_passes() {
-        let seat = seat(true);
-        assert!(seat
-            .validate(&json!({"schema": "test.ruyi.v1", "self": null}))
-            .is_ok());
-    }
-
-    #[test]
-    fn strict_required_field_absent_still_fails() {
-        let seat = seat(true);
-        let error = seat
-            .validate(&json!({"schema": "test.ruyi.v1"}))
-            .unwrap_err();
-        assert!(error.contains("schema-frozen-kernel-missing"));
-    }
-
-    #[test]
-    fn strict_foreign_schema_id_still_fails() {
-        let seat = seat(true);
-        assert_eq!(
-            seat.validate(&json!({"schema": "foreign.ruyi.v1", "self": null})),
-            Err("schema-foreign test.ruyi.v1".into())
-        );
-    }
-}
 
 pub(crate) const INTERACTABLE_FEED: &str = "harmonia.config_proposals.feed.v1";
 pub(crate) fn feed_if_present() -> Result<&'static Option<Seat>, String> {

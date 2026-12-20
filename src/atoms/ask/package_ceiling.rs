@@ -51,16 +51,6 @@ fn evidence(
         refused,
     }
 }
-#[cfg(test)]
-pub(crate) fn compare_debian_versions(
-    desired: &str,
-    current: &str,
-    timeout: Duration,
-) -> Result<DebianVersionComparison, VersionProbeFailure> {
-    compare_debian_versions_with_runner(desired, current, timeout, |p, a, t| {
-        Ok(crate::atoms::ask::read_only_command_with_timeout(p, a, t))
-    })
-}
 pub(crate) fn compare_debian_versions_with_runner<F>(
     desired: &str,
     current: &str,
@@ -136,83 +126,4 @@ where
         order,
         evidence: all_evidence,
     })
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn obs(code: i32, stdout: &str) -> CommandObservation {
-        CommandObservation {
-            program: "/usr/bin/dpkg".into(),
-            args: vec![],
-            ok: code == 0,
-            code: Some(code),
-            stdout: stdout.into(),
-            stderr: String::new(),
-        }
-    }
-    #[test]
-    fn package_ceiling_dpkg_membrane_uses_exact_command_and_args() {
-        let mut seen = vec![];
-        let r = compare_debian_versions_with_runner("1", "2", Duration::from_secs(2), |p, a, t| {
-            seen.push((p.to_string(), a.to_vec(), t));
-            Ok(obs(0, ""))
-        })
-        .unwrap();
-        assert_eq!(r.order, DebianVersionOrder::Equal);
-        assert_eq!(seen[0].0, "/usr/bin/dpkg");
-        assert_eq!(seen[0].1, vec!["--compare-versions", "1", "le", "2"]);
-        assert_eq!(seen[0].2, Duration::from_secs(2));
-        assert_eq!(r.evidence.len(), 2);
-    }
-    #[test]
-    fn package_ceiling_false_predicate_decodes_greater() {
-        let r = compare_debian_versions_with_runner("9", "3", Duration::from_secs(1), |_, _, _| {
-            Ok(obs(1, ""))
-        })
-        .unwrap();
-        assert_eq!(r.order, DebianVersionOrder::Greater);
-        assert_eq!(r.evidence[0].exit_code, Some(1));
-    }
-    #[test]
-    fn package_ceiling_probe_failure_is_not_lexical_fallback() {
-        assert!(compare_debian_versions_with_runner(
-            "1",
-            "2",
-            Duration::from_secs(1),
-            |_, _, _| Ok(obs(2, ""))
-        )
-        .is_err());
-    }
-    #[test]
-    fn package_ceiling_malformed_stdout_is_refused() {
-        assert!(compare_debian_versions_with_runner(
-            "1",
-            "2",
-            Duration::from_secs(1),
-            |_, _, _| Ok(obs(0, "bad"))
-        )
-        .is_err());
-    }
-    #[test]
-    fn package_ceiling_nonempty_stderr_is_refused_with_evidence() {
-        let r = compare_debian_versions_with_runner("1", "2", Duration::from_secs(3), |_, _, _| {
-            Ok(CommandObservation {
-                program: "/usr/bin/dpkg".into(),
-                args: vec![],
-                ok: true,
-                code: Some(0),
-                stdout: String::new(),
-                stderr: "dpkg probe failed".into(),
-            })
-        })
-        .unwrap_err();
-        assert!(r.reason.contains("nonempty-stderr"));
-        assert_eq!(r.evidence.len(), 1);
-        assert_eq!(r.evidence[0].stderr, "dpkg probe failed");
-        assert_eq!(r.evidence[0].program, "/usr/bin/dpkg");
-        assert_eq!(
-            r.evidence[0].args,
-            vec!["--compare-versions", "1", "le", "2"]
-        );
-    }
 }

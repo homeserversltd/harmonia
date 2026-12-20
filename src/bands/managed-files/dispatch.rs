@@ -434,7 +434,6 @@ pub(crate) fn files_converge_step(
         })
         .collect();
     let request = crate::atoms::files::FileConvergenceRequest {
-            #[cfg(not(test))]
             prior_head: crate::bands::renew_self::content_prior_head(),
         source_root,
         target_root,

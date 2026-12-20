@@ -9,7 +9,6 @@ pub(crate) fn make_dir_new(authorization: ActionAuthorization, invocation: Invoc
     crate::atoms::r#do::projectio::act_make_dir_new(&authorization, path)
 }
 
-#[allow(dead_code)]
 pub(crate) fn owner_make_dir_at(
     authorization: ActionAuthorization,
     invocation: InvocationKey,
@@ -23,7 +22,6 @@ pub(crate) fn owner_make_dir_at(
     crate::atoms::r#do::projectio::act_at_make_dir(witness, parent, name, mode, path)
 }
 
-#[allow(dead_code)]
 pub(crate) fn make_dir_raw(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
     crate::atoms::r#do::projectio::act_make_dir(&authorization, path)
@@ -65,7 +63,6 @@ pub(crate) fn create_dir_all(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub(crate) fn create_dir_all_reporting_created(
     authorization: &ActionAuthorization,
     invocation: InvocationKey,

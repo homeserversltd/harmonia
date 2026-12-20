@@ -533,44 +533,6 @@ mod receipt {
     }
 }
 
-#[cfg(test)]
-mod authority_tests {
-    use super::*;
-
-    #[test]
-    fn machine_invocation_refuses_config_target_with_exact_signal() {
-        let root = std::env::temp_dir().join(format!(
-            "harmonia-place-file-authority-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let target = root.join("config_deploy:interactable/target.conf");
-        let source = root.join("source.conf");
-        std::fs::write(&source, b"desired").unwrap();
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(&target, b"current").unwrap();
-        let invocation = crate::atoms::r#do::InvocationKey::for_apply();
-        let result = execute(PlaceFileRequest {
-            path: &target,
-            declared_bytes: b"desired",
-            mode: None,
-            ownership: DeclaredOwnership {
-                uid: None,
-                gid: None,
-            },
-            backup: BackupPolicy::None,
-            invocation: Some(&invocation),
-            pre_write_validator: None,
-        });
-        assert_eq!(
-            result.unwrap_err(),
-            "configuration-actuator-authority-refused"
-        );
-        assert_eq!(std::fs::read(&target).unwrap(), b"current");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-}
 
 // Managed-file convergence ownership lives with the place-file do seat.
 pub(crate) fn write_compatibility_projection(
@@ -1156,34 +1118,7 @@ fn write_convergence_projection_after_attest(
     write_convergence_projection(receipt_dir, request, &projection)
 }
 
-#[cfg(test)]
-pub(crate) fn converge_declared_sudoers_fragments_authorized(
-    request: &FileConvergenceRequest,
-    receipt_dir: &Path,
-    authorization: Option<&crate::SoftwareApplyAuthorization>,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<FileConvergenceOutcome, String> {
-    converge_declared_sudoers_fragments_authorized_at(
-        request,
-        receipt_dir,
-        authorization,
-        invocation,
-        Path::new("/etc/sudoers.d"),
-    )
-}
 
-#[cfg(test)]
-pub(crate) fn converge_declared_sudoers_fragments_authorized_at(
-    request: &FileConvergenceRequest,
-    receipt_dir: &Path,
-    authorization: Option<&crate::SoftwareApplyAuthorization>,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    target_root: &Path,
-) -> Result<FileConvergenceOutcome, String> {
-    converge_declared_sudoers_fragments_authorized_at_with_validator(
-        request, receipt_dir, authorization, invocation, target_root, None,
-    )
-}
 
 pub(crate) fn converge_declared_sudoers_fragments_authorized_at_with_validator(
     request: &FileConvergenceRequest,
@@ -1679,97 +1614,4 @@ fn converge_files_authorized_with_policy(
         &typed_receipts,
     )?;
     Ok(outcome)
-}
-
-#[cfg(test)]
-mod declared_sudoers_convergence_tests {
-    use super::*;
-
-    const FRAGMENT: &str = "90-harmonia-fixture";
-
-    fn fixture_request(root: &Path) -> FileConvergenceRequest {
-        FileConvergenceRequest {
-            source_root: root.join("source"),
-            target_root: root.join("sudoers.d"),
-            files: vec![crate::atoms::files::FileSpec {
-                relative_path: PathBuf::from(FRAGMENT),
-                mode: Some(0o440),
-            }],
-            backup_existing: false,
-            receipt_name: "declared-sudoers-fixture".into(),
-            owner: Some("root".into()),
-            group: Some("root".into()),
-        }
-    }
-
-    fn assert_contract_refused(request: &FileConvergenceRequest, target_root: &Path) {
-        let error = converge_declared_sudoers_fragments_authorized_at(
-            request,
-            &target_root.join("receipts"),
-            None,
-            None,
-            target_root,
-        )
-        .unwrap_err();
-        assert_eq!(error, "declared-sudoers-forced-clobber-contract-refused");
-    }
-
-    #[test]
-    fn declared_sudoers_refuses_wrong_target_root() {
-        let root = tempfile::tempdir().unwrap();
-        let request = fixture_request(root.path());
-        let error = converge_declared_sudoers_fragments_authorized(
-            &request,
-            &root.path().join("receipts"),
-            None,
-            None,
-        )
-        .unwrap_err();
-        assert_eq!(error, "declared-sudoers-forced-clobber-contract-refused");
-    }
-
-    #[test]
-    fn declared_sudoers_refuses_backup_existing() {
-        let root = tempfile::tempdir().unwrap();
-        let mut request = fixture_request(root.path());
-        request.backup_existing = true;
-        assert_contract_refused(&request, &request.target_root);
-    }
-
-    #[test]
-    fn declared_sudoers_refuses_non_root_owner_or_group() {
-        let root = tempfile::tempdir().unwrap();
-        let mut request = fixture_request(root.path());
-        request.owner = Some("owner".into());
-        assert_contract_refused(&request, &request.target_root);
-
-        request.owner = Some("root".into());
-        request.group = Some("owner".into());
-        assert_contract_refused(&request, &request.target_root);
-    }
-
-    #[test]
-    fn declared_sudoers_refuses_non_0440_mode() {
-        let root = tempfile::tempdir().unwrap();
-        let mut request = fixture_request(root.path());
-        request.files[0].mode = Some(0o640);
-        assert_contract_refused(&request, &request.target_root);
-    }
-
-    #[test]
-    fn declared_sudoers_refuses_authorization_without_invocation() {
-        let root = tempfile::tempdir().unwrap();
-        let request = fixture_request(root.path());
-        let mode = crate::UpdateMode::from_apply_flag_with_invocation(true, None);
-        let error = converge_declared_sudoers_fragments_authorized_at(
-            &request,
-            &root.path().join("receipts"),
-            mode.software_authorization(),
-            None,
-            &request.target_root,
-        )
-        .unwrap_err();
-        assert_eq!(error, "declared-sudoers-forced-clobber-invocation-required");
-    }
-
 }

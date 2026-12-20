@@ -1062,10 +1062,6 @@ pub(crate) fn git_acquire(
 
 
 pub(crate) fn xenia_owner_ids(owner: &str) -> Result<(u32, u32), String> {
-    #[cfg(test)]
-    if owner == "xenia" {
-        return Ok((unsafe { libc::geteuid() }, unsafe { libc::getegid() }));
-    }
     let name = std::ffi::CString::new(owner).map_err(|_| "xenia-owner-invalid".to_string())?;
     let passwd = unsafe { libc::getpwnam(name.as_ptr()) };
     if passwd.is_null() {

@@ -7,7 +7,7 @@ use crate::atoms::comparison::DiffDecision;
 use std::path::{Path, PathBuf};
 
 // Constructed by the managed-files test facade and the retained pull-repo adapter.
-#[allow(dead_code)]
+#[cfg(feature = "test-facade")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PullRepoObservation {
     pub destination_exists: bool,
@@ -62,7 +62,7 @@ fn observe_head(request: &git_artifact::Request, cwd: Option<&str>) -> Option<St
 }
 
 // The managed-files test facade exercises this legacy comparison contract.
-#[allow(dead_code)]
+#[cfg(feature = "test-facade")]
 pub(crate) fn compare_pull_repo(observation: &PullRepoObservation) -> DiffDecision {
     if observation.destination_exists
         && !observation.dirty
@@ -75,7 +75,7 @@ pub(crate) fn compare_pull_repo(observation: &PullRepoObservation) -> DiffDecisi
 }
 
 // The managed-files test facade exercises this observation contract.
-#[allow(dead_code)]
+#[cfg(feature = "test-facade")]
 pub(crate) fn observe_request(request: &git_artifact::Request) -> PullRepoObservation {
     let destination_exists = request.path.join(".git").exists();
     let destination_kind = if request.path.join(".git").is_dir() { "git-checkout" } else if request.path.exists() { "other" } else { "absent" };

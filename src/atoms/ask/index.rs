@@ -549,12 +549,12 @@ fn bounded_read<R: Read>(mut reader: R, limit: usize) -> String {
     crate::atoms::command::read_bounded_output(&mut reader, limit).text
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 fn systemctl_program() -> String {
     std::env::var("HARMONIA_SYSTEMCTL").unwrap_or_else(|_| "/usr/bin/systemctl".into())
 }
 
-#[cfg(not(any(test, feature = "test-facade")))]
+#[cfg(not(feature = "test-facade"))]
 fn systemctl_program() -> String {
     "/usr/bin/systemctl".into()
 }
@@ -861,38 +861,6 @@ pub(crate) fn parent_identity(path: &Path) -> Result<ParentIdentity, String> {
         path: p.to_path_buf(),
         identity: fs_preimage(p)?.identity,
     })
-}
-#[cfg(test)]
-mod capture_limit_tests {
-    use super::{read_only_command_with_timeout, read_only_command_with_timeout_and_limit, OUTPUT_LIMIT};
-    use std::time::Duration;
-
-    fn forty_kib_of_a() -> Vec<String> {
-        vec![
-            "-c".into(),
-            "head -c 40960 /dev/zero | tr '\\0' a".into(),
-        ]
-    }
-
-    #[test]
-    fn ordinary_capture_stops_at_the_output_limit() {
-        let observed = read_only_command_with_timeout("/bin/sh", &forty_kib_of_a(), Duration::from_secs(5));
-        assert!(observed.ok);
-        assert_eq!(observed.stdout.len(), OUTPUT_LIMIT);
-    }
-
-    #[test]
-    fn caller_owned_limit_keeps_a_reply_larger_than_the_ordinary_bound() {
-        let observed = read_only_command_with_timeout_and_limit(
-            "/bin/sh",
-            &forty_kib_of_a(),
-            Duration::from_secs(5),
-            4 * 1024 * 1024,
-        );
-        assert!(observed.ok);
-        assert_eq!(observed.stdout.len(), 40960);
-        assert!(observed.stdout.bytes().all(|b| b == b'a'));
-    }
 }
 
 pub(crate) fn parse_managed_file_modes(

@@ -107,7 +107,6 @@ pub(crate) fn act_make_dir(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub(crate) fn act_make_dir_reporting_created(
     _authorization: &crate::atoms::comparison::ActionAuthorization,
     target: &Path,

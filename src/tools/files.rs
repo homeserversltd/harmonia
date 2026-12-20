@@ -106,7 +106,6 @@ fn envelope(operation: &str) -> AtomEnvelope {
 
 // The owner has already selected this projection. Each primitive performs its
 // own guarded publication and readback; retain its native receipt for the caller.
-#[allow(dead_code)]
 fn project_once<T>(
     operation: &str,
     path: &Path,

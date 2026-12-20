@@ -28,7 +28,7 @@ pub(crate) struct DeviceProfileKernel {
 }
 
 pub(crate) fn device_profile_certificate_path() -> PathBuf {
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     if let Some(path) = std::env::var_os("HARMONIA_DEVICE_PROFILE_PATH") {
         return PathBuf::from(path);
     }
@@ -122,11 +122,11 @@ pub(crate) fn own_sold_profile() -> Option<String> {
         return Some(selected_id.to_owned());
     }
 
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     let module_root = std::env::var_os("HARMONIA_MODULE_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(HARMONIA_MODULE_ROOT));
-    #[cfg(not(any(test, feature = "test-facade")))]
+    #[cfg(not(feature = "test-facade"))]
     let module_root = PathBuf::from(HARMONIA_MODULE_ROOT);
     let profiles_root = module_root.join("profiles");
     let mut profile_id = selected_id.to_owned();
@@ -186,11 +186,11 @@ pub(crate) fn observe_certificate_profile() -> Result<(Profile, PathBuf), String
             "device-profile-certificate-profile-invalid profile={profile_id}"
         ));
     }
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     let module_root = std::env::var_os("HARMONIA_MODULE_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(HARMONIA_MODULE_ROOT));
-    #[cfg(not(any(test, feature = "test-facade")))]
+    #[cfg(not(feature = "test-facade"))]
     let module_root = PathBuf::from(HARMONIA_MODULE_ROOT);
     let profile_dir = module_root
         .join("profiles")

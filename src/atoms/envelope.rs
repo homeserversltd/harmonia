@@ -62,7 +62,6 @@ pub(crate) struct AtomEnvelope {
     pub extra: BTreeMap<String, Value>,
 }
 
-#[allow(dead_code)]
 impl AtomEnvelope {
     pub(crate) fn new(kernel: Value) -> Self {
         Self {
@@ -102,13 +101,5 @@ impl AtomEnvelope {
 
     pub(crate) fn record_stamp(&mut self, stamp: AtomStamp) {
         self.stamps.push(stamp);
-    }
-
-    pub(crate) fn to_value(&self) -> Value {
-        serde_json::to_value(self).expect("AtomEnvelope contains JSON values")
-    }
-
-    pub(crate) fn is_accepted(&self) -> bool {
-        crate::schema::accepts("harmonia.atom-envelope.v1", &self.to_value())
     }
 }

@@ -7,7 +7,6 @@ use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-#[allow(dead_code)]
 pub(crate) fn owner_fd_chown(
     authorization: ActionAuthorization,
     invocation: InvocationKey,

@@ -20,7 +20,7 @@ pub(crate) const DEVICE_PROFILE_SCHEMA: &str = "homeserver.device-profile.v1";
 const APPLIANCE_CONFIG_PATH: &str = "/etc/appliance/config.json";
 
 pub(crate) fn appliance_config_path() -> PathBuf {
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     if let Some(path) = std::env::var_os("HARMONIA_TEST_APPLIANCE_CONFIG_PATH") {
         return PathBuf::from(path);
     }
@@ -239,29 +239,6 @@ pub(crate) fn artifact_head_divergence_canary_with_bearer(
     Ok(receipt)
 }
 
-#[cfg(test)]
-pub(crate) fn artifact_head_divergence_canary(
-    receipt_dir: &Path,
-    component: &str,
-    source_policy: &str,
-    pull_happened: bool,
-    source_dir: Option<&Path>,
-    resolved_head: Option<&str>,
-    blessed_ref: Option<&str>,
-    installed_binary: Option<&Path>,
-) -> Result<ArtifactHeadDivergenceCanary, String> {
-    artifact_head_divergence_canary_with_bearer(
-        receipt_dir,
-        component,
-        source_policy,
-        pull_happened,
-        source_dir,
-        resolved_head,
-        blessed_ref,
-        installed_binary,
-        crate::tools::service_runtime::DEFAULT_BEARER,
-    )
-}
 
 pub(crate) fn default_source_policy() -> String {
     "artifact".to_string()

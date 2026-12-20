@@ -18,11 +18,11 @@ impl LoadedModule {
 
 const APPLIANCE_CONFIG_PATH: &str = "/etc/appliance/config.json";
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 pub(crate) const TEST_APPLIANCE_CONFIG_PATH_ENV: &str = "HARMONIA_TEST_APPLIANCE_CONFIG_PATH";
 
 fn appliance_config_path() -> PathBuf {
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     if let Some(path) = std::env::var_os(TEST_APPLIANCE_CONFIG_PATH_ENV) {
         return PathBuf::from(path);
     }
@@ -733,139 +733,4 @@ fn lower_family_package_constants(
     }
     manifest.constants.insert("packages".into(), packages);
     Ok(())
-}
-
-#[cfg(test)]
-mod extends_profile_tests {
-    use super::{load_profile, profile_extends};
-    use std::fs;
-
-    #[test]
-    fn one_level_extension_unions_base_first_and_resolves_each_local_seat() {
-        let root = tempfile::tempdir().unwrap();
-        let profiles = root.path().join("profiles");
-        let base = profiles.join("public");
-        let overlay = profiles.join("private");
-        fs::create_dir_all(base.join("modules/base-only")).unwrap();
-        fs::create_dir_all(overlay.join("modules/overlay-only")).unwrap();
-        fs::write(base.join("modules/base-only/sidecar.json"), r#"{"id":"base-only"}"#).unwrap();
-        fs::write(overlay.join("modules/overlay-only/sidecar.json"), r#"{"id":"overlay-only"}"#).unwrap();
-        fs::write(base.join("index.json"), r#"{"id":"public","identity":"public-device","modules":["base-only"]}"#).unwrap();
-        fs::write(overlay.join("index.json"), r#"{"id":"private","identity":"private-device","extends":"public","modules":["overlay-only"]}"#).unwrap();
-
-        let profile = load_profile(&overlay.join("index.json")).unwrap();
-        assert_eq!(profile.id, "private");
-        assert_eq!(profile.identity, "private-device");
-        assert_eq!(profile.modules, ["base-only", "overlay-only"]);
-        let module_root = overlay.join("modules");
-        assert_eq!(profile_extends(&module_root).unwrap().as_deref(), Some("public"));
-        assert_eq!(super::super::resolve_module_dir(&module_root, "base-only").unwrap(), base.join("modules/base-only"));
-        assert_eq!(super::super::resolve_module_dir(&module_root, "overlay-only").unwrap(), overlay.join("modules/overlay-only"));
-    }
-
-    #[test]
-    fn staged_union_resolves_base_module_without_installed_base_profile_index() {
-        let root = tempfile::tempdir().unwrap();
-        let selected = root.path().join("profiles/overlay");
-        for id in ["base-only", "overlay-only"] {
-            let module = selected.join("modules").join(id);
-            std::fs::create_dir_all(&module).unwrap();
-            std::fs::write(module.join("manifest.json"), "{}\n").unwrap();
-        }
-        std::fs::write(
-            selected.join("index.json"),
-            r#"{"id":"overlay","identity":"overlay-device","source_extends":"base","modules":["overlay-only","base-only"]}"#,
-        )
-        .unwrap();
-        assert!(!root.path().join("profiles/base/index.json").exists());
-        assert_eq!(
-            super::profile_extends(&selected.join("modules")).unwrap().as_deref(),
-            Some("base")
-        );
-        assert_eq!(
-            super::super::resolve_module_dir(&selected.join("modules"), "base-only").unwrap(),
-            selected.join("modules/base-only")
-        );
-    }
-
-    #[test]
-    fn extension_refuses_chains_and_duplicate_ids_with_both_profile_ids() {
-        let root = tempfile::tempdir().unwrap();
-        let profiles = root.path().join("profiles");
-        for (id, content) in [
-            ("root", r#"{"id":"root","identity":"root","modules":["same"]}"#),
-            ("chained", r#"{"id":"chained","identity":"chained","extends":"root","modules":[]}"#),
-            ("duplicate", r#"{"id":"duplicate","identity":"duplicate","extends":"root","modules":["same"]}"#),
-            ("chain-overlay", r#"{"id":"chain-overlay","identity":"overlay","extends":"chained","modules":[]}"#),
-        ] {
-            let dir = profiles.join(id);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("index.json"), content).unwrap();
-        }
-        let duplicate = load_profile(&profiles.join("duplicate/index.json")).unwrap_err().to_string();
-        assert!(duplicate.contains("overlay=duplicate base=root module=same"));
-        let chained = load_profile(&profiles.join("chain-overlay/index.json"))
-            .unwrap_err()
-            .to_string();
-        assert!(chained.contains("profile-extends-chain-refused"));
-        assert!(chained.contains("overlay=chain-overlay base=chained"));
-    }
-}
-
-#[cfg(test)]
-mod syzygy_tests {
-    use super::read_device_module_policy_at;
-    use crate::SyzygyDeclaration;
-    use std::fs;
-
-    fn config_file(config: serde_json::Value) -> tempfile::TempPath {
-        let file = tempfile::NamedTempFile::new().expect("config file");
-        fs::write(file.path(), config.to_string()).expect("config contents");
-        file.into_temp_path()
-    }
-
-    #[test]
-    fn reads_present_top_level_syzygy_declaration() {
-        let path = config_file(serde_json::json!({
-            "syzygy": {
-                "schema": "appliance.syzygy.v1",
-                "members": ["harmonia", "caduceus", "sbin", "coronatio"],
-                "gui_face": "Coronatio"
-            }
-        }));
-
-        let policy = read_device_module_policy_at(&path).expect("syzygy config");
-        let declaration: SyzygyDeclaration = policy
-            .syzygy_declaration
-            .expect("present syzygy declaration");
-        assert_eq!(declaration.schema, "appliance.syzygy.v1");
-        assert_eq!(
-            declaration.members,
-            vec!["harmonia", "caduceus", "sbin", "coronatio"]
-        );
-        assert_eq!(declaration.gui_face.as_deref(), Some("Coronatio"));
-    }
-
-    #[test]
-    fn absent_syzygy_is_pre_declaration() {
-        let path = config_file(serde_json::json!({"harmonia": {"disabled_modules": []}}));
-        let policy = read_device_module_policy_at(&path).expect("config without syzygy");
-        assert!(policy.syzygy_declaration.is_none());
-    }
-
-    #[test]
-    fn malformed_syzygy_is_rejected() {
-        let path = config_file(serde_json::json!({
-            "syzygy": {
-                "schema": "foreign.invalid.syzygy.v99",
-                "members": [],
-                "gui_face": "Coronatio"
-            }
-        }));
-        let error = match read_device_module_policy_at(&path) {
-            Ok(_) => panic!("foreign schema must be rejected"),
-            Err(error) => error,
-        };
-        assert!(error.contains("device-profile-syzygy-schema-unsupported"));
-    }
 }

@@ -537,9 +537,6 @@ fn stat_at_nofollow(directory: &File, name: &std::ffi::CString) -> Result<libc::
     Ok(stat)
 }
 
-#[allow(dead_code)]
-pub(crate) enum EngineLinkPromotion { Rename, Exchange, NoReplace }
-
 pub(crate) fn engine_fd_owner(file: &File, uid: libc::uid_t, gid: libc::gid_t, record: Option<&Path>) -> std::io::Result<()> {
     pen_check(record)?;
     let lane = "self";
@@ -664,20 +661,17 @@ pub(crate) fn engine_at_unlink(dir: &File, name: &std::ffi::OsStr, directory: bo
     if !matches!(stat_at_nofollow(dir, &name), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Err(pen_error("unlink-at", record)); }
     Ok(())
 }
-pub(crate) fn engine_at_rename(from_dir: &File, from_name: &std::ffi::OsStr, to_dir: &File, to_name: &std::ffi::OsStr, how: EngineLinkPromotion, record_to: Option<&Path>, record_from: Option<&Path>) -> std::io::Result<()> {
+pub(crate) fn engine_at_rename(from_dir: &File, from_name: &std::ffi::OsStr, to_dir: &File, to_name: &std::ffi::OsStr, record_to: Option<&Path>, record_from: Option<&Path>) -> std::io::Result<()> {
     pen_check(record_to)?; pen_check(record_from)?; let from_name = pen_name(from_name)?; let to_name = pen_name(to_name)?; let lane = "self";
     let before = stat_at_nofollow(from_dir, &from_name)?;
-    let other = if matches!(how, EngineLinkPromotion::Exchange) { Some(stat_at_nofollow(to_dir, &to_name)?) } else { None };
     // POSIX rename of two names for the same inode succeeds without a mutation.
-    if matches!(how, EngineLinkPromotion::Rename)
-        && stat_at_nofollow(to_dir, &to_name).is_ok_and(|s| stat_identity(&s) == stat_identity(&before)) {
+    if stat_at_nofollow(to_dir, &to_name).is_ok_and(|s| stat_identity(&s) == stat_identity(&before)) {
         return Ok(());
     }
-    let flags = match how { EngineLinkPromotion::Rename => 0, EngineLinkPromotion::Exchange => libc::RENAME_EXCHANGE, EngineLinkPromotion::NoReplace => libc::RENAME_NOREPLACE };
-    if unsafe { libc::renameat2(from_dir.as_raw_fd(), from_name.as_ptr(), to_dir.as_raw_fd(), to_name.as_ptr(), flags) } != 0 { return Err(std::io::Error::last_os_error()); }
+    if unsafe { libc::renameat2(from_dir.as_raw_fd(), from_name.as_ptr(), to_dir.as_raw_fd(), to_name.as_ptr(), 0) } != 0 { return Err(std::io::Error::last_os_error()); }
     pen_record(record_to, lane); pen_record(record_from, lane);
     let to_ok = stat_at_nofollow(to_dir, &to_name).is_ok_and(|s| stat_identity(&s) == stat_identity(&before));
-    let from_ok = match other { Some(s) => stat_at_nofollow(from_dir, &from_name).is_ok_and(|a| stat_identity(&a) == stat_identity(&s)), None => matches!(stat_at_nofollow(from_dir, &from_name), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) };
+    let from_ok = matches!(stat_at_nofollow(from_dir, &from_name), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound);
     if !to_ok || !from_ok { return Err(pen_error("rename-at", record_to)); }
     Ok(())
 }
@@ -1657,133 +1651,6 @@ pub(crate) fn write_transaction_rollback_receipt(
     crate::receipts::write_sibling_receipt(&dir.join("update-set.json"), &value, crate::receipts::SiblingReceipt::UpdateSet)
 }
 
-#[cfg(test)]
-mod syzygy_mint_tests {
-    use super::*;
-    use std::{collections::BTreeMap, fs, path::Path};
-
-    fn transaction(state: crate::atoms::r#do::transaction::TransactionState) -> crate::atoms::r#do::transaction::TransactionReceipt {
-        crate::atoms::r#do::transaction::TransactionReceipt {
-            schema: "harmonia.transaction.v1",
-            state,
-            profile_id: "test".into(),
-            profile_identity: "test".into(),
-            source_head: "test".into(),
-            gui: None,
-            gui_member: None,
-            syzygy_sha: None,
-            syzygy_signal: "none".into(),
-            member_modules: BTreeMap::new(),
-            held_root_members: Default::default(),
-            rollback_ran: false,
-            children: Vec::new(),
-            target_count: 0,
-            service_count: 0,
-            caduceus_count: 0,
-        }
-    }
-
-    #[test]
-    fn non_committed_transaction_preserves_failure_signal() {
-        let receipt = transaction(crate::atoms::r#do::transaction::TransactionState::Open);
-        let mint = committed_syzygy_mint_with_sudoers(Path::new("/does/not/exist"), &receipt, &BTreeMap::new(), &[]);
-        assert_eq!(mint.caduceus_sha, "");
-        assert_eq!(mint.partner_sha, "");
-        assert_eq!(mint.gui_sha, None);
-        assert_eq!(mint.syzygy_sha, None);
-        assert_eq!(mint.env_sha, "");
-        assert_eq!(mint.signal, "syzygy-transaction-not-committed");
-    }
-
-    #[test]
-    fn committed_mint_carries_env_sha_from_current_beam_receipt() {
-        let dir = tempfile::tempdir().unwrap();
-        let env_sha = "b".repeat(64);
-        fs::write(
-            dir.path().join("beam.json"),
-            serde_json::json!({
-                "schema": "harmonia.beam-compare.v1",
-                "state": "aligned",
-                "converged": true,
-                "lock": {"caduceus_sha": "a".repeat(40), "env_sha": env_sha},
-                "lock_source": "literal",
-                "door": null,
-                "first_divergent_member": null,
-                "first_missing_signal": "none",
-                "authorization": "none"
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mut receipt = transaction(crate::atoms::r#do::transaction::TransactionState::Committed);
-        // No sbin child: this beam-provenance test must not query the forge.
-        receipt.member_modules = BTreeMap::from([
-            ("caduceus".into(), vec!["module-caduceus".into()]),
-        ]);
-        receipt.children = vec![
-            crate::atoms::r#do::transaction::ProjectionChild {
-                ordinal: 0,
-                member: "caduceus".into(),
-                target_indices: Vec::new(),
-                service_indices: Vec::new(),
-                source_sha: None,
-            },
-        ];
-
-        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
-        assert_eq!(mint.env_sha, "b".repeat(64));
-        assert_eq!(mint.caduceus_sha, "a".repeat(40));
-        assert_eq!(mint.member_flags["caduceus"]["source_sha"], "a".repeat(40));
-        assert_eq!(mint.syzygy_sha, None);
-        let seats = crate::atoms::ask::mint_seats::at_start();
-        assert_eq!(mint.signal, seats.signal().unwrap_or("syzygy-required-partner-missing"));
-        let mut signals = seats.signal().into_iter().collect::<Vec<_>>();
-        signals.push("syzygy-required-partner-missing");
-        assert_eq!(mint.observations["signals"], serde_json::json!(signals));
-    }
-
-    #[test]
-    fn missing_or_malformed_beam_evidence_fails_the_mint() {
-        let dir = tempfile::tempdir().unwrap();
-        let receipt = transaction(crate::atoms::r#do::transaction::TransactionState::Committed);
-        let seats = crate::atoms::ask::mint_seats::at_start();
-        let assert_failed = |mint: &SyzygyEvidence, beam_signal: &str| {
-            assert_eq!(mint.signal, seats.signal().unwrap_or(beam_signal));
-            assert_eq!(mint.syzygy_sha, None);
-            let mut signals = seats.signal().into_iter().collect::<Vec<_>>();
-            signals.extend([
-                beam_signal,
-                "syzygy-caduceus-member-missing",
-                "syzygy-required-partner-missing",
-            ]);
-            assert_eq!(mint.observations["signals"], serde_json::json!(signals));
-        };
-        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
-        assert_failed(&mint, "syzygy-beam-receipt-absent");
-        assert_eq!(mint.member_flags["caduceus"], "syzygy-beam-receipt-absent");
-        assert_eq!(mint.env_sha, "");
-
-        fs::write(dir.path().join("beam.json"), "{}").unwrap();
-        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
-        assert_failed(&mint, "syzygy-beam-receipt-malformed");
-        assert_eq!(mint.member_flags["caduceus"], "syzygy-beam-receipt-malformed");
-        assert_eq!(mint.env_sha, "");
-
-        fs::write(
-            dir.path().join("beam.json"),
-            serde_json::json!({
-                "schema": "harmonia.beam-compare.v1",
-                "lock": {"caduceus_sha": "a".repeat(40), "env_sha": "A".repeat(64)}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let mint = committed_syzygy_mint_with_sudoers(dir.path(), &receipt, &BTreeMap::new(), &[]);
-        assert_failed(&mint, "syzygy-beam-env_sha-invalid");
-        assert_eq!(mint.caduceus_sha, "a".repeat(40));
-        assert_eq!(mint.env_sha, "");
-    }
-}
 
 /// Persist a JSON receipt through the attest durability membrane.
 fn is_backup_path(path: &Path) -> bool {

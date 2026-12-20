@@ -7,13 +7,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[allow(dead_code)]
 pub(crate) fn remove_tree(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
     crate::atoms::r#do::projectio::act_remove_tree(&authorization, path, crate::atoms::r#do::projectio::RemoveTree::Tree, false)
 }
 
-#[allow(dead_code)]
 pub(crate) fn remove_scratch_tree(authorization: ActionAuthorization, invocation: InvocationKey, path: &Path) -> std::io::Result<()> {
     let _ = invocation;
     crate::atoms::r#do::projectio::act_scratch_remove_tree(&authorization, path)

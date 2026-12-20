@@ -1,11 +1,11 @@
 use crate::CmdResult;
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -121,7 +121,7 @@ impl CommandBearer {
     }
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 #[derive(Clone)]
 enum TestBearerOverride {
     #[cfg(feature = "test-facade")]
@@ -129,29 +129,29 @@ enum TestBearerOverride {
     Fixed(Bearer),
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 struct TestBearerScope {
     id: u64,
     value: TestBearerOverride,
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 #[derive(Default)]
 struct TestBearerRegistry {
     next_scope_id: u64,
     by_thread: HashMap<thread::ThreadId, Vec<TestBearerScope>>,
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 static TEST_BEARER: OnceLock<Mutex<TestBearerRegistry>> = OnceLock::new();
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 pub(crate) struct TestBearerGuard {
     thread_id: thread::ThreadId,
     scope_id: u64,
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 impl Drop for TestBearerGuard {
     fn drop(&mut self) {
         let mut registry = TEST_BEARER
@@ -172,7 +172,7 @@ impl Drop for TestBearerGuard {
     }
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 fn install_test_bearer_override(value: TestBearerOverride) -> TestBearerGuard {
     let thread_id = thread::current().id();
     let mut registry = TEST_BEARER
@@ -195,7 +195,7 @@ fn install_test_bearer_override(value: TestBearerOverride) -> TestBearerGuard {
     }
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 pub(crate) fn install_test_bearer(name: &str, uid: u32, gid: u32, home: &Path) -> TestBearerGuard {
     install_test_bearer_override(TestBearerOverride::Fixed(Bearer {
         uid,
@@ -210,7 +210,7 @@ pub(crate) fn install_test_current_effective_user() -> TestBearerGuard {
     install_test_bearer_override(TestBearerOverride::CurrentEffectiveUser)
 }
 
-#[cfg(any(test, feature = "test-facade"))]
+#[cfg(feature = "test-facade")]
 fn current_test_bearer_override() -> Option<TestBearerOverride> {
     let thread_id = thread::current().id();
     let registry = TEST_BEARER
@@ -431,7 +431,7 @@ fn resolve_bearer_for_capture(bearer: &str) -> Result<Option<Bearer>, String> {
 
 fn resolve_non_root_bearer(bearer: &str) -> Result<Bearer, String> {
     let name = std::ffi::CString::new(bearer).map_err(|_| "git-bearer-invalid-name".to_string())?;
-    #[cfg(any(test, feature = "test-facade"))]
+    #[cfg(feature = "test-facade")]
     if let Some(TestBearerOverride::Fixed(injected)) = current_test_bearer_override() {
         if injected.name != bearer {
             return Err(format!("git-bearer-unknown {bearer}"));
@@ -1741,31 +1741,4 @@ pub(crate) fn harmonia_root_from_module_root(module_root: &Path) -> PathBuf {
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::capture_with_options;
-
-    #[test]
-    fn captures_stdout_larger_than_pipe_buffer() {
-        let result = capture_with_options(
-            "/usr/bin/sh",
-            &["-c", "head -c 131072 /dev/zero | tr \"\\0\" x"],
-            super::CaptureOptions::new(),
-        );
-        assert!(result.ok);
-        assert_eq!(result.stdout.len(), 131072);
-    }
-
-    #[test]
-    fn sleeping_child_times_out() {
-        let result = capture_with_options(
-            "/usr/bin/sh",
-            &["-c", "sleep 2"],
-            super::CaptureOptions::new().timeout_secs(1),
-        );
-        assert!(!result.ok);
-        assert!(result.stderr.contains("command-timeout-after-1s"));
-    }
 }

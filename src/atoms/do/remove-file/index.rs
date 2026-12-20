@@ -3,7 +3,6 @@ use crate::atoms::comparison::ActionAuthorization;
 
 use std::path::Path;
 
-#[allow(dead_code)]
 pub(crate) fn owner_unlink_at(
     authorization: ActionAuthorization,
     invocation: InvocationKey,

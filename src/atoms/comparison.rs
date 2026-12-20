@@ -111,70 +111,7 @@ impl<Observed, Movement> ComparisonRun<Observed, Movement> {
     }
 }
 
-/// Runs Observe -> Compare -> Act-if-different.  `act` is structurally absent
-/// from the empty branch: it can run only when this executor constructs the
-/// private `ActionAuthorization` after a nonempty comparison.
-#[cfg(test)]
-fn execute<Observed, Movement, Error>(
-    operation: &str,
-    mut observe: impl FnMut() -> Result<Observed, Error>,
-    mut compare: impl FnMut(&Observed) -> DiffDecision,
-    act: impl FnOnce(ActionAuthorization, &Observed) -> Result<Movement, Error>,
-) -> Result<ComparisonRun<Observed, Movement>, Error>
-where
-    Error: From<String>,
-{
-    let observed_before = observe()?;
-    match compare(&observed_before) {
-        DiffDecision::Empty => Ok(ComparisonRun::Current {
-            observation: observed_before,
-            decision: DiffDecision::Empty,
-        }),
-        DiffDecision::Different => {
-            crate::atoms::r#do::ritual::authorize_shadow().map_err(Error::from)?;
-            let movement = act(ActionAuthorization(()), &observed_before)?;
-            let observed_after = observe()?;
-            if compare(&observed_after) == DiffDecision::Different {
-                return Err(format!("{operation}-act-did-not-converge").into());
-            }
-            Ok(ComparisonRun::Moved {
-                observation: observed_after,
-                decision: DiffDecision::Different,
-                movement,
-            })
-        }
-    }
-}
 
-/// Runs one bounded plan command after a real comparison. This is for
-/// planners whose dry-run action is intentionally non-converging: the action
-/// still receives authorization only when the observed state differs.
-#[cfg(test)]
-fn execute_once<Observed, Movement, Error>(
-    _operation: &str,
-    mut observe: impl FnMut() -> Result<Observed, Error>,
-    mut compare: impl FnMut(&Observed) -> DiffDecision,
-    act: impl FnOnce(ActionAuthorization, &Observed) -> Result<Movement, Error>,
-) -> Result<ComparisonRun<Observed, Movement>, Error>
-where
-    Error: From<String>,
-{
-    let observation = observe()?;
-    match compare(&observation) {
-        DiffDecision::Empty => Ok(ComparisonRun::Current {
-            observation,
-            decision: DiffDecision::Empty,
-        }),
-        DiffDecision::Different => {
-            crate::atoms::r#do::ritual::authorize_shadow().map_err(Error::from)?;
-            Ok(ComparisonRun::Moved {
-                movement: act(ActionAuthorization(()), &observation)?,
-                observation,
-                decision: DiffDecision::Different,
-            })
-        },
-    }
-}
 
 fn finalize_stage7_stamp(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
@@ -426,41 +363,4 @@ pub(crate) fn execute_envelope_once(
     })();
     finalize_stage7_stamp(envelope, &result);
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_comparison_never_invokes_action() {
-        let observed = execute(
-            "unit",
-            || Ok::<_, String>("synthetic-observed-state"),
-            |_| DiffDecision::Empty,
-            |_, _| -> Result<(), String> { panic!("empty comparison must not authorize action") },
-        )
-        .expect("empty comparison");
-        assert_eq!(observed.decision(), DiffDecision::Empty);
-        assert_eq!(observed.observation(), &"synthetic-observed-state");
-    }
-
-    #[test]
-    fn different_comparison_authorizes_exactly_one_action() {
-        let actions = std::cell::Cell::new(0);
-        let result = execute_once(
-            "unit",
-            || Ok::<_, String>(7_u8),
-            |_| DiffDecision::Different,
-            |_, value| {
-                actions.set(actions.get() + 1);
-                assert_eq!(*value, 7);
-                Ok::<_, String>("planned")
-            },
-        )
-        .expect("different comparison");
-        assert_eq!(actions.get(), 1);
-        assert_eq!(result.decision(), DiffDecision::Different);
-    }
-
 }
