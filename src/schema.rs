@@ -41,6 +41,72 @@ fn raw(entries: &'static [(&'static str, &'static str)], name: &str) -> Option<&
 pub fn seat(id: &str) -> Option<&'static Value> { registry().seats.get(id) }
 pub fn seat_raw(id: &str) -> Option<&'static str> { raw(embedded::EMBEDDED_SEATS, id) }
 pub fn command(name: &str) -> Option<&'static Value> { registry().commands.get(name) }
+
+/// Immediate schema-declared branches, excluding option tokens such as update --check.
+pub fn cli_children(prefix: &[String]) -> Vec<String> {
+    let mut children = std::collections::BTreeSet::new();
+    for (tokens, _) in commands::CLI_ROUTES {
+        if tokens.len() > prefix.len() && tokens.iter().zip(prefix).all(|(a, b)| *a == b)
+            && !tokens[prefix.len()].starts_with('-') {
+            children.insert(tokens[prefix.len()].to_owned());
+        }
+    }
+    children.into_iter().collect()
+}
+
+pub fn cli_options(route: &str, face: &str) -> Vec<String> {
+    let mut options = std::collections::BTreeSet::new();
+    if let Some(flags) = command(route).and_then(|v| v.pointer("/flags/fields")).and_then(Value::as_object) {
+        for (name, field) in flags {
+            if field.get("accepted").and_then(Value::as_bool) == Some(false) { continue; }
+            if let Some(faces) = field.get("applies_to").and_then(Value::as_array) {
+                if !faces.iter().any(|v| v.as_str() == Some(face)) { continue; }
+            }
+            options.insert(name.clone());
+        }
+    }
+    for (tokens, _) in commands::CANONICAL_ROUTES {
+        if tokens.len() == 2 && tokens[0] == face && tokens[1].starts_with('-') {
+            options.insert(tokens[1].to_owned());
+        }
+    }
+    options.insert("--help".into());
+    options.insert("-h".into());
+    options.into_iter().collect()
+}
+
+pub fn cli_route_tokens(route: &str) -> Vec<String> {
+    commands::CANONICAL_ROUTES.iter().find(|(_, name)| *name == route)
+        .map(|(tokens, _)| tokens.iter().map(|s| (*s).to_owned()).collect())
+        .unwrap_or_default()
+}
+
+pub fn cli_help(prefix: &[String], route: Option<&str>) -> String {
+    let walked = if prefix.is_empty() { "harmonia".to_owned() } else { format!("harmonia {}", prefix.join(" ")) };
+    let children = cli_children(prefix);
+    if !children.is_empty() {
+        return format!("{walked}\nChoose a command from the available branches. Each branch provides its own help.\nCommands: {}\nRun: {walked} {} --help", children.join(" "), children[0]);
+    }
+    let Some(name) = route else { return format!("{walked}\nNo command is available here. See the root help.\nRun: harmonia --help"); };
+    let seat = command(name);
+    let parent = name.split_once('/').and_then(|(parent, _)| command(parent));
+    let line = |key: &str| seat.and_then(|v| v.pointer(&format!("/six_lines/{key}")))
+        .or_else(|| parent.and_then(|v| v.pointer(&format!("/six_lines/{key}"))))
+        .and_then(Value::as_str).unwrap_or("");
+    let face = prefix.first().map(String::as_str).unwrap_or("");
+    let targets = seat.and_then(|v| v.pointer("/target/required")).and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let no_required_flags = seat.and_then(|v| v.pointer("/flags/required")).and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let safe_read = seat.and_then(|v| v.get("read_only").or_else(|| v.get("mutation_allowed")))
+        .and_then(Value::as_bool).is_some_and(|value| {
+            if seat.and_then(|v| v.get("read_only")).is_some() { value } else { !value }
+        });
+    let example = if targets.is_empty() && no_required_flags && safe_read {
+        format!("\nRun: {walked}")
+    } else { String::new() };
+    format!("{walked}\n{}\n{}\nTargets: {}\nOptions: {}{example}\nHelp: {walked} --help", line("struck"), line("done"), if targets.is_empty() { "none" } else { &targets }, cli_options(name, face).join(" "))
+}
 pub fn intent(path: &str) -> Option<&'static Value> { registry().intents.get(path) }
 pub fn intent_raw(path: &str) -> Option<&'static str> { raw(embedded::EMBEDDED_INTENTS, path) }
 pub fn touch_resolved_raw(profile: &str) -> Option<&'static str> { raw(embedded::EMBEDDED_TOUCH_RESOLVED, profile) }

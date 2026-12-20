@@ -80,6 +80,7 @@ pub fn generate() {
     let mut intents = Vec::new();
     let mut resolved = Vec::new();
     let mut routes: Vec<(Vec<String>, String)> = Vec::new();
+    let mut canonical: Vec<(Vec<String>, String)> = Vec::new();
     let mut variants: Vec<(String, Vec<String>, bool)> = Vec::new();
     for path in files {
         if path == Path::new("schema/index.json") { continue; }
@@ -125,6 +126,7 @@ pub fn generate() {
                     object.insert("read_only".into(), Value::Bool(read_only));
                     commands.push((variant_name.to_owned(), serde_json::to_string(&seat).expect("variant JSON")));
                     routes.push((variant_tokens.clone(), variant_name.to_owned()));
+                    canonical.push((variant_tokens.clone(), variant_name.to_owned()));
                     for alias in aliases(variant) {
                         parent_claimed |= alias == tokens;
                         routes.push((alias, variant_name.to_owned()));
@@ -132,6 +134,7 @@ pub fn generate() {
                     variants.push((variant_name.to_owned(), variant_tokens, read_only));
                 }
             }
+            if value.get("variants").is_none() { canonical.push((tokens.clone(), name.clone())); }
             if !parent_claimed { routes.push((tokens, name.clone())); }
             commands.push((name, raw));
         } else if path.starts_with("schema/intents") {
@@ -161,6 +164,14 @@ pub fn generate() {
     let mut table = String::from("pub struct CommandSeat { pub name: &'static str, pub cli_tokens: &'static [&'static str], pub read_only: bool }\npub static VARIANT_SEATS: &[CommandSeat] = &[\n");
     for (name, tokens, read_only) in &variants {
         table.push_str(&format!("    CommandSeat {{ name: {name:?}, cli_tokens: &{:?}, read_only: {read_only} }},\n", tokens));
+    }
+    table.push_str("];\npub static CANONICAL_ROUTES: &[(&[&str], &str)] = &[\n");
+    for (tokens, name) in &canonical {
+        table.push_str(&format!("    (&{:?}, {name:?}),\n", tokens));
+    }
+    table.push_str("];\npub static CLI_ROUTES: &[(&[&str], &str)] = &[\n");
+    for (tokens, name) in &routes {
+        table.push_str(&format!("    (&{:?}, {name:?}),\n", tokens));
     }
     table.push_str("];\npub static COMMAND_NAMES: &[&str] = &[\n");
     for (name, _) in &commands { table.push_str(&format!("    {name:?},\n")); }

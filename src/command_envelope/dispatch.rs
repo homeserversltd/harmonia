@@ -403,15 +403,6 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>) -> i32 {
     });
     let _kernel = crate::receipts::KernelGuard::enter(Some(projected_kernel));
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
-    if cli_face.is_some() && matches!(transition.as_str(), "update" | "renew-self")
-        && flag(&envelope, "help", "--help").and_then(Value::as_bool) == Some(true) {
-        let usage = if transition == "update" {
-            "usage: harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]"
-        } else {
-            "usage: harmonia renew-self (--plan|--apply) --receipt-dir <path> [--module-root <path>]"
-        };
-        return print_receipt(envelope, Ok(json!({"usage": usage})), false);
-    }
     if matches!(transition.as_str(), "update" | "update-module") {
         return dispatch_update(envelope, &transition, cli_face);
     }

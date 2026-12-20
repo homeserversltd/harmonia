@@ -216,10 +216,7 @@ pub fn invoke(mut args: Vec<String>) -> Result<(), String> {
 }
 
 fn fallback(args: &[String]) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        Some("--help" | "-h" | "help") | None => usage(),
-        Some(command) => { usage()?; Err(format!("unknown-command:{command}")) }
-    }
+    Err(format!("unknown-command:{}", args.first().map(String::as_str).unwrap_or("")))
 }
 
 /// Validate a member-scoped update target without touching the filesystem.
@@ -258,39 +255,6 @@ pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, 
         .unwrap_or_else(|_| "rollback-dismiss".to_owned());
     let count = crate::atoms::r#do::ritual::dismiss_dead_shadow(run_id, &profile_id)?;
     Ok(bands::report_home::diagnostics::rollback_dismiss_payload(run_id, count))
-}
-
-pub(crate) fn usage() -> Result<(), String> {
-    println!("harmonia {}", VERSION);
-    println!("usage:");
-    println!("  --debug (any position): mark this invocation's Hyalos deeds for full logging");
-    println!("  harmonia explain");
-    println!("  harmonia inspect-profile <profiles/<id>/index.json>");
-    println!("  harmonia toolbelt");
-    println!("  harmonia beam [--lock <path>] [--door-url <url>]");
-    println!("  harmonia ruyi [show|announce]");
-    println!("  harmonia xenia plan --register <path> [--schema-base <url>]");
-    println!("  harmonia config-proposal list [--json]");
-    println!("  harmonia config-proposal accept <id>");
-    println!("  harmonia interactable inspect <id> [--json]");
-    println!("  harmonia interactable reconcile");
-    println!("  harmonia install-timer [--systemd-root <path>] [--dry-run]");
-    println!("  harmonia uninstall-timer [--systemd-root <path>] [--dry-run]");
-    println!("  harmonia validate-ladder <manifest.json>");
-    println!("  harmonia plan-run <profiles/<id>/index.json> [--receipt-dir <path>]");
-    println!("  harmonia renew-self (--plan|--apply) --receipt-dir <path> [--module-root <path>]");
-    println!("  harmonia update --check");
-    println!("  harmonia update [--apply] [--receipt-dir <path>] [--json] [--intent-id <id>]");
-    println!("  harmonia rollback-dismiss --run-id <id> [--json]");
-    println!("  harmonia run-profile <profiles/<id>/index.json> [--apply] [--receipt-dir <path>] [--intent-id <id>]");
-    println!("  harmonia subscription show");
-    println!("  harmonia molt <profile-id> --out <path> [--harmonia-root <path>] [--mode copy|symlink] [--receipt-dir <path>]");
-    println!("  harmonia homeserver-update <profiles/homeserver/index.json> [--apply] [--receipt-dir <path>]");
-    println!("  harmonia homeconsole-update <profiles/homeconsole/index.json> [--apply] [--receipt-dir <path>] [--intent-id <id>]");
-    println!("  harmonia tv-update <profiles/hometv/index.json> [--apply] [--receipt-dir <path>]");
-    println!("  harmonia update-module <profiles/<id>/index.json> --module <id> [--apply] [--receipt-dir <path>] [--json] [--intent-id <id>]");
-    println!("  harmonia homeconsole-sync <profiles/homeconsole/index.json> --module <path> [--apply] [--receipt-dir <path>]");
-    Ok(())
 }
 
 #[cfg(test)]

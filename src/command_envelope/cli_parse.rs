@@ -8,15 +8,16 @@ fn touch_cli(args: &[String]) -> Result<(Value, Value), String> {
         match args[index].as_str() {
             "--json" => index += 1,
             "--root" | "--profile" => {
-                let value = args.get(index + 1).ok_or("touch check option requires a value")?;
+                let value = args.get(index + 1).filter(|v| !v.is_empty() && !v.starts_with('-'))
+                    .ok_or_else(|| format!("option-value-missing:{}", args[index]))?;
                 let (map, key) = if args[index] == "--root" { (&mut flags, "root") }
                     else { (&mut target, "profile_id") };
                 if map.insert(key.into(), json!(value)).is_some() {
-                    return Err(format!("touch check duplicate {}", args[index]));
+                    return Err(format!("duplicate-option:{}", args[index]));
                 }
                 index += 2;
             }
-            value if value.starts_with('-') => return Err(format!("touch check unknown option: {value}")),
+            value if value.starts_with('-') => return Err(format!("unexpected-option:{value}")),
             value => {
                 if target.insert("path".into(), json!(value)).is_some() { return Err("touch check requires one path".into()); }
                 index += 1;

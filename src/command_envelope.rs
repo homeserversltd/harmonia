@@ -117,9 +117,30 @@ fn print_receipt(envelope: Value, result: Result<Value, String>, stamped: bool) 
     code
 }
 
+fn usage_refusal(route: &str, token: &str, signal: &str, options: Vec<String>, prefix: &[String]) -> i32 {
+    let envelope = build_cli_envelope(route, Value::Null, Value::Null);
+    let (mut answer, _) = receipt(envelope, Err(signal.to_owned()), false);
+    let base = if prefix.is_empty() { "harmonia".to_owned() } else { format!("harmonia {}", prefix.join(" ")) };
+    let next_commands: Vec<String> = if route.is_empty() && !options.is_empty() {
+        options.iter().map(|option| format!("{base} {option} --help")).collect()
+    } else { vec![format!("{base} --help")] };
+    answer["payload"] = json!({"offending_token": token, "valid_options": options, "next_commands": next_commands});
+    println!("{answer}");
+    2
+}
+
 fn flag<'a>(envelope: &'a Value, plain: &str, cli: &str) -> Option<&'a Value> {
     envelope.get("flags").and_then(|flags| flags.get(plain).filter(|v| !v.is_null())
         .or_else(|| flags.get(cli).filter(|v| !v.is_null())))
+}
+
+fn cli_route(args: &[String]) -> Option<&'static str> {
+    if args.first().is_some_and(|v| v == "update") && args.iter().skip(1).any(|v| v == "--check") {
+        Some("update-check")
+    } else if matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)),
+        (Some("interactable" | "config-proposal"), Some("accept" | "swap"))) {
+        Some("interactable/run")
+    } else { crate::schema::route_for_cli(args) }
 }
 
 /// Route named commands through the cooked command envelope.
@@ -136,31 +157,71 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
             None => print_receipt(json!({}), Err("command-envelope-argument-missing".into()), false),
         });
     }
+    if args.is_empty() || args == ["--help"] || args == ["-h"] || args == ["help"] {
+        println!("{}", crate::schema::cli_help(&[], None));
+        return Some(0);
+    }
+    if let Some(index) = args.iter().position(|arg| arg == "--help" || arg == "-h") {
+        let prefix = &args[..index];
+        let route = cli_route(prefix);
+        if !crate::schema::cli_children(prefix).is_empty() {
+            println!("{}", crate::schema::cli_help(prefix, route));
+            return Some(0);
+        }
+        if let Some(name) = route {
+            let canonical = crate::schema::cli_route_tokens(name);
+            println!("{}", crate::schema::cli_help(&canonical, Some(name)));
+            return Some(0);
+        }
+    }
+    let children = crate::schema::cli_children(args);
+    if !children.is_empty() {
+        return Some(usage_refusal("", args.last().map(String::as_str).unwrap_or(""), "subcommand-required", children, args));
+    }
     let mut clean = Vec::new();
     let mut intent: Option<String> = None;
-    let mut invalid_intent = false;
+    let mut invalid_intent: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--json" if i > 0 => { i += 1; },
             "--intent-id" if i > 0 => {
                 let value = args.get(i + 1).filter(|s| !s.is_empty() && !s.starts_with('-'));
-                if intent.is_some() || value.is_none() { invalid_intent = true; }
+                if value.is_none() { invalid_intent = Some("option-value-missing:--intent-id".into()); }
+                else if intent.is_some() { invalid_intent = Some("duplicate-option:--intent-id".into()); }
                 if let Some(value) = value { intent = Some(value.clone()); i += 2; } else { i += 1; }
             },
             _ => { clean.push(args[i].clone()); i += 1; },
         }
     }
-    let route = if clean.first().is_some_and(|v| v == "update") && clean.iter().skip(1).any(|v| v == "--check") {
-        "update-check"
-    } else if matches!((clean.first().map(String::as_str), clean.get(1).map(String::as_str)),
-        (Some("interactable" | "config-proposal"), Some("accept" | "swap"))) {
-        "interactable/run"
-    } else { crate::schema::route_for_cli(&clean)? };
-    let parts = if invalid_intent { Err("command-intent-id-invalid".into()) } else { cli_parts(route, &clean) };
+    let route = if let Some(route) = cli_route(&clean) { route }
+    else {
+        let mut prefix = Vec::new();
+        for token in &clean {
+            if crate::schema::cli_children(&prefix).contains(token) { prefix.push(token.clone()); }
+            else { break; }
+        }
+        let token = clean.get(prefix.len()).map(String::as_str).unwrap_or("");
+        return Some(usage_refusal("", token, "unknown-command", crate::schema::cli_children(&prefix), &prefix));
+    };
+    let parts = if let Some(error) = invalid_intent { Err(error) } else { cli_parts(route, &clean) };
     let (target, flags) = match parts {
         Ok(parts) => parts,
         Err(error) => {
+            if let Some((kind, token)) = error.split_once(':') {
+                if kind == "unexpected-argument" {
+                    let prefix: Vec<String> = clean.iter().take(1).cloned().collect();
+                    let children = crate::schema::cli_children(&prefix);
+                    if !children.is_empty() {
+                        return Some(usage_refusal("", token, "unknown-command", children, &prefix));
+                    }
+                }
+                if matches!(kind, "unexpected-option" | "option-value-missing" | "duplicate-option" | "timer-option-invalid" | "timer-option-value-missing") {
+                    let prefix = crate::schema::cli_route_tokens(route);
+                    let options = crate::schema::cli_options(route, clean.first().map(String::as_str).unwrap_or(""));
+                    return Some(usage_refusal(route, token, &error, options, &prefix));
+                }
+            }
             let mut envelope = build_cli_envelope(route, Value::Null, Value::Null);
             if let Some(id) = intent { envelope["intent_id"] = json!(id); }
             return Some(print_receipt(envelope, Err(error), false));
