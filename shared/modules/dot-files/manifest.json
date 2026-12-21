@@ -166,6 +166,17 @@
       "on_failure": "stop"
     },
     {
+      "step_id": "compile-btop",
+      "tool": "files",
+      "permutation": "compile-fragments",
+      "args": {
+        "source_root": "files_root/btop",
+        "target_path": "/home/owner/.config/btop/btop.conf",
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
       "step_id": "observe-login-shell",
       "tool": "command",
       "permutation": "propose",
