@@ -929,6 +929,12 @@
     },
     {
       "module": "dot-files",
+      "path": "/home/owner/.config/btop/btop.conf",
+      "step": "compile-btop",
+      "tool": "files.compile-fragments"
+    },
+    {
+      "module": "dot-files",
       "path": "/home/owner/.config/omp.json",
       "step": "compile-omp",
       "tool": "files.compile-fragments"
