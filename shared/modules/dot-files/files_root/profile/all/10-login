@@ -60,7 +60,7 @@ elif isinstance(v,str): print(v, end="")
         fi
         _login_banner=$(_login_field banner)
         [ -z "$_login_banner" ] || printf '%s\n' "$_login_banner"
-        [ -z "${NO_AUTO_TMUX:-}" ] && command -v tmux >/dev/null 2>&1 || exit 0
+        [ -z "${NO_AUTO_TMUX:-}" ] && [ -n "${TERM:-}" ] && [ "${TERM:-}" != "dumb" ] && command -v tmux >/dev/null 2>&1 || exit 0
         _login_mode=$(_login_field session mode)
         _session_name=$(_login_field session name)
         case $_login_mode in
