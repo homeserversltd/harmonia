@@ -9,7 +9,7 @@
     padding = 10
     horizontal_padding = 10
     frame_width = 2
-    frame_color = "#8CAAEE"
+    frame_color = "#A78BFA"
     font = Monospace 12
     markup = full
     format = "<b>%s</b>\n%b"
@@ -33,19 +33,19 @@
     mouse_right_click = close_all
 
 [urgency_low]
-    background = "#1E1E2E"
-    foreground = "#CDD6F4"
+    background = "#111827"
+    foreground = "#E0E0E0"
     timeout = 3
 
 [urgency_normal]
-    background = "#1E1E2E"
-    foreground = "#CDD6F4"
+    background = "#111827"
+    foreground = "#E0E0E0"
     timeout = 6
 
 [urgency_critical]
-    background = "#1E1E2E"
-    foreground = "#CDD6F4"
-    frame_color = "#FAB387"
+    background = "#111827"
+    foreground = "#E0E0E0"
+    frame_color = "#df0a3f"
     timeout = 0
     fullscreen = show
 

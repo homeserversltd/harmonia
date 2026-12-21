@@ -556,12 +556,6 @@
       "tool": "files.converge"
     },
     {
-      "module": "kde-look",
-      "path": "/home/owner/.config/kdeglobals",
-      "step": "managed-files",
-      "tool": "files.converge"
-    },
-    {
       "module": "kitty",
       "path": "/home/owner/.config/kitty/kitty.conf",
       "step": "managed-files",

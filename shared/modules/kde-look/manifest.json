@@ -32,7 +32,6 @@
       ".config/kate/externaltools/gitk.ini",
       ".config/katerc",
       ".config/katevirc",
-      ".config/kdeglobals",
       ".config/konsolerc"
     ],
 
@@ -71,7 +70,6 @@
           ".config/kate/externaltools/gitk.ini",
           ".config/katerc",
           ".config/katevirc",
-          ".config/kdeglobals",
           ".config/konsolerc",
           ".local/share/dolphin/view_properties/global/.directory",
           ".local/share/konsole/HomeTV.profile",

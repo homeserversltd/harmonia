@@ -6,6 +6,7 @@ Requisite=graphical-session.target
 
 [Service]
 ExecStartPre=-/usr/bin/pkill --exact --uid %U waybar
+ExecStartPre=-/usr/bin/touch /home/owner/.config/waybar/theme-override.css
 ExecStart=/usr/bin/waybar -c /home/owner/.config/waybar/waybar.conf -s /home/owner/.config/waybar/style.css
 Restart=always
 RestartSec=1

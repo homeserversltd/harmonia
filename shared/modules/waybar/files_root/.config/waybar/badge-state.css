@@ -1,11 +1,12 @@
 #custom-settings.good {
     color: #a3be8c;
+    color: @bar_success;
 }
 
 #custom-settings.medium {
-    color: #ebcb8b;
+    color: @bar_warning;
 }
 
 #custom-settings.bad {
-    color: #bf616a;
+    color: @bar_error;
 }
