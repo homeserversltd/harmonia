@@ -143,6 +143,11 @@ fn vault_is_mounted() -> Result<bool, String> {
         .any(|line| line.split_whitespace().nth(4) == Some("/vault")))
 }
 
+fn vault_folder_seat_present(path: &Path) -> bool {
+    fs::symlink_metadata("/vault/.keys").is_ok_and(|meta| meta.is_dir())
+        && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 fn proven_candidate_exhaustion(candidates: &[Value]) -> bool {
     !candidates.is_empty()
         && candidates.iter().enumerate().all(|(index, candidate)| {
@@ -433,9 +438,9 @@ pub(crate) fn prepare_target<'a>(
         crate::atoms::files::TargetClass::Refused(reason) => return Err(reason),
     }
 
-    // Vault paths are inert until the exact mountpoint exists. This gate runs
-    // before target-parent inspection and before opening the release-flag seat.
-    if path.starts_with("/vault") && !vault_is_mounted()? {
+    // Vault paths require a mount or an already-seated folder vault. This gate
+    // runs before target-parent inspection and opening the release-flag seat.
+    if path.starts_with("/vault") && !vault_is_mounted()? && !vault_folder_seat_present(path) {
         let signal = "release-binary-vault-not-mounted";
         capture_receipt(
             receipt_dir,
