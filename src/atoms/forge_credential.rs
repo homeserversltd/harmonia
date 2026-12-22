@@ -1,7 +1,11 @@
 use std::fs;
 use std::io::Read;
+#[cfg(unix)]
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -34,8 +38,8 @@ pub(crate) fn resolve_for_url_at(url: &str, path: &Path, estate_host: &str) -> O
     if host != estate_host {
         return Outcome::Absent;
     }
-    if path == Path::new(ROOT_PLANE_FORGEJO_CREDENTIAL) {
-        match read_vault_credential("forgejo_token") {
+    if path == Path::new(ROOT_PLANE_FORGEJO_CREDENTIAL) && host == ESTATE_FORGEJO_HOST {
+        match resolve_vault_credential() {
             Ok(Some(credential)) => return Outcome::Present {
                 username: credential.username,
                 token: credential.token,
@@ -67,18 +71,155 @@ fn quiet_command(program: &str, args: &[&str]) -> bool {
 }
 
 #[cfg(unix)]
-fn read_vault_credential(service: &str) -> Result<Option<Credential>, ()> {
-    if service != "forgejo_token" { return Err(()); }
-    for path in ["/vault/.keys/forgejo_token.key", "/vault/keyman/keyman", "/root/key/skeleton.key"] {
-        match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Ok(meta) if meta.is_file() => {},
-            _ => return Err(()),
+const FORGEJO_SLOTS: [&str; 9] = [
+    "forgejo_token", "forgejo_token_1", "forgejo_token_2", "forgejo_token_3",
+    "forgejo_token_4", "forgejo_token_5", "forgejo_token_6", "forgejo_token_7",
+    "forgejo_token_8",
+];
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum SlotSelection {
+    Selected(&'static str),
+    AllRejected,
+    FallbackFirst,
+}
+
+#[cfg(unix)]
+static SLOT_SELECTION: OnceLock<SlotSelection> = OnceLock::new();
+#[cfg(unix)]
+static SELECTION_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(unix)]
+static SELECTION_ATTEMPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+fn regular_file_present(path: &Path) -> Result<bool, ()> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(meta) if meta.is_file() => Ok(true),
+        _ => Err(()),
+    }
+}
+
+#[cfg(unix)]
+fn resolve_vault_credential() -> Result<Option<Credential>, ()> {
+    for path in ["/vault/keyman/keyman", "/root/key/skeleton.key"] {
+        if !regular_file_present(Path::new(path))? { return Ok(None); }
+    }
+    let mut present = Vec::new();
+    for slot in FORGEJO_SLOTS {
+        let path = Path::new("/vault/.keys").join(format!("{slot}.key"));
+        if regular_file_present(&path)? { present.push(slot); }
+    }
+    match present.len() {
+        0 => return Ok(None),
+        1 => return read_vault_credential(present[0]),
+        _ => {},
+    }
+
+    // Serialize selection so concurrent callers cannot repeat the probe sequence.
+    let _guard = SELECTION_LOCK.lock().map_err(|_| ())?;
+    match SLOT_SELECTION.get() {
+        Some(SlotSelection::Selected(slot)) => read_vault_credential(slot),
+        Some(SlotSelection::AllRejected) => Ok(None),
+        Some(SlotSelection::FallbackFirst) => first_readable(&present),
+        None => {
+            // A failed attempt remains fail-closed: retrying could repeat earlier probes.
+            if SELECTION_ATTEMPTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return Err(());
+            }
+            let (selection, selected_credential) = select_slot(&present)?;
+            SLOT_SELECTION.set(selection).map_err(|_| ())?;
+            match selection {
+                SlotSelection::Selected(_) => Ok(selected_credential),
+                SlotSelection::AllRejected => Ok(None),
+                SlotSelection::FallbackFirst => first_readable(&present),
+            }
         }
     }
+}
+
+#[cfg(unix)]
+fn first_readable(present: &[&'static str]) -> Result<Option<Credential>, ()> {
+    for slot in present {
+        if let Ok(Some(credential)) = read_vault_credential(slot) {
+            return Ok(Some(credential));
+        }
+    }
+    Err(())
+}
+
+#[cfg(unix)]
+fn select_slot(present: &[&'static str]) -> Result<(SlotSelection, Option<Credential>), ()> {
+    for &slot in present {
+        let credential = match read_vault_credential(slot) {
+            Ok(Some(credential)) => credential,
+            _ => return Err(()),
+        };
+        // The probe's temporary token and curl configuration are zeroized on drop.
+        let mut token = SecretBytes(credential.token.into_bytes());
+        match probe_forge(&token.0)? {
+            Probe::Accepted => {
+                let token = String::from_utf8(std::mem::take(&mut token.0)).map_err(|_| ())?;
+                return Ok((SlotSelection::Selected(slot), Some(Credential {
+                    username: credential.username, token,
+                })));
+            },
+            Probe::Rejected => {},
+            Probe::Offline => return Ok((SlotSelection::FallbackFirst, None)),
+        }
+    }
+    Ok((SlotSelection::AllRejected, None))
+}
+
+#[cfg(unix)]
+enum Probe { Accepted, Rejected, Offline }
+
+#[cfg(unix)]
+fn probe_forge(token: &[u8]) -> Result<Probe, ()> {
+    if token.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 0)) { return Err(()); }
+    let mut config = SecretBytes(Vec::with_capacity(token.len().saturating_mul(2) + 40));
+    config.0.extend_from_slice(b"header = \"Authorization: token ");
+    for &byte in token {
+        if matches!(byte, b'\\' | b'\"') { config.0.push(b'\\'); }
+        config.0.push(byte);
+    }
+    config.0.extend_from_slice(b"\"\n");
+    let mut child = match Command::new("/usr/bin/curl")
+        .args(["--disable", "--silent", "--proto", "=https", "--proto-redir", "=https",
+            "--connect-timeout", "3", "--max-time", "5", "--cacert",
+            "/etc/ssl/certs/ca-certificates.crt", "--output", "/dev/null",
+            "--write-out", "%{http_code}", "--config", "-", "--url",
+            "https://git.home.arpa/api/v1/user"])
+        .env_remove("CURL_CA_BUNDLE").env_remove("SSL_CERT_FILE").env_remove("SSL_CERT_DIR")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(child) => child,
+        Err(_) => return Ok(Probe::Offline),
+    };
+    let written = child.stdin.take().ok_or(())?.write_all(&config.0);
+    let output = child.wait_with_output().map_err(|_| ())?;
+    if written.is_err() || !output.status.success() || output.stdout == b"000" {
+        return Ok(Probe::Offline);
+    }
+    match output.stdout.as_slice() {
+        b"200" | b"403" => Ok(Probe::Accepted),
+        b"401" => Ok(Probe::Rejected),
+        _ => Err(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn resolve_vault_credential() -> Result<Option<Credential>, ()> { Ok(None) }
+
+#[cfg(unix)]
+fn read_vault_credential(service: &str) -> Result<Option<Credential>, ()> {
+    if !FORGEJO_SLOTS.contains(&service) { return Err(()); }
+    let key_path = Path::new("/vault/.keys").join(format!("{service}.key"));
+    if !regular_file_present(&key_path)? { return Ok(None); }
     if !quiet_command("/vault/keyman/keyman", &["export", service]) { return Err(()); }
+    let exchange_path = Path::new("/mnt/keyexchange").join(service);
     let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open("/mnt/keyexchange/forgejo_token").map_err(|_| ())?;
+        .open(exchange_path).map_err(|_| ())?;
     if !file.metadata().map_err(|_| ())?.is_file() { return Err(()); }
     let mut bytes = SecretBytes(Vec::with_capacity(1_048_577));
     file.take(1_048_577).read_to_end(&mut bytes.0).map_err(|_| ())?;
@@ -95,9 +236,6 @@ fn read_vault_credential(service: &str) -> Result<Option<Credential>, ()> {
     let username = field("username=").unwrap_or(DEFAULT_FORGEJO_USERNAME).to_owned();
     Ok(Some(Credential { username, token }))
 }
-
-#[cfg(not(unix))]
-fn read_vault_credential(_service: &str) -> Result<Option<Credential>, ()> { Ok(None) }
 
 pub(crate) fn resolve_path(path: &Path) -> Outcome {
     let metadata = match fs::metadata(path) {
