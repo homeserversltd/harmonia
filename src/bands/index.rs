@@ -245,6 +245,8 @@ fn record_downstream_blocked_for_module(
                 changed: false,
                 operation_count: 0,
                 first_missing_signal: Some(blocked_by.clone()),
+                failure_summary: Some("Module execution was blocked by an earlier failure.".to_string()),
+                failure_detail: Some(format!("blocked_by={blocked_by}")),
                 placements: Vec::new(),
                 stamps: Vec::new(),
             })
@@ -275,6 +277,8 @@ fn record_downstream_blocked_for_module(
                 changed: false,
                 operation_count: 0,
                 first_missing_signal: Some(format!("step-halted-{step_id}")),
+                failure_summary: Some("The module step was halted after an earlier failure.".to_string()),
+                failure_detail: Some(format!("blocked_by_step={step_id}; originating_band={origin_band}")),
                 placements: Vec::new(),
                 stamps: Vec::new(),
             })
@@ -422,6 +426,7 @@ pub(crate) fn run_profile_engine_with_projection(
         changed: false,
         first_missing_signal: "none".to_string(),
         engine_debt: None,
+        engine_failure: None,
         module_count: active_profile.modules.len(),
         operation_count: 0,
         module_states: BTreeMap::new(),
@@ -489,6 +494,7 @@ pub(crate) fn run_profile_engine_with_projection(
                                 standing_profile_debt_validated = apply && materialize_on_stage;
                             } else {
                                 state.ok = false;
+                                state.engine_failure = Some(crate::bands::report_home::engine_failure(&preflight));
                                 if state.first_missing_signal == "none" {
                                     state.first_missing_signal = preflight_signal;
                                 }
@@ -523,6 +529,7 @@ pub(crate) fn run_profile_engine_with_projection(
                             // report-only and apply modes; never report convergence
                             // from an unavailable probe.
                             state.ok = false;
+                            state.engine_failure = Some(crate::bands::report_home::engine_failure(&preflight));
                             state.first_missing_signal = preflight_signal;
                             state.outside_module_failure = true;
                         }
@@ -626,6 +633,7 @@ pub(crate) fn run_profile_engine_with_projection(
                                 state.engine_debt = Some(debt);
                             } else {
                                 state.ok = false;
+                                state.engine_failure = Some(crate::bands::report_home::engine_failure(&fresh));
                                 if state.first_missing_signal == "none" {
                                     state.first_missing_signal = signal.clone();
                                 }
@@ -766,6 +774,7 @@ pub(crate) fn run_profile_engine_with_projection(
                         changed: false,
                         first_missing_signal: String::new(),
                         engine_debt: None,
+                        engine_failure: None,
                         module_count: 0,
                         operation_count: 0,
                         module_states: BTreeMap::new(),

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 const HYALOS_PATH: &str = "/api/v1/appliance/hyalos-appliance-log/add-one-reflection-deed-to-the-appliance-log-by-offering-it";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_FORWARD_PAYLOAD_BYTES: usize = 1023;
+pub(crate) const MAX_FAILED_RUN_PROFILE_PAYLOAD_BYTES: usize = 4096;
 
 static DEBUG_DEEDS: AtomicBool = AtomicBool::new(false);
 
@@ -132,6 +133,270 @@ pub(crate) fn bounded_json_string(value: &str, max_serialized_bytes: usize) -> S
     out
 }
 
+fn replace_ranges(value: &str, mut ranges: Vec<(usize, usize)>) -> String {
+    if ranges.is_empty() {
+        return value.to_string();
+    }
+    ranges.sort_unstable_by_key(|range| range.0);
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                last.1 = last.1.max(end);
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+
+    let mut out = String::with_capacity(value.len());
+    let mut cursor = 0;
+    for (start, end) in merged {
+        if start > cursor {
+            out.push_str(&value[cursor..start]);
+        }
+        out.push_str("[REDACTED]");
+        cursor = end;
+    }
+    out.push_str(&value[cursor..]);
+    out
+}
+
+fn redact_url_userinfo(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut ranges = Vec::new();
+    for (colon, marker) in bytes.windows(3).enumerate() {
+        if marker != b"://" {
+            continue;
+        }
+        let scheme_start = bytes[..colon]
+            .iter()
+            .rposition(|byte| {
+                !(byte.is_ascii_alphanumeric() || matches!(*byte, b'+' | b'.' | b'-'))
+            })
+            .map_or(0, |index| index + 1);
+        if scheme_start == colon || !bytes[scheme_start].is_ascii_alphabetic() {
+            continue;
+        }
+        let authority_start = colon + 3;
+        let authority_end = bytes[authority_start..]
+            .iter()
+            .position(|byte| matches!(*byte, b'/' | b'?' | b'#' | b'<' | b'>' | b'\"' | b'\''))
+            .map_or(bytes.len(), |offset| authority_start + offset);
+        if let Some(at_offset) = bytes[authority_start..authority_end]
+            .iter()
+            .rposition(|byte| *byte == b'@')
+        {
+            let at = authority_start + at_offset;
+            if at > authority_start {
+                ranges.push((authority_start, at));
+            }
+        }
+    }
+    replace_ranges(value, ranges)
+}
+
+fn sensitive_query_key(key: &str) -> bool {
+    // Query keys may be percent-encoded; decode ASCII before deciding whether
+    // a value is sensitive so spelling such as `%74oken` cannot bypass it.
+    let bytes = key.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let digit = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(high), Some(low)) = (digit(bytes[index + 1]), digit(bytes[index + 2])) {
+                decoded.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    let key = String::from_utf8_lossy(&decoded).to_ascii_lowercase();
+    ["token", "key", "secret", "password", "passwd", "credential", "auth", "pin"]
+        .iter()
+        .any(|part| key.contains(part))
+}
+
+fn redact_query_values(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !matches!(bytes[index], b'?' | b'&' | b';') {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let end = bytes[start..]
+            .iter()
+            .position(|byte| {
+                matches!(*byte, b'&' | b';' | b'#' | b'?' | b' ' | b'\t' | b'\"' | b'\'' | b'>')
+            })
+            .map_or(bytes.len(), |offset| start + offset);
+        if let Some(equal) = bytes[start..end].iter().position(|byte| *byte == b'=') {
+            let key_end = start + equal;
+            if sensitive_query_key(&value[start..key_end]) {
+                let secret_start = key_end + 1;
+                let secret_end = bytes[secret_start..]
+                    .iter()
+                    .position(|byte| matches!(*byte, b'&' | b';' | b'#' | b'?' | b'\"' | b'\'' | b'>'))
+                    .map_or(bytes.len(), |offset| secret_start + offset);
+                if secret_start < secret_end {
+                    ranges.push((secret_start, secret_end));
+                }
+            }
+        }
+        index = end.max(start);
+    }
+    replace_ranges(value, ranges)
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn value_end(bytes: &[u8], start: usize) -> usize {
+    if start >= bytes.len() {
+        return start;
+    }
+    let quote = match bytes[start] {
+        b'\"' | b'\'' => Some(bytes[start]),
+        _ => None,
+    };
+    if let Some(quote) = quote {
+        return bytes[start + 1..]
+            .iter()
+            .position(|byte| *byte == quote)
+            .map_or(bytes.len(), |offset| start + 1 + offset);
+    }
+    bytes[start..]
+        .iter()
+        .position(|byte| matches!(*byte, b',' | b';' | b')' | b']' | b'}' | b'>' | b'\"' | b'\''))
+        .map_or(bytes.len(), |offset| start + offset)
+}
+
+fn redact_marker_values(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let lower = value.to_ascii_lowercase();
+    let lowered = lower.as_bytes();
+    let mut ranges = Vec::new();
+
+    for marker in ["authorization", "credential", "credentials", "access_token", "api_key", "password", "passwd", "secret", "token", "key", "pin"] {
+        let marker_bytes = marker.as_bytes();
+        let mut search_from = 0;
+        while let Some(relative) = lower[search_from..].find(marker) {
+            let start = search_from + relative;
+            let end = start + marker_bytes.len();
+            let left_ok = start == 0 || !is_word_byte(lowered[start - 1]);
+            let right_ok = end == lowered.len() || !is_word_byte(lowered[end]);
+            if left_ok && right_ok {
+                let mut value_start = end;
+                // Quoted JSON/object keys close before the colon.
+                if start > 0 && value_start < bytes.len()
+                    && matches!(bytes[start - 1], b'\"' | b'\'')
+                    && bytes[value_start] == bytes[start - 1]
+                {
+                    value_start += 1;
+                }
+                while value_start < bytes.len() && bytes[value_start].is_ascii_whitespace() {
+                    value_start += 1;
+                }
+                if value_start < bytes.len() && matches!(bytes[value_start], b':' | b'=') {
+                    value_start += 1;
+                    while value_start < bytes.len() && bytes[value_start].is_ascii_whitespace() {
+                        value_start += 1;
+                    }
+                    let mut secret_end = value_end(bytes, value_start);
+                    let first_token = value_start + bytes[value_start..secret_end]
+                        .iter()
+                        .position(|byte| byte.is_ascii_whitespace())
+                        .unwrap_or(secret_end - value_start);
+                    let scheme = &lower[value_start..first_token];
+                    if matches!(scheme, "bearer" | "basic") && first_token < secret_end {
+                        let second_start = first_token
+                            + bytes[first_token..secret_end]
+                                .iter()
+                                .take_while(|byte| byte.is_ascii_whitespace())
+                                .count();
+                        secret_end = value_end(bytes, second_start);
+                    }
+                    if secret_end > value_start {
+                        let redaction_start = if matches!(bytes[value_start], b'\"' | b'\'') {
+                            value_start + 1
+                        } else {
+                            value_start
+                        };
+                        if secret_end > redaction_start {
+                            ranges.push((redaction_start, secret_end));
+                        }
+                    }
+                }
+            }
+            search_from = end;
+            if search_from >= lower.len() {
+                break;
+            }
+        }
+    }
+
+    let mut search_from = 0;
+    while let Some(relative) = lower[search_from..].find("bearer") {
+        let start = search_from + relative;
+        let end = start + "bearer".len();
+        let left_ok = start == 0 || !is_word_byte(lowered[start - 1]);
+        let right_ok = end == lowered.len() || !is_word_byte(lowered[end]);
+        if left_ok && right_ok {
+            let mut secret_start = end;
+            while secret_start < bytes.len() && bytes[secret_start].is_ascii_whitespace() {
+                secret_start += 1;
+            }
+            if secret_start < bytes.len() && matches!(bytes[secret_start], b':' | b'=') {
+                secret_start += 1;
+                while secret_start < bytes.len() && bytes[secret_start].is_ascii_whitespace() {
+                    secret_start += 1;
+                }
+            }
+            let redaction_start = if secret_start < bytes.len()
+                && matches!(bytes[secret_start], b'\"' | b'\'')
+            {
+                secret_start + 1
+            } else {
+                secret_start
+            };
+            let secret_end = value_end(bytes, secret_start);
+            if secret_end > redaction_start {
+                ranges.push((redaction_start, secret_end));
+            }
+        }
+        search_from = end;
+        if search_from >= lower.len() {
+            break;
+        }
+    }
+
+    replace_ranges(value, ranges)
+}
+
+/// Normalize, redact secrets, then enforce a Unicode-scalar character bound.
+pub(crate) fn bounded_diagnostic(value: &str, max_chars: usize) -> String {
+    let normalized: String = value
+        .chars()
+        .map(|character| if character.is_control() { ' ' } else { character })
+        .collect();
+    let redacted = redact_marker_values(&redact_query_values(&redact_url_userinfo(&normalized)));
+    redacted.chars().take(max_chars).collect()
+}
+
 const FORWARD_METADATA_FIELDS: &[&str] = &[
     "schema",
     "target",
@@ -235,13 +500,61 @@ fn bounded_compacted_attributes(attributes: Option<&Value>, ok: Option<bool>) ->
 pub(crate) struct RunProfileFailure {
     pub module: String,
     pub signal: Option<String>,
+    pub summary: Option<String>,
+    pub detail: Option<String>,
 }
 
-fn try_forward_bounded_payload(payload: Value) -> Option<bool> {
+#[derive(Clone)]
+struct BoundedRunProfileFailure {
+    module: String,
+    signal: Option<String>,
+    summary: Option<String>,
+    detail: Option<String>,
+}
+
+impl BoundedRunProfileFailure {
+    fn from_failure(failure: &RunProfileFailure) -> Self {
+        Self {
+            module: bounded_diagnostic(&failure.module, 48),
+            signal: failure
+                .signal
+                .as_deref()
+                .map(|value| bounded_diagnostic(value, 96)),
+            summary: failure
+                .summary
+                .as_deref()
+                .map(|value| bounded_diagnostic(value, 240)),
+            detail: failure
+                .detail
+                .as_deref()
+                .map(|value| bounded_diagnostic(value, 1024)),
+        }
+    }
+
+    fn as_value(&self, detail_limit: usize) -> Value {
+        let detail = if detail_limit == 0 {
+            None
+        } else {
+            self.detail
+                .as_deref()
+                .map(|value| value.chars().take(detail_limit).collect::<String>())
+        };
+        let mut value = json!({"module": self.module, "signal": self.signal});
+        if let Some(summary) = self.summary.as_ref() {
+            value["summary"] = json!(summary);
+        }
+        if let Some(detail) = detail {
+            value["detail"] = json!(detail);
+        }
+        value
+    }
+}
+
+fn try_forward_bounded_payload(payload: Value, max_payload_bytes: usize) -> Option<bool> {
     let Ok(body) = serde_json::to_vec(&payload) else {
         return None;
     };
-    if body.len() > MAX_FORWARD_PAYLOAD_BYTES {
+    if body.len() > max_payload_bytes {
         return None;
     }
     let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("unknown");
@@ -271,38 +584,53 @@ pub(crate) fn forward_run_profile_deed(
     let module_count = u64::try_from(module_count).unwrap_or(u64::MAX);
     let updated_count = u64::try_from(updated_count).unwrap_or(u64::MAX);
     let message = bounded_json_string(&format!("profile={profile} outcome={outcome}"), 256);
+    let max_payload_bytes = if outcome == "ok" {
+        MAX_FORWARD_PAYLOAD_BYTES
+    } else {
+        MAX_FAILED_RUN_PROFILE_PAYLOAD_BYTES
+    };
+    let safe_failures: Vec<_> = failures
+        .iter()
+        .map(BoundedRunProfileFailure::from_failure)
+        .collect();
     let mut included = Vec::new();
-    for failure in failures {
-        let mut candidate = included.clone();
-        candidate.push(json!({
-            "module": failure.module,
-            "signal": failure.signal,
-        }));
-        let attributes = json!({
-            "run_id": run_id,
-            "profile": profile,
-            "outcome": outcome,
-            "finished_at": finished_at,
-            "duration_ms": duration_ms,
-            "module_count": module_count,
-            "updated_count": updated_count,
-            "failures": candidate,
-            "failures_more": failures.len() - candidate.len(),
-            "updated": [],
-            "updated_more": updated.len(),
-        });
-        let payload = receipt_payload(
-            "harmonia.run_profile",
-            &message,
-            Some(attributes),
-            Some(outcome == "ok"),
-            Some(&run_id),
-        );
-        let fits = serde_json::to_vec(&payload)
-            .is_ok_and(|body| body.len() <= MAX_FORWARD_PAYLOAD_BYTES);
-        if !fits {
-            break;
+    for (index, _) in safe_failures.iter().enumerate() {
+        let mut accepted = None;
+        for detail_limit in [1024, 512, 256, 128, 0] {
+            let candidate: Vec<Value> = safe_failures[..=index]
+                .iter()
+                .map(|failure| failure.as_value(detail_limit))
+                .collect();
+            let attributes = json!({
+                "run_id": run_id,
+                "profile": profile,
+                "outcome": outcome,
+                "finished_at": finished_at,
+                "duration_ms": duration_ms,
+                "module_count": module_count,
+                "updated_count": updated_count,
+                "failures": candidate,
+                "failures_more": failures.len() - candidate.len(),
+                "updated": [],
+                "updated_more": updated.len(),
+            });
+            let payload = receipt_payload(
+                "harmonia.run_profile",
+                &message,
+                Some(attributes),
+                Some(outcome == "ok"),
+                Some(&run_id),
+            );
+            if serde_json::to_vec(&payload)
+                .is_ok_and(|body| body.len() <= max_payload_bytes)
+            {
+                accepted = Some(candidate);
+                break;
+            }
         }
+        let Some(candidate) = accepted else {
+            break;
+        };
         included = candidate;
     }
     let attributes = json!({
@@ -333,14 +661,14 @@ pub(crate) fn forward_run_profile_deed(
         candidate_payload["attributes_redacted"]["updated"] = json!(candidate);
         candidate_payload["attributes_redacted"]["updated_more"] = json!(updated.len() - candidate.len());
         if !serde_json::to_vec(&candidate_payload)
-            .is_ok_and(|body| body.len() <= MAX_FORWARD_PAYLOAD_BYTES)
+            .is_ok_and(|body| body.len() <= max_payload_bytes)
         {
             break;
         }
         included_updated = candidate;
         payload = candidate_payload;
     }
-    if try_forward_bounded_payload(payload).is_none() {
+    if try_forward_bounded_payload(payload, max_payload_bytes).is_none() {
         // Mandatory scalar fields use fixed, serialized-size bounds; this is
         // only reachable if the fixed envelope itself stops fitting.
         eprintln!("harmonia hyalos post=failed kind=harmonia.run_profile first_missing_signal=run-profile-deed-envelope-overflow");
@@ -371,7 +699,7 @@ pub(crate) fn forward_bounded_receipt(
             ok,
             bounded_correlation.as_deref(),
         );
-        if let Some(delivered) = try_forward_bounded_payload(payload) {
+        if let Some(delivered) = try_forward_bounded_payload(payload, MAX_FORWARD_PAYLOAD_BYTES) {
             return delivered;
         }
     }
@@ -384,12 +712,12 @@ pub(crate) fn forward_bounded_receipt(
         ok,
         correlation_id.map(|value| bounded_json_string(value, 64)).as_deref(),
     );
-    if let Some(delivered) = try_forward_bounded_payload(fallback_payload) {
+    if let Some(delivered) = try_forward_bounded_payload(fallback_payload, MAX_FORWARD_PAYLOAD_BYTES) {
         delivered
     } else {
         // The fixed envelope and capped failure fields fit by construction;
         // retain a bounded local signal if serialization ever violates that invariant.
-        eprintln!("harmonia hyalos post=failed kind={:?} first_missing_signal=bounded-forward-payload-overflow", bounded_json_string(kind, 128));
+        eprintln!("harmonia hyalos post=failed kind={:?} first_missing_signal=bounded-forward-payload-overflow", bounded_diagnostic(kind, 96));
         false
     }
 }
@@ -411,6 +739,10 @@ pub(crate) fn forward_receipt(
     let kind = normalized.as_deref().unwrap_or(kind);
     let payload = receipt_payload(kind, message, attributes_redacted, ok, correlation_id);
     let Ok(body) = serde_json::to_vec(&payload) else { return; };
+    if body.len() > MAX_FORWARD_PAYLOAD_BYTES {
+        eprintln!("harmonia hyalos post=failed first_missing_signal=forward-payload-overflow");
+        return;
+    }
     let _ = forward_serialized_payload(body, kind);
 }
 
@@ -427,7 +759,7 @@ fn forward_serialized_payload(body: Vec<u8>, kind: &str) -> bool {
         let signal = if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) || Instant::now() >= deadline {
             "hyalos-door-timeout"
         } else { "hyalos-door-unavailable" };
-        eprintln!("harmonia hyalos post=failed kind={:?} first_missing_signal={signal}", bounded_json_string(kind, 128));
+        eprintln!("harmonia hyalos post=failed kind={:?} first_missing_signal={signal}", bounded_diagnostic(kind, 96));
         return false;
     }
     true

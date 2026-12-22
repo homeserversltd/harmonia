@@ -18,6 +18,8 @@ pub(crate) struct ModuleExecution {
     pub(crate) changed: bool,
     pub(crate) operation_count: usize,
     pub(crate) first_missing_signal: Option<String>,
+    pub(crate) failure_summary: Option<String>,
+    pub(crate) failure_detail: Option<String>,
     pub(crate) placements: Vec<serde_json::Value>,
     pub(crate) stamps: Vec<crate::atoms::envelope::AtomStamp>,
 }
@@ -45,6 +47,7 @@ impl ModuleExecution {
     pub(crate) fn held(module: &str, scope: &str) -> Self {
         let mut result = Self {
             ok: true, changed: false, operation_count: 1, first_missing_signal: None,
+            failure_summary: None, failure_detail: None,
             placements: Vec::new(), stamps: Vec::new(),
         };
         result.record_placement(serde_json::json!({
@@ -53,6 +56,84 @@ impl ModuleExecution {
             "hold_scope": scope, "ok": true, "changed": false
         }));
         result
+    }
+
+    pub(crate) fn record_failure(&mut self, summary: impl Into<String>, detail: impl Into<String>) {
+        if self.failure_summary.is_none() {
+            self.failure_summary = Some(summary.into());
+        }
+        if self.failure_detail.is_none() {
+            self.failure_detail = Some(detail.into());
+        }
+    }
+
+    pub(crate) fn record_outcome_failure(&mut self, summary: impl Into<String>, outcome: &OperationOutcome) {
+        let command = outcome.command.as_ref();
+        self.record_failure(
+            summary,
+            Self::format_failure_detail(
+                &outcome.message,
+                command.map(|result| i64::from(result.code)),
+                command.map(|result| result.stderr.as_str()),
+            ),
+        );
+    }
+
+    pub(crate) fn format_failure_detail(message: &str, exit_code: Option<i64>, stderr: Option<&str>) -> String {
+        let mut detail = format!("message={message}");
+        if let Some(exit_code) = exit_code {
+            detail.push_str(&format!("; exit_code={exit_code}"));
+        }
+        if let Some(stderr) = stderr {
+            let tail = Self::stderr_tail(stderr);
+            detail.push_str(&format!("; stderr_tail={tail}"));
+        }
+        detail
+    }
+
+    pub(crate) fn failure_summary_for_signal(signal: &str) -> String {
+        if signal.contains("candidates-exhausted") {
+            "No configured engine artifact candidate could be selected.".into()
+        } else if signal.contains("promotion") || signal.contains("promote") || signal.contains("rollback") {
+            "The staged Harmonia engine could not be promoted safely.".into()
+        } else if signal.contains("possession") || signal.contains("content-seat") {
+            "The configured engine source could not be acquired or verified.".into()
+        } else if signal.contains("staged-build") || signal.contains("build-failed") {
+            "The staged Harmonia engine could not be built.".into()
+        } else if signal.contains("artifact-stage") || signal.contains("stage-failed") {
+            "The staged Harmonia engine artifact could not be prepared.".into()
+        } else if signal.starts_with("step_id=") || signal.contains("routine-child") {
+            "A declared module step or routine child failed.".into()
+        } else {
+            "Module execution failed or was blocked.".into()
+        }
+    }
+
+    pub(crate) fn failed(signal: &str) -> Self {
+        Self {
+            ok: false,
+            changed: false,
+            operation_count: 0,
+            first_missing_signal: Some(signal.to_owned()),
+            failure_summary: Some(Self::failure_summary_for_signal(signal)),
+            failure_detail: Some(format!("signal={signal}")),
+            placements: Vec::new(),
+            stamps: Vec::new(),
+        }
+    }
+
+    fn stderr_tail(stderr: &str) -> String {
+        let mut lines = stderr.lines().rev().take(8).collect::<Vec<_>>();
+        lines.reverse();
+        let tail = lines.join("\n");
+        let chars = tail.chars().count();
+        if chars > 2048 {
+            format!("…{}", tail.chars().skip(chars - 2048).collect::<String>())
+        } else if tail.is_empty() {
+            "(empty)".into()
+        } else {
+            tail
+        }
     }
 
     pub(crate) fn record_stamp(&mut self, band: &str, module: &str, step: &str, tool: &str, atom: &str, disposition: &str) {
@@ -75,6 +156,8 @@ impl ModuleExecution {
         let mut ok = true;
         let mut changed = false;
         let mut first_missing_signal = None;
+        let mut failure_summary = None;
+        let mut failure_detail = None;
         for (operation_id, outcome) in &outcomes {
             if outcome.changed {
                 changed = true;
@@ -83,6 +166,13 @@ impl ModuleExecution {
                 ok = false;
                 if first_missing_signal.is_none() {
                     first_missing_signal = Some(format!("{}-{}-failed", module_id, operation_id));
+                    failure_summary = Some(format!("Operation '{operation_id}' in module '{module_id}' failed."));
+                    let command = outcome.command.as_ref();
+                    failure_detail = Some(Self::format_failure_detail(
+                        &outcome.message,
+                        command.map(|result| i64::from(result.code)),
+                        command.map(|result| result.stderr.as_str()),
+                    ));
                 }
             }
         }
@@ -91,6 +181,8 @@ impl ModuleExecution {
             changed,
             operation_count: outcomes.len(),
             first_missing_signal,
+            failure_summary,
+            failure_detail,
             placements: Vec::new(),
             stamps: Vec::new(),
         }

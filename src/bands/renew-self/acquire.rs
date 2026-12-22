@@ -362,7 +362,9 @@ pub(crate) fn run_engine_preflight(
                 ok: false,
                 changed: handoff_signal.is_some(),
                 operation_count: 0,
-                first_missing_signal: Some(signal),
+                first_missing_signal: Some(signal.clone()),
+                failure_summary: Some(ModuleExecution::failure_summary_for_signal(&signal)),
+                failure_detail: Some(format!("signal={signal}")),
                 placements: Vec::new(),
                 stamps: Vec::new(),
             });
@@ -386,6 +388,7 @@ pub(crate) fn run_engine_preflight(
         stdout: String::new(),
         stderr: "engine build skipped before source acquisition".to_string(),
     };
+    let mut possession_command: Option<CmdResult> = None;
     let mut staged_from_artifact = false;
     let mut artifact_download = None;
     let mut release_candidate_receipts = Vec::new();
@@ -483,6 +486,8 @@ pub(crate) fn run_engine_preflight(
                                         return Ok(ModuleExecution {
                                             ok, changed: whole_press_changed, operation_count,
                                             first_missing_signal: (!ok).then(|| signal.to_string()),
+                                            failure_summary: (!ok).then(|| ModuleExecution::failure_summary_for_signal(signal)),
+                                            failure_detail: (!ok).then(|| format!("signal={signal}")),
                                             placements: Vec::new(),
                                             stamps: Vec::new(),
                                         });
@@ -581,6 +586,7 @@ pub(crate) fn run_engine_preflight(
                     stdout: source.receipt.promotion.clone(),
                     stderr: if source.ok { String::new() } else { source.receipt.promotion.clone() },
                 };
+                possession_command = Some(source_command.clone());
                 let content_seat = write_content_seat_observation(
                     &pinned_plan,
                     &source_sha,
@@ -785,6 +791,8 @@ pub(crate) fn run_engine_preflight(
         first_missing_signal,
         staged_sha,
         staged_build_identity,
+        Some(&build),
+        possession_command.as_ref(),
         |plan, authorization, invocation| crate::tools::files::internal_replace_process(plan, authorization, invocation),
     )?;
     update_engine_release_candidate_receipts(&preflight_dir, &release_candidate_receipts)?;

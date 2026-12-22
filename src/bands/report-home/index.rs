@@ -86,6 +86,7 @@ pub(crate) struct DeferredRunSummary {
     pub first_missing_signal: String,
     pub engine_debt: Option<EngineArtifactExhaustionDebt>,
     pub module_artifact_debt: Vec<serde_json::Value>,
+    pub engine_failure: Option<crate::hyalos::RunProfileFailure>,
     pub module_count: usize,
     pub operation_count: usize,
     pub duration_ms: u128,
@@ -106,6 +107,7 @@ pub(crate) struct RunState {
     pub first_missing_signal: String,
     pub engine_debt: Option<EngineArtifactExhaustionDebt>,
     pub module_count: usize,
+    pub engine_failure: Option<crate::hyalos::RunProfileFailure>,
     pub operation_count: usize,
     pub module_states: BTreeMap<String, ModuleExecution>,
     pub engine_stamps: Vec<crate::atoms::envelope::AtomStamp>,
@@ -228,13 +230,35 @@ pub(crate) fn closing_module_step(
             value
         })
         .collect::<Vec<_>>();
+    let mut observed = json!({
+        "ok": step.ok,
+        "changed": step.changed,
+        "first_missing_signal": step.first_missing_signal.as_deref().map(|signal| crate::hyalos::bounded_diagnostic(signal, 1024)),
+    });
+    if let Some(summary) = step.failure_summary.as_deref() {
+        observed["failure_summary"] = json!(crate::hyalos::bounded_diagnostic(summary, 240));
+    }
+    if let Some(detail) = step.failure_detail.as_deref() {
+        observed["failure_detail"] = json!(crate::hyalos::bounded_diagnostic(detail, 1024));
+    }
+    let mut outcome = json!({
+        "ok": step.ok,
+        "changed": step.changed,
+        "first_missing_signal": step.first_missing_signal.as_deref().map(|signal| crate::hyalos::bounded_diagnostic(signal, 1024)),
+    });
+    if let Some(summary) = step.failure_summary.as_deref() {
+        outcome["failure_summary"] = json!(crate::hyalos::bounded_diagnostic(summary, 240));
+    }
+    if let Some(detail) = step.failure_detail.as_deref() {
+        outcome["failure_detail"] = json!(crate::hyalos::bounded_diagnostic(detail, 1024));
+    }
     json!({
         "run_id": run_id,
         "module": module_id,
-        "observed": {"ok": step.ok, "changed": step.changed, "first_missing_signal": step.first_missing_signal},
+        "observed": observed,
         "could_change_to": serde_json::Value::Null,
         "attempt": attempt,
-        "outcome": {"ok": step.ok, "changed": step.changed, "first_missing_signal": step.first_missing_signal},
+        "outcome": outcome,
     })
 }
 
@@ -355,13 +379,153 @@ pub(crate) fn mark_run_profile_deed_failed(deed: &mut RunProfileDeed, signal: &s
     deed.run_signal = Some(signal.to_string());
 }
 
-fn module_failure(module: &str, signal: Option<&str>) -> crate::hyalos::RunProfileFailure {
+fn fallback_failure_summary(signal: Option<&str>) -> String {
+    match signal {
+        Some("command-timeout") => "A command timed out.".to_string(),
+        Some("command-precondition-blocked") => {
+            "A command precondition was blocked.".to_string()
+        }
+        Some("routine-child-failed") => "A routine child failed.".to_string(),
+        Some("pacman-package-file-conflict") => {
+            "The package update encountered conflicting files.".to_string()
+        }
+        Some("beam-door-unreachable") => "The beam door is unreachable.".to_string(),
+        _ => "The module update failed.".to_string(),
+    }
+}
+
+fn failure_with_evidence(
+    module: &str,
+    signal: Option<&str>,
+    summary: Option<&str>,
+    detail: Option<&str>,
+    default_signal: bool,
+) -> crate::hyalos::RunProfileFailure {
+    let signal = signal
+        .filter(|signal| *signal != "none")
+        .map(str::to_string)
+        .or_else(|| Some(if default_signal { "module-failed" } else { "failure-signal-not-provided" }.to_string()));
+    let summary = summary
+        .filter(|summary| !summary.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| fallback_failure_summary(signal.as_deref()));
     crate::hyalos::RunProfileFailure {
         module: module.to_string(),
-        signal: signal
-            .filter(|signal| *signal != "none")
-            .map(str::to_string)
-            .or_else(|| Some("module-failed".to_string())),
+        signal,
+        summary: Some(summary),
+        detail: detail
+            .filter(|detail| !detail.trim().is_empty())
+            .map(str::to_string),
+    }
+}
+
+fn module_failure(module: &str, signal: Option<&str>) -> crate::hyalos::RunProfileFailure {
+    failure_with_evidence(module, signal, None, signal, true)
+}
+
+pub(crate) fn engine_failure(execution: &ModuleExecution) -> crate::hyalos::RunProfileFailure {
+    failure_with_evidence(
+        "update-engine", execution.first_missing_signal.as_deref(),
+        execution.failure_summary.as_deref(), execution.failure_detail.as_deref(), true,
+    )
+}
+
+fn candidate_failure_detail(candidates: &[serde_json::Value]) -> Option<String> {
+    let detail = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            let number = candidate
+                .get("candidate_index")
+                .and_then(serde_json::Value::as_u64)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| (index + 1).to_string());
+            let locator = candidate
+                .get("candidate_locator")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
+            let blocker = candidate
+                .pointer("/final-state/blocker")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
+            format!("#{number} {locator}: {blocker}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    (!detail.is_empty()).then_some(detail)
+}
+
+fn engine_debt_failure(
+    debt: &EngineArtifactExhaustionDebt,
+) -> crate::hyalos::RunProfileFailure {
+    let summary = format!(
+        "Engine update failed after {} release candidates.",
+        debt.candidate_count
+    );
+    let detail = candidate_failure_detail(&debt.candidates);
+    failure_with_evidence(
+        "update-engine",
+        Some(&debt.first_missing_signal),
+        Some(&summary),
+        detail.as_deref(),
+        true,
+    )
+}
+
+fn module_artifact_debt_failure(
+    debt: &serde_json::Value,
+) -> crate::hyalos::RunProfileFailure {
+    let module = debt
+        .get("module_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("module-artifact");
+    let component = debt
+        .get("component")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown component");
+    let candidates = debt
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let candidate_count = debt
+        .get("candidate_count")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(candidates.len());
+    let summary = format!(
+        "Module artifact update for component {component} failed after {candidate_count} candidates."
+    );
+    let signal = debt
+        .get("first_missing_signal")
+        .and_then(serde_json::Value::as_str);
+    let detail = candidate_failure_detail(candidates);
+    failure_with_evidence(module, signal, Some(&summary), detail.as_deref(), true)
+}
+
+fn append_module_artifact_debt_failures(
+    failures: &mut Vec<crate::hyalos::RunProfileFailure>,
+    module_id: &str,
+    debts: &[serde_json::Value],
+    consumed: &mut [bool],
+) {
+    for (index, debt) in debts.iter().enumerate() {
+        if debt.get("module_id").and_then(serde_json::Value::as_str) == Some(module_id) {
+            failures.push(module_artifact_debt_failure(debt));
+            consumed[index] = true;
+        }
+    }
+}
+
+fn append_remaining_module_artifact_debt_failures(
+    failures: &mut Vec<crate::hyalos::RunProfileFailure>,
+    debts: &[serde_json::Value],
+    consumed: &[bool],
+) {
+    for (index, debt) in debts.iter().enumerate() {
+        if !consumed[index] {
+            failures.push(module_artifact_debt_failure(debt));
+        }
     }
 }
 
@@ -372,11 +536,21 @@ fn deed_from_states(
     module_count: usize,
     duration_ms: u128,
     module_states: &BTreeMap<String, ModuleExecution>,
+    engine_debt: Option<&EngineArtifactExhaustionDebt>,
+    engine_failure: Option<&crate::hyalos::RunProfileFailure>,
+    module_artifact_debt: &[serde_json::Value],
     run_signal: &str,
 ) -> RunProfileDeed {
     let mut updated_count = 0;
     let mut updated = Vec::new();
     let mut failures = Vec::new();
+    if let Some(debt) = engine_debt {
+        failures.push(engine_debt_failure(debt));
+    }
+    if let Some(failure) = engine_failure {
+        failures.push(failure.clone());
+    }
+    let mut consumed_artifact_debts = vec![false; module_artifact_debt.len()];
     for module_id in &profile.modules {
         if let Some(state) = module_states.get(module_id) {
             if state.ok && state.changed {
@@ -384,13 +558,27 @@ fn deed_from_states(
                 updated.push(module_id.clone());
             }
             if !state.ok {
-                failures.push(module_failure(
+                failures.push(failure_with_evidence(
                     module_id,
                     state.first_missing_signal.as_deref(),
+                    state.failure_summary.as_deref(),
+                    state.failure_detail.as_deref(),
+                    true,
                 ));
             }
         }
+        append_module_artifact_debt_failures(
+            &mut failures,
+            module_id,
+            module_artifact_debt,
+            &mut consumed_artifact_debts,
+        );
     }
+    append_remaining_module_artifact_debt_failures(
+        &mut failures,
+        module_artifact_debt,
+        &consumed_artifact_debts,
+    );
     RunProfileDeed {
         run_id: run_id.to_string(),
         profile: profile.id.clone(),
@@ -411,11 +599,21 @@ fn deed_from_steps(
     module_count: usize,
     duration_ms: u128,
     module_steps: &[serde_json::Value],
+    engine_debt: Option<&EngineArtifactExhaustionDebt>,
+    engine_failure: Option<&crate::hyalos::RunProfileFailure>,
+    module_artifact_debt: &[serde_json::Value],
     run_signal: &str,
 ) -> RunProfileDeed {
     let mut updated_count = 0;
     let mut updated = Vec::new();
     let mut failures = Vec::new();
+    if let Some(debt) = engine_debt {
+        failures.push(engine_debt_failure(debt));
+    }
+    if let Some(failure) = engine_failure {
+        failures.push(failure.clone());
+    }
+    let mut consumed_artifact_debts = vec![false; module_artifact_debt.len()];
     for module_id in &profile.modules {
         let step = module_steps.iter().find(|step| {
             step.get("module").and_then(serde_json::Value::as_str)
@@ -439,14 +637,32 @@ fn deed_from_steps(
             .and_then(serde_json::Value::as_bool)
             == Some(false)
         {
-            failures.push(module_failure(
+            failures.push(failure_with_evidence(
                 module_id,
                 observed
                     .and_then(|value| value.get("first_missing_signal"))
                     .and_then(serde_json::Value::as_str),
+                observed
+                    .and_then(|value| value.get("failure_summary"))
+                    .and_then(serde_json::Value::as_str),
+                observed
+                    .and_then(|value| value.get("failure_detail"))
+                    .and_then(serde_json::Value::as_str),
+                true,
             ));
         }
+        append_module_artifact_debt_failures(
+            &mut failures,
+            module_id,
+            module_artifact_debt,
+            &mut consumed_artifact_debts,
+        );
     }
+    append_remaining_module_artifact_debt_failures(
+        &mut failures,
+        module_artifact_debt,
+        &consumed_artifact_debts,
+    );
     RunProfileDeed {
         run_id: run_id.to_string(),
         profile: profile.id.clone(),
@@ -499,14 +715,19 @@ pub(crate) fn transaction_failures_from_steps(
             {
                 return None;
             }
-            Some(crate::hyalos::RunProfileFailure {
-                module: module_id.clone(),
-                signal: observed
+            Some(failure_with_evidence(
+                module_id,
+                observed
                     .and_then(|value| value.get("first_missing_signal"))
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|signal| *signal != "none")
-                    .map(str::to_string),
-            })
+                    .and_then(serde_json::Value::as_str),
+                observed
+                    .and_then(|value| value.get("failure_summary"))
+                    .and_then(serde_json::Value::as_str),
+                observed
+                    .and_then(|value| value.get("failure_detail"))
+                    .and_then(serde_json::Value::as_str),
+                false,
+            ))
         })
         .collect()
 }
@@ -726,6 +947,7 @@ pub(crate) fn settle(
             changed: state.changed,
             first_missing_signal: first_missing_signal.clone(),
             engine_debt: state.engine_debt.clone(),
+            engine_failure: state.engine_failure.clone(),
             module_artifact_debt: module_artifact_debt.clone(),
             module_count: state.module_count,
             operation_count: state.operation_count,
@@ -778,6 +1000,9 @@ pub(crate) fn settle(
         state.module_count,
         state.run_started.elapsed().as_millis(),
         &state.module_states,
+        state.engine_debt.as_ref(),
+        state.engine_failure.as_ref(),
+        &module_artifact_debt,
         state
             .engine_debt
             .as_ref()
@@ -869,6 +1094,9 @@ pub(crate) fn finalize_deferred_terminal(
         summary.module_count,
         run_started.elapsed().as_millis(),
         &summary.module_steps,
+        summary.engine_debt.as_ref(),
+        summary.engine_failure.as_ref(),
+        &summary.module_artifact_debt,
         summary
             .engine_debt
             .as_ref()

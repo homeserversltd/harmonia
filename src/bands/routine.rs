@@ -1,7 +1,7 @@
 use crate::bands::managed_files::structural_file_blocker;
 use crate::tools::ladder::{LadderManifest, OnFailure};
 use crate::tools::routine::{ProjectedRoutineChild, ValidatedStep};
-use crate::{tools, OperationOutcome};
+use crate::{tools, ModuleExecution, OperationOutcome};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -856,12 +856,22 @@ pub(crate) fn execute_routine(
                             state.blocked_by = Some(child.name.clone());
                         }
                         state.changed |= outcome.changed;
+                        let mut extra = json!({"skipped":outcome.skipped,"message":outcome.message.clone()});
+                        if !outcome.ok {
+                            if let Some(command) = outcome.command.as_ref() {
+                                extra["command_failure_detail"] = json!(crate::hyalos::bounded_diagnostic(&ModuleExecution::format_failure_detail(
+                                    &outcome.message,
+                                    Some(i64::from(command.code)),
+                                    Some(command.stderr.as_str()),
+                                ), 1024));
+                            }
+                        }
                         (
                             if outcome.ok { "completed" } else { "failed" },
                             outcome.ok,
                             outcome.changed,
                             outputs,
-                            json!({"skipped":outcome.skipped,"message":outcome.message}),
+                            extra,
                         )
                     }
                 }

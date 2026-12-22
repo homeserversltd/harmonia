@@ -362,14 +362,7 @@ pub(super) fn update_engine_release_candidate_receipts(
 }
 
 pub(super) fn failed_execution(signal: &str) -> ModuleExecution {
-    ModuleExecution {
-        ok: false,
-        changed: false,
-        operation_count: 0,
-        first_missing_signal: Some(signal.to_string()),
-        placements: Vec::new(),
-        stamps: Vec::new(),
-    }
+    ModuleExecution::failed(signal)
 }
 
 pub(super) fn forward_preflight_receipt(
@@ -433,6 +426,8 @@ pub(super) fn post_stage_preflight(
     mut first_missing_signal: String,
     mut staged_sha: Option<String>,
     staged_build_identity: Option<BuildEnvironmentIdentity>,
+    stage_command: Option<&CmdResult>,
+    possession_command: Option<&CmdResult>,
     mut exec: impl FnMut(
         &crate::atoms::r#do::replace_process::Plan,
         crate::atoms::comparison::ActionAuthorization,
@@ -743,6 +738,8 @@ pub(super) fn post_stage_preflight(
                                                     changed: true,
                                                     operation_count,
                                                     first_missing_signal: None,
+                                                    failure_summary: None,
+                                                    failure_detail: None,
                                                     placements: Vec::new(),
                                                     stamps: Vec::new(),
                                                 });
@@ -830,11 +827,39 @@ pub(super) fn post_stage_preflight(
         &component,
         engine_component_ignored.as_deref(),
     );
+    let failure_summary = (!ok).then(|| ModuleExecution::failure_summary_for_signal(&first_missing_signal));
+    let failure_detail = (!ok).then(|| {
+        let failed_command = if !promote.ok
+            && (first_missing_signal.contains("promotion")
+                || first_missing_signal.contains("promote")
+                || first_missing_signal.contains("rollback")
+                || first_missing_signal.contains("reexec"))
+        {
+            Some(&promote)
+        } else if first_missing_signal.contains("possession") || first_missing_signal.contains("content-seat") {
+            possession_command.filter(|command| !command.ok)
+        } else if first_missing_signal.contains("stage") || first_missing_signal.contains("build") {
+            stage_command.filter(|command| !command.ok)
+        } else {
+            None
+        };
+        if let Some(command) = failed_command {
+            ModuleExecution::format_failure_detail(
+                &first_missing_signal,
+                Some(i64::from(command.code)),
+                Some(command.stderr.as_str()),
+            )
+        } else {
+            format!("signal={first_missing_signal}")
+        }
+    });
     Ok(ModuleExecution {
         ok,
         changed: changed || whole_press_changed,
         operation_count,
         first_missing_signal: (!ok).then_some(first_missing_signal),
+        failure_summary,
+        failure_detail,
         placements: Vec::new(),
         stamps: Vec::new(),
     })

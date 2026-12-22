@@ -17,6 +17,8 @@ fn empty_execution() -> ModuleExecution {
         changed: false,
         operation_count: 0,
         first_missing_signal: None,
+        failure_summary: None,
+        failure_detail: None,
         placements: Vec::new(),
         stamps: Vec::new(),
     }
@@ -128,6 +130,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
             let execution = self.state.module_states.entry(module_id.clone()).or_insert_with(empty_execution);
             execution.ok = false;
             execution.first_missing_signal.get_or_insert_with(|| error.clone());
+            execution.record_failure(
+                ModuleExecution::failure_summary_for_signal(error),
+                format!("signal={error}"),
+            );
             execution.record_placement(serde_json::json!({
                 "module": module_id, "band": format!("{first_selected:?}"),
                 "status": "failed", "ok": false, "changed": false, "failure": error,
@@ -165,6 +171,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                         let mut execution = empty_execution();
                         execution.ok = false;
                         execution.first_missing_signal = Some(error.clone());
+                        execution.record_failure(
+                            ModuleExecution::failure_summary_for_signal(&error),
+                            format!("signal={error}"),
+                        );
                         self.state.module_states.insert(module_id.clone(), execution);
                         self.state.ok = false;
                         if self.state.first_missing_signal == "none" { self.state.first_missing_signal = error; }
@@ -212,6 +222,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                 first_refusal_band.get_or_insert(band);
                 let signal = format!("step_id={step_id} defect={message}");
                 execution.first_missing_signal.get_or_insert_with(|| signal.clone());
+                execution.record_failure(
+                    format!("Birth prerequisite for step '{step_id}' was not met."),
+                    format!("signal={signal}; message={message}"),
+                );
                 execution.record_placement(serde_json::json!({
                     "step_id": format!("{step_id}#birth-prerequisite"), "tool": "birth-prerequisite",
                     "permutation": "observe", "band": format!("{band:?}"), "status": "blocked",
@@ -376,6 +390,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                             if let Some(signal) = self.module_artifact_debt_signal(module_id) {
                                 execution.ok = false;
                                 execution.first_missing_signal.get_or_insert_with(|| signal.clone());
+                                execution.record_failure(
+                                    ModuleExecution::failure_summary_for_signal(&signal),
+                                    format!("signal={signal}"),
+                                );
                                 self.halted_modules.insert(module_id.clone());
                                 self.halt_origins.entry(module_id.clone()).or_insert_with(|| format!("{band:?}"));
                                 if self.state.first_missing_signal == "none" { self.state.first_missing_signal = signal; }
@@ -479,6 +497,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                         let detail = probe.command.as_ref().map(|command| format!("exit_code={}", command.code))
                             .unwrap_or_else(|| probe.message.clone());
                         let signal = format!("step_id={} state=blocked probe_error={detail}", step.step_id);
+                        execution.record_outcome_failure(
+                            format!("Command precondition for step '{}' failed.", step.step_id),
+                            &probe,
+                        );
                         self.record_execution_failure(module_id, &mut execution, band, &signal,
                             per_step_isolation, false, false, &mut first_error);
                         if per_step_isolation { super::halt_step(self.halted_steps, module_id, &step.step_id, band); }
@@ -568,6 +590,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                     let defer_module_halt = !per_step_isolation
                         && step.on_failure == crate::tools::ladder::OnFailure::ContinueOptional;
                     let signal = format!("step_id={} defect={}", step.step_id, outcome.message);
+                    execution.record_outcome_failure(
+                        format!("Step '{}' ({} {}) failed.", step.step_id, step.tool, step.permutation),
+                        &outcome,
+                    );
                     self.record_execution_failure(
                         module_id,
                         &mut execution,
@@ -608,6 +634,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
         let execution = self.state.module_states.entry(module_id.to_owned()).or_insert_with(empty_execution);
         execution.ok = false;
         execution.first_missing_signal.get_or_insert_with(|| error.to_owned());
+        execution.record_failure(
+            ModuleExecution::failure_summary_for_signal(error),
+            format!("band={band:?}; signal={error}"),
+        );
         self.state.band_failures.push(serde_json::json!({"band":format!("{band:?}"),"status":"failed","failure":error,"module":module_id}));
         if !self.projection.outside_set(module_id, self.mode.is_software_apply()) {
             self.state.ok = false;
@@ -625,6 +655,10 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
     ) {
         execution.ok = false;
         execution.first_missing_signal.get_or_insert_with(|| error.to_owned());
+        execution.record_failure(
+            ModuleExecution::failure_summary_for_signal(error),
+            format!("band={band:?}; signal={error}"),
+        );
         if hard_error {
             self.state.band_failures.push(serde_json::json!({
                 "band": format!("{band:?}"), "status": "failed", "failure": error, "module": module_id,
@@ -691,6 +725,31 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
         let routine = self.routine_states.get(module_id).and_then(|states| states.get(&step.step_id))
             .ok_or_else(|| "routine-state-missing".to_string())?;
         execution.stamps.extend(routine.stamps.iter().skip(prior_stamps).cloned());
+        if !outcome.ok && execution.failure_summary.is_none() {
+            let failed = routine.children.iter().find(|receipt| {
+                receipt.get("ok").and_then(Value::as_bool) == Some(false)
+                    && receipt.get("state").and_then(Value::as_str) != Some("blocked")
+            });
+            if let Some(receipt) = failed {
+                let child_name = receipt.get("name").and_then(Value::as_str).unwrap_or(&step.step_id);
+                let child_tool = receipt.get("tool").and_then(Value::as_str).unwrap_or("routine child");
+                let child_permutation = segment.iter().find(|child| child.name == child_name)
+                    .map(|child| child.permutation.as_str()).unwrap_or("");
+                let message = receipt.get("message").and_then(Value::as_str).unwrap_or(&outcome.message);
+                let detail = receipt.get("command_failure_detail").and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| ModuleExecution::format_failure_detail(message, None, None));
+                execution.record_failure(
+                    format!("Routine child '{child_name}' ({child_tool} {child_permutation}) failed."),
+                    format!("signal={}; {detail}", outcome.message),
+                );
+            } else {
+                execution.record_failure(
+                    ModuleExecution::failure_summary_for_signal(&outcome.message),
+                    format!("signal={}", outcome.message),
+                );
+            }
+        }
         for child in segment {
             let receipt = routine.children.iter().find(|receipt|
                 receipt.get("name").and_then(Value::as_str) == Some(child.name.as_str()))
@@ -804,6 +863,10 @@ fn aggregate_execution(profile: &Profile, states: &BTreeMap<String, ModuleExecut
         aggregate.changed |= state.changed;
         aggregate.operation_count += state.operation_count;
         if aggregate.first_missing_signal.is_none() { aggregate.first_missing_signal = state.first_missing_signal.clone(); }
+        if aggregate.failure_summary.is_none() {
+            aggregate.failure_summary = state.failure_summary.clone();
+            aggregate.failure_detail = state.failure_detail.clone();
+        }
         aggregate.placements.extend(state.placements.iter().cloned());
         aggregate.stamps.extend(state.stamps.iter().cloned());
     }
@@ -830,7 +893,7 @@ pub(crate) fn run_single_intent_breath(
     let mut state = RunState {
         run_id: "single-intent-breath".into(), apply: mode.is_software_apply(), ok: true,
         outside_module_failure: false, suite_ok: true, changed: false, first_missing_signal: "none".into(),
-        engine_debt: None, module_count: profile.modules.len(), operation_count: 0, module_states: BTreeMap::new(),
+        engine_debt: None, engine_failure: None, module_count: profile.modules.len(), operation_count: 0, module_states: BTreeMap::new(),
         engine_stamps: Vec::new(), visited_bands: Vec::new(), band_failures: Vec::new(), run_started: Instant::now(),
         transaction_state: Value::Null, settlement: None, defer_terminal: false, requested_latest_alias: None,
     };

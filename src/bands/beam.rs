@@ -71,6 +71,8 @@ pub(crate) fn evaluate_global_beam_gate(
                 changed: false,
                 operation_count: 0,
                 first_missing_signal: Some(beam.first_missing_signal.to_string()),
+                failure_summary: Some("The global beam gate rejected this module run.".to_string()),
+                failure_detail: Some(format!("signal={}", beam.first_missing_signal)),
                 placements: Vec::new(),
                 stamps: Vec::new(),
             });
@@ -78,6 +80,10 @@ pub(crate) fn evaluate_global_beam_gate(
             state
                 .first_missing_signal
                 .get_or_insert_with(|| beam.first_missing_signal.to_string());
+            state.record_failure(
+                "The global beam gate rejected this module run.",
+                format!("signal={}", beam.first_missing_signal),
+            );
         }
         return Ok(());
     }
