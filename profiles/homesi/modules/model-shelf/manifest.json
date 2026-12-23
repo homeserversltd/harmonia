@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "model-shelf",
-  "title": "Model shelves",
-  "summary": "Offers updates to Samba sharing and firewall configuration for household model shelves.",
+  "title": "Model sharing",
+  "summary": "Offers updates that let other computers at home use this HomeSI's AI models.",
   "category": "known-good",
   "version": "1.0.1",
   "description": "Keep the born Samba configuration and LAN-only model-shelf nftables gate as owner-accepted Config targets; restart Samba and reload nftables only after this module changed in a press; birth owns packages, accounts, and directories.",

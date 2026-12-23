@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "journal-vacuum",
-  "title": "Journal upkeep",
-  "summary": "Uses appliance staff tools to limit the operating system journal to 300 MB.",
+  "title": "System log cleanup",
+  "summary": "Keeps internal system logs under 300 MB so they never fill the drive.",
   "category": "known-good",
   "version": "1.0.0",
   "ladder": [

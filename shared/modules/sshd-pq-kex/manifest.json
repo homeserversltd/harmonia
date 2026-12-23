@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sshd-pq-kex",
-  "title": "SSH key exchange",
-  "summary": "Updates SSH server configuration for post-quantum hybrid key exchange.",
+  "title": "Secure remote login",
+  "summary": "Protects remote command-line login with the latest quantum-resistant encryption.",
   "category": "interactable",
   "version": "1.0.0",
   "optional": false,

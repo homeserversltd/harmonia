@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "transmission",
   "title": "Private downloads",
-  "summary": "Updates Transmission UDP buffer policy and website routing.",
+  "summary": "Tunes downloads for steadier speeds and keeps their web address working.",
   "category": "interactable",
   "version": "1.0.4",
   "description": "Maintain the product-owned Transmission sysctl and website routing configuration with backups, without changing the secret-bearing settings seed.",

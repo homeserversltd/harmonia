@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "grub-branding",
-  "title": "Startup appearance",
-  "summary": "Updates the GRUB startup screen theme on supported devices.",
+  "title": "Startup screen",
+  "summary": "Updates the screen shown while the appliance starts up, on supported hardware.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "Converge the shared HOMESERVER GRUB theme on GRUB-equipped appliances; non-GRUB systems observe and skip without installing software.",

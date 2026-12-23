@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "adblock",
   "title": "Ad blocking",
-  "summary": "Updates the HomeServer ad-blocking list using appliance staff tools.",
+  "summary": "Refreshes the list of ad and tracker sites blocked for every device at home.",
   "category": "known-good",
   "version": "1.0.0",
   "ladder": [

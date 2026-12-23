@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "household-time",
   "title": "Accurate clock",
-  "summary": "Updates the household time resolver and Chrony network time service configuration.",
+  "summary": "Keeps the clock in sync with internet time so schedules and logs are accurate.",
   "category": "known-good",
   "version": "2.1.6",
   "optional": false,

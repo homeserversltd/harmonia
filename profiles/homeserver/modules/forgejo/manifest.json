@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "forgejo",
   "title": "Code hosting",
-  "summary": "Updates Forgejo code-hosting service and website routing configuration.",
+  "summary": "Updates Forgejo, your private code storage, and its web address.",
   "category": "interactable",
   "version": "1.1.4",
   "description": "Quarry-lifted HOMESERVER Forgejo configuration: assert the birth-provided binary and birth-owned app configuration, converge the product-owned unit with backup, validate it.",

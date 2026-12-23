@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "woodpecker",
-  "title": "Household CI",
-  "summary": "Updates Woodpecker build server and agent service units and website routing.",
+  "title": "Automated builds",
+  "summary": "Updates Woodpecker, which builds and checks code from your Forgejo projects.",
   "category": "interactable",
   "version": "1.0.3",
   "description": "Maintain the birth-provided Woodpecker service units; the instance's credentials and runtime data remain birth-owned.",

@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "kitty",
-  "title": "Terminal appearance",
-  "summary": "Updates Kitty terminal window configuration and theme files.",
+  "title": "Terminal",
+  "summary": "Updates the terminal window's settings and colours.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "TV Kitty configuration is converged from this module into the owner home.",

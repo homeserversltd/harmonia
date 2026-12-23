@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "root-profile",
-  "title": "Administrator shell",
-  "summary": "Updates the administrator shell profile and command path settings.",
+  "title": "Administrator command line",
+  "summary": "Keeps the administrator's command-line settings current.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "Keeps a minimal command path for the administrator account.",

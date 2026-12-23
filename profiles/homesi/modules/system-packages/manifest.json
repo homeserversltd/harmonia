@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "system-packages",
-  "title": "System packages",
-  "summary": "Upgrades installed system software packages.",
+  "title": "System software",
+  "summary": "Installs security and reliability updates for the operating system.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "homesi system package upgrade ladder using the package tool.",

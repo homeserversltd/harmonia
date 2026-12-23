@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "xenia",
-  "title": "Optional systems",
-  "summary": "Updates installed Xenia guest systems listed in the appliance register.",
+  "title": "Add-ons",
+  "summary": "Updates the optional add-ons you've installed.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "Update installed Xenia guests declared by the appliance guest register.",

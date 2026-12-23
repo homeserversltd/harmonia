@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-dashboard-service",
   "title": "Assistant dashboard",
-  "summary": "Updates the Hermes dashboard user service unit.",
+  "summary": "Keeps your assistant's dashboard running.",
   "category": "interactable",
   "version": "1.0.1",
   "description": "Compile the Hermes dashboard user unit; birth owns linger activation and credentials.",

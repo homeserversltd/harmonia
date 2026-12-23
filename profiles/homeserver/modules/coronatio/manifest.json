@@ -5,7 +5,7 @@
   "gui_face": "Coronatio",
   "gui_member": "coronatio",
   "title": "HomeServer dashboard",
-  "summary": "Updates the Coronatio web server binary, portal assets, and service.",
+  "summary": "Updates the dashboard you're using right now.",
   "category": "known-good",
   "version": "2.2.1",
   "description": "HOMESERVER Coronatio configuration custody and native Forgejo Release runtime convergence.",

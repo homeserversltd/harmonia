@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "searx",
-  "title": "Household search",
-  "summary": "Updates SearXNG search service configuration and website routing.",
+  "title": "Private search",
+  "summary": "Updates your private web search and its web address.",
   "category": "interactable",
   "version": "1.0.3",
   "description": "Maintains the SearXNG service configuration and asserts its birth-provided runtime floor without installing or starting services.",

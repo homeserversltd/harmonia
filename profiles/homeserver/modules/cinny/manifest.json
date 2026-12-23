@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "cinny",
-  "title": "Messaging website",
-  "summary": "Updates Cinny, the Agora Matrix web client at https://agora.home.arpa, and its website routing.",
+  "title": "Agora chat app",
+  "summary": "Updates Agora, the web app for your household chats, at agora.home.arpa.",
   "category": "interactable",
   "version": "1.0.3",
   "description": "HOMESERVER Cinny Matrix web client and Agora portal at https://agora.home.arpa. Cinny follows Synapse because its configuration targets the Synapse endpoint.",

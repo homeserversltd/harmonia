@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-gateway-service",
-  "title": "Assistant gateway",
-  "summary": "Updates the Hermes messaging gateway user service unit.",
+  "title": "Assistant messaging",
+  "summary": "Keeps the connection that lets you message your assistant from chat apps.",
   "category": "interactable",
   "hold_scope": "hermes-gateway",
   "version": "1.0.1",

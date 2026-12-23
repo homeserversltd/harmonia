@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "hermes-household-skills",
-  "title": "Household assistant skills",
-  "summary": "Keeps the born household manual pointers current.",
+  "title": "Assistant's household knowledge",
+  "summary": "Keeps your assistant pointed at the latest owner manual so its answers stay current.",
   "category": "known-good",
   "version": "1.0.0",
   "description": "Maintains the household assistant manual pointer skills placed at birth.",

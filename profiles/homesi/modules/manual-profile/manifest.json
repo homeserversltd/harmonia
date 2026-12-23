@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "manual-profile",
-  "title": "Manual profile",
-  "summary": "Updates the homesi owner manual website configuration.",
+  "title": "Owner manual setup",
+  "summary": "Updates how the owner manual website is set up on this appliance.",
   "category": "interactable",
   "version": "1.0.0",
   "description": "Keep the birth-provided MkDocs configuration pointed at the homesi profile in the documentation checkout.",

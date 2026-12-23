@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "udev",
-  "title": "Hardware access",
-  "summary": "Updates the hardware rule granting appliance tools access to power monitoring.",
+  "title": "Power monitoring",
+  "summary": "Lets the appliance read its own power use from the hardware.",
   "category": "known-good",
   "version": "1.0.2",
   "description": "HomeServer udev configuration: converge the birth-provided RAPL rule granting group caduceus read, with backups; reload udev when the rule changed, and replay powercap add events whenever the package counter is not group caduceus, so the grant holds without a reboot.",

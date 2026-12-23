@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "homeserver-update-runtime",
   "title": "Update schedule",
-  "summary": "Checks that the installed Harmonia update timer is present.",
+  "summary": "Checks that automatic updates are still scheduled.",
   "category": "known-good",
   "version": "1.0.1",
   "description": "HOMESERVER rolling-release convergence scheduler ladder: assert the installer-owned timer is present.",

@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "bluetooth-audio",
-  "title": "Wireless sound",
-  "summary": "Maintains the Bluetooth service and updates HDMI-first audio configuration.",
+  "title": "Sound & Bluetooth",
+  "summary": "Keeps Bluetooth running and sends sound to your TV or monitor first.",
   "category": "interactable",
   "version": "1.1.0",
   "description": "Converges the TV Bluetooth service to enabled and active state through the systemd kernel primitive.",

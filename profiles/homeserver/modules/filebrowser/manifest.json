@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "filebrowser",
-  "title": "File access",
-  "summary": "Converges FileBrowser Quantum configuration, service unit, and website routing.",
+  "title": "File manager",
+  "summary": "Updates the web file manager and its web address.",
   "category": "interactable",
   "version": "1.0.4",
   "description": "Converge FileBrowser Quantum configuration, service unit and Nginx routing with backups while preserving /etc/filebrowser/filebrowser.sqlite and /mnt/nas.",

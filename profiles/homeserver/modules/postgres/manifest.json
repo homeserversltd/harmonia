@@ -2,7 +2,7 @@
   "schema": "harmonia.module.ladder.v1",
   "id": "postgres",
   "title": "App data storage",
-  "summary": "Updates PostgreSQL database configuration and service unit for household apps.",
+  "summary": "Keeps the database your household apps save their data in running smoothly.",
   "category": "interactable",
   "version": "1.0.2",
   "description": "Quarry-lifted HOMESERVER PostgreSQL configuration: assert the birth-provided binary, converge product-owned configuration and unit bytes with backups, preserve the one-unit design, validate the installed configuration.",

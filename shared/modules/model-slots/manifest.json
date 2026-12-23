@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "model-slots",
-  "title": "Local models",
-  "summary": "Updates local model slot services to match the configured slots.",
+  "title": "Loaded AI models",
+  "summary": "Starts or stops AI models to match the slots you've chosen.",
   "category": "known-good",
   "version": "1.1.0",
   "description": "One owner-run staff template, reconciled from local_ai.slots without writing appliance settings; absent local_ai is a no-op.",

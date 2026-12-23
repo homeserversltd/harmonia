@@ -1,8 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "sudoers",
-  "title": "System access",
-  "summary": "Updates approved appliance-control sudoers permission rules.",
+  "title": "Administrator permissions",
+  "summary": "Updates the rules for which appliance tools may make system changes.",
   "category": "known-good",
   "version": "2.3.0",
   "description": "One shared sudoers module selects all/ plus exactly one appliance pool and forcibly converges only product-owned caduceus-* sudoers.d fragments after visudo validation.",
