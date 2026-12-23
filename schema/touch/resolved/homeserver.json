@@ -1225,6 +1225,18 @@
     },
     {
       "kind": "command",
+      "match": "/usr/bin/udevadm",
+      "module": "udev",
+      "step": "udev-reload-rules"
+    },
+    {
+      "kind": "command",
+      "match": "/usr/bin/udevadm",
+      "module": "udev",
+      "step": "udev-replay-powercap-add"
+    },
+    {
+      "kind": "command",
       "match": "/usr/bin/update-grub",
       "module": "grub-branding",
       "step": "grub-branding-theme"
