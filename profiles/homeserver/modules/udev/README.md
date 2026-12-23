@@ -1,3 +1,5 @@
 # Udev
 
-Harmonia compares `/etc/udev/rules.d/99-rapl-permissions.rules` with the module's declared rule and backs up any replaced file. The rule grants `www-data` group read access to `/sys/class/powercap/%k/energy_uj` for CPU power monitoring. The power-monitoring application itself is outside this module.
+Birth places `/etc/udev/rules.d/99-rapl-permissions.rules`; Harmonia keeps the recognized rule current and backs up any replacement, but never creates an absent file. The rule grants group `caduceus` read access to `/sys/class/powercap/%k/energy_uj` for CPU power monitoring without sudo.
+
+The ladder reloads udev rules when the rule changes. If `/sys/class/powercap/intel-rapl:0/energy_uj` does not have group `caduceus`, it replays powercap `add` events, waits for udev to settle, and checks the group again.
