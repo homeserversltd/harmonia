@@ -8,7 +8,7 @@
   "summary": "Updates the Noesis web control portal binary and service on port 3015.",
   "category": "known-good",
   "version": "1.1.1",
-  "description": "Shared Noesis face runtime: fetch its own repository release artifact, promote the binary, place its unit with the selected Caduceus origin, restart only for changed material, and check HTTP health. Noesis defaults to 0.0.0.0:3015.",
+  "description": "Shared Noesis face runtime: fetch its own repository release artifact, promote the binary, converge its non-root unit, restart only for changed material, and check HTTP health. Noesis defaults to 0.0.0.0:3015 and the local Caduceus staff socket.",
   "files_root": "files_root",
   "profile_input": {
     "axis": "profile",
@@ -45,12 +45,13 @@
           {
             "path": "/etc/systemd/system/noesis.service",
             "mode": 420,
-            "content": "[Unit]\nDescription=Noesis HomeSI face\n\n[Service]\nType=simple\nUser=root\nGroup=root\nEnvironment=NOESIS_CADUCEUS_URL=${unit_environment.NOESIS_CADUCEUS_URL}\nExecStart=/usr/local/bin/noesis\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
+            "content": "[Unit]\nDescription=Noesis HomeSI face\n\n[Service]\nType=simple\nUser=noesis\nGroup=noesis\nSupplementaryGroups=caduceus\nExecStart=/usr/local/bin/noesis\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
           }
         ],
         "expected_unit_properties": {
-          "User": "root",
-          "Group": "root"
+          "User": "noesis",
+          "Group": "noesis",
+          "SupplementaryGroups": "caduceus"
         }
       },
       "on_failure": "stop"
