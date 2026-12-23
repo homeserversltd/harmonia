@@ -1,6 +1,8 @@
 {
   "schema": "harmonia.module.ladder.v1",
   "id": "rebis",
+  "update_set_member": "rebis",
+  "unique_member": true,
   "title": "Field network membrane",
   "summary": "Updates the Rebis network posture binary and boot posture service.",
   "category": "known-good",

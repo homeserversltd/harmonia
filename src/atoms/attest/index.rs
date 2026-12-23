@@ -1130,6 +1130,39 @@ fn committed_keyman_source_sha(
     Some(sha.to_owned())
 }
 
+/// Read Rebis's worn source from this run's committed release receipt.
+fn committed_rebis_source_sha(
+    dir: &Path,
+    receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
+) -> Option<String> {
+    let modules = receipt.member_modules.get("rebis")?;
+    if modules.len() != 1 {
+        return None;
+    }
+    let run_id = crate::receipts::active_run_id()?;
+    let binary: serde_json::Value = serde_json::from_slice(
+        &fs::read(dir.join("modules").join(&modules[0]).join("rebis-rust-release.json")).ok()?,
+    ).ok()?;
+    if binary.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str())
+        || binary.get("tool").and_then(serde_json::Value::as_str) != Some("release-binary")
+        || binary.get("component").and_then(serde_json::Value::as_str) != Some("rebis")
+        || binary.get("committed").and_then(serde_json::Value::as_bool) != Some(true)
+        || binary.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+        || !(binary.get("skipped").and_then(serde_json::Value::as_bool) == Some(false)
+            || binary.get("verified_current").and_then(serde_json::Value::as_bool) == Some(true))
+    {
+        return None;
+    }
+    let sha = binary.get("source_sha").and_then(serde_json::Value::as_str)
+        .filter(|sha| valid_lower_hex(sha, 40))?;
+    if binary.get("selected_tag").and_then(serde_json::Value::as_str)
+        != Some(format!("sha-{sha}").as_str())
+    {
+        return None;
+    }
+    Some(sha.to_owned())
+}
+
 pub(crate) fn committed_syzygy_mint_with_sudoers(
     dir: &Path,
     receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
@@ -1350,6 +1383,36 @@ pub(crate) fn committed_syzygy_mint_with_sudoers(
             }
         }
     }
+    if members.contains("rebis") {
+        match &seats.release_flag {
+            Ok(seat) => {
+                let observed = crate::atoms::ask::member_flag::resolve_component("rebis", seat);
+                evidence.observations["rebis"] = observed.evidence();
+                if observed.signal == "none" {
+                    if let Some(flag) = &observed.selected {
+                        evidence.member_flags["rebis"] = json!({
+                            "source_sha": flag.get("source_sha"),
+                            "flagged_at": flag.get("flagged_at"),
+                            "malformed_flags": observed.malformed_flags,
+                            "release_flag": flag
+                        });
+                    } else {
+                        let signal = "syzygy-flag-absent rebis";
+                        evidence.member_flags["rebis"] = json!(signal);
+                        signals.push(signal.into());
+                    }
+                } else {
+                    evidence.member_flags["rebis"] = json!(observed.signal);
+                    signals.push(observed.signal);
+                }
+            }
+            Err(seat_signal) => {
+                let signal = format!("syzygy-flag-unresolvable rebis ({seat_signal})");
+                evidence.member_flags["rebis"] = json!(signal);
+                signals.push(signal);
+            }
+        }
+    }
     if members.contains("sudoers") {
         let mut fragments = declared_fragments
             .values()
@@ -1484,6 +1547,10 @@ pub(crate) fn committed_syzygy_mint_with_sudoers(
                 "keyman" => (
                     committed_keyman_source_sha(dir, receipt),
                     "keyman committed git-artifact or release-binary receipt",
+                ),
+                "rebis" => (
+                    committed_rebis_source_sha(dir, receipt),
+                    "rebis committed release-binary receipt",
                 ),
                 _ => (None, "unsupported-member"),
             };
