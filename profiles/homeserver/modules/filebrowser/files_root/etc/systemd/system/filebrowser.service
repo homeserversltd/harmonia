@@ -3,6 +3,7 @@ Description=File Browser
 After=network.target
 ConditionPathIsMountPoint=/mnt/nas
 After=mnt-nas.mount
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -12,8 +13,6 @@ ExecStart=/usr/local/bin/filebrowser -c /etc/filebrowser/config.yaml
 WorkingDirectory=/mnt/nas
 Restart=on-failure
 RestartSec=5
-StartLimitInterval=60s
-StartLimitBurst=3
 
 [Install]
 WantedBy=multi-user.target
