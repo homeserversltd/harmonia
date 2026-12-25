@@ -16,6 +16,7 @@ List user-managed key names and notes via the Caduceus list door documented in t
 HTTP returns names and notes only, never secret values.
 For a user-managed (`builtin: false`) key, use the blind runner:
 `sudo -n /usr/local/sbin/agathodaimon/cli.py keyman secret run <name> <ENV_VAR> -- <cmd...>`.
+Call this form directly and run `--help` only without `sudo`: sudoers allows only `<name> <ENV_VAR> -- <cmd...>`, so `sudo -n ... --help` fails with a password error.
 The runner injects `$ENV_VAR` into the child command's environment only, drops
 privileges back to `hermes`, and scrubs stdout and stderr so the assistant never
 sees raw secret bytes. Never print secrets in chat, log them, or write them to disk.
