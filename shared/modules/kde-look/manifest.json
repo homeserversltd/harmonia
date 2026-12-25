@@ -4,7 +4,7 @@
   "title": "Office app appearance",
   "summary": "Offers an updated look for LibreOffice and other desktop apps.",
   "category": "interactable",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Shared KDE application look and preference files are presented from this module for operator disposition.",
   "optional": false,
   "constants": {

@@ -3,10 +3,16 @@
   <dependency file="main"/>
   <oor:component-data oor:package="org.openoffice.Office" oor:name="Common">
     <node oor:name="Appearance">
-      <prop oor:name="ApplicationAppearance" oor:op="fuse"><value>2</value></prop>
+      <prop oor:name="ApplicationAppearance" oor:op="fuse"><value>0</value></prop>
     </node>
     <node oor:name="Misc">
       <prop oor:name="ShowTipOfTheDay" oor:op="fuse"><value>false</value></prop>
+    </node>
+  </oor:component-data>
+  <oor:component-data oor:package="org.openoffice" oor:name="Setup">
+    <node oor:name="Product">
+      <prop oor:name="WhatsNew" oor:op="fuse"><value>false</value></prop>
+      <prop oor:name="WhatsNewDialog" oor:op="fuse"><value>false</value></prop>
     </node>
   </oor:component-data>
 </oor:data>
