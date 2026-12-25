@@ -22,6 +22,7 @@ to add one in Noesis, Coronatio, GTK Settings → Keys, or the Keyman CLI.
 
 Process every link in order as one batch. Expand shortlinks and follow pins to the recipe blog.
 For pin-only recipes, read the text and full-size image. Never invent quantities or steps.
+If a bot check or login wall blocks a recipe, never bypass it; search SearXNG (`search.home.arpa`) for the same dish, offer a readable match (title and source URL) alongside the option to paste the original text or a screenshot, and save the substitute only with an explicit yes.
 Check household preferences and allergies when relevant. Search by title and source to skip duplicates.
 Credit the author and recipe blog URL or canonical pin URL. Note recipes created in chat.
 Attach a food photo when available and label AI-generated images honestly.
