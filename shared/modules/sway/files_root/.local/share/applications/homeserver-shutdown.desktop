@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Shut Down
+Comment=Power off this device
+Exec=systemctl poweroff
+Icon=system-shutdown
+Terminal=false
+Categories=System;
+Keywords=shutdown;poweroff;halt;power;turn off;

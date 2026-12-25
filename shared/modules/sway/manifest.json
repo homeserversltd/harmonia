@@ -24,7 +24,9 @@
       ".config/wofi/config",
       ".config/wofi/style.css",
       ".config/systemd/user/hometv-sway-environment.service",
-      ".config/systemd/user/graphical-session.target.d/10-hometv-sway-environment.conf"
+      ".config/systemd/user/graphical-session.target.d/10-hometv-sway-environment.conf",
+      ".local/share/applications/homeserver-reboot.desktop",
+      ".local/share/applications/homeserver-shutdown.desktop"
     ],
 
     "receipt_schema": "harmonia.hometv.sway.v1",
@@ -51,7 +53,9 @@
           ".config/wofi/config",
           ".config/wofi/style.css",
           ".config/systemd/user/hometv-sway-environment.service",
-          ".config/systemd/user/graphical-session.target.d/10-hometv-sway-environment.conf"
+          ".config/systemd/user/graphical-session.target.d/10-hometv-sway-environment.conf",
+          ".local/share/applications/homeserver-reboot.desktop",
+          ".local/share/applications/homeserver-shutdown.desktop"
         ],
         "backup_existing": true,
         "owner": "owner",

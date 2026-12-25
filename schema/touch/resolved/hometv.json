@@ -760,6 +760,18 @@
       "tool": "files.compile-fragments"
     },
     {
+      "module": "sway",
+      "path": "/home/owner/.local/share/applications/homeserver-reboot.desktop",
+      "step": "managed-files",
+      "tool": "files.converge"
+    },
+    {
+      "module": "sway",
+      "path": "/home/owner/.local/share/applications/homeserver-shutdown.desktop",
+      "step": "managed-files",
+      "tool": "files.converge"
+    },
+    {
       "module": "xdg-user-settings",
       "path": "/home/owner/.local/share/applications/mimeapps.list",
       "step": "kde-and-associations",
