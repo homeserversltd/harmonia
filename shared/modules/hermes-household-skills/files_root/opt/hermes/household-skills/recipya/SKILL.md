@@ -11,8 +11,8 @@ If Recipya or the HomeServer is unavailable, say so plainly.
 
 When a household member pastes one or more recipe or Pinterest links (`pin.it`,
 `pinterest.com/pin/...`, regional `pinterest.*`) in Agora household chat, even bare
-links give standing consent to save only the exact recipe provided by link, text or screenshot.
-Save that recipe without asking first. Never save a random, guessed, or unconfirmed recipe into Recipya.
+links give standing consent to save only the exact recipe at each URL or in the supplied text or screenshot.
+Never save a random, guessed, or unconfirmed recipe into Recipya. No link authorizes a substitute.
 If asked only to look, compare or discuss, don’t save. Never overwrite or delete without explicit consent.
 
 Search `GET /api/v1/docs/search?q=recipya`. Read `homeserver/services/recipya.md` via
@@ -25,7 +25,7 @@ Process every link in order as one batch. Expand shortlinks and follow pins to t
 For pin-only recipes, read the text and full-size image. Never invent quantities or steps.
 If you can’t read or find the exact recipe, stop without saving that item. Say “I couldn’t read or find the exact recipe you sent.”
 Never bypass bot checks or login walls. For blocked links, search SearXNG (`search.home.arpa`) for the same dish and invite the sender to paste the original text or a screenshot.
-Show any readable candidate’s title and source URL in the same reply. Ask “Is this the recipe you want?” Save that candidate only after an explicit yes.
+Show any readable candidate’s title and source URL in the same reply. Ask “Is this the recipe you want?” Save any alternative only after an explicit yes for that specific recipe.
 Check household preferences and allergies when relevant. Search by title and source to skip duplicates.
 Credit the author and recipe blog URL or canonical pin URL. Note recipes created in chat.
 Attach a food photo when available and label AI-generated images honestly.
