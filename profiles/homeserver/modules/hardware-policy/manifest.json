@@ -1,0 +1,30 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "hardware-policy",
+  "title": "Hardware radio policy",
+  "summary": "Shows differences from the HomeServer's birth-placed Wi-Fi and Bluetooth policy for your review.",
+  "category": "interactable",
+  "version": "1.0.0",
+  "description": "Observes the birth-placed modprobe configuration in ConfigPlane and proposes any recognized difference for per-file owner disposition. It does not automatically write configuration or reconfigure radios.",
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "hardware-policy-modprobe-config",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "etc/modprobe.d/appliance-hardware-policy.conf"
+        ],
+        "backup_existing": true,
+        "mode": 420,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "hardware-policy-modprobe-config"
+      },
+      "on_failure": "stop"
+    }
+  ]
+}
