@@ -10,8 +10,9 @@ Group=navidrome
 ExecStart=/opt/navidrome/navidrome --configfile /etc/navidrome/navidrome.toml
 WorkingDirectory=/opt/navidrome
 KillMode=process
-CPUWeight=10000
-IOWeight=10000
+CPUWeight=200
+IOWeight=200
+Restart=on-failure
 
 
 [Install]

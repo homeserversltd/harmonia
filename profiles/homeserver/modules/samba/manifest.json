@@ -5,7 +5,7 @@
   "summary": "Helps your computers find this HomeServer's shared folders.",
   "category": "interactable",
   "version": "1.0.3",
-  "description": "Quarry-lifted HOMESERVER Samba and discovery configuration: assert birth-provided executables, preserve user-editable Samba and hosts seeds, converge product-owned Avahi files with backups, validate Samba.",
+  "description": "HOMESERVER Samba and discovery configuration: preserve user-editable Samba and hosts seeds, converge product-owned Avahi files and the preplaced wsdd2 LAN-only drop-in with backups.",
   "files_root": "files_root",
   "ladder": [
     {
@@ -17,12 +17,22 @@
         "target_root": "/",
         "files": [
           "etc/avahi/hosts",
-          "etc/avahi/services/homeserver.service"
+          "etc/avahi/services/homeserver.service",
+          "etc/systemd/system/wsdd2.service.d/lan-only.conf"
         ],
         "backup_existing": true,
         "owner": "root",
         "group": "root",
         "receipt_name": "samba-product-config"
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "samba-systemd-reload",
+      "tool": "systemd",
+      "permutation": "daemon-reload",
+      "args": {
+        "timeout_secs": 30
       },
       "on_failure": "stop"
     }

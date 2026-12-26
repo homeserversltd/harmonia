@@ -7,7 +7,7 @@
   },
   "visibility": "public",
   "categories_required": true,
-  "description": "Public HOMESERVER appliance profile. Harmonia keeps this profile current by running ordered modules and writing receipts.",
+  "description": "Public HOMESERVER appliance profile. Household self-registration is open in Vaultwarden and Matrix Synapse. Harmonia keeps this profile current by running ordered modules and writing receipts.",
   "identity": "homeserver",
   "modules": [
     "system-packages",
@@ -44,7 +44,6 @@
     "synapse",
     "cinny",
     "searx",
-    "homeserver-update-runtime",
     "xenia",
     "grub-branding",
     "adblock",

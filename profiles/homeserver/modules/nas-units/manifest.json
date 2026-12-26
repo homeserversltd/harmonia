@@ -51,6 +51,15 @@
         "receipt_name": "nas-units-config"
       },
       "on_failure": "stop"
+    },
+    {
+      "step_id": "nas-units-systemd-reload",
+      "tool": "systemd",
+      "permutation": "daemon-reload",
+      "args": {
+        "timeout_secs": 30
+      },
+      "on_failure": "stop"
     }
   ]
 }

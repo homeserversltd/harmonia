@@ -7,6 +7,7 @@ User=yarr
 Group=yarr
 WorkingDirectory=/opt/yarr
 ExecStart=/opt/yarr/yarr -db /var/lib/yarr/yarr.db
+Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target 

@@ -5,7 +5,7 @@
   "summary": "Updates your private web search and its web address.",
   "category": "interactable",
   "version": "1.0.3",
-  "description": "Maintains the SearXNG service configuration and asserts its birth-provided runtime floor without installing or starting services.",
+  "description": "Maintains the SearXNG unit and web proxy, preserves the secret-bearing settings written at birth, and asserts the birth-provided runtime without installing or starting services.",
   "constants": {
     "service": "searxng.service",
     "domain": "search.home.arpa",
@@ -14,14 +14,16 @@
   "files_root": "files_root",
   "ladder": [
     {
-      "step_id": "searx-managed-files",
+      "step_id": "searx-unit-config",
       "tool": "files",
-      "permutation": "managed-files",
+      "permutation": "converge",
       "args": {
-        "file_modes": {
-          "/etc/searxng/settings.yml": 416,
-          "/etc/systemd/system/searxng.service": 420
-        }
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": ["etc/systemd/system/searxng.service"],
+        "mode": 420,
+        "backup_existing": true,
+        "receipt_name": "searx-unit-config"
       },
       "on_failure": "stop"
     },

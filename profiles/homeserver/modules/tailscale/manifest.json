@@ -19,8 +19,9 @@
           "etc/default/tailscaled"
         ],
         "backup_existing": true,
-        "owner": "owner",
-        "group": "owner",
+        "mode": 420,
+        "owner": "root",
+        "group": "root",
         "receipt_name": "tailscale-product-config"
       },
       "on_failure": "stop"

@@ -2,7 +2,6 @@
 # Hostnames must end in .local for Avahi
 
 192.168.123.1 home.local
-192.168.123.1 home.arpa
 
 # Avahi host entries for local network discovery
 # Format: IP_ADDRESS HOSTNAME

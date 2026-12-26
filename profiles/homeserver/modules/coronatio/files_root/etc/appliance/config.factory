@@ -352,7 +352,7 @@
                   "Piwigo": {
                       "user": "piwigo",
                       "group": "piwigo",
-                      "permissions": "777",
+                      "permissions": "775",
                       "paths": [
                           "/mnt/nas/photos"
                       ],

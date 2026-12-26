@@ -19,8 +19,6 @@ KillSignal=SIGINT
 TimeoutSec=0
 Restart=on-failure
 RestartSec=10s
-StartLimitBurst=3
-StartLimitInterval=900s
 
 [Install]
 WantedBy=multi-user.target 
