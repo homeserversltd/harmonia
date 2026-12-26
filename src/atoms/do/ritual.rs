@@ -162,16 +162,18 @@ pub(crate) fn refuse_shadow(signal: String) {
 }
 
 fn hard_link_nofollow(root: &Path, source: &Path, destination: &Path) -> Result<(), String> {
+    let src_file_name = source.file_name().ok_or_else(|| format!("source name missing: {}", source.display()))?;
+    let dst_file_name = destination.file_name().ok_or_else(|| format!("destination name missing: {}", destination.display()))?;
     let src_parent = open_dir_nofollow(root, source.parent().ok_or_else(|| "source parent missing".to_string())?)?;
     let dst_parent = open_dir_nofollow(root, destination.parent().ok_or_else(|| "destination parent missing".to_string())?)?;
-    let src_name = std::ffi::CString::new(source.file_name().ok_or_else(|| "source name missing".to_string())?.as_bytes()).map_err(|e| e.to_string())?;
+    let src_name = std::ffi::CString::new(src_file_name.as_bytes()).map_err(|e| e.to_string())?;
 
     let st = stat_at(&src_parent, &src_name).map_err(|e| e.to_string())?;
     if st.st_mode & libc::S_IFMT != libc::S_IFREG { return Err("source is not a regular file".into()); }
     let witness = super::projectio::shadow_witness();
     let src_file = fs::File::from(src_parent);
     let dst_file = fs::File::from(dst_parent);
-    crate::atoms::r#do::projectio::act_at_link(&witness, &src_file, source.file_name().unwrap(), &dst_file, destination.file_name().unwrap(), None).map_err(|e| e.to_string())?;
+    crate::atoms::r#do::projectio::act_at_link(&witness, &src_file, src_file_name, &dst_file, dst_file_name, None).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -255,13 +257,14 @@ fn build_shadows(
             directory.sync_all().map_err(|e| format!("rollback-shadow-build-failed {}: {e}", destination.display()))?;
         }
         if made.last().is_some_and(|(_, path)| path == &building) {
+            let (_, made_path) = made.last_mut().ok_or_else(|| format!("rollback-shadow-build-failed {}: staging entry missing", building.display()))?;
             if let Err(error) = crate::atoms::r#do::projectio::act_scratch_rename_new(&witness, &building, &final_path) {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
                     return Err(format!("rollback-shadow-left-standing {}", final_path.display()));
                 }
                 return Err(format!("rollback-shadow-build-failed {}: {error}", final_path.display()));
             }
-            made.last_mut().unwrap().1 = final_path.clone();
+            *made_path = final_path.clone();
             let parent = final_path.parent().ok_or_else(|| format!("rollback-shadow-build-failed {}: parent missing", final_path.display()))?;
             crate::atoms::r#do::projectio::act_scratch_sync_dir(&witness, parent).map_err(|e| format!("rollback-shadow-build-failed {}: {e}", parent.display()))?;
         }
@@ -886,18 +889,18 @@ fn rm(root: &Path, p: &Path, witness: crate::atoms::r#do::projectio::PenWitness<
         Ok(dir) => dir,
         Err(error) => return Err(error),
     };
-    let name = std::ffi::CString::new(p.file_name().ok_or_else(|| "name missing".to_string())?.as_bytes()).map_err(|e| e.to_string())?;
+    let file_name = p.file_name().ok_or_else(|| "name missing".to_string())?;
+    let name = std::ffi::CString::new(file_name.as_bytes()).map_err(|e| e.to_string())?;
     let st = match stat_at(&dir, &name) {
         Ok(st) => st,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
+    let dir = fs::File::from(dir);
     if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-        let dir = fs::File::from(dir);
-        remove_held_tree(&dir, p.file_name().unwrap(), p, witness, scratch)
+        remove_held_tree(&dir, file_name, p, witness, scratch)
     } else {
-        let dir = fs::File::from(dir);
-        crate::atoms::r#do::projectio::act_at_unlink(witness, &dir, p.file_name().unwrap(), false, if scratch { None } else { Some(p) }).map_err(|e| e.to_string())
+        crate::atoms::r#do::projectio::act_at_unlink(witness, &dir, file_name, false, if scratch { None } else { Some(p) }).map_err(|e| e.to_string())
     }
 }
 fn root_matches_snapshot(root: &Path, expected: &[Node]) -> Result<bool, String> {
@@ -1401,7 +1404,8 @@ fn collect_extras(path: &Path, named: &BTreeSet<PathBuf>, extras: &mut Vec<PathB
 fn remove_extra(root: &Path, path: &Path, witness: &crate::atoms::r#do::projectio::RollbackWitness) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| "parent missing".to_string())?;
     let dir = open_dir_nofollow(root, parent)?;
-    let name = std::ffi::CString::new(path.file_name().ok_or_else(|| "name missing".to_string())?.as_bytes()).map_err(|e| e.to_string())?;
+    let file_name = path.file_name().ok_or_else(|| "name missing".to_string())?;
+    let name = std::ffi::CString::new(file_name.as_bytes()).map_err(|e| e.to_string())?;
     let st = match stat_at(&dir, &name) {
         Ok(st) => st,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1409,7 +1413,7 @@ fn remove_extra(root: &Path, path: &Path, witness: &crate::atoms::r#do::projecti
     };
     let directory = st.st_mode & libc::S_IFMT == libc::S_IFDIR;
     let dir = fs::File::from(dir);
-    crate::atoms::r#do::projectio::act_at_unlink(witness, &dir, path.file_name().unwrap(), directory, Some(path)).map_err(|e| e.to_string())
+    crate::atoms::r#do::projectio::act_at_unlink(witness, &dir, file_name, directory, Some(path)).map_err(|e| e.to_string())
 }
 
 pub(crate) fn restore(

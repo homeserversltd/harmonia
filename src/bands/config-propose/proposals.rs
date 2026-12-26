@@ -817,24 +817,23 @@ fn refresh_interactables_at_path_with_policy_and_step(
         if !entry.source_exists {
             continue;
         }
-        let target_absent = !entry.target_exists_before;
         let is_own_config = |item: &Interactable| {
             is_config_proposal_id(&item.id)
                 && item.kind == "hard-stamp"
                 && item.module_id == manifest.id
                 && item.target_path.as_deref() == Some(entry.target.as_path())
         };
-        if target_absent {
+        if !entry.target_exists_before {
             remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
             feed.interactables.retain(|item| !is_own_config(item));
             continue;
         }
         let drift = DriftSummary {
-            content: target_absent || !entry.content_equal_before,
-            mode: !target_absent && !entry.mode_equal_before,
+            content: !entry.content_equal_before,
+            mode: !entry.mode_equal_before,
             ownership: entry.ownership_changed,
         };
-        if !target_absent && !drift.content && !drift.mode && !drift.ownership {
+        if !drift.content && !drift.mode && !drift.ownership {
             remove_ids.extend(
                 feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()),
             );
@@ -842,19 +841,11 @@ fn refresh_interactables_at_path_with_policy_and_step(
             continue;
         }
         crate::tools::files::validate_interactable_target(&entry.target)?;
-        if target_absent {
-            match crate::atoms::ask::nofollow_metadata(&entry.target) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Ok(_) => return Err(format!("compiled-target-appeared-before-proposal {}", entry.target.display())),
-                Err(error) => return Err(format!("compiled-target-observe-failed {}: {error}", entry.target.display())),
-            }
-        } else {
-            let metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error| {
-                format!("config-interactable-target-observe-failed {}: {error}", entry.target.display())
-            })?;
-            if !metadata.file_type().is_file() {
-                return Err(format!("config-interactable-target-not-regular {}", entry.target.display()));
-            }
+        let metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error| {
+            format!("config-interactable-target-observe-failed {}: {error}", entry.target.display())
+        })?;
+        if !metadata.file_type().is_file() {
+            return Err(format!("config-interactable-target-not-regular {}", entry.target.display()));
         }
         let reference_metadata = crate::atoms::ask::nofollow_metadata(&entry.source).map_err(|error| {
             format!("config-interactable-reference-observe-failed {}: {error}", entry.source.display())
@@ -862,43 +853,28 @@ fn refresh_interactables_at_path_with_policy_and_step(
         if !reference_metadata.file_type().is_file() {
             return Err(format!("config-interactable-reference-not-regular {}", entry.source.display()));
         }
-        let live_bytes = if target_absent {
-            Vec::new()
-        } else {
-            read_regular_file_no_follow(&entry.target, "config-interactable-target")?
-        };
+        let live_bytes = read_regular_file_no_follow(&entry.target, "config-interactable-target")?;
         let reference_bytes =
             read_regular_file_no_follow(&entry.source, "config-interactable-reference")?;
-        if !target_absent {
-            let metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error|
-                format!("config-interactable-target-observe-failed {}: {error}", entry.target.display()))?;
-            let current_equal = live_bytes == reference_bytes;
-            let mode_equal = Some(metadata.mode() & 0o777) == entry.final_mode;
-            let current_diff = if current_equal { None } else {
-                crate::atoms::files::unified_file_diff(&entry.source, &entry.target)?.text
-            };
-            if current_equal != entry.content_equal_before || mode_equal != entry.mode_equal_before
-                || Some(metadata.uid()) != entry.observed_uid_before
-                || Some(metadata.gid()) != entry.observed_gid_before
-                || current_diff != entry.diff {
-                return Err(format!("config-proposal-observation-stale {}", entry.target.display()));
-            }
-        }
-        let live_sha = (!target_absent).then(|| format!("{:x}", Sha256::digest(&live_bytes)));
-        let reference_sha = format!("{:x}", Sha256::digest(&reference_bytes));
-        checks.push((entry.target.clone(), live_sha.clone()));
-        let id = if target_absent {
-            compiled_absent_proposal_id(&entry.target, &reference_sha)
-        } else {
-            stable_id(&entry.target, live_sha.as_deref().unwrap_or_default(), &reference_sha)
+        let current_metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error|
+            format!("config-interactable-target-observe-failed {}: {error}", entry.target.display()))?;
+        let current_equal = live_bytes == reference_bytes;
+        let mode_equal = Some(current_metadata.mode() & 0o777) == entry.final_mode;
+        let current_diff = if current_equal { None } else {
+            crate::atoms::files::unified_file_diff(&entry.source, &entry.target)?.text
         };
+        if current_equal != entry.content_equal_before || mode_equal != entry.mode_equal_before
+            || Some(current_metadata.uid()) != entry.observed_uid_before
+            || Some(current_metadata.gid()) != entry.observed_gid_before
+            || current_diff != entry.diff {
+            return Err(format!("config-proposal-observation-stale {}", entry.target.display()));
+        }
+        let live_sha = format!("{:x}", Sha256::digest(&live_bytes));
+        let reference_sha = format!("{:x}", Sha256::digest(&reference_bytes));
+        checks.push((entry.target.clone(), Some(live_sha.clone())));
+        let id = stable_id(&entry.target, &live_sha, &reference_sha);
         let reference_source = proposal_reference(&id)?;
         let reference_source_id = reference_source.to_string_lossy().into_owned();
-        let target_proposal_count = feed
-            .interactables
-            .iter()
-            .filter(|item| is_own_config(item))
-            .count();
         let prior_for_target = feed.interactables.iter().find(|item| is_own_config(item)).cloned();
         let prior_silence = prior_for_target
             .as_ref()
@@ -913,21 +889,14 @@ fn refresh_interactables_at_path_with_policy_and_step(
             .as_ref()
             .map(|item| item.created_at.clone())
             .unwrap_or_else(|| now.clone());
-        let recognized = if target_absent {
-            interactables::RecognitionResult {
-                score: 0.0,
-                reference_id: reference_source_id.clone(),
-            }
-        } else {
-            interactables::recognize_against_known_goods(
-                &live_bytes,
-                &[interactables::RecognitionCandidate {
-                    reference_id: &reference_source_id,
-                    bytes: &reference_bytes,
-                }],
-            )
-            .ok_or_else(|| "config-recognition-no-known-good".to_string())?
-        };
+        let recognized = interactables::recognize_against_known_goods(
+            &live_bytes,
+            &[interactables::RecognitionCandidate {
+                reference_id: &reference_source_id,
+                bytes: &reference_bytes,
+            }],
+        )
+        .ok_or_else(|| "config-recognition-no-known-good".to_string())?;
         let score = recognized.score;
         let threshold = 0.33;
         let state = if score >= threshold {
@@ -938,7 +907,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         let config_state = serde_json::json!({
                 "schema": "harmonia.config_state.v1", "config_state": state, "id": id.clone(),
                 "target": entry.target.clone(), "reference": reference_source.clone(), "score": score,
-                "live_sha": live_sha.clone(), "compiled_target_absent": target_absent,
+                "live_sha": live_sha, "compiled_target_absent": false,
                 "reference_sha": reference_sha.clone(), "threshold": threshold,
                 "reference_id": reference_source.clone()
             });
@@ -955,7 +924,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
                 config_state: state.to_string(), score,
                 reference_id: Some(recognized.reference_id.clone()),
                 nearest_reference: Some(reference_source.clone()), target: entry.target.clone(),
-                live_sha: live_sha.clone(), target_absent, reference_sha: reference_sha.clone(),
+                live_sha: Some(live_sha.clone()), target_absent: false, reference_sha: reference_sha.clone(),
                 interactable_id: None,
             });
             continue;
@@ -964,10 +933,10 @@ fn refresh_interactables_at_path_with_policy_and_step(
             config_state: "owner-kept".to_string(), score,
             reference_id: Some(recognized.reference_id.clone()),
             nearest_reference: Some(reference_source.clone()), target: entry.target.clone(),
-            live_sha: live_sha.clone(), target_absent, reference_sha: reference_sha.clone(),
+            live_sha: Some(live_sha.clone()), target_absent: false, reference_sha: reference_sha.clone(),
             interactable_id: None,
         };
-        let resolved = if target_absent || compiled_artifact_authoritative {
+        let resolved = if compiled_artifact_authoritative {
             ConfigAncestor::Generated
         } else {
             resolve_config_ancestor(manifest, &entry.source, &entry.target, &live_bytes, &reference_bytes, prior_for_target.as_ref(), request.prior_head())?
@@ -1004,7 +973,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             }
             _ => (reference_bytes.clone(), None),
         };
-        if !target_absent && proposal_bytes == live_bytes {
+        if proposal_bytes == live_bytes {
             remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
             feed.interactables.retain(|item| !is_own_config(item));
             recognitions.push(owner_kept());
@@ -1039,7 +1008,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             source_sha: None,
             target_sha: None,
             commits_behind: None,
-            live_sha: live_sha.clone(),
+            live_sha: Some(live_sha.clone()),
             reference_sha: Some(reference_sha.clone()),
             recognition_score: Some(score),
             diff: proposal_diff_text,
@@ -1073,14 +1042,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             refreshed.extra.insert("ancestor_sha".into(), Value::String(oid));
             refreshed.extra.insert("slice".into(), details);
         }
-        if target_absent {
-            refreshed.extra.insert(
-                "compiled_target_absent".into(),
-                serde_json::Value::Bool(true),
-            );
-        } else {
-            refreshed.extra.remove("compiled_target_absent");
-        }
+        refreshed.extra.remove("compiled_target_absent");
         refreshed.extra.remove("config_act_binding");
         if let Some(binding) = &config_act_binding {
             refreshed
@@ -1088,8 +1050,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
                 .insert("config_act_binding".into(), binding.clone());
         }
         let unchanged = prior_same_id.as_ref().is_some_and(|prior| {
-            (!target_absent || target_proposal_count == 1)
-                && serde_json::to_value(prior).ok() == serde_json::to_value(&refreshed).ok()
+            serde_json::to_value(prior).ok() == serde_json::to_value(&refreshed).ok()
         });
         if !unchanged {
             // A changed offer supersedes the applicable prior rows for this surface.
@@ -1113,8 +1074,8 @@ fn refresh_interactables_at_path_with_policy_and_step(
             reference_id: Some(recognized.reference_id),
             nearest_reference: Some(reference_source),
             target: entry.target.clone(),
-            live_sha,
-            target_absent,
+            live_sha: Some(live_sha),
+            target_absent: false,
             reference_sha,
             interactable_id: Some(interactable_id),
         });

@@ -2356,14 +2356,7 @@ pub(crate) fn download_latest_engine_release_for_assets(
                 .cmp(&left.created_at_order)
                 .then_with(|| right.id.cmp(&left.id))
         });
-        let mut saw_pinned_target = false;
         for candidate in releases {
-            if let Some(pinned) = pinned_release_sha {
-                if candidate.target_commitish.as_deref() != Some(pinned) {
-                    continue;
-                }
-                saw_pinned_target = true;
-            }
             if candidate.draft
                 || !candidate.has_asset("release.flag")
                 || asset_set.iter().any(|(asset, sidecar)| {
@@ -2372,14 +2365,8 @@ pub(crate) fn download_latest_engine_release_for_assets(
             {
                 continue;
             }
-            let expected_source_sha = if let Some(pinned) = pinned_release_sha {
-                pinned
-            } else {
-                let Some(tagged_source_sha) = source_sha_from_release_tag(&candidate.tag_name)
-                else {
-                    continue;
-                };
-                tagged_source_sha
+            let Some(expected_source_sha) = source_sha_from_release_tag(&candidate.tag_name) else {
+                continue;
             };
             let refs = asset_set
                 .iter()
@@ -2415,12 +2402,6 @@ pub(crate) fn download_latest_engine_release_for_assets(
                 Err(error) if module_release_candidate_refusal(&error) => continue,
                 Err(error) => return Err(error),
             }
-        }
-        if pinned_release_sha.is_some() && saw_pinned_target {
-            return Err("fetch-artifact-pinned-release-mismatch".into());
-        }
-        if pinned_release_sha.is_some() {
-            return Err("fetch-artifact-pinned-release-missing".into());
         }
         Ok(None)
     })();
@@ -2515,7 +2496,7 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
             asset_name,
             &asset_set,
             &assets,
-            pinned_release_sha,
+            None,
             Some(&created_at),
             profile,
             release_schema_base,
