@@ -44,8 +44,12 @@ pub fn command(name: &str) -> Option<&'static Value> { registry().commands.get(n
 
 /// Immediate schema-declared branches, excluding option tokens such as update --check.
 pub fn cli_children(prefix: &[String]) -> Vec<String> {
+    children_from_routes(prefix, commands::CLI_ROUTES)
+}
+
+fn children_from_routes(prefix: &[String], routes: &[(&[&str], &str)]) -> Vec<String> {
     let mut children = std::collections::BTreeSet::new();
-    for (tokens, _) in commands::CLI_ROUTES {
+    for (tokens, _) in routes {
         if tokens.len() > prefix.len() && tokens.iter().zip(prefix).all(|(a, b)| *a == b)
             && !tokens[prefix.len()].starts_with('-') {
             children.insert(tokens[prefix.len()].to_owned());
@@ -72,6 +76,7 @@ pub fn cli_options(route: &str, face: &str) -> Vec<String> {
     }
     options.insert("--help".into());
     options.insert("-h".into());
+    options.insert("--pretty".into());
     options.into_iter().collect()
 }
 
@@ -82,7 +87,11 @@ pub fn cli_route_tokens(route: &str) -> Vec<String> {
 }
 
 pub fn cli_help(prefix: &[String], route: Option<&str>) -> String {
-    let walked = if prefix.is_empty() { "harmonia".to_owned() } else { format!("harmonia {}", prefix.join(" ")) };
+    if prefix.is_empty() {
+        let children = children_from_routes(prefix, commands::CANONICAL_ROUTES);
+        return format!("harmonia\nCommands: {}\nReceipts: minified JSON by default; use --pretty for indented JSON.\nRun: harmonia update --help", children.join(" "));
+    }
+    let walked = format!("harmonia {}", prefix.join(" "));
     let children = cli_children(prefix);
     if !children.is_empty() {
         return format!("{walked}\nChoose a command from the available branches. Each branch provides its own help.\nCommands: {}\nRun: {walked} {} --help", children.join(" "), children[0]);
@@ -105,7 +114,12 @@ pub fn cli_help(prefix: &[String], route: Option<&str>) -> String {
     let example = if targets.is_empty() && no_required_flags && safe_read {
         format!("\nRun: {walked}")
     } else { String::new() };
-    format!("{walked}\n{}\n{}\nTargets: {}\nOptions: {}{example}\nHelp: {walked} --help", line("struck"), line("done"), if targets.is_empty() { "none" } else { &targets }, cli_options(name, face).join(" "))
+    let exits = seat.and_then(|v| v.pointer("/returns/cli_exit_codes")).and_then(Value::as_object)
+        .map(|codes| codes.iter().filter_map(|(code, meaning)| {
+            meaning.as_str().map(|text| format!("{code} = {text}"))
+        }).collect::<Vec<_>>().join(", "));
+    let exits = exits.map(|codes| format!("\nExit codes: {codes}")).unwrap_or_default();
+    format!("{walked}\n{}\n{}\nTargets: {}\nOptions: {}{exits}{example}\nHelp: {walked} --help", line("struck"), line("done"), if targets.is_empty() { "none" } else { &targets }, cli_options(name, face).join(" "))
 }
 pub fn intent(path: &str) -> Option<&'static Value> { registry().intents.get(path) }
 pub fn intent_raw(path: &str) -> Option<&'static str> { raw(embedded::EMBEDDED_INTENTS, path) }

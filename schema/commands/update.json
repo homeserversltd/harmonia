@@ -56,7 +56,7 @@
         "applies_to": [
           "update"
         ],
-        "meaning": "Enables the CLI JSON run-receipt wrapper; not a mutation switch."
+        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
       },
       "--intent-id": {
         "type": "string",
@@ -80,28 +80,29 @@
         "applies_to": [
           "tv-update"
         ],
-        "meaning": "Prints tv-update usage and returns without running the update."
+        "meaning": "Prints canonical update help without running an update."
       },
       "--debug": {
         "type": "boolean",
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "payload_schema": "harmonia.run_profile.v1"
+    "payload_schema": "harmonia.run_profile.v1",
+    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
   "six_lines": {
     "declared": "Tier 1 path commands/update (no .json); canonical tokens are harmonia update. Aliases are run-profile, homeserver-update, homeconsole-update, and tv-update; global --debug is stripped in any argument position.",
     "admitted": "Public harmonia command. Canonical update resolves the active certificate profile; apply still requires the existing invocation/software authorization path.",
-    "struck": "No software apply by default. --apply may run the profile software plane; cadence reconciliation may rewrite /etc/systemd/system/harmonia.timer and daemon-reload on drift. This declaration does not authorize shipping absent software or direct identity-plane changes.",
-    "done": "Canonical update validates the active certificate and declared sources, optionally executes the rolling profile update, and reconciles timer cadence plus household-zone proposals. The four aliases take a profile-index positional target; run-profile also accepts --require-categories; tv-update has --help.",
+    "struck": "Report-only by default. Authorized --apply can update software and reconcile timer cadence.",
+    "done": "Resolves the active profile from the appliance certificate and reports or applies its update. Use update --check for the read-only pending-update query.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the run receipt; persisted run receipts use harmonia.run_profile.v1.",
-    "home": "Public harmonia. File schema/commands/update.json; source src/lib.rs:341-455, 645-652, 984-1035; src/device_profile.rs:479-648; src/bands/renew-self/schedule.rs:56-147."
+    "home": "Public harmonia. File schema/commands/update.json; source src/command_envelope/dispatch.rs; src/bands/update_dispatch.rs; src/bands/renew-self/schedule.rs."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
   "legacy_aliases": [

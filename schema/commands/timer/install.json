@@ -82,7 +82,7 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
@@ -96,7 +96,7 @@
     "struck": "File writes are limited to harmonia.service and harmonia.timer. At the host root it may also enable harmonia.timer and daemon-reload; it never starts the timer or runs an update immediately.",
     "done": "Renders the timer calendar from --calendar, --config harmonia.update_interval, or device cadence; comparison-gates service/timer writes, optionally enables harmonia.timer, then reloads systemd when requested and needed.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.installer.timer_plan.v1 payload.",
-    "home": "Public harmonia. File schema/commands/timer/install.json; source src/lib.rs:632-637; src/bands/renew-self/schedule.rs:164-273, 410-494."
+    "home": "Public harmonia. File schema/commands/timer/install.json; source src/command_envelope/dispatch.rs; src/bands/renew-self/schedule.rs:164-273, 410-494."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

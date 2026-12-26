@@ -85,7 +85,7 @@ fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Va
         Ok(payload) => (true, payload, None),
         Err(signal) => (false, Value::Null, Some(signal)),
     };
-    let observed = if ok { payload.clone() } else { json!({"first_missing_signal": signal}) };
+    let observed = if ok { Value::Null } else { json!({"first_missing_signal": signal}) };
     let mutating = matches!(command.as_str(), "interactable/run" | "interactable/silence"
         | "interactable/unsilence" | "interactable/reconcile" | "timer/install"
         | "timer/uninstall" | "rollback-dismiss" | "ruyi/announce" | "capsule/pack" | "molt")
@@ -111,13 +111,21 @@ fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Va
     }), if ok { 0 } else { 1 })
 }
 
-fn print_receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> i32 {
+fn print_json(value: &Value, pretty: bool) {
+    if pretty {
+        println!("{}", serde_json::to_string_pretty(value).expect("serialize receipt JSON value"));
+    } else {
+        println!("{value}");
+    }
+}
+
+fn print_receipt(envelope: Value, result: Result<Value, String>, stamped: bool, pretty: bool) -> i32 {
     let (value, code) = receipt(envelope, result, stamped);
-    println!("{value}");
+    print_json(&value, pretty);
     code
 }
 
-fn usage_refusal(route: &str, token: &str, signal: &str, options: Vec<String>, prefix: &[String]) -> i32 {
+fn usage_refusal(route: &str, token: &str, signal: &str, options: Vec<String>, prefix: &[String], pretty: bool) -> i32 {
     let envelope = build_cli_envelope(route, Value::Null, Value::Null);
     let (mut answer, _) = receipt(envelope, Err(signal.to_owned()), false);
     let base = if prefix.is_empty() { "harmonia".to_owned() } else { format!("harmonia {}", prefix.join(" ")) };
@@ -125,7 +133,7 @@ fn usage_refusal(route: &str, token: &str, signal: &str, options: Vec<String>, p
         options.iter().map(|option| format!("{base} {option} --help")).collect()
     } else { vec![format!("{base} --help")] };
     answer["payload"] = json!({"offending_token": token, "valid_options": options, "next_commands": next_commands});
-    println!("{answer}");
+    print_json(&answer, pretty);
     2
 }
 
@@ -145,16 +153,22 @@ fn cli_route(args: &[String]) -> Option<&'static str> {
 
 /// Route named commands through the cooked command envelope.
 pub(crate) fn invoke(args: &[String]) -> Option<i32> {
+    let pretty = args.iter().any(|arg| arg == "--pretty");
+    let cleaned;
+    let args = if pretty {
+        cleaned = args.iter().filter(|arg| *arg != "--pretty").cloned().collect::<Vec<_>>();
+        cleaned.as_slice()
+    } else { args };
     if args.first().map(String::as_str) == Some("--envelope") {
         return Some(match args.get(1) {
             Some(arg) => match read_envelope(arg) {
                 Ok((envelope, stdin_text)) => {
                     let _stdin = StdinEnvelopeGuard::enter(stdin_text);
-                    dispatch(envelope, None)
+                    dispatch(envelope, None, pretty)
                 },
-                Err(error) => print_receipt(json!({}), Err(error), false),
+                Err(error) => print_receipt(json!({}), Err(error), false, pretty),
             },
-            None => print_receipt(json!({}), Err("command-envelope-argument-missing".into()), false),
+            None => print_receipt(json!({}), Err("command-envelope-argument-missing".into()), false, pretty),
         });
     }
     if args.is_empty() || args == ["--help"] || args == ["-h"] || args == ["help"] {
@@ -176,7 +190,7 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     }
     let children = crate::schema::cli_children(args);
     if !children.is_empty() {
-        return Some(usage_refusal("", args.last().map(String::as_str).unwrap_or(""), "subcommand-required", children, args));
+        return Some(usage_refusal("", args.last().map(String::as_str).unwrap_or(""), "subcommand-required", children, args, pretty));
     }
     let mut clean = Vec::new();
     let mut intent: Option<String> = None;
@@ -202,7 +216,7 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
             else { break; }
         }
         let token = clean.get(prefix.len()).map(String::as_str).unwrap_or("");
-        return Some(usage_refusal("", token, "unknown-command", crate::schema::cli_children(&prefix), &prefix));
+        return Some(usage_refusal("", token, "unknown-command", crate::schema::cli_children(&prefix), &prefix, pretty));
     };
     let parts = if let Some(error) = invalid_intent { Err(error) } else { cli_parts(route, &clean) };
     let (target, flags) = match parts {
@@ -213,21 +227,21 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
                     let prefix: Vec<String> = clean.iter().take(1).cloned().collect();
                     let children = crate::schema::cli_children(&prefix);
                     if !children.is_empty() {
-                        return Some(usage_refusal("", token, "unknown-command", children, &prefix));
+                        return Some(usage_refusal("", token, "unknown-command", children, &prefix, pretty));
                     }
                 }
                 if matches!(kind, "unexpected-option" | "option-value-missing" | "duplicate-option" | "timer-option-invalid" | "timer-option-value-missing") {
                     let prefix = crate::schema::cli_route_tokens(route);
                     let options = crate::schema::cli_options(route, clean.first().map(String::as_str).unwrap_or(""));
-                    return Some(usage_refusal(route, token, &error, options, &prefix));
+                    return Some(usage_refusal(route, token, &error, options, &prefix, pretty));
                 }
             }
             let mut envelope = build_cli_envelope(route, Value::Null, Value::Null);
             if let Some(id) = intent { envelope["intent_id"] = json!(id); }
-            return Some(print_receipt(envelope, Err(error), false));
+            return Some(print_receipt(envelope, Err(error), false, pretty));
         }
     };
     let mut envelope = build_cli_envelope(route, target, flags);
     if let Some(id) = intent { envelope["intent_id"] = json!(id); }
-    Some(dispatch(envelope, clean.first().map(String::as_str)))
+    Some(dispatch(envelope, clean.first().map(String::as_str), pretty))
 }

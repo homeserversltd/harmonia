@@ -65,7 +65,7 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
@@ -79,7 +79,7 @@
     "struck": "Removes only harmonia.timer and harmonia.service. At the host root it may disable --now the timer and daemon-reload; it does not roll back profile or package state.",
     "done": "Comparison-checks unit presence, disables the host timer when needed, removes timer and service files, verifies their absence, and reloads systemd when requested and needed; alternate roots are files-only.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.installer.timer_plan.v1 payload.",
-    "home": "Public harmonia. File schema/commands/timer/uninstall.json; source src/lib.rs:638-643; src/bands/renew-self/schedule.rs:164-241, 497-567."
+    "home": "Public harmonia. File schema/commands/timer/uninstall.json; source src/command_envelope/dispatch.rs; src/bands/renew-self/schedule.rs:164-241, 497-567."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

@@ -192,10 +192,11 @@ pub(crate) fn coded_signal(error: &str) -> String {
 
 pub(crate) fn reporting_failure(surface: &str, error: &str) {
     let signal = coded_signal(error);
-    if !matches!(surface, "profile_ledger" | "receipt_sweep") { return; }
+    if !matches!(surface, "deed_log" | "profile_ledger" | "receipt_sweep") { return; }
     let Some(carrier) = active_carrier() else { return; };
     let mut carrier = carrier.borrow_mut();
     let slot = match surface {
+        "deed_log" => &mut carrier.deed_failure,
         "profile_ledger" => &mut carrier.ledger_failure,
         "receipt_sweep" => &mut carrier.sweep_failure,
         _ => unreachable!(),
@@ -251,7 +252,7 @@ pub(crate) fn record_delivery(
         count.map(|value|value.to_string()).unwrap_or_else(||"none".into()),
     );
     debug_assert!(line.len()<850);
-    crate::hyalos::forward_bounded_receipt(
+    let delivered = crate::hyalos::forward_bounded_receipt(
         &format!("harmonia.{verb}"), line.trim_end(),
         Some(serde_json::json!({
             "target": token(target, 192), "outcome": if ok { "changed" } else { "failed" },
@@ -260,7 +261,13 @@ pub(crate) fn record_delivery(
             "module_id": module_id.map(|value| token(value, 96)),
             "first_missing_signal": signal.map(|value| token(value, 96)), "count": count,
         })), Some(ok), run_id,
-    )
+    );
+    // Terminal run deeds bypass this path. Capture only this delivery's
+    // reporting failure for the upcoming receipt projection.
+    if !delivered {
+        reporting_failure("deed_log", "hyalos-deed-delivery-failed");
+    }
+    delivered
 }
 
 /// Existing callers keep their Result interface, but a deed never fails them.

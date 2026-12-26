@@ -31,14 +31,14 @@
     "fields": {
       "--json": {
         "type": "boolean",
-        "meaning": "When present as the sole trailing option, prints the interactable object as pretty JSON; otherwise prints its diff."
+        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
       },
       "--debug": {
         "type": "boolean",
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
@@ -48,11 +48,11 @@
   },
   "six_lines": {
     "declared": "Tier 1 path commands/interactable/inspect (no .json); tokens are harmonia interactable inspect <id> [--json], plus global --debug.",
-    "admitted": "Public read-only lookup by proposal ID; the command requires exactly one ID and at most one trailing --json.",
-    "struck": "No ledger writes or proposal execution. Both output modes require an existing proposal with a non-null diff.",
-    "done": "Loads one proposal from the ledger, rejects unknown IDs or absent diffs, and prints either raw diff text or the serialized interactable object.",
+    "admitted": "Public read-only lookup by proposal ID; the command requires exactly one ID.",
+    "struck": "No ledger writes or proposal execution. Requires an existing proposal with a non-null diff.",
+    "done": "Returns the proposal object as the receipt payload; rejects unknown IDs or absent diffs.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the inspect payload.",
-    "home": "Public harmonia. File schema/commands/interactable/inspect.json; source src/interactables.rs:381-386, 484-509; dispatcher read-only classification src/lib.rs:604-621."
+    "home": "Public harmonia. File schema/commands/interactable/inspect.json; source src/bands/config-propose/catalog.rs; src/command_envelope/dispatch.rs."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

@@ -1,4 +1,4 @@
-use super::{flag, print_receipt, receipt};
+use super::{flag, print_json, print_receipt, receipt};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -223,10 +223,10 @@ fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> R
     Ok(crate::bands::report_home::finish_cli_run_receipt_value(&receipt_dir, apply, result))
 }
 
-fn dispatch_update(envelope: Value, command: &str, cli_face: Option<&str>) -> i32 {
+fn dispatch_update(envelope: Value, command: &str, cli_face: Option<&str>, pretty: bool) -> i32 {
     let (payload, result) = match update_envelope(&envelope, command, cli_face) {
         Ok(outcome) => outcome,
-        Err(error) => return print_receipt(envelope, Err(error), false),
+        Err(error) => return print_receipt(envelope, Err(error), false, pretty),
     };
     let result = match result {
         Ok(()) if payload.get("ok").and_then(Value::as_bool) != Some(true)
@@ -236,7 +236,7 @@ fn dispatch_update(envelope: Value, command: &str, cli_face: Option<&str>) -> i3
                 .unwrap_or("run-receipt-not-ok").to_owned()),
         other => other,
     };
-    let (mut answer, code) = receipt(envelope, result.map(|_| payload.clone()), false);
+    let (mut answer, code) = receipt(envelope, result.map(|_| Value::Null), false);
     let remaining = answer["final_receipt"]["stamps"].as_array().cloned().unwrap_or_default();
     for key in ["observed", "could_change_to", "attempt", "final_receipt", "run_id"] {
         if let Some(value) = payload.get(key) { answer[key] = value.clone(); }
@@ -248,7 +248,7 @@ fn dispatch_update(envelope: Value, command: &str, cli_face: Option<&str>) -> i3
         answer["final_receipt"]["stamps"].as_array_mut().expect("stamps array").extend(remaining);
     }
     answer["payload"] = payload;
-    println!("{answer}");
+    print_json(&answer, pretty);
     code
 }
 
@@ -391,9 +391,9 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
     }
 }
 
-pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>) -> i32 {
+pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>, pretty: bool) -> i32 {
     if !crate::schema::accepts("harmonia.command.v1", &envelope) {
-        return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false);
+        return print_receipt(envelope, Err("command-envelope-kernel-invalid".into()), false, pretty);
     }
     let projected_kernel = json!({
         "schema": envelope["schema"], "intent_id": envelope["intent_id"],
@@ -403,7 +403,7 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>) -> i32 {
     let _kernel = crate::receipts::KernelGuard::enter(Some(projected_kernel));
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
     if matches!(transition.as_str(), "update" | "update-module") {
-        return dispatch_update(envelope, &transition, cli_face);
+        return dispatch_update(envelope, &transition, cli_face, pretty);
     }
     let read_only = matches!(transition.as_str(), "version" | "ruyi" | "toolbelt" | "explain" | "touch/check"
         | "interactable/list" | "interactable/inspect" | "update-check"
@@ -457,18 +457,18 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>) -> i32 {
             Err((error, payload)) => { failure_payload = payload; Err(error) }
         },
         _ if crate::schema::command(&transition).is_some() =>
-            return print_receipt(envelope, Err(format!("command-envelope-unwired:{transition}")), false),
-        _ => return print_receipt(envelope, Err(format!("command-unknown:{transition}")), false),
+            return print_receipt(envelope, Err(format!("command-envelope-unwired:{transition}")), false, pretty),
+        _ => return print_receipt(envelope, Err(format!("command-unknown:{transition}")), false, pretty),
     };
     let current_check = cli_face.is_some() && transition == "update-check"
         && result.as_ref().ok().and_then(|value| value.get("pending")).and_then(Value::as_bool) == Some(false);
     if let Some(payload) = failure_payload {
         let (mut answer, code) = receipt(envelope, result, true);
         answer["payload"] = payload;
-        println!("{answer}");
+        print_json(&answer, pretty);
         code
     } else {
-        let code = print_receipt(envelope, result, true);
+        let code = print_receipt(envelope, result, true, pretty);
         if code == 0 && current_check { 7 } else { code }
     }
 }

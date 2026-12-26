@@ -53,7 +53,7 @@
         "applies_to": [
           "update-module"
         ],
-        "meaning": "Enables the CLI run-receipt wrapper; homeconsole-sync does not use this flag."
+        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
       },
       "--intent-id": {
         "type": "string",
@@ -61,20 +61,21 @@
         "applies_to": [
           "update-module"
         ],
-        "meaning": "Optional CLI intent binding when the receipt wrapper is engaged; homeconsole-sync does not bind this flag."
+        "meaning": "Binds the CLI run receipt to an optional caller-supplied intent ID."
       },
       "--debug": {
         "type": "boolean",
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
     "payload_schema": "harmonia.update_module.v1",
+    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt.",
     "alias_payload_schemas": {
       "homeconsole-sync": "harmonia.homeconsole_sync.v1"
     }
@@ -85,7 +86,7 @@
     "struck": "--apply is authority-gated. Canonical update-module refuses modules outside the profile spine, pinned syzygy members, and disabled modules; it does not cross the pinned appliance update set.",
     "done": "Loads and projects the selected module ladder, observes or executes its file/proposal bands, and writes run.json under the selected receipt directory; authority-excluded modules are skipped. homeconsole-sync executes one selected module for homeconsole and emits its own sync payload.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the run receipt; persisted run receipts may use harmonia.run_profile.v1.",
-    "home": "Public harmonia. File schema/commands/update-module.json; source src/lib.rs:1036-1114, 1384-1629."
+    "home": "Public harmonia. File schema/commands/update-module.json; source src/command_envelope/dispatch.rs."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
   "legacy_aliases": [

@@ -49,7 +49,7 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
@@ -81,7 +81,7 @@
   "source": {
     "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
-      "src/lib.rs:806-843",
+      "src/lib.rs",
       "src/receipts.rs:799-929"
     ]
   },

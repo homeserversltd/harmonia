@@ -75,7 +75,7 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       },
       "--out": {
         "type": "path",
@@ -103,9 +103,9 @@
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
     "receipt_emitted": true,
-    "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
+    "receipt_emission_scope": "Emitted for named CLI and envelope invocations.",
     "payload_schema": null,
-    "stdout_format": "Envelope runs emit harmonia.receipt.v1 JSON; legacy named CLI runs print variant-dependent summary text. Part 3 will route named CLI runs through the receipt."
+    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
   "receipt_writes": [
     {
@@ -209,9 +209,9 @@
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
         "receipt_emitted": true,
-        "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
+        "receipt_emission_scope": "Emitted for named CLI and envelope invocations.",
         "payload_schema": "harmonia.capsule.pack.v1",
-        "stdout_format": "Envelope runs return harmonia.receipt.v1 with the pack payload; legacy CLI prints a schema-tagged key/value summary. Full payload is written to pack-receipt.json."
+        "stdout_format": "Returns harmonia.receipt.v1 with the pack payload. Pack also writes pack-receipt.json."
       },
       "receipt_writes": [
         {
@@ -249,9 +249,9 @@
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
         "receipt_emitted": true,
-        "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
+        "receipt_emission_scope": "Emitted for named CLI and envelope invocations.",
         "payload_schema": "harmonia.capsule.verify.v1",
-        "stdout_format": "Envelope runs return harmonia.receipt.v1 with verification payload; legacy CLI prints a schema-tagged key/value summary. The native receipt lists module digest outcomes."
+        "stdout_format": "Returns harmonia.receipt.v1 with a verification payload listing module digest outcomes."
       },
       "receipt_writes": [
         {
@@ -317,9 +317,9 @@
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
         "receipt_emitted": true,
-        "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
+        "receipt_emission_scope": "Emitted for named CLI and envelope invocations.",
         "payload_schema": "harmonia.capsule.install.v1",
-        "stdout_format": "Envelope runs return harmonia.receipt.v1 with install payload; legacy CLI prints a schema-tagged key/value summary. The native receipt records changes, prunes, untouched modules, and subscription status."
+        "stdout_format": "Returns harmonia.receipt.v1 with an install payload recording changes, prunes, untouched modules, and subscription status."
       },
       "receipt_writes": [
         {
@@ -353,17 +353,16 @@
   ],
   "six_lines": {
     "declared": "Tier 2 family for creating, verifying, or installing a capsule; each action has distinct mutation and receipt behavior.",
-    "admitted": "The action is required and must be pack, verify, or install; bare capsule is to refuse with capsule-subcommand-required in the Part 3 parent transition. The current legacy CLI instead reports capsule requires <pack|verify|install>, and the parent envelope is unwired. Operands are action-specific; legacy option lookup is permissive.",
+    "admitted": "Select pack, verify, or install and supply the action-specific operands. Bare capsule is a CLI usage refusal; the parent envelope transition refuses without a variant.",
     "struck": "pack writes/replaces a capsule artifact tree; verify writes evidence without changing appliance configuration; install applies to /etc/harmonia by default only when --apply is present and may update subscription metadata.",
-    "done": "Native payloads are harmonia.capsule.pack.v1, harmonia.capsule.verify.v1, and harmonia.capsule.install.v1; legacy CLI stdout is schema-tagged summary text.",
-    "received": "Envelope runs emit harmonia.receipt.v1 on stdout; legacy named CLI runs print native summaries until Part 3. Each action writes its named native receipt at the declared paths; install --apply also changes profile/lock state and may update subscription.",
+    "done": "Native payloads are harmonia.capsule.pack.v1, harmonia.capsule.verify.v1, and harmonia.capsule.install.v1.",
+    "received": "Both invocation forms emit harmonia.receipt.v1 on stdout. Each action writes its named native receipt at the declared paths; install --apply also changes profile/lock state and may update subscription.",
     "home": "Pack defaults source root to /opt/harmonia/source; install defaults target to /etc/harmonia; subscription path is HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json."
   },
   "source": {
     "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
-      "src/lib.rs:915-952",
-      "src/lib.rs:1660-1670",
+      "src/lib.rs",
       "src/bands/stage-profile/capsule/index.rs:61-107",
       "src/bands/stage-profile/capsule/index.rs:146-367",
       "src/bands/stage-profile/capsule/index.rs:369-500",

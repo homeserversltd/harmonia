@@ -34,14 +34,14 @@
       },
       "--json": {
         "type": "boolean",
-        "meaning": "Prints the result as JSON; duplicate occurrences are rejected."
+        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
       },
       "--debug": {
         "type": "boolean",
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
@@ -55,7 +55,7 @@
     "struck": "Dismisses dead shadow roots and deletes the matching rollback press only; it refuses a live owner or mismatched run ID and does not perform rollback restoration.",
     "done": "Checks owner liveness, acquires the ledger cleanup lock, re-reads the press to bind PID/start ticks, removes shadow roots, deletes the press, and records a transaction dismissal deed.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the dismissal result.",
-    "home": "Public harmonia. File schema/commands/rollback-dismiss.json; source src/lib.rs:564-601; src/atoms/do/ritual.rs:351-417."
+    "home": "Public harmonia. File schema/commands/rollback-dismiss.json; source src/command_envelope/dispatch.rs; src/atoms/do/ritual.rs:351-417."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

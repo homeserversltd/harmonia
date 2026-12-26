@@ -39,19 +39,19 @@
       "component": "The component selected at build time.",
       "source_sha": "The source revision embedded in the build, or unknown."
     },
-    "stdout_format": "The legacy CLI emits a JSON identity object. The schema-first command is to return that identity in harmonia.receipt.v1; envelope and CLI dispatch wiring follows in Part 3."
+    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
   "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read-only build identity command, version, with no target or command-specific flags.",
     "admitted": "The version seat declares the CLI tokens and harmonia.command.v1 transition; it does not gate admission on a version value.",
-    "struck": "Read the compiled binary identity, component, and source SHA without mutation; envelope dispatch is to be wired in Part 3.",
-    "done": "Return binary, component, and source_sha as the command payload; the current legacy CLI prints those fields as JSON.",
-    "received": "The declared answer is harmonia.receipt.v1; the current version CLI prints the identity object without that envelope until Part 3 wires it.",
+    "struck": "Reads the compiled binary identity, component, and source SHA without mutation.",
+    "done": "Returns binary, component, and source_sha as the command payload.",
+    "received": "Emits harmonia.receipt.v1 on stdout for both named and envelope invocations.",
     "home": "The caller receives the build identity on stdout; no persistent receipt is written."
   },
   "source": {
     "revision": "5293c7ee7540190f88a9c92e441d96537270a4f4",
-    "references": ["src/lib.rs:906-910", "src/command_envelope.rs:609-640"]
+    "references": ["src/lib.rs", "src/command_envelope.rs"]
   }
 }

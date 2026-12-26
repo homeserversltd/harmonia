@@ -33,7 +33,7 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
@@ -47,7 +47,7 @@
     "struck": "Mutation is allowed only through the existing proposal-specific guards. This is not a generic arbitrary command runner; unsupported kinds and unknown IDs refuse.",
     "done": "Imports the feed before lookup, dispatches supported clock, timezone, file, command, DNS, toolchain, Ruyi, or trust actions, and best-effort writes a touch receipt to /var/lib/harmonia/receipts/interactable-latest/touch.json.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the proposal result.",
-    "home": "Public harmonia. File schema/commands/interactable/run.json; source src/interactables.rs:381-405, 512-618; dispatch and read-only classification src/lib.rs:604-631."
+    "home": "Public harmonia. File schema/commands/interactable/run.json; source src/bands/config-propose/catalog.rs; src/command_envelope/dispatch.rs."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

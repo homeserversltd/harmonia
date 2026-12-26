@@ -36,16 +36,16 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
     "receipt_emitted": true,
-    "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
+    "receipt_emission_scope": "Emitted for named CLI and envelope invocations.",
     "payload_schema": null,
-    "stdout_format": "Envelope runs emit harmonia.receipt.v1 JSON; legacy CLI show emits harmonia.ruyi-perspective.v1 JSON and announce emits a bounded JSON deed object. Part 3 will route named CLI runs through the receipt."
+    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
   "receipt_writes": [
     {
@@ -101,9 +101,9 @@
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
         "receipt_emitted": true,
-        "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
+        "receipt_emission_scope": "Emitted for named CLI and envelope invocations.",
         "payload_schema": "harmonia.ruyi-perspective.v1",
-        "stdout_format": "Envelope runs return harmonia.receipt.v1 with the perspective payload; legacy CLI prints the pretty JSON perspective, wrapping a legacy caduceus.ruyi.v1 row as self."
+        "stdout_format": "Returns harmonia.receipt.v1 with the perspective payload, wrapping a legacy caduceus.ruyi.v1 row as self."
       },
       "receipt_writes": [],
       "state_writes": [],
@@ -140,9 +140,9 @@
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
         "receipt_emitted": true,
-        "receipt_emission_scope": "Emitted for variant envelope runs; legacy named CLI output remains unenveloped until Part 3.",
+        "receipt_emission_scope": "Emitted for named CLI and envelope invocations.",
         "payload_schema": null,
-        "stdout_format": "Envelope runs return harmonia.receipt.v1 with the filtered event payload; legacy CLI prints the filtered JSON object without a schema key."
+        "stdout_format": "Returns harmonia.receipt.v1 with the filtered event payload."
       },
       "receipt_writes": [
         {
@@ -170,16 +170,16 @@
   ],
   "six_lines": {
     "declared": "Tier 2 family with a pure local perspective read and a distinct staff-start announce event.",
-    "admitted": "Bare ruyi aliases ruyi/show; explicit show and announce select their respective variants. Legacy CLI rejects trailing arguments; parent envelope transition ruyi is currently unwired and its normalization is deferred to Part 3.",
+    "admitted": "Bare ruyi and the parent envelope transition select show; explicit show and announce select their respective variants.",
     "struck": "show only reads perspective. announce probes local identity/staff readiness, may seed/update /etc/appliance/ruyi.json, exchanges with declared Caduceus, writes household-trust evidence, and conditionally amends an existing update-set receipt.",
     "done": "show returns a harmonia.ruyi-perspective.v1 payload; announce returns filtered deed JSON, not the internal full register receipt.",
-    "received": "Envelope runs emit harmonia.receipt.v1 on stdout; legacy named CLI runs emit native JSON until Part 3. announce also writes harmonia.ruyi-register.v1 plus untagged household-trust.json and may amend an existing update-set.json.",
+    "received": "Both invocation forms emit harmonia.receipt.v1 on stdout. Announce also writes harmonia.ruyi-register.v1 plus untagged household-trust.json and may amend an existing update-set.json.",
     "home": "Ruyi state defaults to /etc/appliance/ruyi.json; receipt root defaults to /var/lib/harmonia/receipts/ruyi-staff-start, with HARMONIA_RUYI_PATH and HARMONIA_RECEIPTS_ROOT overrides in test/facade builds."
   },
   "source": {
     "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
-      "src/lib.rs:1267-1297",
+      "src/lib.rs",
       "src/atoms/ask/ruyi.rs:19-21",
       "src/atoms/ask/ruyi.rs:204-212",
       "src/atoms/ask/ruyi/registrant.rs:479-508",

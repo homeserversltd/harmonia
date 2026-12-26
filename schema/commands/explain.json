@@ -28,21 +28,22 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
-    "payload_schema": "harmonia.explain.v1"
+    "payload_schema": "harmonia.explain.v1",
+    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/explain (no .json); exact tokens are harmonia explain; only global --debug is consumed by the shared argument preprocessor.",
+    "declared": "Tier 1 path commands/explain (no .json); exact tokens are harmonia explain; global output and diagnostic options are accepted.",
     "admitted": "Public harmonia read command; it reports current build and device-stamp observations without requesting invocation authority.",
     "struck": "Read-only: no update dispatch, package operation, timer write, or interactable action is performed.",
     "done": "Reads device update cadence and the collective stamp/fire seal, then reports build identity, version, modes, effective targets, and explanatory covenant fields.",
     "received": "Emits a harmonia.receipt.v1 wrapper containing the harmonia.explain.v1 payload.",
-    "home": "Public harmonia. File schema/commands/explain.json; source src/lib.rs:604-620, 657-658, 1180-1248; global --debug source src/lib.rs:341-360."
+    "home": "Public harmonia. File schema/commands/explain.json; source src/command_envelope/dispatch.rs."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

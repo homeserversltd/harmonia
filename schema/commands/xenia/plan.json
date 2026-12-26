@@ -55,7 +55,7 @@
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before dispatch by take_debug_flag."
       }
     }
   },
@@ -77,7 +77,7 @@
   "source": {
     "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
-      "src/lib.rs:473-496",
+      "src/lib.rs",
       "src/bands/xenia/index.rs:16-39",
       "src/bands/xenia/index.rs:47-54",
       "src/tools/ladder.rs:176-223",

@@ -29,18 +29,18 @@
     "fields": {
       "--json": {
         "type": "boolean",
-        "meaning": "Prints the filtered proposal feed as JSON; absent --silenced, JSON mode includes silenced items."
+        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
       },
       "--silenced": {
         "type": "boolean",
-        "meaning": "Restricts results to silenced proposals; without it text mode hides silenced proposals."
+        "meaning": "Restricts results to silenced proposals; by default both active and silenced proposals are included."
       },
       "--debug": {
         "type": "boolean",
         "scope": "global",
         "position": "any",
         "repeatable": true,
-        "meaning": "Stripped before command dispatch by take_debug_flag (src/lib.rs:339-348)."
+        "meaning": "Stripped before command dispatch by take_debug_flag."
       }
     }
   },
@@ -51,10 +51,10 @@
   "six_lines": {
     "declared": "Tier 1 path commands/interactable/list (no .json); exact tokens are harmonia interactable list; optional flags are --json, --silenced, and global --debug.",
     "admitted": "Public read-only projection of the existing proposal feed; it does not accept or execute proposals.",
-    "struck": "No ledger writes. Filtering always excludes proposals whose JSON key is already satisfied; text mode hides silenced entries unless --silenced selects them, while JSON mode includes them unless --silenced is set.",
-    "done": "Loads the ledger feed and returns either proposal summary lines or the filtered feed JSON; --silenced filters to silenced items.",
+    "struck": "Reads the ledger without writing. Excludes proposals whose JSON key is already satisfied.",
+    "done": "Returns the filtered proposal feed as the receipt payload. --silenced selects only silenced items.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.config_proposals.feed.v1 payload.",
-    "home": "Public harmonia. File schema/commands/interactable/list.json; source src/interactables.rs:381-449; dispatcher read-only classification src/lib.rs:604-621."
+    "home": "Public harmonia. File schema/commands/interactable/list.json; source src/bands/config-propose/catalog.rs; src/command_envelope/dispatch.rs."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }
