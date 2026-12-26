@@ -354,6 +354,7 @@ pub(crate) fn execute_routine_child(
     receipt_dir: &std::path::Path,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    release_staging: Option<&crate::tools::fetch_artifact::ReleaseStagingRoot>,
 ) -> Result<
     (
         crate::OperationOutcome,
@@ -457,8 +458,31 @@ pub(crate) fn execute_routine_child(
             };
             let (plan, blessed_ref) =
                 routine_source_plan_with_blessed_ref(&step, manifest)?;
-            let o = execute_source(&plan, apply, invocation);
-            let out = routine_source_outputs(&plan, &o, blessed_ref.as_deref());
+            let checkout_free = plan.source_policy == "artifact"
+                && release_staging.is_some_and(|staging| staging.source_missing());
+            let o = if checkout_free {
+                // The appliance source resolver already admitted the stamp or
+                // configured ref. A native Release does not need a checkout.
+                tools::git_artifact::SourceOutcome {
+                    ok: true,
+                    changed: false,
+                    receipt: tools::git_artifact::SourceReceipt {
+                        attempts: Vec::new(),
+                        served_index: None,
+                        resolved_commit: plan.expected_commit.clone(),
+                        promotion: "native Release resolution without a source checkout".into(),
+                    },
+                }
+            } else {
+                execute_source(&plan, apply, invocation)
+            };
+            let mut out = routine_source_outputs(&plan, &o, blessed_ref.as_deref());
+            if checkout_free {
+                out.insert("release_pin".into(), json!(o.receipt.resolved_commit));
+                // An unpinned artifact member still follows its latest Release.
+                // Only this road may pass a null commit to the fetch stage.
+                out.entry("resolved_commit".into()).or_insert(Value::Null);
+            }
             let result = OperationOutcome {
                 ok: o.ok,
                 changed: o.changed,

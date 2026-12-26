@@ -110,6 +110,7 @@ fn execute_routine_tool(
             receipt_dir,
             apply,
             invocation,
+            release_staging,
         ),
         "fetch-artifact" => crate::bands::service_runtime::ratchet_steps::execute_routine_child_with_staging(
             "fetch-artifact",
@@ -151,6 +152,7 @@ fn execute_routine_tool(
             receipt_dir,
             apply,
             invocation.filter(|_| apply),
+            release_staging.is_some(),
         ),
         "check-health" | "systemd" => {
             let mut dispatch_args = args.clone();
@@ -751,7 +753,11 @@ pub(crate) fn execute_routine(
                             software_authorization,
                             invocation,
                             Some(&source.step_id),
-                            if child.name == "build" && child.tool == "fetch-artifact" {
+                            if matches!(
+                                (child.name.as_str(), child.tool.as_str()),
+                                ("pull-repo", "pull-repo") | ("build", "fetch-artifact")
+                                    | ("binary-install", "place-file")
+                            ) {
                                 manifest.release_staging_roots.get(&source.step_id)
                             } else {
                                 None

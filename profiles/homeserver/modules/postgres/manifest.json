@@ -9,7 +9,7 @@
   "files_root": "files_root",
   "ladder": [
     {
-      "step_id": "postgres-product-config",
+      "step_id": "postgres-db-config",
       "tool": "files",
       "permutation": "converge",
       "args": {
@@ -19,13 +19,31 @@
           "opt/homeserver/postgresql/current/pg_hba.conf",
           "opt/homeserver/postgresql/current/postgresql.conf",
           "opt/homeserver/postgresql/current/conf.d/ramdisk.conf",
-          "opt/homeserver/postgresql/current/conf.d/tuning.conf",
+          "opt/homeserver/postgresql/current/conf.d/tuning.conf"
+        ],
+        "mode": 384,
+        "backup_existing": true,
+        "owner": "postgres",
+        "group": "postgres",
+        "receipt_name": "postgres-db-config"
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "postgres-unit-config",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
           "etc/systemd/system/postgresql.service"
         ],
+        "mode": 420,
         "backup_existing": true,
         "owner": "root",
         "group": "root",
-        "receipt_name": "postgres-product-config"
+        "receipt_name": "postgres-unit-config"
       },
       "on_failure": "stop"
     },

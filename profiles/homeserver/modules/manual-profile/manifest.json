@@ -21,8 +21,8 @@
         ],
         "mode": 420,
         "backup_existing": true,
-        "owner": "root",
-        "group": "root",
+        "owner": "owner",
+        "group": "owner",
         "receipt_name": "manual-profile-config"
       },
       "on_failure": "stop"

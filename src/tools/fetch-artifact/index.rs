@@ -2,7 +2,7 @@ use serde_json::Value;
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use std::path::{Component, Path, PathBuf};
 
-/// The private Release scratch seat derived from an existing source checkout.
+/// The private Release scratch seat normally anchored to a source checkout.
 #[derive(Debug, Clone)]
 pub(crate) struct ReleaseStagingRoot {
     source: PathBuf,
@@ -15,6 +15,11 @@ impl ReleaseStagingRoot {
             return None;
         }
         Some(Self { source: source.to_path_buf(), root: source.join("target/harmonia-release") })
+    }
+
+    pub(crate) fn source_missing(&self) -> bool {
+        std::fs::symlink_metadata(&self.source)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     }
 }
 
@@ -39,30 +44,39 @@ pub(crate) struct FetchArtifactExecution {
     pub artifact_path: std::path::PathBuf,
 }
 
-pub(crate) struct XeniaStage {
+pub(crate) struct TransientReleaseStage {
     dir: std::path::PathBuf,
     cleanup: bool,
 }
 
-impl XeniaStage {
-    pub(crate) fn create() -> Result<Self, String> {
-        let dir = std::env::temp_dir().join(format!("harmonia-xenia-stage-{}-{}", std::process::id(),
+impl TransientReleaseStage {
+    fn prefix(guest: bool) -> &'static str {
+        if guest { "harmonia-xenia-stage-" } else { "harmonia-release-stage-" }
+    }
+
+    pub(crate) fn create(guest: bool) -> Result<Self, String> {
+        let prefix = Self::prefix(guest);
+        let dir = std::env::temp_dir().join(format!("{prefix}{}-{}", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_nanos()));
-        crate::atoms::attest::scratch_make_dir_new(&dir).map_err(|e| format!("xenia-stage-create-failed: {e}"))?;
+        crate::atoms::attest::scratch_make_dir_new(&dir).map_err(|e| {
+            let stage = if guest { "xenia" } else { "release" };
+            format!("{stage}-stage-create-failed: {e}")
+        })?;
         Ok(Self { dir, cleanup: true })
     }
-    pub(crate) fn from_artifact(path: &Path) -> Option<Self> {
+    pub(crate) fn from_artifact(path: &Path, guest: bool) -> Option<Self> {
         let dir = path.parent()?;
+        let prefix = format!("{}{}-", Self::prefix(guest), std::process::id());
         if path.file_name()? != "artifact" || dir.parent()? != std::env::temp_dir()
-            || !dir.file_name()?.to_str()?.starts_with("harmonia-xenia-stage-") { return None; }
+            || !dir.file_name()?.to_str()?.starts_with(&prefix) { return None; }
         Some(Self { dir: dir.to_path_buf(), cleanup: true })
     }
     pub(crate) fn artifact(&self) -> std::path::PathBuf { self.dir.join("artifact") }
     pub(crate) fn handoff(&mut self) { self.cleanup = false; }
 }
 
-impl Drop for XeniaStage {
+impl Drop for TransientReleaseStage {
     fn drop(&mut self) {
         if self.cleanup {
             let _ = crate::atoms::attest::scratch_remove(&self.artifact());

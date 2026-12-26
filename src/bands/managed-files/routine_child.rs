@@ -11,6 +11,7 @@ pub(crate) fn execute_routine_child(
     receipt_dir: &std::path::Path,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    native_release: bool,
 ) -> Result<
     (
         crate::OperationOutcome,
@@ -82,9 +83,11 @@ pub(crate) fn execute_routine_child(
             let source = args.get("source_path").and_then(Value::as_str);
             let guest_promotion = args.get("guest_runtime").and_then(Value::as_bool) == Some(true)
                 && permutation.name == "binary-promotion";
-            let _xenia_stage = if guest_promotion {
+            let transient_stage = if guest_promotion
+                || (native_release && permutation.name == "binary-promotion")
+            {
                 source.filter(|value| Path::new(value) != path)
-                    .and_then(|value| crate::tools::fetch_artifact::XeniaStage::from_artifact(Path::new(value)))
+                    .and_then(|value| crate::tools::fetch_artifact::TransientReleaseStage::from_artifact(Path::new(value), guest_promotion))
             } else { None };
             let declared = args.get("declared_bytes").and_then(Value::as_str);
             if source.is_some() == declared.is_some() {
@@ -96,9 +99,9 @@ pub(crate) fn execute_routine_child(
                 declared.unwrap().as_bytes().to_vec()
             };
             let target_class = crate::atoms::files::classify_target(path);
-            if guest_promotion
+            if (guest_promotion || transient_stage.is_some())
                 && !crate::atoms::ask::nofollow_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
-                return Err("xenia-guest-not-installed".into());
+                return Err(if guest_promotion { "xenia-guest-not-installed" } else { "fetch-artifact-birth-binary-missing" }.into());
             }
             if permutation.name == "binary-promotion" {
                 if let Some(expected) = args.get("expected_digest").and_then(Value::as_str) {

@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::atoms::envelope::CompareOutcome;
 use crate::tools::fetch_artifact::{
     place_verified_download, stamp_observe_only, FetchArtifactExecution, ReleaseStagingRoot,
-    XeniaStage,
+    TransientReleaseStage,
 };
 
 fn valid_sha256(value: &str) -> bool {
@@ -772,13 +772,22 @@ fn execute_with_module_provenance(
         registry_download.ok_or("fetch-artifact-registry-download-missing")?
     };
     let invocation = invocation.ok_or("fetch-artifact-invocation-key-missing")?;
-    let mut xenia_stage = if xenia_artifact { Some(XeniaStage::create()?) } else { None };
-    let staged_artifact = xenia_stage.as_ref().map(XeniaStage::artifact);
+    let checkout_free = source_policy == "artifact" && !xenia_artifact
+        && release_staging.is_some_and(|staging| staging.source_missing());
+    if checkout_free && !crate::atoms::ask::nofollow_metadata(installed_binary)
+        .is_ok_and(|metadata| metadata.is_file())
+    {
+        return Err("fetch-artifact-birth-binary-missing".into());
+    }
+    let mut transient_stage = if xenia_artifact || checkout_free {
+        Some(TransientReleaseStage::create(xenia_artifact)?)
+    } else { None };
+    let staged_artifact = transient_stage.as_ref().map(TransientReleaseStage::artifact);
     let destination = staged_artifact.as_deref().unwrap_or(destination);
-    let release_staging = if xenia_artifact { None } else { release_staging };
+    let release_staging = if transient_stage.is_some() { None } else { release_staging };
     let run = place_verified_download(
         component, destination, receipt_dir, &download, &effective_source_sha,
-        release_staging, xenia_artifact, invocation,
+        release_staging, transient_stage.is_some(), invocation,
     )?;
     match run {
         CompareOutcome::Current => {
@@ -788,7 +797,7 @@ fn execute_with_module_provenance(
                 false,
                 &format!("state=Current; care=verified embedded source SHA; after=Current{profile_receipt_fields}"),
             )?;
-            if let Some(stage) = &mut xenia_stage { stage.handoff(); }
+            if let Some(stage) = &mut transient_stage { stage.handoff(); }
             Ok(FetchArtifactExecution {
                 outcome: crate::OperationOutcome {
                     ok: true,
@@ -821,7 +830,7 @@ fn execute_with_module_provenance(
                 true,
                 &detail,
             )?;
-            if let Some(stage) = &mut xenia_stage { stage.handoff(); }
+            if let Some(stage) = &mut transient_stage { stage.handoff(); }
             Ok(FetchArtifactExecution {
                 outcome: crate::OperationOutcome {
                     ok: true,

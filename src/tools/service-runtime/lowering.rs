@@ -196,6 +196,12 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                             "source_reference".into(),
                             serde_json::json!({"from":"pull-repo.source_reference"}),
                         );
+                        if native_release {
+                            child.insert(
+                                "pinned_release_sha".into(),
+                                serde_json::json!({"from":"pull-repo.release_pin","default":null}),
+                            );
+                        }
                         child
                     }
                     "build" => {
