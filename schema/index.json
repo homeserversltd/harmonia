@@ -77,10 +77,6 @@
       "file": "schema/harmonia.interactables.ruyi_bump.receipt.v1.json",
       "schema_version": "1.0.0"
     },
-    "harmonia.interactables.ruyi_perspective_seed.receipt.v1": {
-      "file": "schema/harmonia.interactables.ruyi_perspective_seed.receipt.v1.json",
-      "schema_version": "1.0.0"
-    },
     "harmonia.interactables.silence.receipt.v1": {
       "file": "schema/harmonia.interactables.silence.receipt.v1.json",
       "schema_version": "1.0.0"
@@ -233,10 +229,6 @@
       "file": "schema/intents/hermes/update/await-stillness.json",
       "schema_version": null
     },
-    "intents/matrix/matrix-converge": {
-      "file": "schema/intents/matrix/matrix-converge.json",
-      "schema_version": null
-    },
     "intents/network/dns/blocklist/converge": {
       "file": "schema/intents/network/dns/blocklist/converge.json",
       "schema_version": null
@@ -249,32 +241,12 @@
       "file": "schema/intents/settings/datetime/household-time/state.json",
       "schema_version": null
     },
-    "touch/resolved/homeconsole": {
-      "file": "schema/touch/resolved/homeconsole.json",
-      "schema_version": null
-    },
-    "touch/resolved/homeserver": {
-      "file": "schema/touch/resolved/homeserver.json",
-      "schema_version": null
-    },
-    "touch/resolved/homesi": {
-      "file": "schema/touch/resolved/homesi.json",
-      "schema_version": null
-    },
-    "touch/resolved/hometv": {
-      "file": "schema/touch/resolved/hometv.json",
-      "schema_version": null
-    },
     "index": {
       "file": "schema/index.json",
       "schema_version": null
     },
     "commands/": {
       "folder": "schema/commands",
-      "schema_version": null
-    },
-    "touch/resolved/": {
-      "folder": "schema/touch/resolved",
       "schema_version": null
     }
   }

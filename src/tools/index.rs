@@ -1,5 +1,3 @@
-use std::sync::OnceLock;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActRung {
     Present,
@@ -266,138 +264,14 @@ pub(crate) mod systemd;
 pub(crate) mod xenia;
 pub mod venv;
 
-#[derive(serde::Deserialize)]
-struct RawRegistry {
-    schema: String,
-    registry_authority: String,
-    entries: Vec<RawContract>,
-}
-#[derive(serde::Deserialize)]
-struct RawContract {
-    name: String,
-    description: String,
-    routine_summonable: bool,
-    permutations: Vec<RawPermutation>,
-}
-#[derive(serde::Deserialize)]
-struct RawPermutation {
-    name: String,
-    description: String,
-    args: Vec<RawArg>,
-    placement: Option<String>,
-    routine_summonable: Option<bool>,
-    #[serde(default)]
-    internal: bool,
-}
-#[derive(serde::Deserialize)]
-struct RawArg {
-    name: String,
-    kind: String,
-    required: bool,
-}
-
-const INDEX_JSON: &str = include_str!("index.json");
-
-fn leak(value: String) -> &'static str {
-    Box::leak(value.into_boxed_str())
-}
-fn kind(value: &str) -> ToolArgKind {
-    match value {
-        "string" => ToolArgKind::String,
-        "bool" => ToolArgKind::Bool,
-        "integer" => ToolArgKind::Integer,
-        "string_array" => ToolArgKind::StringArray,
-        "json" => ToolArgKind::Json,
-        other => panic!("unknown tool argument kind: {other}"),
-    }
-}
-fn placement(value: Option<String>) -> Option<Placement> {
-    value.map(|value| match value.as_str() {
-        "RenewSelf" => Placement::RenewSelf,
-        "Migrations" => Placement::Migrations,
-        "StageProfile" => Placement::StageProfile,
-        "ManagedFiles" => Placement::ManagedFiles,
-        "ServiceRuntime" => Placement::ServiceRuntime,
-        "PackageSet" => Placement::PackageSet,
-        "AurRatchet" => Placement::AurRatchet,
-        "DotFiles" => Placement::DotFiles,
-        "ConfigPropose" => Placement::ConfigPropose,
-        "SystemdUnits" => Placement::SystemdUnits,
-        "HermesMaintenance" => Placement::HermesMaintenance,
-        "ReportHome" => Placement::ReportHome,
-        other => panic!("unknown tool placement: {other}"),
-    })
-}
-
-struct Registry {
-    contracts: Vec<ToolContract>,
-    routine_summonable: std::collections::BTreeSet<(&'static str, &'static str)>,
-}
-
-fn load() -> &'static Registry {
-    static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let raw: RawRegistry = serde_json::from_str(INDEX_JSON)
-            .expect("embedded tool registry index.json must be valid JSON");
-        assert_eq!(raw.schema, "harmonia.tool-registry.v1");
-        assert_eq!(raw.registry_authority, "embedded JSON tool registry");
-        let mut routine_summonable = std::collections::BTreeSet::new();
-        let contracts = raw
-            .entries
-            .into_iter()
-            .map(|entry| {
-                let is_routine_summonable = entry.routine_summonable;
-                let name = leak(entry.name);
-                let permutations: Vec<ToolPermutation> = entry
-                    .permutations
-                    .into_iter()
-                    .map(|permutation| {
-                        let permutation_name = leak(permutation.name);
-                        if !permutation.internal && permutation.routine_summonable.unwrap_or(is_routine_summonable) {
-                            routine_summonable.insert((name, permutation_name));
-                        }
-                        let args: Vec<ToolArg> = permutation
-                            .args
-                            .into_iter()
-                            .map(|arg| ToolArg {
-                                name: leak(arg.name),
-                                kind: kind(&arg.kind),
-                                required: arg.required,
-                            })
-                            .collect();
-                        ToolPermutation {
-                            name: permutation_name,
-                            description: leak(permutation.description),
-                            args: Box::leak(args.into_boxed_slice()),
-                            placement: placement(permutation.placement),
-                            internal: permutation.internal,
-                        }
-                    })
-                    .collect();
-                ToolContract {
-                    name,
-                    description: leak(entry.description),
-                    permutations: Box::leak(permutations.into_boxed_slice()),
-                }
-            })
-            .collect();
-        Registry {
-            contracts,
-            routine_summonable,
-        }
-    })
-}
+include!(concat!(env!("OUT_DIR"), "/tool_registry.rs"));
 
 pub fn all() -> &'static [ToolContract] {
-    &load().contracts
+    CONTRACTS
 }
 pub fn get(name: &str) -> Option<&'static ToolContract> {
     all().iter().find(|tool| tool.name == name)
 }
-pub(crate) fn routine_summonable(name: &str) -> bool {
-    load().routine_summonable.iter().any(|(tool, _)| *tool == name)
-}
-
 pub(crate) fn routine_permutation_summonable(name: &str, permutation: &str) -> bool {
-    routine_summonable(name) && load().routine_summonable.contains(&(name, permutation))
+    ROUTINE_SUMMONABLE.binary_search(&(name, permutation)).is_ok()
 }

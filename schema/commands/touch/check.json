@@ -44,9 +44,9 @@
       "--root": {
         "type": "path",
         "value": "<dir>",
-        "default": "engine_source_root()",
+        "default": "embedded pool",
         "unique": true,
-        "meaning": "Root containing schema/touch/resolved/<profile>.json."
+        "meaning": "Optional root containing an explicit disk pool at schema/touch/resolved/<profile>.json. If the file is absent, use the embedded pool."
       },
       "--debug": {
         "type": "boolean",
@@ -70,7 +70,7 @@
     "struck": "Reads the resolved declaration and evaluates matching rules only; it never invokes a write operation or records a touch receipt.",
     "done": "Prints harmonia.touch.check.v1 with allowed/undeclared/absent/malformed/invalid-path decision evidence.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
-    "home": "Default root is the engine source root and the default profile comes from the device certificate; the resolved file is schema/touch/resolved/<profile>.json."
+    "home": "Use the compiled pool unless an explicit root supplies a disk pool. The default profile comes from the device certificate."
   },
   "source": {
     "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",

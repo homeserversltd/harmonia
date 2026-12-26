@@ -2,10 +2,15 @@
 mod touch_pool;
 #[path = "build/schema_cook.rs"]
 mod schema_cook;
+#[path = "build/tool_registry.rs"]
+mod tool_registry;
+#[path = "src/atoms/touch_document.rs"]
+mod touch_document;
 
+use sha2::{Digest, Sha256};
 use std::env;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::Command;
 
 fn command_stdout(command: &str, args: &[&str]) -> Option<Vec<u8>> {
     let output = Command::new(command).args(args).output().ok()?;
@@ -23,44 +28,18 @@ fn command_stdout(command: &str, args: &[&str]) -> Option<Vec<u8>> {
 fn compute_build_env_sha() -> Option<String> {
     let rustc_output = command_stdout("rustc", &["-Vv"])?;
     let cargo_output = command_stdout("cargo", &["-V"])?;
-
-    let mut input = Vec::new();
-    input.extend_from_slice(&rustc_output);
-    input.push(b'\n');
-    input.extend_from_slice(&cargo_output);
-    input.push(b'\n');
-    input.extend_from_slice(b"x86_64-unknown-linux-gnu\n");
-
-    let mut child = Command::new("sha256sum")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let Some(mut stdin) = child.stdin.take() else {
-        let _ = child.wait();
-        return None;
+    let target = match env::var("TARGET") {
+        Ok(value) => value,
+        Err(env::VarError::NotPresent) => "x86_64-unknown-linux-gnu".to_owned(),
+        Err(err) => panic!("TARGET: {err}"),
     };
-    if stdin.write_all(&input).is_err() {
-        let _ = child.wait();
-        return None;
-    }
-    drop(stdin);
 
-    let output = child.wait_with_output().ok()?;
-    if !output.status.success() {
-        return None;
+    let mut digest = Sha256::new();
+    for field in [&rustc_output[..], &cargo_output[..], target.as_bytes()] {
+        digest.update(field);
+        digest.update(b"\n");
     }
-
-    let stdout = String::from_utf8(output.stdout).ok()?;
-    let token = stdout.split_whitespace().next()?;
-    if token.len() != 64
-        || !token
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return None;
-    }
-    Some(token.to_string())
+    Some(format!("{:x}", digest.finalize()))
 }
 
 fn compute_rustc_version() -> String {
@@ -136,8 +115,10 @@ fn main() {
         panic!("HARMONIA_COMPONENT must be exactly harmonia or harmonia-monad; got {component}");
     }
     println!("cargo:rustc-env=HARMONIA_COMPONENT={component}");
-    touch_pool::generate(&component);
-    schema_cook::generate();
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let registry = tool_registry::generate(&out);
+    let resolved = touch_pool::generate(&registry);
+    schema_cook::generate(&out, &resolved);
 
     println!("cargo:rerun-if-env-changed=HARMONIA_BUILD_ENV_SHA");
     match env::var("HARMONIA_BUILD_ENV_SHA") {

@@ -1,5 +1,4 @@
 use serde_json::Value;
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -51,7 +50,7 @@ fn aliases(value: &Value) -> Vec<Vec<String>> {
     }).unwrap_or_default()
 }
 
-pub fn generate() {
+pub fn generate(out: &Path, resolved: &[(String, String)]) {
     println!("cargo:rerun-if-changed=schema");
     let mut files = Vec::new();
     walk(Path::new("schema"), &mut files);
@@ -78,7 +77,6 @@ pub fn generate() {
     let mut seats = Vec::new();
     let mut commands = Vec::new();
     let mut intents = Vec::new();
-    let mut resolved = Vec::new();
     let mut routes: Vec<(Vec<String>, String)> = Vec::new();
     let mut canonical: Vec<(Vec<String>, String)> = Vec::new();
     let mut variants: Vec<(String, Vec<String>, bool)> = Vec::new();
@@ -142,10 +140,6 @@ pub fn generate() {
             assert_eq!(schema, Some("caduceus.staff.v1"), "{}", path.display());
             assert_eq!(value.get("intent").and_then(Value::as_str), Some(name.as_str()), "{}", path.display());
             intents.push((name, raw));
-        } else if path.starts_with("schema/touch/resolved") && path.parent() == Some(Path::new("schema/touch/resolved")) {
-            let name = relative_name(&path, Path::new("schema/touch/resolved"));
-            assert_eq!(schema, Some("harmonia.touch.resolved.v1"), "{}", path.display());
-            resolved.push((name, raw));
         } else {
             panic!("unclassified schema file: {}", path.display());
         }
@@ -154,8 +148,7 @@ pub fn generate() {
     emit_table(&mut schemas, "EMBEDDED_SEATS", &seats);
     emit_table(&mut schemas, "EMBEDDED_COMMANDS", &commands);
     emit_table(&mut schemas, "EMBEDDED_INTENTS", &intents);
-    emit_table(&mut schemas, "EMBEDDED_TOUCH_RESOLVED", &resolved);
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    emit_table(&mut schemas, "EMBEDDED_TOUCH_RESOLVED", resolved);
     fs::write(out.join("embedded_schemas.rs"), schemas).expect("write embedded schemas");
     routes.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
     for pair in routes.windows(2) {

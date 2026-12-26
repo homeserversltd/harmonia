@@ -1,6 +1,6 @@
+use crate::touch_document::{read_pool, valid_profile_id, TOUCH_SCHEMA};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -348,7 +348,10 @@ fn sort_rows(rows: &mut Vec<Value>, keys: &[&str]) {
     rows.dedup();
 }
 
-fn build(root: &Path, profile_id: &str, registry: &Value, clobbered: &Value) -> Result<Vec<u8>> {
+fn build(root: &Path, profile_id: &str, registry: &Value, clobbered: &Value) -> Result<String> {
+    if !valid_profile_id(profile_id) {
+        return Err("touch-profile-id-invalid".into());
+    }
     let profile = read_json(&root.join("profiles").join(profile_id).join("index.json"))?;
     let base = profile["extends"].as_str();
     let mut paths = Vec::new();
@@ -416,7 +419,7 @@ fn build(root: &Path, profile_id: &str, registry: &Value, clobbered: &Value) -> 
         }
     }
     let mut own = Vec::new();
-    for row in array(clobbered) {
+    for row in clobbered.as_array().ok_or("clobbered-not-array")? {
         let path = normalize(row["path"].as_str().ok_or("clobbered-path-missing")?)?;
         own.push(json!({"path":path,"module":null,"step":null,"tool":null,"note":row["note"]}));
     }
@@ -424,57 +427,55 @@ fn build(root: &Path, profile_id: &str, registry: &Value, clobbered: &Value) -> 
     sort_rows(&mut hotfix, &["path", "module", "step"]);
     sort_rows(&mut own, &["path", "module", "step"]);
     sort_rows(&mut operations, &["kind", "match", "module", "step"]);
-    let value = json!({"schema":"harmonia.touch.resolved.v1", "profile":profile_id, "interactable":interactable, "hotfix":hotfix, "clobbered":own, "operations":operations});
-    let mut bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
-    bytes.push(b'\n');
-    Ok(bytes)
+    let value = json!({"schema":TOUCH_SCHEMA, "profile":profile_id, "interactable":interactable, "hotfix":hotfix, "clobbered":own, "operations":operations});
+    read_pool(&value, profile_id, |_, _, _, _| {})?;
+    let mut raw = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    raw.push('\n');
+    Ok(raw)
 }
 
-pub fn generate(component: &str) {
-    for path in [
-        "profiles",
-        "shared/modules",
-        "src/tools/index.json",
-        "schema/harmonia.touch.v1.json",
-        "schema/touch/resolved",
-    ] {
-        println!("cargo:rerun-if-changed={path}");
-    }
-    println!("cargo:rerun-if-env-changed=HARMONIA_WRITE_RESOLVED");
-    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"));
-    let run = || -> Result<()> {
-        let registry = read_json(&root.join("src/tools/index.json"))?;
-        let schema = read_json(&root.join("schema/harmonia.touch.v1.json"))?;
-        let mut profiles = fs::read_dir(root.join("profiles"))
-            .map_err(|e| e.to_string())?
-            .collect::<std::io::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
-        profiles.sort_by_key(|e| e.file_name());
-        for dir in profiles {
-            if !dir.path().join("index.json").is_file() {
-                continue;
-            }
-            let profile = dir
-                .file_name()
-                .into_string()
-                .map_err(|_| "profile-name-not-utf8")?;
-            let result = build(&root, &profile, &registry, &schema["clobbered"]).and_then(|bytes| {
-                let output = root.join("schema/touch/resolved").join(format!("{profile}.json"));
-                if env::var("HARMONIA_WRITE_RESOLVED").as_deref() == Ok("1") {
-                    fs::create_dir_all(output.parent().unwrap()).map_err(|e| e.to_string())?;
-                    fs::write(&output, bytes).map_err(|e| e.to_string())?;
-                } else if fs::read(&output).ok().as_deref() != Some(bytes.as_slice()) {
-                    return Err(format!("touch-resolved-stale {profile}; regenerate with HARMONIA_WRITE_RESOLVED=1 HARMONIA_COMPONENT={component} cargo build --release --locked"));
-                }
-                Ok(())
-            });
-            if let Err(e) = result {
-                return Err(format!("profile={profile} {e}"));
-            }
+fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>> {
+    let read = || fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>();
+    let mut entries = read().map_err(|e| format!("{}: {e}", dir.display()))?;
+    entries.sort_by_key(|e| e.file_name());
+    Ok(entries)
+}
+
+fn watch_tree(dir: &Path) -> Result<()> {
+    // Directories also matter when profiles, manifests or payload files are added.
+    println!("cargo:rerun-if-changed={}", dir.display());
+    for entry in entries(dir)? {
+        let path = entry.path();
+        if entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?.is_dir() {
+            watch_tree(&path)?;
+        } else {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
-        Ok(())
-    };
-    if let Err(e) = run() {
-        panic!("{e}");
     }
+    Ok(())
+}
+
+pub fn generate(registry: &Value) -> Vec<(String, String)> {
+    cook(registry).unwrap_or_else(|e| panic!("resolved touch pools: {e}"))
+}
+
+fn cook(registry: &Value) -> Result<Vec<(String, String)>> {
+    let profiles = Path::new("profiles");
+    watch_tree(profiles)?;
+    watch_tree(Path::new("shared/modules"))?;
+    let schema_path = Path::new("schema/harmonia.touch.v1.json");
+    println!("cargo:rerun-if-changed={}", schema_path.display());
+    let schema = read_json(schema_path)?;
+
+    let mut resolved = Vec::new();
+    for dir in entries(profiles)? {
+        if !dir.path().join("index.json").is_file() {
+            continue;
+        }
+        let profile = dir.file_name().into_string().map_err(|_| "profile-name-not-utf8")?;
+        let raw = build(Path::new("."), &profile, registry, &schema["clobbered"])
+            .map_err(|e| format!("profile={profile} {e}"))?;
+        resolved.push((profile, raw));
+    }
+    Ok(resolved)
 }
