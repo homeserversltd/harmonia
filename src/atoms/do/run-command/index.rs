@@ -2,9 +2,9 @@ use crate::atoms::r#do::InvocationKey;
 use crate::atoms::{CommandObservation, Drift, Receipt};
 use crate::atoms::comparison::ActionAuthorization;
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 const OUTPUT_LIMIT: usize = 16 * 1024;
 
@@ -50,6 +50,72 @@ fn run_raw_bytes_with_timeout_and_limit(
 ) -> RawCommandOutput {
     let mut command = Command::new(program);
     command.args(args);
+    let mut captured = capture_command(&mut command, stdin, timeout, CaptureBound::Prefix(limit), CaptureBound::Prefix(limit));
+    let mut truncated = captured.stdout_truncated || captured.stderr_truncated;
+    if let Err(CaptureError::Spawn(error)) = &captured.status {
+        let message = error.to_string();
+        truncated |= message.len() > limit;
+        captured.stderr.extend_from_slice(&message.as_bytes()[..limit.min(message.len())]);
+    }
+    RawCommandOutput {
+        ok: captured.status.as_ref().is_ok_and(ExitStatus::success),
+        code: captured.status.ok().and_then(|status| status.code()),
+        stdout: captured.stdout,
+        stderr: captured.stderr,
+        truncated,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CaptureBound {
+    Prefix(usize),
+    Strict(usize),
+    Tail(usize),
+}
+
+#[derive(Debug)]
+pub(crate) enum CaptureError {
+    Spawn(std::io::Error),
+    Input(std::io::Error),
+    Output(std::io::Error),
+    Wait(std::io::Error),
+    OutputLimit,
+    Timeout,
+}
+
+impl std::fmt::Display for CaptureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Spawn(error) | Self::Input(error) | Self::Output(error) | Self::Wait(error) => error.fmt(f),
+            Self::OutputLimit => f.write_str("command output limit exceeded"),
+            Self::Timeout => f.write_str("command timed out"),
+        }
+    }
+}
+
+pub(crate) struct CommandCapture {
+    pub status: Result<ExitStatus, CaptureError>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
+/// Transport plumbing shared by ask and keyed do; this does not attest or authorize.
+/// One deadline spans stdin, both output pipes, and the child exit. Never reap
+/// the group leader before EOF on both pipes: its PID reserves the PGID until
+/// we either finish normally or signal the group. Closing our nonblocking FDs
+/// after kill/wait requires no reader joins, even if a pipe holder left the group.
+pub(crate) fn capture_command(
+    command: &mut Command,
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+    stdout_bound: CaptureBound,
+    stderr_bound: CaptureBound,
+) -> CommandCapture {
+    let started = Instant::now();
+    let mut stdout = CaptureStream::new(stdout_bound);
+    let mut stderr = CaptureStream::new(stderr_bound);
     command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
@@ -57,199 +123,147 @@ fn run_raw_bytes_with_timeout_and_limit(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => return raw_command_failure(error.to_string(), limit),
+    let status = match command.spawn() {
+        Err(error) => Err(CaptureError::Spawn(error)),
+        Ok(mut child) => {
+            let result = drive_command(&mut child, stdin.unwrap_or_default(), started, timeout, &mut stdout, &mut stderr);
+            match &result {
+                // If someone else reaped the leader, the PID is no longer ours to signal.
+                Err(CaptureError::Wait(error)) if error.raw_os_error() == Some(libc::ECHILD) => (),
+                Err(_) => terminate_child_group(&mut child),
+                Ok(_) => (),
+            }
+            result
+        }
     };
-    let mut input_pipe = child.stdin.take();
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let setup = input_pipe.as_ref().map(set_nonblocking).transpose()
-        .and_then(|_| stdout_pipe.as_ref().ok_or_else(|| std::io::Error::other("stdout-pipe-absent")).and_then(set_nonblocking))
-        .and_then(|_| stderr_pipe.as_ref().ok_or_else(|| std::io::Error::other("stderr-pipe-absent")).and_then(set_nonblocking));
-    if let Err(error) = setup {
-        terminate_child_group(&mut child);
-        let status = child.wait().ok();
-        return RawCommandOutput {
-            ok: false,
-            code: status.and_then(|status| status.code()),
-            stdout: Vec::new(),
-            stderr: bounded_bytes(error.to_string().into_bytes(), limit),
-            truncated: error.to_string().len() > limit,
-        };
-    }
-
-    let mut stdout = Vec::with_capacity(limit.min(4096));
-    let mut stderr = Vec::with_capacity(limit.min(4096));
-    let mut truncated = false;
-    let mut input_offset = 0usize;
-    let mut input_ok = true;
-    let mut io_ok = true;
-    let mut timed_out = false;
-    let mut wait_failed = false;
-    let mut status = None;
-    let deadline = Instant::now().checked_add(timeout);
-    let mut cleanup_deadline = None;
-
-    loop {
-        let mut progress = false;
-        let mut close_input = false;
-        if let (Some(bytes), Some(pipe)) = (stdin, input_pipe.as_mut()) {
-            if input_offset == bytes.len() {
-                close_input = true;
-                progress = true;
-            } else {
-                let end = input_offset.saturating_add(4096).min(bytes.len());
-                match pipe.write(&bytes[input_offset..end]) {
-                    Ok(0) => { input_ok = false; close_input = true; progress = true; }
-                    Ok(count) => {
-                        input_offset += count;
-                        progress = true;
-                        if input_offset == bytes.len() { close_input = true; }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
-                        || error.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(_) => { input_ok = false; close_input = true; progress = true; }
-                }
-            }
-        }
-        if close_input { input_pipe.take(); }
-
-        let mut close_stdout = false;
-        if let Some(pipe) = stdout_pipe.as_mut() {
-            match read_raw_chunk(pipe, &mut stdout, limit, &mut truncated) {
-                Ok((did_progress, eof)) => {
-                    progress |= did_progress;
-                    close_stdout = eof;
-                }
-                Err(()) => { io_ok = false; close_stdout = true; progress = true; }
-            }
-        }
-        if close_stdout { stdout_pipe.take(); progress = true; }
-
-        let mut close_stderr = false;
-        if let Some(pipe) = stderr_pipe.as_mut() {
-            match read_raw_chunk(pipe, &mut stderr, limit, &mut truncated) {
-                Ok((did_progress, eof)) => {
-                    progress |= did_progress;
-                    close_stderr = eof;
-                }
-                Err(()) => { io_ok = false; close_stderr = true; progress = true; }
-            }
-        }
-        if close_stderr { stderr_pipe.take(); progress = true; }
-
-        if status.is_none() && !wait_failed {
-            match child.try_wait() {
-                Ok(Some(exit)) => {
-                    status = Some(exit);
-                    if input_pipe.is_some() {
-                        if stdin.is_some_and(|bytes| input_offset < bytes.len()) { input_ok = false; }
-                        input_pipe.take();
-                        progress = true;
-                    }
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    io_ok = false;
-                    wait_failed = true;
-                    terminate_child_group(&mut child);
-                    status = child.wait().ok();
-                    if input_pipe.is_some() {
-                        input_ok = false;
-                        input_pipe.take();
-                    }
-                    cleanup_deadline = Instant::now().checked_add(Duration::from_millis(100));
-                }
-            }
-        }
-
-        if status.is_some() && input_pipe.is_none() && stdout_pipe.is_none() && stderr_pipe.is_none() {
-            break;
-        }
-        let now = Instant::now();
-        if !timed_out && cleanup_deadline.is_none() && deadline.is_some_and(|at| now >= at) {
-            timed_out = true;
-            if input_pipe.is_some() {
-                if stdin.is_some_and(|bytes| input_offset < bytes.len()) { input_ok = false; }
-                input_pipe.take();
-            }
-            terminate_child_group(&mut child);
-            if status.is_none() { status = child.wait().ok(); }
-            cleanup_deadline = now.checked_add(Duration::from_millis(100));
-            continue;
-        }
-        if cleanup_deadline.is_some_and(|at| now >= at) { break; }
-        if !progress {
-            let nap = deadline.filter(|at| *at > now)
-                .map(|at| (at - now).min(Duration::from_millis(2)))
-                .unwrap_or(Duration::from_millis(2));
-            thread::sleep(nap);
-        }
-    }
-
-    let code = status.as_ref().and_then(std::process::ExitStatus::code);
-    RawCommandOutput {
-        ok: input_ok && io_ok && !timed_out && status.as_ref().is_some_and(std::process::ExitStatus::success),
-        code,
-        stdout,
-        stderr,
-        truncated,
+    CommandCapture {
+        status,
+        stdout: stdout.bytes,
+        stderr: stderr.bytes,
+        stdout_truncated: stdout.truncated,
+        stderr_truncated: stderr.truncated,
     }
 }
 
-fn set_nonblocking<T: std::os::fd::AsRawFd>(pipe: &T) -> std::io::Result<()> {
+fn drive_command(
+    child: &mut Child,
+    mut input: &[u8],
+    started: Instant,
+    timeout: Duration,
+    stdout: &mut CaptureStream,
+    stderr: &mut CaptureStream,
+) -> Result<ExitStatus, CaptureError> {
+    let mut input_pipe = child.stdin.take();
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    input_pipe.as_ref().map(set_nonblocking).transpose().map_err(CaptureError::Input)?;
+    stdout_pipe.as_ref().map(set_nonblocking).transpose().map_err(CaptureError::Output)?;
+    stderr_pipe.as_ref().map(set_nonblocking).transpose().map_err(CaptureError::Output)?;
+    loop {
+        if started.elapsed() >= timeout { return Err(CaptureError::Timeout); }
+        let mut progress = false;
+        if let Some(pipe) = input_pipe.as_mut() {
+            if !input.is_empty() {
+                match pipe.write(&input[..input.len().min(4096)]) {
+                    Ok(0) => return Err(CaptureError::Input(std::io::ErrorKind::WriteZero.into())),
+                    Ok(count) => { input = &input[count..]; progress = true; }
+                    Err(error) if retry_pipe(&error) => (),
+                    Err(error) => return Err(CaptureError::Input(error)),
+                }
+            }
+            if input.is_empty() { input_pipe.take(); }
+        }
+        // Advance each stream independently, even if the other is continuously busy.
+        progress |= stdout.drain_chunk(&mut stdout_pipe)?;
+        progress |= stderr.drain_chunk(&mut stderr_pipe)?;
+        if input_pipe.is_none() && stdout_pipe.is_none() && stderr_pipe.is_none() {
+            if let Some(status) = child.try_wait().map_err(CaptureError::Wait)? { return Ok(status); }
+        }
+        if !progress {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() { return Err(CaptureError::Timeout); }
+            let mut fds = [
+                poll_entry(input_pipe.as_ref(), libc::POLLOUT),
+                poll_entry(stdout_pipe.as_ref(), libc::POLLIN),
+                poll_entry(stderr_pipe.as_ref(), libc::POLLIN),
+            ];
+            // With no open pipes, only the child's exit can make progress.
+            let millis = if fds.iter().all(|fd| fd.fd == -1) { 10 } else { i32::MAX };
+            let millis = remaining.as_millis().max(1).min(millis as u128) as i32;
+            if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) } < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted { return Err(CaptureError::Wait(error)); }
+            }
+        }
+    }
+}
+
+fn poll_entry(pipe: Option<&impl AsRawFd>, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd { fd: pipe.map_or(-1, AsRawFd::as_raw_fd), events, revents: 0 }
+}
+
+fn set_nonblocking(pipe: &impl AsRawFd) -> std::io::Result<()> {
     let fd = pipe.as_raw_fd();
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
 
-fn read_raw_chunk<R: Read>(pipe: &mut R, output: &mut Vec<u8>, limit: usize, truncated: &mut bool)
-    -> Result<(bool, bool), ()> {
-    let mut chunk = [0u8; 4096];
-    match pipe.read(&mut chunk) {
-        Ok(0) => Ok((true, true)),
-        Ok(count) => {
-            let retained = count.min(limit.saturating_sub(output.len()));
-            output.extend_from_slice(&chunk[..retained]);
-            *truncated |= retained < count;
-            Ok((true, false))
+fn retry_pipe(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
+}
+
+struct CaptureStream {
+    bytes: Vec<u8>,
+    bound: CaptureBound,
+    truncated: bool,
+}
+
+impl CaptureStream {
+    fn new(bound: CaptureBound) -> Self {
+        Self { bytes: Vec::new(), bound, truncated: false }
+    }
+
+    fn drain_chunk(&mut self, pipe: &mut Option<impl Read>) -> Result<bool, CaptureError> {
+        let Some(reader) = pipe.as_mut() else { return Ok(false); };
+        let mut chunk = [0u8; 4096];
+        let count = match reader.read(&mut chunk) {
+            Ok(0) => { pipe.take(); return Ok(true); }
+            Ok(count) => count,
+            Err(error) if retry_pipe(&error) => return Ok(false),
+            Err(error) => return Err(CaptureError::Output(error)),
+        };
+        match self.bound {
+            CaptureBound::Prefix(limit) | CaptureBound::Strict(limit) => {
+                let retained = count.min(limit.saturating_sub(self.bytes.len()));
+                if retained < count {
+                    if matches!(self.bound, CaptureBound::Strict(_)) { return Err(CaptureError::OutputLimit); }
+                    self.truncated = true;
+                }
+                self.bytes.extend_from_slice(&chunk[..retained]);
+            }
+            CaptureBound::Tail(limit) => {
+                let skip = count.saturating_sub(limit);
+                let discard = self.bytes.len().saturating_sub(limit - (count - skip));
+                self.truncated |= skip != 0 || discard != 0;
+                self.bytes.drain(..discard);
+                self.bytes.extend_from_slice(&chunk[skip..count]);
+            }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok((false, false)),
-        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Ok((false, false)),
-        Err(_) => Err(()),
+        Ok(true)
     }
 }
 
-fn terminate_child_group(child: &mut std::process::Child) {
+fn terminate_child_group(child: &mut Child) {
     #[cfg(unix)]
     unsafe {
-        let _ = libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        let pgid = child.id() as libc::pid_t;
+        let _ = libc::kill(-pgid, libc::SIGKILL);
     }
     let _ = child.kill();
-}
-
-fn bounded_bytes(mut bytes: Vec<u8>, limit: usize) -> Vec<u8> {
-    bytes.truncate(limit);
-    bytes
-}
-
-fn raw_command_failure(message: String, limit: usize) -> RawCommandOutput {
-    let bytes = message.into_bytes();
-    let truncated = bytes.len() > limit;
-    RawCommandOutput {
-        ok: false,
-        code: None,
-        stdout: Vec::new(),
-        stderr: bounded_bytes(bytes, limit),
-        truncated,
-    }
+    let _ = child.wait();
 }
 
 pub(crate) fn command_with_timeout_in_dir(
@@ -415,80 +429,25 @@ fn run_with_input(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    if stdin.is_some() {
-        command.stdin(Stdio::piped());
-    } else {
-        command.stdin(Stdio::null());
-    }
-    let mut child = match command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            return ResultData {
-                ok: false,
-                code: None,
-                stdout: String::new(),
-                stderr: error.to_string(),
-            };
-        }
+    let captured = capture_command(
+        &mut command, stdin.as_deref(), timeout, CaptureBound::Prefix(OUTPUT_LIMIT), CaptureBound::Prefix(OUTPUT_LIMIT),
+    );
+    let format_output = |bytes: &[u8], discarded| {
+        let output = crate::atoms::command::BoundedOutput {
+            text: String::from_utf8_lossy(bytes).into_owned(), discarded,
+        };
+        crate::atoms::command::format_bounded_output_for_receipt(output, OUTPUT_LIMIT)
     };
-    let mut input_ok = true;
-    if let Some(bytes) = stdin {
-        if let Some(mut pipe) = child.stdin.take() {
-            use std::os::fd::AsRawFd;
-            let fd = pipe.as_raw_fd();
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            input_ok = flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0
-                && pipe.write_all(&bytes).is_ok();
-        } else {
-            input_ok = false;
-        }
-    }
-    let out = child
-        .stdout
-        .take()
-        .map(|reader| thread::spawn(move || bounded(reader)));
-    let err = child
-        .stderr
-        .take()
-        .map(|reader| thread::spawn(move || bounded(reader)));
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() >= deadline => {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => break None,
-        }
-    };
-    let stdout = out
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let mut stderr = err
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    if timed_out {
-        stderr.push_str("; command timed out");
+    let stdout = format_output(&captured.stdout, captured.stdout_truncated);
+    let mut stderr = format_output(&captured.stderr, captured.stderr_truncated);
+    if let Err(error) = &captured.status {
+        if !stderr.is_empty() { stderr.push_str("; "); }
+        stderr.push_str(&error.to_string());
     }
     ResultData {
-        ok: input_ok && status
-            .as_ref()
-            .is_some_and(std::process::ExitStatus::success),
-        code: status.and_then(|status| status.code()),
+        ok: captured.status.as_ref().is_ok_and(ExitStatus::success),
+        code: captured.status.ok().and_then(|status| status.code()),
         stdout,
         stderr,
     }
-}
-
-fn bounded(reader: impl Read) -> String {
-    let output = crate::atoms::command::read_bounded_output(reader, OUTPUT_LIMIT);
-    crate::atoms::command::format_bounded_output_for_receipt(output, OUTPUT_LIMIT)
 }

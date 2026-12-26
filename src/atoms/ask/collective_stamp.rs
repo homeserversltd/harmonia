@@ -4,8 +4,9 @@ use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::io::Read;
+use super::{capture_command, CaptureBound};
+use std::process::Command;
 use std::sync::OnceLock;
 
 const MEMBERS: [&str; 9] = [
@@ -739,6 +740,7 @@ fn request(url: &str, max_bytes: usize) -> Result<HttpResponse, String> {
     };
     let mut command = Command::new("/usr/bin/curl");
     command.args([
+        "-q",
         "--silent",
         "--show-error",
         "--location",
@@ -755,105 +757,26 @@ fn request(url: &str, max_bytes: usize) -> Result<HttpResponse, String> {
         "--write-out",
         "%{stderr}\n%{http_code}\n",
     ]);
-    if credential.is_some() {
-        command.args(["--config", "-"]).stdin(Stdio::piped());
-    } else {
-        command.stdin(Stdio::null());
-    }
-    let mut child = command
-        .arg(&url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| "wukong-staff-stamp-unreachable".to_string())?;
-    if let Some(token) = credential.as_deref() {
-        let Some(mut stdin) = child.stdin.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("wukong-staff-stamp-unreachable".into());
-        };
-        let Some(config_line) = curl_authorization_config(token) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("wukong-staff-forge-credential-invalid".into());
-        };
-        if stdin.write_all(config_line.as_bytes()).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("wukong-staff-stamp-unreachable".into());
-        }
-    }
-
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "wukong-staff-stamp-unreachable".to_string())?;
-    let mut body = Vec::with_capacity(max_bytes.min(MAX_HTTP_BODY));
-    let mut oversized = false;
-    let mut buffer = [0u8; 8192];
-    loop {
-        let count = match stdout.read(&mut buffer) {
-            Ok(count) => count,
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("wukong-staff-stamp-unreachable".into());
-            }
-        };
-        if count == 0 {
-            break;
-        }
-        if !oversized {
-            let retained = count.min(max_bytes.saturating_sub(body.len()));
-            body.extend_from_slice(&buffer[..retained]);
-            oversized = retained < count;
-        }
-    }
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "wukong-staff-stamp-unreachable".to_string())?;
-    let mut status_tail = [0u8; 5];
-    let mut status_tail_len = 0;
-    loop {
-        let count = match stderr.read(&mut buffer) {
-            Ok(count) => count,
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("wukong-staff-stamp-unreachable".into());
-            }
-        };
-        if count == 0 {
-            break;
-        }
-        for byte in &buffer[..count] {
-            if status_tail_len < status_tail.len() {
-                status_tail[status_tail_len] = *byte;
-                status_tail_len += 1;
-            } else {
-                status_tail.copy_within(1.., 0);
-                status_tail[status_tail.len() - 1] = *byte;
-            }
-        }
-    }
-    let status = child
-        .wait()
-        .map_err(|_| "wukong-staff-stamp-unreachable".to_string())?;
-    if !status.success() {
+    let config_line = credential.as_deref().map(|token| {
+        command.args(["--config", "-"]);
+        curl_authorization_config(token).ok_or("wukong-staff-forge-credential-invalid")
+    }).transpose()?;
+    command.arg(&url);
+    // Pump stdout and stderr concurrently under one deadline. Retain the body
+    // prefix and only the final five stderr bytes (curl's write-out trailer).
+    let capture = capture_command(&mut command, config_line.as_deref().map(str::as_bytes),
+        std::time::Duration::from_secs(20), CaptureBound::Prefix(max_bytes), CaptureBound::Tail(5));
+    if !capture.status.is_ok_and(|status| status.success()) {
         return Err("wukong-staff-stamp-unreachable".into());
     }
-    let status_code = (status_tail_len == status_tail.len()
-        && status_tail[0] == b'\n'
-        && status_tail[4] == b'\n')
-        .then(|| std::str::from_utf8(&status_tail[1..4]).ok())
-        .flatten()
-        .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(|| "wukong-staff-stamp-http-status-invalid".to_string())?;
+    let status_code = match capture.stderr.as_slice() {
+        [b'\n', a, b, c, b'\n'] => std::str::from_utf8(&[*a, *b, *c]).ok().and_then(|value| value.parse::<u16>().ok()),
+        _ => None,
+    }.ok_or("wukong-staff-stamp-http-status-invalid")?;
     Ok(HttpResponse {
         status: status_code,
-        body,
-        oversized,
+        body: capture.stdout,
+        oversized: capture.stdout_truncated,
     })
 }
 

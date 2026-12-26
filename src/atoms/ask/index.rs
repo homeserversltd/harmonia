@@ -59,11 +59,11 @@ pub(crate) mod set_clock;
 #[path = "write_file.rs"]
 pub(crate) mod write_file;
 use super::{ask_file, CommandObservation, FileObservation};
+use super::r#do::run_command::{capture_command, CaptureBound, CaptureError};
 use std::fs::File;
-use std::io::{BufRead, Read};
+use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 pub(crate) fn list_fd_xattrs(file: &File) -> std::io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
@@ -151,14 +151,19 @@ pub(crate) fn probe_exclusive_flock_free(file: &File) -> std::io::Result<bool> {
     Ok(true)
 }
 
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(30);
+const HISTORY_OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
+const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub(crate) fn local_datetime_for_unix_seconds(seconds: u64) -> Result<String, String> {
     let instant = format!("@{seconds}");
-    let output = Command::new("/usr/bin/date")
-        .env_clear().env("TZ", ":/etc/localtime").env("LC_ALL", "C").env("LANG", "C")
-        .arg("--date").arg(instant).arg("+%F %T").output()
-        .map_err(|error| format!("hermes-maintenance-daily-window-clock-unavailable: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("hermes-maintenance-daily-window-clock-unavailable: exit_code={:?}", output.status.code()));
+    let mut command = Command::new("/usr/bin/date");
+    command.env_clear().env("TZ", ":/etc/localtime").env("LC_ALL", "C").env("LANG", "C")
+        .args(["--date", &instant, "+%F %T"]);
+    let output = capture_command(&mut command, None, Duration::from_secs(10), CaptureBound::Strict(256), CaptureBound::Prefix(0));
+    let status = output.status.map_err(|error| format!("hermes-maintenance-daily-window-clock-unavailable: {error}"))?;
+    if !status.success() {
+        return Err(format!("hermes-maintenance-daily-window-clock-unavailable: exit_code={:?}", status.code()));
     }
     Ok(std::str::from_utf8(&output.stdout)
         .map_err(|_| "hermes-maintenance-daily-window-clock-invalid")?
@@ -166,12 +171,10 @@ pub(crate) fn local_datetime_for_unix_seconds(seconds: u64) -> Result<String, St
 }
 
 pub(crate) fn git_head_sha(root: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() { return None; }
+    let mut command = Command::new("git");
+    command.args(["rev-parse", "HEAD"]).current_dir(root);
+    let out = capture_command(&mut command, None, HISTORY_TIMEOUT, CaptureBound::Strict(256), CaptureBound::Prefix(0));
+    if !out.status.ok()?.success() { return None; }
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if sha.len() != 40 || !sha.chars().all(|ch| ch.is_ascii_hexdigit()) { return None; }
     Some(sha)
@@ -180,39 +183,39 @@ pub(crate) fn git_head_sha(root: &Path) -> Option<String> {
 fn history_command(root: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command.arg("--no-optional-locks").arg("-c").arg(format!("safe.directory={}", root.display())).arg("-C").arg(root)
-        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1")
         .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_OBJECT_DIRECTORY").env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
     command
 }
 
 pub(crate) fn history_changed_at(root: &Path, relative: &Path) -> Option<String> {
-    let output = history_command(root)
-        .args(["log", "-1", "--format=%cI", "--"])
-        .arg(relative)
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .stderr(std::process::Stdio::null())
-        .output().ok()?;
-    if !output.status.success() { return None; }
+    let mut command = history_command(root);
+    command.args(["log", "-1", "--format=%cI", "--"]).arg(relative);
+    let output = capture_command(&mut command, None, HISTORY_TIMEOUT, CaptureBound::Strict(256), CaptureBound::Prefix(0));
+    if !output.status.ok()?.success() { return None; }
     let mut lines = std::str::from_utf8(&output.stdout).ok()?.lines();
     let date = lines.next()?.trim();
     (!date.is_empty() && !date.contains('\r') && lines.next().is_none()).then(|| date.to_owned())
 }
 
 pub(crate) fn history_git(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    use std::io::Write;
-    use std::process::Stdio;
+    history_git_until(root, args, input, Instant::now() + HISTORY_TIMEOUT, "git")
+}
+
+fn history_git_until(root: &Path, args: &[&str], input: Option<&[u8]>, deadline: Instant, stage: &str) -> Result<Vec<u8>, String> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() { return Err(format!("config-history-{stage}-timed-out")); }
     let mut command = history_command(root);
-    command.args(args)
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = command.spawn().map_err(|error| format!("config-history-git-start: {error}"))?;
-    if let Some(bytes) = input {
-        child.stdin.take().ok_or("config-history-stdin-missing")?.write_all(bytes)
-            .map_err(|error| format!("config-history-stdin: {error}"))?;
-    }
-    let output = child.wait_with_output().map_err(|error| format!("config-history-git-wait: {error}"))?;
-    if !output.status.success() { return Err("config-history-git-failed".into()); }
+    command.args(args);
+    let output = capture_command(&mut command, input, timeout, CaptureBound::Strict(HISTORY_OUTPUT_LIMIT), CaptureBound::Prefix(0));
+    let status = output.status.map_err(|error| match error {
+        CaptureError::Spawn(error) => format!("config-history-{stage}-start: {error}"),
+        CaptureError::Input(error) => format!("config-history-stdin: {error}"),
+        CaptureError::Timeout => format!("config-history-{stage}-timed-out"),
+        error => format!("config-history-{stage}-wait: {error}"),
+    })?;
+    if !status.success() { return Err(format!("config-history-{stage}-failed")); }
     Ok(output.stdout)
 }
 
@@ -224,38 +227,31 @@ pub(crate) fn git_oid(bytes: &[u8]) -> Option<String> {
 }
 
 pub(crate) fn history_blob_at(root: &Path, commit: &str, path: &Path) -> Option<(String, Vec<u8>)> {
+    history_blob_at_until(root, commit, path, Instant::now() + HISTORY_TIMEOUT)
+}
+
+fn history_blob_at_until(root: &Path, commit: &str, path: &Path, deadline: Instant) -> Option<(String, Vec<u8>)> {
     if git_oid(commit.as_bytes()).is_none() { return None; }
     let spec = format!("{}:{}", commit, path.to_str()?);
-    let oid = git_oid(&history_git(root, &["rev-parse", "--verify", &spec], None).ok()?)?;
-    let bytes = history_git(root, &["cat-file", "blob", &oid], None).ok()?;
+    let oid = git_oid(&history_git_until(root, &["rev-parse", "--verify", &spec], None, deadline, "git").ok()?)?;
+    let bytes = history_git_until(root, &["cat-file", "blob", &oid], None, deadline, "git").ok()?;
     Some((oid, bytes))
 }
 
 pub(crate) fn history_find_blob(root: &Path, path: &Path, live_oid: &str, live: &[u8]) -> Result<Option<(String, Vec<u8>)>, String> {
+    let deadline = Instant::now() + HISTORY_TIMEOUT;
     let find = format!("--find-object={live_oid}");
     let path_text = path.to_str().ok_or("config-history-path-not-utf8")?;
-    let mut child = history_command(root).args(["log", "--format=%H", &find, "--", path_text])
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null()).spawn()
-        .map_err(|error| format!("config-history-log-start: {error}"))?;
-    let stdout = child.stdout.take().ok_or("config-history-log-output-missing")?;
-    let mut found = None;
-    let mut read_error = None;
-    for line in std::io::BufReader::new(stdout).lines() {
-        match line {
-            Ok(line) if found.is_none() => {
-                if let Some((oid, bytes)) = history_blob_at(root, &line, path) {
-                    if oid == live_oid && bytes == live { found = Some((oid, bytes)); }
-                }
-            }
-            Ok(_) => {}
-            Err(error) => { read_error = Some(error); break; }
+    let log = history_git_until(root, &["log", "--format=%H", &find, "--", path_text], None, deadline, "log")?;
+    let log = std::str::from_utf8(&log).map_err(|error| format!("config-history-log-read: {error}"))?;
+    for line in log.lines() {
+        if Instant::now() >= deadline { return Err("config-history-log-timed-out".into()); }
+        if let Some((oid, bytes)) = history_blob_at_until(root, line, path, deadline) {
+            if oid == live_oid && bytes == live { return Ok(Some((oid, bytes))); }
         }
     }
-    let status = child.wait().map_err(|error| format!("config-history-log-wait: {error}"))?;
-    if let Some(error) = read_error { return Err(format!("config-history-log-read: {error}")); }
-    if !status.success() { return Err("config-history-log-failed".into()); }
-    Ok(found)
+    if Instant::now() >= deadline { return Err("config-history-log-timed-out".into()); }
+    Ok(None)
 }
 
 pub(crate) fn is_hex_sha(s: &str) -> bool {
@@ -423,36 +419,29 @@ pub(crate) fn file_if_present(path: &Path) -> Result<Option<FileObservation>, St
 #[derive(Debug)]
 pub(crate) enum BoundedBytesError {
     Spawn(std::io::Error),
-    OutputMissing,
     OutputTooLargeOrUnreadable,
     Wait(std::io::Error),
+    TimedOut,
     NonZeroExit,
 }
 
-/// Capture an observation as raw bytes, refusing rather than truncating output.
+/// Capture an archive observation, stopping extraction at the byte or time bound.
 pub(crate) fn capture_bounded_bytes(
     program: &str, args: &[&str], env_remove: &[&str], limit: u64,
 ) -> Result<Vec<u8>, BoundedBytesError> {
     let mut command = Command::new(program);
-    command.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.args(args);
     for name in env_remove { command.env_remove(name); }
-    let mut child = command.spawn().map_err(BoundedBytesError::Spawn)?;
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(BoundedBytesError::OutputMissing);
-    };
-    let mut bytes = Vec::new();
-    if stdout.take(limit.saturating_add(1)).read_to_end(&mut bytes).is_err()
-        || bytes.len() as u64 > limit
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(BoundedBytesError::OutputTooLargeOrUnreadable);
-    }
-    let status = child.wait().map_err(BoundedBytesError::Wait)?;
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let output = capture_command(&mut command, None, ARCHIVE_TIMEOUT, CaptureBound::Strict(limit), CaptureBound::Prefix(0));
+    let status = output.status.map_err(|error| match error {
+        CaptureError::Spawn(error) => BoundedBytesError::Spawn(error),
+        CaptureError::Wait(error) => BoundedBytesError::Wait(error),
+        CaptureError::Timeout => BoundedBytesError::TimedOut,
+        _ => BoundedBytesError::OutputTooLargeOrUnreadable,
+    })?;
     if !status.success() { return Err(BoundedBytesError::NonZeroExit); }
-    Ok(bytes)
+    Ok(output.stdout)
 }
 
 pub(crate) fn read_only_command_with_timeout(
@@ -491,62 +480,24 @@ fn read_only_command_with_env_timeout_and_limit(
     timeout: Duration,
     stdout_limit: usize,
 ) -> CommandObservation {
-    let mut child = match Command::new(program)
-        .args(args)
-        .envs(envs.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            return CommandObservation {
-                program: program.into(),
-                args: args.to_vec(),
-                ok: false,
-                code: None,
-                stdout: String::new(),
-                stderr: error.to_string(),
-            }
-        }
-    };
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let out = thread::spawn(move || bounded_read(stdout, stdout_limit));
-    let err = thread::spawn(move || bounded_read(stderr, OUTPUT_LIMIT));
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() >= deadline => {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait().ok();
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => break None,
-        }
-    };
-    let stdout = out.join().unwrap_or_default();
-    let mut stderr = err.join().unwrap_or_default();
-    if timed_out {
-        stderr = format!("command timed out after {}s; {stderr}", timeout.as_secs());
+    let mut command = Command::new(program);
+    command.args(args).envs(envs.iter().copied());
+    let output = capture_command(&mut command, None, timeout, CaptureBound::Prefix(stdout_limit), CaptureBound::Prefix(OUTPUT_LIMIT));
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    match &output.status {
+        Err(CaptureError::Timeout) => stderr = format!("command timed out after {}s; {stderr}", timeout.as_secs()),
+        Err(error) if stderr.is_empty() => stderr = error.to_string(),
+        _ => (),
     }
     CommandObservation {
         program: program.into(),
         args: args.to_vec(),
-        ok: status
-            .as_ref()
-            .is_some_and(std::process::ExitStatus::success),
-        code: status.and_then(|s| s.code()),
+        ok: output.status.as_ref().is_ok_and(std::process::ExitStatus::success),
+        code: output.status.ok().and_then(|status| status.code()),
         stdout,
         stderr,
     }
-}
-
-fn bounded_read<R: Read>(mut reader: R, limit: usize) -> String {
-    crate::atoms::command::read_bounded_output(&mut reader, limit).text
 }
 
 #[cfg(feature = "test-facade")]

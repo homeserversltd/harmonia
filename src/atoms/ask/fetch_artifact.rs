@@ -4,13 +4,13 @@ use crate::atoms::attest;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
+use std::process::Command;
+use super::{capture_command, CaptureBound, CaptureError};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command as ReleaseCommand, Stdio as ReleaseStdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 const MAX_ARCHIVE_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
 
 fn safe_archive_member(value: &str) -> bool {
@@ -24,27 +24,19 @@ pub(crate) fn extract_archive_member(archive: &[u8], member: &str) -> Result<Vec
     if !safe_archive_member(member) {
         return Err("external-release-member-invalid".into());
     }
-    let path = std::env::temp_dir().join(format!(
-        "harmonia-external-archive-{}", unique_temp_suffix()
-    ));
-    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = crate::atoms::attest::scratch_remove(&path);
-        }
-        return Err(format!("external-release-archive-stage-failed: {error}"));
+    let stage = FetchStage::create("harmonia-external-archive-")
+        .map_err(|error| format!("external-release-archive-stage-failed: {error}"))?;
+    let path = stage.0.join("archive");
+    attest::scratch_write_new(&path, archive, 0o600)
+        .map_err(|error| format!("external-release-archive-stage-failed: {error}"))?;
+    let list = bounded_unzip(&["-Z1", path.to_str().ok_or("external-release-stage-path-invalid")?], 1024 * 1024)?;
+    let list = std::str::from_utf8(&list).map_err(|_| "external-release-member-list-invalid")?;
+    if list.lines().filter(|line| *line == member).count() != 1 {
+        return Err("external-release-member-missing-or-duplicate".into());
     }
-    let result = (|| {
-        let list = bounded_unzip(&["-Z1", path.to_str().ok_or("external-release-stage-path-invalid")?], 1024 * 1024)?;
-        let list = std::str::from_utf8(&list).map_err(|_| "external-release-member-list-invalid")?;
-        if list.lines().filter(|line| *line == member).count() != 1 {
-            return Err("external-release-member-missing-or-duplicate".into());
-        }
-        let bytes = bounded_unzip(&["-p", path.to_str().ok_or("external-release-stage-path-invalid")?, member], MAX_ARCHIVE_MEMBER_BYTES)?;
-        if bytes.is_empty() { return Err("external-release-member-empty".into()); }
-        Ok(bytes)
-    })();
-    let _ = crate::atoms::attest::scratch_remove(&path);
-    result
+    let bytes = bounded_unzip(&["-p", path.to_str().ok_or("external-release-stage-path-invalid")?, member], MAX_ARCHIVE_MEMBER_BYTES)?;
+    if bytes.is_empty() { return Err("external-release-member-empty".into()); }
+    Ok(bytes)
 }
 
 pub(crate) fn safe_nested_member(member: &str) -> bool {
@@ -56,38 +48,32 @@ pub(crate) fn safe_nested_member(member: &str) -> bool {
 /// checks unambiguous even if the archive contains malicious filenames.
 pub(crate) fn extract_pinned_tar(archive: &[u8], member: &str) -> Result<Vec<u8>, String> {
     if !safe_nested_member(member) { return Err("pinned-release-member-invalid".into()); }
-    let path = std::env::temp_dir().join(format!("harmonia-pinned-archive-{}", unique_temp_suffix()));
-    if let Err(error) = crate::atoms::attest::scratch_write_new(&path, archive, 0o644) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            let _ = crate::atoms::attest::scratch_remove(&path);
-        }
-        return Err(format!("pinned-release-archive-stage-failed: {error}"));
+    let stage = FetchStage::create("harmonia-pinned-archive-")
+        .map_err(|error| format!("pinned-release-archive-stage-failed: {error}"))?;
+    let path = stage.0.join("archive");
+    attest::scratch_write_new(&path, archive, 0o600)
+        .map_err(|error| format!("pinned-release-archive-stage-failed: {error}"))?;
+    let archive_path = path.to_str().ok_or("pinned-release-stage-path-invalid")?;
+    let list = bounded_tar(&["--list", "--gzip", "--file", archive_path, "--quoting-style=escape"], 1024 * 1024)?;
+    let list = std::str::from_utf8(&list).map_err(|_| "pinned-release-member-list-invalid")?;
+    if list.lines().filter(|line| *line == member).count() != 1 {
+        return Err("pinned-release-member-missing-or-duplicate".into());
     }
-    let result = (|| {
-        let archive_path = path.to_str().ok_or("pinned-release-stage-path-invalid")?;
-        let list = bounded_tar(&["--list", "--gzip", "--file", archive_path, "--quoting-style=escape"], 1024 * 1024)?;
-        let list = std::str::from_utf8(&list).map_err(|_| "pinned-release-member-list-invalid")?;
-        if list.lines().filter(|line| *line == member).count() != 1 {
-            return Err("pinned-release-member-missing-or-duplicate".into());
-        }
-        let detail = bounded_tar(&["--list", "--verbose", "--gzip", "--file", archive_path, "--quoting-style=escape", "--no-wildcards", "--", member], 1024 * 1024)?;
-        let detail = std::str::from_utf8(&detail).map_err(|_| "pinned-release-member-type-invalid")?;
-        if detail.lines().count() != 1 || !detail.starts_with('-') {
-            return Err("pinned-release-member-not-regular-or-symlink".into());
-        }
-        let bytes = bounded_tar(&["--extract", "--to-stdout", "--gzip", "--file", archive_path, "--no-wildcards", "--", member], MAX_ARCHIVE_MEMBER_BYTES)?;
-        if bytes.is_empty() { return Err("pinned-release-member-empty".into()); }
-        Ok(bytes)
-    })();
-    let _ = crate::atoms::attest::scratch_remove(&path);
-    result
+    let detail = bounded_tar(&["--list", "--verbose", "--gzip", "--file", archive_path, "--quoting-style=escape", "--no-wildcards", "--", member], 1024 * 1024)?;
+    let detail = std::str::from_utf8(&detail).map_err(|_| "pinned-release-member-type-invalid")?;
+    if detail.lines().count() != 1 || !detail.starts_with('-') {
+        return Err("pinned-release-member-not-regular-or-symlink".into());
+    }
+    let bytes = bounded_tar(&["--extract", "--to-stdout", "--gzip", "--file", archive_path, "--no-wildcards", "--", member], MAX_ARCHIVE_MEMBER_BYTES)?;
+    if bytes.is_empty() { return Err("pinned-release-member-empty".into()); }
+    Ok(bytes)
 }
 
 fn archive_capture(program: &str, args: &[&str], env_remove: &[&str], limit: u64, prefix: &str) -> Result<Vec<u8>, String> {
     use crate::atoms::ask::BoundedBytesError;
     crate::atoms::ask::capture_bounded_bytes(program, args, env_remove, limit).map_err(|error| match error {
         BoundedBytesError::Spawn(error) => format!("{prefix}-unavailable: {error}"),
-        BoundedBytesError::OutputMissing => format!("{prefix}-output-missing"),
+        BoundedBytesError::TimedOut => format!("{prefix}-timed-out"),
         BoundedBytesError::OutputTooLargeOrUnreadable => format!("{prefix}-output-too-large-or-unreadable"),
         BoundedBytesError::Wait(error) => format!("{prefix}-wait-failed: {error}"),
         BoundedBytesError::NonZeroExit => format!("{prefix}-failed"),
@@ -103,8 +89,51 @@ fn bounded_tar(args: &[&str], limit: u64) -> Result<Vec<u8>, String> {
 }
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-const INSPECTION_MAX_BODY_BYTES: &str = "67108864";
-const INSPECTION_OVERSIZE_BLOCKER: &str = "release-inspection-fetch-oversize max_bytes=67108864";
+const ARTIFACT_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const INSPECTION_MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
+const INSPECTION_OVERSIZE_BLOCKER: &str = "release-inspection-fetch-oversize max_bytes=16777216";
+const RELEASE_CURL_SECONDS: u64 = 120;
+const REGISTRY_CURL_SECONDS: u64 = 30;
+const CURL_WATCHDOG_GRACE_SECONDS: u64 = 5;
+
+struct FetchStage(PathBuf);
+
+impl FetchStage {
+    fn create(prefix: &str) -> std::io::Result<Self> {
+        // Like update-check, never trust TMPDIR to point into profile or state roots.
+        let parent = [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/var/tmp")]
+            .into_iter().filter_map(|path| fs::canonicalize(path).ok())
+            .find(|path| (path == Path::new("/tmp") || path == Path::new("/var/tmp")) && path.is_dir())
+            .ok_or_else(|| std::io::Error::other("no trusted temporary root"))?;
+        Self::create_in(&parent, prefix).map(Self)
+    }
+
+    fn create_in(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+        use std::os::unix::fs::DirBuilderExt;
+        // DirBuilder::create is exclusive with recursive off and sets privacy at creation.
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        for _ in 0..128 {
+            let path = parent.join(format!("{prefix}{}", unique_temp_suffix()));
+            match builder.create(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "temporary name attempts exhausted"))
+    }
+
+    fn release(prefix: &str) -> Result<Self, String> {
+        Self::create(prefix).map_err(|error| format!("release-cache-create-failed: {error}"))
+    }
+}
+
+impl Drop for FetchStage {
+    fn drop(&mut self) {
+        let _ = attest::scratch_remove_tree(&self.0);
+    }
+}
 
 // One press runs in one process after engine re-exec. Serialize first reads so
 // even concurrent consumers share the first successful identity observation.
@@ -153,7 +182,7 @@ fn memo_curl(url: &str, path: &Path, args: &[String], credential: Option<&crate:
     }, |status, write_error| {
         let write_failed = write_error.is_some();
         let oversized = status == 200 && inspection_bounds
-            && fs::metadata(path).is_ok_and(|metadata| metadata.len() > 67_108_864);
+            && fs::metadata(path).is_ok_and(|metadata| metadata.len() > INSPECTION_MAX_BODY_BYTES);
         crate::CmdResult {
             ok: status == 200 && !oversized && !write_failed,
             code: if write_failed { 23 } else if oversized { 63 } else if status == 200 { 0 } else { 22 },
@@ -224,11 +253,12 @@ pub(crate) fn fetch_external_archive(
     let credential = if kind == "forgejo-release" {
         crate::atoms::forge_credential::credential_for_url(&base_url)?
     } else { None };
+    let stage = FetchStage::release("harmonia-external-release-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: kind.into(), base_url: base_url.clone(), owner: owner.into(), repo: repo.into(),
         credential_scope_found: credential.is_some(), credential,
         credential_host: crate::atoms::forge_credential::url_host(&base_url),
-        cache_dir: std::env::temp_dir().join(format!("harmonia-external-release-{}", unique_temp_suffix())),
+        cache_dir: stage.0.clone(),
     };
     let result = (|| {
         let metadata = if kind == "github-release" {
@@ -271,7 +301,6 @@ pub(crate) fn fetch_external_archive(
         }
         Ok((tag.to_string(), bytes))
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -288,11 +317,12 @@ pub(crate) fn fetch_pinned_external_archive(
     let credential = if kind == "forgejo-release" {
         crate::atoms::forge_credential::credential_for_url(&base_url)?
     } else { None };
+    let stage = FetchStage::release("harmonia-pinned-release-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: kind.into(), base_url: base_url.clone(), owner: owner.into(), repo: repo.into(),
         credential_scope_found: credential.is_some(), credential,
         credential_host: crate::atoms::forge_credential::url_host(&base_url),
-        cache_dir: std::env::temp_dir().join(format!("harmonia-pinned-release-{}", unique_temp_suffix())),
+        cache_dir: stage.0.clone(),
     };
     let result = (|| {
         let metadata = lookup_release_metadata_single(&request, tag, true)?
@@ -307,7 +337,6 @@ pub(crate) fn fetch_pinned_external_archive(
         let url = release_asset_url(&metadata, tag, asset_name)?;
         download_release_asset(&request, &url, asset_name, true)
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -398,17 +427,12 @@ fn lookup_release_metadata_with_tag_mode(
     } else {
         release_metadata_url_for_request(&api, &r.owner, &r.repo, tag)
     };
-    attest::scratch_make_dir(&r.cache_dir).map_err(|e| format!("release-cache-create-failed: {e}"))?;
     let path = r
         .cache_dir
         .join(format!(".metadata-{}", unique_temp_suffix()));
-    let mut args = if inspection_bounds {
-        inspection_curl_args(&url, &path.to_string_lossy())
-    } else {
-        curl_args(&url, &path.to_string_lossy())
-    };
+    let mut args = inspection_curl_args(&url, &path.to_string_lossy())?;
     args.extend(["-w".into(), "%{http_code}".into()]);
-    let result = memo_curl(&url, &path, &args, r.credential_for_url(&url), inspection_bounds, r.own_forge_for_url(&url))?;
+    let result = memo_curl(&url, &path, &args, r.credential_for_url(&url), true, r.own_forge_for_url(&url))?;
     if result.stdout.trim() == "404" {
         let _ = attest::scratch_remove(&path);
         return Ok(None);
@@ -487,7 +511,7 @@ fn download_release_asset(
     name: &str,
     inspection_bounds: bool,
 ) -> Result<Vec<u8>, String> {
-    download_release_asset_with_role(r, url, name, inspection_bounds, false)
+    download_release_asset_with_role(r, url, name, inspection_bounds, ReleaseBody::Artifact)
 }
 
 fn download_release_identity(
@@ -496,31 +520,33 @@ fn download_release_identity(
     name: &str,
     inspection_bounds: bool,
 ) -> Result<Vec<u8>, String> {
-    download_release_asset_with_role(r, url, name, inspection_bounds, true)
+    download_release_asset_with_role(r, url, name, inspection_bounds, ReleaseBody::Identity)
 }
+
+#[derive(Clone, Copy)]
+enum ReleaseBody { Artifact, Metadata, Identity }
 
 fn download_release_asset_with_role(
     r: &ReleaseRequest,
     url: &str,
     name: &str,
     inspection_bounds: bool,
-    identity: bool,
+    role: ReleaseBody,
 ) -> Result<Vec<u8>, String> {
-    let p = r
-        .cache_dir
-        .join(format!(".{name}-{}", unique_temp_suffix()));
-    let mut args = if inspection_bounds {
-        inspection_curl_args(url, &p.to_string_lossy())
+    let p = r.cache_dir.join(format!(".asset-{}", unique_temp_suffix()));
+    let metadata = !matches!(role, ReleaseBody::Artifact);
+    let mut args = if metadata {
+        inspection_curl_args(url, &p.to_string_lossy())?
     } else {
-        curl_args(url, &p.to_string_lossy())
+        curl_args(url, &p.to_string_lossy())?
     };
-    let x = if identity && (name == "release.flag" || name.ends_with(".sha256")) {
+    let x = if matches!(role, ReleaseBody::Identity) && (name == "release.flag" || name.ends_with(".sha256")) {
         args.extend(["-w".into(), "%{http_code}".into()]);
-        memo_curl(url, &p, &args, r.credential_for_url(url), inspection_bounds, r.own_forge_for_url(url))?
+        memo_curl(url, &p, &args, r.credential_for_url(url), true, r.own_forge_for_url(url))?
     } else {
         run_release_curl(&args, r.credential_for_url(url), r.own_forge_for_url(url))?
     };
-    if inspection_bounds && x.code == 63 {
+    if inspection_bounds && metadata && x.code == 63 {
         let _ = attest::scratch_remove(&p);
         return Err(INSPECTION_OVERSIZE_BLOCKER.into());
     }
@@ -592,6 +618,7 @@ pub(crate) fn read_pinned_member_release_flag(
         None
     };
     let credential_scope_found = credential.is_some();
+    let stage = FetchStage::release("harmonia-pinned-member-release-flag-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: kind.into(),
         base_url: api_root.into(),
@@ -600,10 +627,7 @@ pub(crate) fn read_pinned_member_release_flag(
         credential,
         credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found,
-        cache_dir: std::env::temp_dir().join(format!(
-            "harmonia-pinned-member-release-flag-{}",
-            unique_temp_suffix()
-        )),
+        cache_dir: stage.0.clone(),
     };
     let tag = pinned_release_lookup_tag(&request, pinned_source_sha);
     let target_url = release_metadata_url_for_request(
@@ -656,7 +680,6 @@ pub(crate) fn read_pinned_member_release_flag(
             flag,
         }])
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result.map_err(|error| {
         if error.contains(" url=") {
             error
@@ -698,6 +721,7 @@ pub(crate) fn read_member_release_flags(
         None
     };
     let credential_scope_found = credential.is_some();
+    let stage = FetchStage::release("harmonia-member-release-flags-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: kind.into(),
         base_url: api_root.into(),
@@ -706,10 +730,7 @@ pub(crate) fn read_member_release_flags(
         credential,
         credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found,
-        cache_dir: std::env::temp_dir().join(format!(
-            "harmonia-member-release-flags-{}",
-            unique_temp_suffix()
-        )),
+        cache_dir: stage.0.clone(),
     };
     let result: Result<Vec<ReleaseFlagCandidate>, String> = (|| {
         if provider == "github" {
@@ -813,7 +834,6 @@ pub(crate) fn read_member_release_flags(
         }
         Ok(candidates)
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     let target_url = if provider == "github" {
         format!(
             "{}/repos/{}/{}/releases/latest",
@@ -868,10 +888,6 @@ pub(crate) fn fetch_release_asset_set_for_inspection(
         return Err("release-declaration-incomplete".into());
     }
     let observation = observation.filter(|seen| selected_tag == seen.tag);
-    if observation.is_some() {
-        attest::scratch_make_dir(&request.cache_dir)
-            .map_err(|error| format!("release-cache-create-failed: {error}"))?;
-    }
     let metadata = if let Some(seen) = observation { seen.metadata.clone() } else {
         let Some(metadata) = lookup_release_metadata_inner(request, tag, true)? else { return Ok(None); };
         metadata
@@ -1020,30 +1036,29 @@ pub(crate) fn source_sha_from_release_tag(tag: &str) -> Option<&str> {
     .then_some(source_sha)
 }
 
-fn curl_args(url: &str, output: &str) -> Vec<String> {
-    vec![
-        "-fsSL".into(),
-        "--max-time".into(),
-        "120".into(),
-        "-o".into(),
-        output.into(),
-        url.into(),
-    ]
+fn curl_args(url: &str, output: &str) -> Result<Vec<String>, String> {
+    bounded_curl_args(url, output, RELEASE_CURL_SECONDS, ARTIFACT_MAX_BODY_BYTES)
 }
-fn inspection_curl_args(url: &str, output: &str) -> Vec<String> {
-    vec![
-        "-fsSL".into(),
-        "--connect-timeout".into(),
-        "5".into(),
-        "--max-time".into(),
-        "120".into(),
-        "--max-filesize".into(),
-        INSPECTION_MAX_BODY_BYTES.into(),
-        "-o".into(),
-        output.into(),
-        url.into(),
-    ]
+
+fn inspection_curl_args(url: &str, output: &str) -> Result<Vec<String>, String> {
+    bounded_curl_args(url, output, RELEASE_CURL_SECONDS, INSPECTION_MAX_BODY_BYTES)
 }
+
+fn bounded_curl_args(url: &str, output: &str, seconds: u64, max_bytes: u64) -> Result<Vec<String>, String> {
+    let protocols = if url.starts_with("https://") {
+        "=https"
+    } else if url.starts_with("http://") {
+        "=http,https"
+    } else {
+        return Err("fetch-artifact-url-must-be-http-or-https".into());
+    };
+    Ok([
+        "-q", "-fsSL", "--globoff", "--proto", protocols, "--proto-redir", protocols,
+        "--max-redirs", "5", "--connect-timeout", "15", "--max-time", &seconds.to_string(),
+        "--max-filesize", &max_bytes.to_string(), "--output", output, "--url", url,
+    ].map(String::from).into())
+}
+
 fn safe_release_segment(value: &str) -> bool {
     !value.is_empty()
         && value != "."
@@ -1090,36 +1105,29 @@ fn run_curl(
     let header = credential.map(|credential| {
         format!("Authorization: token {}\n", credential.token)
     });
-    let mut command = ReleaseCommand::new("/usr/bin/curl");
+    let mut command = Command::new("/usr/bin/curl");
     command.args(args);
-    if header.is_some() {
-        command.args(["-H", "@-"]);
-        command.stdin(ReleaseStdio::piped());
-    }
-    command.stdout(ReleaseStdio::piped()).stderr(ReleaseStdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("release-curl-start-failed: {e}"))?;
-    if let Some(header) = header {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "release-curl-stdin-unavailable".to_string())?;
-        stdin
-            .write_all(header.as_bytes())
-            .map_err(|e| format!("release-token-delivery-failed: {e}"))?;
-    }
-    let o = child
-        .wait_with_output()
-        .map_err(|e| format!("release-curl-wait-failed: {e}"))?;
-    Ok(crate::CmdResult {
-        ok: o.status.success(),
-        code: o.status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        stderr: String::from_utf8_lossy(&o.stderr).trim().to_string(),
+    if header.is_some() { command.args(["-H", "@-"]); }
+    capture_curl(&mut command, header.as_deref(), RELEASE_CURL_SECONDS).map_err(|error| match error {
+        CaptureError::Spawn(error) => format!("release-curl-start-failed: {error}"),
+        CaptureError::Input(error) => format!("release-token-delivery-failed: {error}"),
+        CaptureError::Timeout => "release-curl-timed-out".into(),
+        error => format!("release-curl-wait-failed: {error}"),
     })
 }
 
+fn capture_curl(command: &mut Command, input: Option<&str>, seconds: u64) -> Result<crate::CmdResult, CaptureError> {
+    let timeout = Duration::from_secs(seconds + CURL_WATCHDOG_GRACE_SECONDS);
+    let output = capture_command(command, input.map(str::as_bytes), timeout,
+        CaptureBound::Prefix(MAX_STDERR_BYTES), CaptureBound::Prefix(MAX_STDERR_BYTES));
+    let status = output.status?;
+    Ok(crate::CmdResult {
+        ok: status.success(),
+        code: status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    })
+}
 
 pub(crate) const MANIFEST_SCHEMA: &str = "estate.artifact.manifest.v1";
 pub(crate) const DEFAULT_FORGE_API_ROOT: &str = "https://git.home.arpa/api/v1";
@@ -1127,7 +1135,7 @@ pub(crate) const DEFAULT_PROFILE_SOURCE: &str = "/etc/appliance/profile.json";
 pub(crate) const PROFILE_AXIS: &str = "profile";
 pub(crate) const BUILD_TARGET: &str = "x86_64-unknown-linux-gnu";
 const MAX_STDERR_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: &str = "67108864";
+const REGISTRY_MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
 fn trim_trailing_crlf(value: &str) -> &str {
     value.trim_end_matches(|character: char| character == '\r' || character == '\n')
@@ -1495,69 +1503,36 @@ pub(crate) fn artifact_url(base: &str, component: &str, source_sha: &str, name: 
 fn curl_to_file(
     url: &str,
     destination: &Path,
-    stderr_path: &Path,
     token: Option<&str>,
+    max_bytes: u64,
 ) -> Result<u16, String> {
-    let mut command = Command::new("curl");
-    command.args([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--connect-timeout",
-        "5",
-        "--max-time",
-        "30",
-        "--max-filesize",
-        MAX_BODY_BYTES,
-        "--output",
-        destination.to_str().ok_or("fetch-artifact-path-invalid")?,
-        "--stderr",
-        stderr_path.to_str().ok_or("fetch-artifact-path-invalid")?,
-        "--write-out",
-        "%{http_code}",
-        url,
-    ]);
-    let output = if let Some(token) = token {
+    let mut args = bounded_curl_args(url, destination.to_str().ok_or("fetch-artifact-path-invalid")?, REGISTRY_CURL_SECONDS, max_bytes)?;
+    args.extend(["--write-out".into(), "%{http_code}".into()]);
+    let mut command = Command::new("/usr/bin/curl");
+    command.args(args);
+    let config = token.map(|token| {
+        command.args(["--config", "-"]);
         let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-        command
-            .arg("--config")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("fetch-artifact-registry-unreachable: {e}"))?;
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| "fetch-artifact-auth-config-failed".to_string())?
-            .write_all(format!("header = \"Authorization: token {escaped}\"\n").as_bytes())
-            .map_err(|e| format!("fetch-artifact-auth-config-failed: {e}"))?;
-        child.wait_with_output()
-    } else {
-        command.output()
-    };
-    let output = output.map_err(|e| format!("fetch-artifact-registry-unreachable: {e}"))?;
-    let status = String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse::<u16>()
-        .unwrap_or(0);
+        format!("header = \"Authorization: token {escaped}\"\n")
+    });
+    let output = capture_curl(&mut command, config.as_deref(), REGISTRY_CURL_SECONDS).map_err(|error| match error {
+        CaptureError::Input(error) => format!("fetch-artifact-auth-config-failed: {error}"),
+        CaptureError::Timeout => "fetch-artifact-registry-timed-out".into(),
+        error => format!("fetch-artifact-registry-unreachable: {error}"),
+    })?;
+    let status = output.stdout.parse::<u16>().unwrap_or(0);
     if token.is_none() && (status == 401 || status == 403) {
         return Err(format!("fetch-artifact-auth-required url={url}"));
     }
-    if !(200..300).contains(&status) || !output.status.success() {
-        let stderr = fs::read(stderr_path).unwrap_or_default();
-        let detail = String::from_utf8_lossy(&stderr[..stderr.len().min(MAX_STDERR_BYTES)])
-            .trim()
-            .to_string();
-        return if detail.is_empty() {
+    if !(200..300).contains(&status) || !output.ok {
+        return if output.stderr.is_empty() {
             Err(format!("fetch-artifact-registry-refused-{status}"))
         } else {
-            Err(format!(
-                "fetch-artifact-registry-refused-{status}: {detail}"
-            ))
+            Err(format!("fetch-artifact-registry-refused-{status}: {}", output.stderr))
         };
+    }
+    if fs::metadata(destination).is_ok_and(|metadata| metadata.len() > max_bytes) {
+        return Err("fetch-artifact-download-too-large".into());
     }
     Ok(status)
 }
@@ -1567,6 +1542,7 @@ fn curl_with_resolved_credential(
     destination: &Path,
     credential_path: &Path,
     estate_host: &str,
+    max_bytes: u64,
 ) -> Result<u16, String> {
     // Credential placement and resolution obey pali:keyman-forgejo-token-one-place-law.
     let credential =
@@ -1576,10 +1552,8 @@ fn curl_with_resolved_credential(
             crate::atoms::forge_credential::Outcome::Absent => None,
             crate::atoms::forge_credential::Outcome::Err(reason) => return Err(reason),
         };
-    let stderr_path = destination.with_extension("stderr");
-    let result = curl_to_file(url, destination, &stderr_path, credential.as_deref());
-    let _ = attest::scratch_remove(&stderr_path);
-    result.map_err(|error| normalize_auth_required_error(&error, url).unwrap_or(error))
+    curl_to_file(url, destination, credential.as_deref(), max_bytes)
+        .map_err(|error| normalize_auth_required_error(&error, url).unwrap_or(error))
 }
 
 pub(crate) fn credential_state_for_url(url: &str) -> Result<&'static str, String> {
@@ -1623,50 +1597,27 @@ fn download_with_credential_source(
     if registry_base.trim().is_empty() {
         return Err("fetch-artifact-registry-base-missing".into());
     }
-    let directory = std::env::temp_dir().join(format!(
-        "harmonia-fetch-{source_sha}-{}",
-        unique_temp_suffix()
-    ));
-    attest::scratch_make_dir(&directory)
-        .map_err(|e| format!("fetch-artifact-temp-create-failed: {e}"))?;
-    let result = (|| {
-        let manifest_path = directory.join("manifest.json");
-        let artifact_path = directory.join("artifact");
-        curl_with_resolved_credential(
-            &artifact_url(registry_base, component, source_sha, "manifest.json"),
-            &manifest_path,
-            credential_path,
-            estate_host,
-        )?;
-        let manifest: Manifest = serde_json::from_slice(
-            &fs::read(&manifest_path)
-                .map_err(|e| format!("fetch-artifact-manifest-read-failed: {e}"))?,
-        )
-        .map_err(|e| format!("fetch-artifact-manifest-malformed: {e}"))?;
-        validate_manifest(&manifest, component, source_sha)?;
-        curl_with_resolved_credential(
-            &artifact_url(registry_base, component, source_sha, artifact_name),
-            &artifact_path,
-            credential_path,
-            estate_host,
-        )?;
-        let bytes = fs::read(&artifact_path)
-            .map_err(|e| format!("fetch-artifact-download-read-failed: {e}"))?;
-        if bytes.len()
-            > MAX_BODY_BYTES
-                .parse::<usize>()
-                .expect("constant is numeric")
-        {
-            return Err("fetch-artifact-download-too-large".into());
-        }
-        Ok(Download {
-            manifest,
-            bytes,
-            identity: "liveness-marker".into(),
-        })
-    })();
-    let _ = attest::scratch_remove_tree(&directory);
-    result
+    let stage = FetchStage::create("harmonia-fetch-")
+        .map_err(|error| format!("fetch-artifact-temp-create-failed: {error}"))?;
+    let manifest_path = stage.0.join("manifest.json");
+    let artifact_path = stage.0.join("artifact");
+    curl_with_resolved_credential(
+        &artifact_url(registry_base, component, source_sha, "manifest.json"),
+        &manifest_path, credential_path, estate_host, INSPECTION_MAX_BODY_BYTES,
+    )?;
+    let manifest: Manifest = serde_json::from_slice(
+        &fs::read(&manifest_path)
+            .map_err(|e| format!("fetch-artifact-manifest-read-failed: {e}"))?,
+    )
+    .map_err(|e| format!("fetch-artifact-manifest-malformed: {e}"))?;
+    validate_manifest(&manifest, component, source_sha)?;
+    curl_with_resolved_credential(
+        &artifact_url(registry_base, component, source_sha, artifact_name),
+        &artifact_path, credential_path, estate_host, REGISTRY_MAX_BODY_BYTES,
+    )?;
+    let bytes = fs::read(&artifact_path)
+        .map_err(|e| format!("fetch-artifact-download-read-failed: {e}"))?;
+    Ok(Download { manifest, bytes, identity: "liveness-marker".into() })
 }
 fn release_source_revision(
     release: &ReleaseAssets,
@@ -1743,7 +1694,7 @@ fn xenia_release_metadata(request: &ReleaseRequest, reference: &str) -> Result<O
     for page in 1..=RELEASE_LIST_MAX_PAGES {
         let url = format!("{}/repos/{}/{}/commits?sha={encoded}&limit={RELEASE_LIST_PAGE_SIZE}&page={page}",
             release_api(request), request.owner, request.repo);
-        let bytes = download_release_asset(request, &url, "branch-history", true)?;
+        let bytes = download_release_asset_with_role(request, &url, "branch-history", true, ReleaseBody::Metadata)?;
         let commits: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| "xenia-release-branch-history-invalid")?;
         if commits.len() > RELEASE_LIST_PAGE_SIZE { return Err("xenia-release-branch-history-invalid".into()); }
         for commit in &commits {
@@ -1801,10 +1752,11 @@ pub(crate) fn inspect_release(
     let (owner, repo) = release_repo.split_once('/').ok_or("fetch-artifact-release-repo-invalid")?;
     if owner.is_empty() || repo.is_empty() || repo.contains('/') { return Err("fetch-artifact-release-repo-invalid".into()); }
     let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
+    let stage = FetchStage::release("harmonia-xenia-release-")?;
     let request = ReleaseRequest { own_forge: !owner.eq_ignore_ascii_case("HOMESERVERSLTD"), kind: "forgejo-release".into(), base_url: api_root.into(),
         owner: owner.into(), repo: repo.into(), credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found: credential.is_some(), credential,
-        cache_dir: std::env::temp_dir().join(format!("harmonia-xenia-release-{}", unique_temp_suffix())) };
+        cache_dir: stage.0.clone() };
     let result = (|| {
         if candidates.is_empty() {
             let Some(metadata) = xenia_release_metadata(&request, reference)? else { return Ok(None); };
@@ -1814,7 +1766,6 @@ pub(crate) fn inspect_release(
             || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-'))) {
             return Err("xenia-release-ref-invalid".into());
         }
-        attest::scratch_make_dir(&request.cache_dir).map_err(|error| format!("release-cache-create-failed: {error}"))?;
         let mut candidate_requests = Vec::new();
         for url in candidates {
             let (_, candidate_owner, candidate_repo) = external_release_candidate_shape("github-release", url, asset)?;
@@ -1822,7 +1773,8 @@ pub(crate) fn inspect_release(
                 kind: "github-release".into(), base_url: "https://api.github.com".into(),
                 owner: candidate_owner.into(), repo: candidate_repo.into(), credential: None,
                 credential_host: None, credential_scope_found: false,
-                cache_dir: request.cache_dir.join(format!("candidate-{}", unique_temp_suffix())),
+                cache_dir: FetchStage::create_in(&request.cache_dir, "candidate-")
+                    .map_err(|error| format!("release-cache-create-failed: {error}"))?,
             }, None::<Option<ReleaseMetadata>>));
         }
         let mut page = 1;
@@ -1834,7 +1786,7 @@ pub(crate) fn inspect_release(
                     (b as char).to_string()
                 } else { format!("%{b:02X}") }).collect::<String>();
                 let url = format!("{}/repos/{}/{}/commits?sha={encoded}&limit={RELEASE_LIST_PAGE_SIZE}&page={page}", release_api(&request), owner, repo);
-                let bytes = download_release_asset(&request, &url, "branch-history", true)?;
+                let bytes = download_release_asset_with_role(&request, &url, "branch-history", true, ReleaseBody::Metadata)?;
                 let values: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| "xenia-release-branch-history-invalid")?;
                 if values.len() > RELEASE_LIST_PAGE_SIZE { return Err("xenia-release-branch-history-invalid".into()); }
                 values.iter().map(|value| value.get("sha").and_then(Value::as_str)
@@ -1861,7 +1813,6 @@ pub(crate) fn inspect_release(
             page += 1;
         }
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -1877,10 +1828,11 @@ pub(crate) fn download_xenia_release(
     } else {
         ("forgejo-release", api_root, owner, repo, crate::atoms::forge_credential::credential_for_url(api_root)?)
     };
+    let stage = FetchStage::release("harmonia-xenia-release-")?;
     let request = ReleaseRequest { own_forge: candidate_url.is_none() && !owner.eq_ignore_ascii_case("HOMESERVERSLTD"), kind: kind.into(), base_url: base.into(),
         owner: selected_owner.into(), repo: selected_repo.into(), credential_host: crate::atoms::forge_credential::url_host(base),
         credential_scope_found: credential.is_some(), credential,
-        cache_dir: std::env::temp_dir().join(format!("harmonia-xenia-release-{}", unique_temp_suffix())) };
+        cache_dir: stage.0.clone() };
     let result = (|| {
         let metadata = lookup_release_metadata_with_tag_mode(&request, tag, true, candidate_url.is_some())?.ok_or("xenia-release-unavailable")?;
         if metadata.tag_name.as_deref() != Some(tag) { return Err("xenia-release-tag-changed".into()); }
@@ -1905,7 +1857,6 @@ pub(crate) fn download_xenia_release(
             sha256: inspected.digest, built_at: tag.into(), pipeline_url: metadata.url,
             env_sha: None, rustc_version: None }, bytes, identity: identity.into() })
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -1931,11 +1882,12 @@ pub(crate) fn probe_release_digest(
     let asset = asset_name.map(str::to_owned).unwrap_or_else(|| format!("{binary_name}-x86_64"));
     let sidecar = sidecar_name.map(str::to_owned).unwrap_or_else(|| format!("{asset}.sha256"));
     let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
+    let stage = FetchStage::release("harmonia-release-probe-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: "forgejo-release".into(), base_url: api_root.into(), owner: owner.into(), repo: repo.into(),
         credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found: credential.is_some(), credential,
-        cache_dir: std::env::temp_dir().join(format!("harmonia-release-probe-{}", unique_temp_suffix())),
+        cache_dir: stage.0.clone(),
     };
     let result = (|| {
         let Some(metadata) = lookup_release_metadata(&request, tag)? else { return Ok(None); };
@@ -1956,7 +1908,6 @@ pub(crate) fn probe_release_digest(
         }
         Ok(Some(digest.to_owned()))
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -1991,6 +1942,7 @@ pub(crate) fn download_release(
     let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
     let credential_scope_found = credential.is_some();
     let credential_host = crate::atoms::forge_credential::url_host(api_root);
+    let stage = FetchStage::release("harmonia-release-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: "forgejo-release".into(),
         base_url: api_root.into(),
@@ -1999,7 +1951,7 @@ pub(crate) fn download_release(
         credential,
         credential_host,
         credential_scope_found,
-        cache_dir: std::env::temp_dir().join(format!("harmonia-release-{}", unique_temp_suffix())),
+        cache_dir: stage.0.clone(),
     };
     let result: Result<Option<Download>, String> = (|| {
         let Some(release) = fetch_release_assets(&request, &tag, &asset, &sidecar)? else {
@@ -2032,7 +1984,6 @@ pub(crate) fn download_release(
             identity: identity.into(),
         }))
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     match result {
         Err(error) if !credential_scope_found => {
             let metadata_url = release_metadata_url(api_root, release_repo, &tag);
@@ -2058,10 +2009,6 @@ fn fetch_exact_pinned_asset_set(
         return Err("release-declaration-incomplete".into());
     }
     let observation = observation.filter(|seen| seen.tag == tag);
-    if observation.is_some() {
-        attest::scratch_make_dir(&request.cache_dir)
-            .map_err(|error| format!("release-cache-create-failed: {error}"))?;
-    }
     let metadata = if let Some(seen) = observation {
         seen.metadata.clone()
     } else {
@@ -2220,6 +2167,7 @@ pub(crate) fn download_pinned_engine_release_for_provider(
         "github" => ("github-release", None),
         _ => return Err(format!("release-flag-provider-unsupported provider={provider}")),
     };
+    let stage = FetchStage::release("harmonia-pinned-engine-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: kind.into(),
         base_url: api_root.into(),
@@ -2228,7 +2176,7 @@ pub(crate) fn download_pinned_engine_release_for_provider(
         credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found: credential.is_some(),
         credential,
-        cache_dir: std::env::temp_dir().join(format!("harmonia-pinned-engine-{}", unique_temp_suffix())),
+        cache_dir: stage.0.clone(),
     };
     let asset_set = vec![("harmonia-x86_64".to_owned(), "harmonia-x86_64.sha256".to_owned())];
     let result = (|| {
@@ -2250,7 +2198,6 @@ pub(crate) fn download_pinned_engine_release_for_provider(
         )?;
         Ok(Some(download))
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -2280,11 +2227,12 @@ pub(crate) fn observe_module_release_identity(
     let credential = if provider == "forgejo" {
         crate::atoms::forge_credential::credential_for_url(api_root)?
     } else if provider == "github" { None } else { return Err("release-provider-invalid".into()); };
+    let stage = FetchStage::release("harmonia-module-observe-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: format!("{provider}-release"), base_url: api_root.into(), owner: owner.into(), repo: repo.into(),
         credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found: credential.is_some(), credential,
-        cache_dir: std::env::temp_dir().join(format!("harmonia-module-observe-{}", unique_temp_suffix())),
+        cache_dir: stage.0.clone(),
     };
     let result = (|| {
         let asset_set = module_release_asset_set(component, asset_name, sidecar_name, profile);
@@ -2349,7 +2297,6 @@ pub(crate) fn observe_module_release_identity(
         Ok(Some(ReleaseObservation { source_sha, digest, tag, metadata, flag,
             sidecar_name: sidecar_name.to_owned(), sidecar, releases: observed_releases }))
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -2383,6 +2330,7 @@ pub(crate) fn download_latest_engine_release_for_assets(
     let asset_set = module_release_asset_set(component, asset_name, sidecar_name, profile);
     let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
     let credential_scope_found = credential.is_some();
+    let stage = FetchStage::release("harmonia-module-release-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: "forgejo-release".into(),
         base_url: api_root.into(),
@@ -2391,10 +2339,7 @@ pub(crate) fn download_latest_engine_release_for_assets(
         credential,
         credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found,
-        cache_dir: std::env::temp_dir().join(format!(
-            "harmonia-module-release-{}",
-            unique_temp_suffix()
-        )),
+        cache_dir: stage.0.clone(),
     };
     let result = (|| {
         if let Some(source_sha) = pinned_release_sha {
@@ -2493,7 +2438,6 @@ pub(crate) fn download_latest_engine_release_for_assets(
         }
         Ok(None)
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     match result {
         Err(error) if !credential_scope_found => {
             let metadata_url = format!(
@@ -2534,6 +2478,7 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
         return Err("fetch-artifact-pinned-release-sha-invalid".into());
     }
     let asset_set = module_release_asset_set(component, asset_name, sidecar_name, profile);
+    let stage = FetchStage::release("harmonia-github-module-release-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: "github-release".into(),
         base_url: api_root.into(),
@@ -2542,10 +2487,7 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
         credential: None,
         credential_host: None,
         credential_scope_found: false,
-        cache_dir: std::env::temp_dir().join(format!(
-            "harmonia-github-module-release-{}",
-            unique_temp_suffix()
-        )),
+        cache_dir: stage.0.clone(),
     };
     let result = (|| {
         if let Some(source_sha) = pinned_release_sha {
@@ -2594,7 +2536,6 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
         )
         .map(Some)
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result
 }
 
@@ -2766,6 +2707,7 @@ pub(crate) fn download_member_release_binary(
         None
     };
     let credential_scope_found = credential.is_some();
+    let stage = FetchStage::release("harmonia-member-release-binary-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: kind.into(),
         base_url: api_root.into(),
@@ -2774,10 +2716,7 @@ pub(crate) fn download_member_release_binary(
         credential,
         credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found,
-        cache_dir: std::env::temp_dir().join(format!(
-            "harmonia-member-release-binary-{}",
-            unique_temp_suffix()
-        )),
+        cache_dir: stage.0.clone(),
     };
     let result = (|| {
         let expected_source_sha = expected_flag
@@ -2873,7 +2812,6 @@ pub(crate) fn download_member_release_binary(
         }
         Ok(Some(download))
     })();
-    let _ = attest::scratch_remove_tree(&request.cache_dir);
     result.map_err(|error| {
         let target_url = if provider == "github" {
             format!(
@@ -3035,15 +2973,13 @@ fn lookup_published_releases(request: &ReleaseRequest) -> Result<Vec<PublishedRe
         "{api}/repos/{}/{}/releases",
         request.owner, request.repo
     );
-    attest::scratch_make_dir(&request.cache_dir)
-        .map_err(|error| format!("release-cache-create-failed: {error}"))?;
     let mut releases = Vec::new();
     for page in 1..=RELEASE_LIST_MAX_PAGES {
         let page_url = format!("{url}?limit={RELEASE_LIST_PAGE_SIZE}&page={page}");
         let path = request
             .cache_dir
             .join(format!(".release-list-{}", unique_temp_suffix()));
-        let args = inspection_curl_args(&page_url, &path.to_string_lossy());
+        let args = inspection_curl_args(&page_url, &path.to_string_lossy())?;
         let mut args = args;
         args.extend(["-w".into(), "%{http_code}".into()]);
         let response = memo_curl(&page_url, &path, &args, request.credential_for_url(&page_url), true, request.own_forge_for_url(&page_url))?;
