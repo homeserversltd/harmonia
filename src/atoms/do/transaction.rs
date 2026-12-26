@@ -427,7 +427,7 @@ pub(crate) fn try_acquire_homeconsole_update_lock(
 }
 }
 
-use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TransactionCensus {
@@ -517,36 +517,6 @@ pub(crate) fn finish_shadow_rollback(rollback_error: &mut Option<String>, pointe
     if rollback_error.is_none() && pointer_errors.is_empty() {
         *rollback_error = super::ritual::mark_shadow_closing().err();
     }
-}
-
-pub(crate) fn write_transaction_rollback_receipt(
-    receipt_dir: &Path,
-    txn: &ProjectionTransaction,
-    mut receipt: TransactionReceipt,
-    failed_step: &str,
-    pointer_restores: &[crate::known_good_ledger::KnownGoodPointerRestore],
-) -> Result<(), String> {
-    let pointer_errors = pointer_restore_errors(pointer_restores);
-    let mut rollback_errors = txn.rollback_errors.clone();
-    rollback_errors.extend(pointer_errors.iter().cloned());
-    if !pointer_errors.is_empty() {
-        receipt.state = TransactionState::RollbackIncomplete;
-    }
-    let mint = crate::atoms::attest::committed_syzygy_mint_with_sudoers(
-        receipt_dir,
-        &receipt,
-        &txn.sealed.sudoers_fragments,
-        &txn.sealed.snapshot.roots,
-    );
-    crate::atoms::attest::write_transaction_rollback_receipt(
-        receipt_dir,
-        &receipt,
-        &mint,
-        Some(failed_step),
-        &txn.restored_paths,
-        pointer_restores,
-        &rollback_errors,
-    )
 }
 
 // The capture, commit, and rollback primitives are implemented in the ritual.

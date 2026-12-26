@@ -256,6 +256,7 @@ pub(crate) fn execute_validated_step_with_source(
                 active_lane,
                 module_changed_before_step,
                 invocation,
+                crate::bands::config_propose::accept::project_command_proposal,
             )
         }
         ("artifact-lock", "verify") => {
@@ -278,6 +279,7 @@ pub(crate) fn execute_validated_step_with_source(
             module_dir,
             software_apply,
             invocation,
+            crate::interactables::household_zone::require_follow_mode,
         ),
         ("files", _) => crate::bands::managed_files::execute_validated_step(
             step,

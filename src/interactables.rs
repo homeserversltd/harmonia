@@ -1,8 +1,9 @@
 use serde_json::Value;
 use std::path::Path;
 
-pub(crate) const FEED_SCHEMA: &str = "harmonia.config_proposals.feed.v1";
-pub(crate) const LEGACY_FEED_SCHEMA: &str = "harmonia.interactables.feed.v1";
+pub(crate) use crate::atoms::attest::proposal_feed::{
+    DriftSummary, Interactable, InteractablesFeed, make_feed,
+};
 const HOUSEHOLD_TRUST_RENEW_RECEIPT: &str =
     "harmonia.interactables.household_trust_renew.receipt.v1";
 pub(crate) mod homeserver_clock_utc {
@@ -119,7 +120,6 @@ pub(crate) mod household_zone {
     }
 }
 pub(crate) use crate::bands::config_propose::json_key;
-pub(crate) use crate::bands::config_propose::accept::{retire_command_proposal, refresh_command_proposal};
 
 pub(crate) fn is_ruyi_born_kind(kind: &str) -> bool {
     matches!(
@@ -134,7 +134,7 @@ pub(crate) fn operator_hand() -> OperatorHand {
     OperatorHand(())
 }
 
-pub(crate) use crate::bands::config_propose::catalog::{ActionOutcome, DriftSummary, Interactable, InteractablesFeed, RecognitionCandidate, RecognitionResult, normalized_line_score, recognize_against_known_goods, make_feed, load_feed, load_feed_raw, ruyi_born_proposals, pending_config_proposal_count, list_value, silence_value, inspect_value, run_value};
+pub(crate) use crate::bands::config_propose::catalog::{ActionOutcome, RecognitionCandidate, RecognitionResult, normalized_line_score, recognize_against_known_goods, load_feed, load_feed_raw, ruyi_born_proposals, pending_config_proposal_count, list_value, silence_value, inspect_value, run_value};
 
 pub(crate) const CATALOG_POLICY: crate::bands::config_propose::catalog::CatalogPolicy = crate::bands::config_propose::catalog::CatalogPolicy {
     silence_schema: "harmonia.interactables.silence.receipt.v1",
@@ -300,7 +300,7 @@ const RUYI_POLICY: Policy = Policy {
     module: |profile| profile.caduceus_module_id(),
     dns_module: |profile| profile.dns_module_id(),
     package_lane: rust_package_manager_lane,
-    port: crate::bands::stage_profile::read_device_caduceus_seat_port,
+    port: crate::atoms::ask::device_config::read_device_caduceus_seat_port,
     perspective: crate::atoms::ask::ruyi::read_perspective,
     routed_host: crate::atoms::ask::ruyi::registrant::routed_host,
     post: crate::tools::staff::post_household_trust_fetch_authorized,

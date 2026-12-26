@@ -1,11 +1,7 @@
 use super::*;
 
 pub(crate) const ENGINE_INSTALL_BIN: &str = "/usr/local/bin/harmonia";
-pub(crate) const ENGINE_SOURCE_ROOT: &str = "/var/lib/harmonia/engine-source";
-
-pub(crate) fn engine_source_root() -> PathBuf {
-    PathBuf::from(ENGINE_SOURCE_ROOT)
-}
+pub(crate) use crate::bands::source_authority::engine_source_root;
 
 pub(super) const HARMONIA_BUILD_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub(super) const HARMONIA_BUILD_SHA_ENV: &str = "HARMONIA_BUILD_SHA";

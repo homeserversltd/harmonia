@@ -1,5 +1,3 @@
-use crate::bands::stage_profile::groups::load_profile;
-use crate::Profile;
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -164,7 +162,7 @@ pub(crate) fn observe_asserted_profile(asserted_profile: &str) -> Result<(), Str
     Ok(())
 }
 
-pub(crate) fn observe_certificate_profile() -> Result<(Profile, PathBuf), String> {
+pub(crate) fn observe_certificate_profile_path() -> Result<(String, PathBuf), String> {
     let certificate = load_certificate()?;
     let profile_id = normalize_profile_id(certificate.kernel.profile.trim()).to_string();
     if profile_id.is_empty()
@@ -189,17 +187,5 @@ pub(crate) fn observe_certificate_profile() -> Result<(Profile, PathBuf), String
         ));
     }
     let profile_path = profile_dir.join("index.json");
-    let profile = load_profile(&profile_path).map_err(|err| {
-        format!(
-            "device-profile-profile-read-failed {}: {err}",
-            profile_path.display()
-        )
-    })?;
-    if profile.id != profile_id {
-        return Err(format!(
-            "device-profile-certificate-profile-id-mismatch certificate={} profile_file={}",
-            profile_id, profile.id
-        ));
-    }
-    Ok((profile, profile_path))
+    Ok((profile_id, profile_path))
 }

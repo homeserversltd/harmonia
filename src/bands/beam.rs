@@ -280,8 +280,8 @@ pub(crate) fn finalize_beam_after_health(
         }
     }
     let mut receipt = receipt.expect("beam finalization performs five-read loop");
-    receipt.authorization = authorization.map_or(BeamAuthorizationReceipt::None, |held| {
-        held.receipt_authorization()
+    receipt.authorization = authorization.map_or(BeamAuthorizationReceipt::None, |_| {
+        BeamAuthorizationReceipt::TripleLadder
     });
     let value = serde_json::to_value(&receipt)
         .map_err(|error| format!("beam-receipt-serialize-failed: {error}"))?;

@@ -418,7 +418,7 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>, pretty: bool) ->
         "toolbelt" => toolbelt_payload(),
         "explain" => explain_payload(),
         "touch/check" => touch_payload(&envelope),
-        "update-check" => crate::atoms::ask::update_check::observe_value(),
+        "update-check" => crate::bands::update_check::observe_value(),
         "ruyi/show" => crate::ruyi_show_value(),
         "ruyi/announce" => {
             let invocation = crate::invocation_face::staff_start();

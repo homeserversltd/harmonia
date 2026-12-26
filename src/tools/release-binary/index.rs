@@ -336,6 +336,8 @@ fn write_exhaustion_receipt(receipt_dir: &Path, value: &Value) -> Result<(), Str
     crate::write_json(&receipt_dir.join("module-artifact-exhaustion.json"), value)
 }
 
+type ResolveBinary = fn(&str, &str) -> Result<(crate::atoms::ask::member_flag::Observation, Value), String>;
+
 pub(crate) fn execute(
     args: &BTreeMap<String, Value>,
     receipt_dir: &Path,
@@ -344,9 +346,10 @@ pub(crate) fn execute(
     module_id: &str,
     routine_id: Option<&str>,
     step_id: &str,
+    resolve_binary: ResolveBinary,
 ) -> Result<crate::OperationOutcome, String> {
     let (outcome, outputs) = execute_with_outputs(
-        args, receipt_dir, apply, invocation, module_id, routine_id, step_id,
+        args, receipt_dir, apply, invocation, module_id, routine_id, step_id, resolve_binary,
     )?;
     let verified_current = outputs.get("verified_current").and_then(Value::as_bool) == Some(true);
     let committed = apply && outcome.ok && (!outcome.skipped || verified_current);
@@ -374,9 +377,10 @@ pub(crate) fn execute_with_outputs(
     module_id: &str,
     routine_id: Option<&str>,
     step_id: &str,
+    resolve_binary: ResolveBinary,
 ) -> Result<(crate::OperationOutcome, BTreeMap<String, Value>), String> {
     let mut receipt = None;
-    let outcome = execute_inner(args, receipt_dir, apply, invocation, module_id, routine_id, step_id, &mut receipt)?;
+    let outcome = execute_inner(args, receipt_dir, apply, invocation, module_id, routine_id, step_id, &mut receipt, resolve_binary)?;
     project_outputs(args, outcome, receipt)
 }
 
@@ -491,6 +495,7 @@ fn execute_inner(
     routine_id: Option<&str>,
     step_id: &str,
     receipt: &mut Option<Value>,
+    resolve_binary: ResolveBinary,
 ) -> Result<crate::OperationOutcome, String> {
     let (component, asset, path, mode, observed) = match prepare_target(args, receipt_dir, module_id, routine_id, step_id, receipt)? {
         PreparedTarget::Skipped(outcome) => return Ok(outcome),
@@ -501,13 +506,7 @@ fn execute_inner(
         Some(Value::String(user)) if !user.is_empty() => return Err("release-binary-service-user-requires-pinned-release".into()),
         Some(_) => return Err("release-binary-service-user-invalid".into()),
     }
-    let seat = crate::atoms::ask::mint_seats::at_start()
-        .release_flag
-        .as_ref()
-        .map_err(|error| format!("release-binary-release-flag-seat-unavailable: {error}"))?;
-    let binary_observation =
-        crate::atoms::ask::member_flag::resolve_binary_component(component, asset, seat);
-    let release_evidence = binary_observation.evidence();
+    let (binary_observation, release_evidence) = resolve_binary(component, asset)?;
     let post_resolution_observed = stable_installed_observation(path)?;
     if post_resolution_observed != observed {
         return Err("release-binary-standing-target-changed-during-resolution".into());

@@ -89,14 +89,7 @@ fn stamp() -> String {
         .map(|d| d.as_secs().to_string())
         .unwrap_or_else(|_| "0".into())
 }
-pub(crate) fn iso8601_now() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let timestamp = seconds.min(i64::MAX as u64) as libc::time_t;
-    crate::atoms::os::utc_timestamp(timestamp).unwrap_or_else(|| "1970-01-01T00:00:00Z".into())
-}
+pub(crate) use crate::atoms::os::iso8601_now;
 enum ConfigAncestor {
     Generated,
     Unnamed,

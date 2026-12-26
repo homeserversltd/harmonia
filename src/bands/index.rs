@@ -17,6 +17,10 @@ pub(crate) mod update_dispatch;
 pub(crate) mod transaction;
 pub(crate) mod source_authority;
 pub(crate) mod intent_walk;
+mod member_flag;
+mod release_candidates;
+mod syzygy_mint;
+pub(crate) mod update_check;
 pub(crate) use intent_walk::run_single_intent_breath;
 #[path = "report-home/index.rs"]
 pub(crate) mod report_home;

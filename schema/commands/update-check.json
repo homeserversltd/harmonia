@@ -68,7 +68,7 @@
     "struck": "Checks without applying updates. It may refresh apt lists on Debian or a temporary package database on Arch.",
     "done": "Observes readable module steps and package candidates; when package updates need comparison it refreshes apt lists or an Arch scratch database, removes Arch scratch state, and never installs/upgrades packages or writes appliance configuration.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.update.check.v1 payload.",
-    "home": "Public harmonia. File schema/commands/update-check.json; source src/atoms/ask/update_check.rs:49-79, 99-239; src/command_envelope/dispatch.rs."
+    "home": "Public harmonia. File schema/commands/update-check.json; source src/bands/update_check.rs; src/command_envelope/dispatch.rs."
   },
   "index_refresh": "apt-lists-or-pacman-scratch",
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

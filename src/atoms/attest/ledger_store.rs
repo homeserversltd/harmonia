@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use super::proposal_feed::{FEED_SCHEMA, Interactable, InteractablesFeed, LEGACY_FEED_SCHEMA, make_feed};
 use crate::ledger::{ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
 const ENTRY: &str = "harmonia.ledger.entry.v1";
 const PAGE: &str = "caduceus.receipts.ledger.v1";
@@ -217,10 +218,10 @@ fn migrate_proposal_documents(connection: &Connection, database: &Path) -> Resul
     let legacy = database.parent().unwrap_or_else(|| Path::new(".")).join(LEGACY_FILE);
     let imported = match crate::atoms::ask::read_regular_nofollow_optional(&legacy)? {
         None => None,
-        Some(bytes) => match serde_json::from_slice::<crate::interactables::InteractablesFeed>(&bytes) {
+        Some(bytes) => match serde_json::from_slice::<InteractablesFeed>(&bytes) {
             Err(_) => None, // An unparseable feed imports nothing, never a refusal.
-            Ok(feed) if feed.schema == crate::interactables::FEED_SCHEMA
-                || feed.schema == crate::interactables::LEGACY_FEED_SCHEMA => Some(feed),
+            Ok(feed) if feed.schema == FEED_SCHEMA
+                || feed.schema == LEGACY_FEED_SCHEMA => Some(feed),
             Ok(feed) => return Err(format!("legacy-feed-schema-unsupported {}", feed.schema)),
         },
     };
@@ -286,7 +287,7 @@ fn proposal_feed_id(path: &Path) -> String {
     format!("harmonia-feed-{:x}", Sha256::digest(path.as_os_str().as_bytes()))
 }
 
-fn stored_reference(item: &crate::interactables::Interactable) -> Option<String> {
+fn stored_reference(item: &Interactable) -> Option<String> {
     item.reference_source_path.as_ref().map(|path| path.to_string_lossy().into_owned())
 }
 
@@ -431,7 +432,7 @@ pub(crate) fn record(
             "profile_id": profile.id, "module_version": module_version,
             "ok": entry.ok, "changed": entry.changed, "operation_count": entry.operation_count,
             "first_missing_signal": first_missing_signal,
-            "recorded_at": crate::bands::config_propose::iso8601_now(),
+            "recorded_at": crate::atoms::os::iso8601_now(),
             "receipt_ref": receipt_ref, "profile_identity": profile_identity,
             "step": failed_step, "error": error,
         });
@@ -582,7 +583,7 @@ fn upsert_config_row(connection: &Connection, feed_id: &str, proposal: &ConfigPr
     Ok(())
 }
 
-fn project_proposal_rows(connection: &Connection, feed_id: &str, feed: &crate::interactables::InteractablesFeed) -> Result<(), String> {
+fn project_proposal_rows(connection: &Connection, feed_id: &str, feed: &InteractablesFeed) -> Result<(), String> {
     for (position, item) in feed.interactables.iter().enumerate() {
         upsert_proposal_row(connection, feed_id, item)?;
         set_proposal_position(connection, feed_id, &item.id, position)?;
@@ -613,7 +614,7 @@ fn set_proposal_position(connection: &Connection, feed_id: &str, id: &str, posit
     Ok(())
 }
 
-fn upsert_proposal_row(connection: &Connection, feed_id: &str, item: &crate::interactables::Interactable) -> Result<(), String> {
+fn upsert_proposal_row(connection: &Connection, feed_id: &str, item: &Interactable) -> Result<(), String> {
     connection.execute(
         "INSERT INTO proposals(feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run,document)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
@@ -630,12 +631,12 @@ fn upsert_proposal_row(connection: &Connection, feed_id: &str, item: &crate::int
     Ok(())
 }
 
-pub(crate) fn load_proposals_on(connection: &Connection) -> Result<crate::interactables::InteractablesFeed, String> {
+pub(crate) fn load_proposals_on(connection: &Connection) -> Result<InteractablesFeed, String> {
     let has_document: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proposals') WHERE name='document')",
         [], |row| row.get(0),
     ).map_err(database_error)?;
-    if !has_document { return Ok(crate::interactables::make_feed(Vec::new())); }
+    if !has_document { return Ok(make_feed(Vec::new())); }
     let mut query = connection.prepare(
         "SELECT document,silenced,has_run FROM proposals WHERE feed_id=?1 AND document IS NOT NULL ORDER BY position IS NULL,position,rowid"
     ).map_err(database_error)?;
@@ -643,16 +644,16 @@ pub(crate) fn load_proposals_on(connection: &Connection) -> Result<crate::intera
     let mut items = Vec::new();
     while let Some(row) = rows.next().map_err(database_error)? {
         let document: String = row.get(0).map_err(database_error)?;
-        let mut item: crate::interactables::Interactable = serde_json::from_str(&document)
+        let mut item: Interactable = serde_json::from_str(&document)
             .map_err(|error| format!("interactable-document-invalid: {error}"))?;
         item.silenced = row.get(1).map_err(database_error)?;
         item.has_run = row.get(2).map_err(database_error)?;
         items.push(item);
     }
-    Ok(crate::interactables::make_feed(items))
+    Ok(make_feed(items))
 }
 
-pub(crate) fn load_proposal_on(connection: &Connection, id: &str) -> Result<Option<crate::interactables::Interactable>, String> {
+pub(crate) fn load_proposal_on(connection: &Connection, id: &str) -> Result<Option<Interactable>, String> {
     let has_document: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proposals') WHERE name='document')",
         [], |row| row.get(0),
@@ -663,7 +664,7 @@ pub(crate) fn load_proposal_on(connection: &Connection, id: &str) -> Result<Opti
         params![PROPOSAL_FEED,id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).optional().map_err(database_error)?;
     row.map(|(document, silenced, has_run)| {
-        let mut item: crate::interactables::Interactable = serde_json::from_str(&document)
+        let mut item: Interactable = serde_json::from_str(&document)
             .map_err(|error| format!("interactable-document-invalid: {error}"))?;
         item.silenced = silenced;
         item.has_run = has_run;
@@ -671,14 +672,14 @@ pub(crate) fn load_proposal_on(connection: &Connection, id: &str) -> Result<Opti
     }).transpose()
 }
 
-pub(crate) fn load_proposal(id: &str) -> Result<Option<crate::interactables::Interactable>, String> {
+pub(crate) fn load_proposal(id: &str) -> Result<Option<Interactable>, String> {
     match reader()? {
         Some(connection) => load_proposal_on(&connection, id),
         None => Ok(None),
     }
 }
 
-pub(crate) fn set_proposal_silence_on(connection: &Connection, item: &crate::interactables::Interactable) -> Result<(), String> {
+pub(crate) fn set_proposal_silence_on(connection: &Connection, item: &Interactable) -> Result<(), String> {
     let document = serde_json::to_string(item).map_err(|error| error.to_string())?;
     connection.execute("UPDATE proposals SET silenced=?1, document=?2 WHERE feed_id=?3 AND id=?4 AND document IS NOT NULL",
         params![item.silenced,document,PROPOSAL_FEED,item.id]).map_err(database_error)?;
@@ -721,10 +722,10 @@ pub(crate) fn has_proposal_kind(kind: &str) -> Result<bool, String> {
         params![PROPOSAL_FEED,kind], |row| row.get(0)).map_err(database_error)
 }
 
-pub(crate) fn load_proposals() -> Result<crate::interactables::InteractablesFeed, String> {
+pub(crate) fn load_proposals() -> Result<InteractablesFeed, String> {
     match reader()? {
         Some(connection) => load_proposals_on(&connection),
-        None => Ok(crate::interactables::make_feed(Vec::new())),
+        None => Ok(make_feed(Vec::new())),
     }
 }
 
@@ -1033,7 +1034,7 @@ pub(crate) fn with_proposal_transaction<T>(operation: impl FnOnce(&Connection) -
 }
 
 pub(crate) fn save_proposals_on(
-    connection: &Connection, feed: &crate::interactables::InteractablesFeed, config: &[ConfigProposal],
+    connection: &Connection, feed: &InteractablesFeed, config: &[ConfigProposal],
 ) -> Result<(), String> {
     let mut visible = feed.clone();
     visible.receipts.clear();

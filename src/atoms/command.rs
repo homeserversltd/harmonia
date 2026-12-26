@@ -1086,6 +1086,18 @@ fn redact(text: &str, redactions: &BTreeSet<String>) -> String {
     })
 }
 
+/// Evidence delivered to proposal policy before recording the command receipt.
+pub(crate) struct ProposalObservation<'a> {
+    pub(crate) source_module_dir: &'a Path,
+    pub(crate) module_id: &'a str,
+    pub(crate) step: &'a crate::tools::ladder::ValidatedStep,
+    pub(crate) probe: &'a CmdResult,
+    pub(crate) expected_stdout: &'a str,
+    pub(crate) observation_ok: bool,
+}
+
+type ProjectProposal = fn(ProposalObservation<'_>) -> Result<(), String>;
+
 fn execute_command_proposal(
     step: &crate::tools::ladder::ValidatedStep,
     module_dir: &Path,
@@ -1094,6 +1106,7 @@ fn execute_command_proposal(
     requested_lane: Option<&str>,
     active_lane: Option<&str>,
     step_bearer: &CommandBearer,
+    project_proposal: ProjectProposal,
 ) -> Result<crate::OperationOutcome, String> {
     let observation = step
         .args
@@ -1165,23 +1178,9 @@ fn execute_command_proposal(
     let observation_ok = probe.ok
         && probe.code == expected_code
         && !output_truncated;
-    if !observation_ok {
-        crate::interactables::retire_command_proposal(
-            module_id,
-            &step.step_id,
-        )?;
-    } else {
-        crate::interactables::refresh_command_proposal(
-            &crate::ledger::database_path(),
-            &source_module_dir.join("manifest.json"),
-            module_id,
-            &step.step_id,
-            &step.args,
-            probe.code,
-            &probe.stdout,
-            expected_stdout,
-        )?;
-    }
+    project_proposal(ProposalObservation {
+        source_module_dir, module_id, step, probe: &probe, expected_stdout, observation_ok,
+    })?;
     crate::receipts::write_command_receipt_with_policy_and_bearer(
         module_dir,
         &step.step_id,
@@ -1228,10 +1227,11 @@ pub(crate) fn execute_validated_step(
     active_lane: Option<&str>,
     module_changed_before_step: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    project_proposal: ProjectProposal,
 ) -> Result<crate::OperationOutcome, String> {
     execute_validated_step_inner(
         step, module_dir, source_module_dir, apply, active_lane,
-        module_changed_before_step, invocation, true, None,
+        module_changed_before_step, invocation, true, None, Some(project_proposal),
     )
 }
 
@@ -1242,7 +1242,7 @@ pub(crate) fn execute_validated_step_without_receipt_files(
 ) -> Result<crate::OperationOutcome, String> {
     execute_validated_step_inner(
         step, Path::new("."), source_module_dir, true, None, false,
-        invocation, false, None,
+        invocation, false, None, None,
     )
 }
 
@@ -1264,7 +1264,7 @@ pub(crate) fn execute_validated_step_after_config_acceptance(
     let mut receipt = serde_json::Value::Null;
     let outcome = execute_validated_step_inner(
         step, Path::new("."), source_module_dir, true, active_lane, true,
-        invocation, false, Some(&mut receipt),
+        invocation, false, Some(&mut receipt), None,
     )?;
     if receipt.is_null() {
         receipt = serde_json::json!({
@@ -1285,6 +1285,7 @@ fn execute_validated_step_inner(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     persist_receipt_files: bool,
     receipt_reply: Option<&mut serde_json::Value>,
+    project_proposal: Option<ProjectProposal>,
 ) -> Result<crate::OperationOutcome, String> {
     if step.permutation == "act" {
         if let Some(path) = crate::tools::routine::command_skip_if_absent(&step.args)? {
@@ -1319,6 +1320,7 @@ fn execute_validated_step_inner(
             requested_lane,
             active_lane,
             &step_bearer,
+            project_proposal.ok_or("command-proposal-policy-unavailable")?,
         );
     }
     let is_act = step.permutation == "act";

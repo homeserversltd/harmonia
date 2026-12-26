@@ -356,7 +356,7 @@ fn execute_with_module_provenance(
             crate::known_good_ledger::sha256_file(installed_binary).ok()
         };
         let (download, candidate_receipts, current_identity) =
-            crate::bands::renew_self::download_module_release_candidates(
+            crate::bands::release_candidates::download_module_release_candidates(
                 component,
                 resolution,
                 &asset_name,

@@ -16,12 +16,13 @@ pub(crate) fn run(
     request: &Request<'_>,
     apply: bool,
     invocation: Option<atoms::r#do::InvocationKey>,
+    require_follow_mode: fn() -> Result<(), String>,
 ) -> Result<CmdResult, String> {
     if !apply {
         return Ok(crate::tools::household_time::planned(request.operation));
     }
     if request.operation == "watch-and-set" {
-        if let Err(reason) = crate::interactables::household_zone::require_follow_mode() {
+        if let Err(reason) = require_follow_mode() {
             return Ok(crate::tools::household_time::preserved(&reason, CmdResult {
                 ok: false, code: -1, stdout: String::new(), stderr: String::new(),
             }));
@@ -76,7 +77,7 @@ pub(crate) fn run(
             };
     let act = |authorization: crate::atoms::comparison::ActionAuthorization, current: &crate::atoms::ask::set_clock::ClockObservation| {
                 if request.operation == "watch-and-set" {
-                    if let Err(reason) = crate::interactables::household_zone::require_follow_mode() {
+                    if let Err(reason) = require_follow_mode() {
                         return Ok(crate::tools::household_time::preserved(&reason, CmdResult {
                             ok: false, code: -1, stdout: String::new(), stderr: String::new(),
                         }));
@@ -174,6 +175,7 @@ pub(crate) fn execute(
     args: &std::collections::BTreeMap<String, serde_json::Value>,
     apply: bool,
     invocation: Option<atoms::r#do::InvocationKey>,
+    require_follow_mode: fn() -> Result<(), String>,
 ) -> Result<crate::OperationOutcome, String> {
     let timeout = args
         .get("timeout_secs")
@@ -197,7 +199,7 @@ pub(crate) fn execute(
         }),
         timeout_secs: timeout,
     };
-    let result = run(&request, apply, invocation)?;
+    let result = run(&request, apply, invocation, require_follow_mode)?;
     let changed = serde_json::from_str::<serde_json::Value>(&result.stdout)
         .ok()
         .and_then(|v| v.get("changed").and_then(serde_json::Value::as_bool))
@@ -229,6 +231,7 @@ pub(crate) fn execute_validated_step(
     module_dir: &Path,
     apply: bool,
     invocation: Option<atoms::r#do::InvocationKey>,
+    require_follow_mode: fn() -> Result<(), String>,
 ) -> Result<crate::OperationOutcome, String> {
     crate::tools::household_time::validate_ladder_args(&step.permutation, &step.args)?;
     execute(
@@ -238,6 +241,7 @@ pub(crate) fn execute_validated_step(
         &step.args,
         apply,
         invocation,
+        require_follow_mode,
     )
 }
 

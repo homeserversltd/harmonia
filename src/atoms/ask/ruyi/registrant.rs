@@ -25,7 +25,7 @@ fn service_token(value: &Value) -> bool {
 
 impl DeclaredServices {
     pub(crate) fn read() -> Self {
-        match crate::bands::stage_profile::read_device_ruyi_service_inputs() {
+        match crate::atoms::ask::device_config::read_device_ruyi_service_inputs() {
             Ok((services, local_ai)) => Self::from_inputs(services, local_ai),
             Err(_) => Self { entries: Vec::new(), first_invalid: Some("services".into()) },
         }
@@ -120,7 +120,7 @@ impl Seats {
 }
 
 pub(crate) fn port() -> Option<u16> {
-    crate::bands::stage_profile::read_device_caduceus_seat_port()
+    crate::atoms::ask::device_config::read_device_caduceus_seat_port()
         .ok()
         .flatten()
 }
@@ -129,7 +129,7 @@ pub(crate) fn port() -> Option<u16> {
 /// Absence and malformed declarations remain absence; the registrant never
 /// invents the factory default.
 pub(crate) fn caduceus_port() -> Option<u16> {
-    let bind = crate::bands::stage_profile::read_device_caduceus_bind()
+    let bind = crate::atoms::ask::device_config::read_device_caduceus_bind()
         .ok()
         .flatten()?;
     let base = crate::atoms::ask::caduceus_door::resolve_bind(&bind).ok()?;

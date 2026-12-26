@@ -1,8 +1,10 @@
-use super::*;
+//! Shared release-candidate policy and receipts for engine, module, and member acquisition.
+use super::source_authority::engine_source_root;
+use serde_json::{json, Value};
 
 /// Canonicalize only the estate Forgejo URL forms that are allowed to reach
 /// the fixed-custody Git tool. Public HTTPS remains opaque and unchanged.
-pub(crate) fn canonicalize_git_candidate(url: &str) -> Result<String, String> {
+fn canonicalize_git_candidate(url: &str) -> Result<String, String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("git-candidate-url-empty".into());
@@ -37,7 +39,7 @@ pub(crate) fn canonicalize_git_candidate(url: &str) -> Result<String, String> {
     Ok(format!("https://git.home.arpa/{path}"))
 }
 
-pub(super) fn release_identity_from_candidate(locator: &str) -> Result<(String, String), String> {
+fn release_identity_from_candidate(locator: &str) -> Result<(String, String), String> {
     let canonical = canonicalize_git_candidate(locator)?;
     let (scheme, rest) = canonical
         .split_once("://")
@@ -99,7 +101,7 @@ pub(super) struct EngineReleaseSource {
     pub(super) repository: String,
 }
 
-pub(super) fn github_release_repository_from_candidate(locator: &str) -> Result<String, String> {
+fn github_release_repository_from_candidate(locator: &str) -> Result<String, String> {
     let locator = locator.trim();
     let path = if let Some(rest) = locator.strip_prefix("https://") {
         let (authority, path) = rest
@@ -162,7 +164,7 @@ pub(super) fn github_release_repository_from_candidate(locator: &str) -> Result<
     Ok(format!("{owner}/{repo}"))
 }
 
-pub(super) fn engine_release_api_root(
+fn engine_release_api_root(
     provider: EngineReleaseProvider,
     production_root: &str,
 ) -> Result<String, String> {
@@ -199,7 +201,7 @@ pub(super) fn engine_release_source_for_candidate(
     })
 }
 
-pub(super) fn engine_release_candidate_receipt(
+fn engine_release_candidate_receipt(
     index: usize,
     candidate: &crate::atoms::git_artifact::SourceCandidate,
     provider: Option<&str>,
@@ -250,15 +252,15 @@ pub(super) enum ReleaseCandidateReceiptMode {
 
 pub(super) struct ReleaseCandidateProbe {
     pub(super) download: Option<crate::atoms::ask::fetch_artifact::Download>,
-    pub(super) selected_flag: Option<Value>,
+    selected_flag: Option<Value>,
     pub(super) receipts: Vec<Value>,
-    pub(super) refusals: Vec<Value>,
-    pub(super) malformed_flags: usize,
-    pub(super) credential: &'static str,
-    pub(super) had_unresolvable_refusal: bool,
+    refusals: Vec<Value>,
+    malformed_flags: usize,
+    credential: &'static str,
+    had_unresolvable_refusal: bool,
 }
 
-pub(super) struct MemberReleaseCandidateAttempt {
+struct MemberReleaseCandidateAttempt {
     selected_flag: Option<Value>,
     download: Option<crate::atoms::ask::fetch_artifact::Download>,
     source_sha: Option<String>,
@@ -272,7 +274,7 @@ pub(super) struct MemberReleaseCandidateAttempt {
     had_unresolvable_refusal: bool,
 }
 
-pub(super) fn member_release_candidate_target(
+fn member_release_candidate_target(
     source: &EngineReleaseSource,
     pinned_release_sha: Option<&str>,
 ) -> String {
@@ -290,7 +292,7 @@ pub(super) fn member_release_candidate_target(
     }
 }
 
-pub(super) fn member_release_refusal(
+fn member_release_refusal(
     candidate_locator: &str,
     provider: &str,
     tag: Option<&str>,
@@ -310,7 +312,7 @@ pub(super) fn member_release_refusal(
     })
 }
 
-pub(super) fn member_release_unresolvable(signal: &str) -> bool {
+fn member_release_unresolvable(signal: &str) -> bool {
     let lower = signal.to_ascii_lowercase();
     [
         "credential-missing",
@@ -328,7 +330,7 @@ pub(super) fn member_release_unresolvable(signal: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-pub(super) fn attempt_member_release_candidate(
+fn attempt_member_release_candidate(
     component: &str,
     candidate_locator: &str,
     source: &EngineReleaseSource,
@@ -632,7 +634,7 @@ pub(super) fn attempt_member_release_candidate(
     }
 }
 
-pub(super) fn module_release_candidate_receipt(
+fn module_release_candidate_receipt(
     index: usize,
     candidate: &crate::atoms::git_artifact::SourceCandidate,
     candidate_name: &str,
@@ -1195,7 +1197,7 @@ pub(crate) fn download_module_release_candidates(
     (probe.download, probe.receipts, None)
 }
 
-pub(super) fn download_engine_release_for_preflight(
+fn download_engine_release_for_preflight(
     component: &str,
     source: &EngineReleaseSource,
     pinned_release_sha: Option<&str>,

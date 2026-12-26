@@ -8,7 +8,33 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(crate) fn retire_command_proposal(module_id: &str, step_id: &str) -> Result<(), String> {
+pub(crate) fn project_command_proposal(
+    observation: crate::atoms::command::ProposalObservation<'_>,
+) -> Result<(), String> {
+    let crate::atoms::command::ProposalObservation {
+        source_module_dir, module_id, step, probe, expected_stdout, observation_ok,
+    } = observation;
+    if !observation_ok {
+        retire_command_proposal(
+            module_id,
+            &step.step_id,
+        )?;
+    } else {
+        refresh_command_proposal(
+            &crate::ledger::database_path(),
+            &source_module_dir.join("manifest.json"),
+            module_id,
+            &step.step_id,
+            &step.args,
+            probe.code,
+            &probe.stdout,
+            expected_stdout,
+        )?;
+    }
+    Ok(())
+}
+
+fn retire_command_proposal(module_id: &str, step_id: &str) -> Result<(), String> {
     let path = crate::ledger::database_path();
     let feed = load_feed(&path)?;
     let remove_ids = feed
@@ -38,7 +64,7 @@ pub(crate) fn retire_command_proposal(module_id: &str, step_id: &str) -> Result<
     Ok(())
 }
 
-pub(crate) fn refresh_command_proposal(
+fn refresh_command_proposal(
     path: &Path,
     manifest_path: &Path,
     module_id: &str,

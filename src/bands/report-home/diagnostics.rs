@@ -61,13 +61,17 @@ pub(crate) fn ruyi_show_value() -> Result<serde_json::Value, String> {
 pub(crate) fn ruyi_announce_value(invocation: Option<&crate::Invocation>) -> Result<serde_json::Value, String> {
     use crate::atoms::attest::ruyi::{self, RuyiPreparation, RuyiPutStage};
     let key = invocation.and_then(crate::Invocation::key).copied();
-    let row = match ruyi::prepare_announce()? {
+    let row = match ruyi::prepare_announce(crate::bands::stage_profile::resolve_certificate_profile)? {
         RuyiPreparation::Terminal(value) => value,
         RuyiPreparation::Prepared(prepared) => {
             let fetch = prepared.fetch_plan.as_ref().map(|plan| {
                 crate::tools::staff::fetch_household_trust_enveloped(key, &plan.server, false)
             });
-            match ruyi::stage_put(prepared, fetch)? {
+            match ruyi::stage_put(
+                prepared, fetch,
+                crate::interactables::reconcile_ruyi_with_household_trust,
+                crate::interactables::ruyi_born_proposals,
+            )? {
                 RuyiPutStage::Terminal(value) => value,
                 RuyiPutStage::Pending(pending) => {
                     let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.url, &pending.bytes);

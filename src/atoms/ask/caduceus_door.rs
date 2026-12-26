@@ -9,7 +9,7 @@ static BASE: OnceLock<Result<String, &'static str>> = OnceLock::new();
 /// read configuration, and no consumer may invent a replacement door.
 pub(crate) fn base_url() -> Result<&'static str, &'static str> {
     BASE.get_or_init(|| {
-        let bind = crate::bands::stage_profile::read_device_caduceus_bind()
+        let bind = crate::atoms::ask::device_config::read_device_caduceus_bind()
             .map_err(|_| UNDECLARED)?
             .ok_or(UNDECLARED)?;
         resolve_bind(&bind)

@@ -477,6 +477,8 @@ fn prepare_exchange(
 pub(crate) fn stage_put(
     prepared: PreparedRuyiRegistration,
     fetch_result: Option<Result<(u16, Value), String>>,
+    reconcile: impl FnOnce(&crate::Profile, &Value, &Value, &[Value], bool, Option<&Value>) -> Result<Vec<String>, String>,
+    read_proposals: impl FnOnce() -> Result<Vec<Value>, String>,
 ) -> Result<RuyiPutStage, String> {
     let PreparedRuyiRegistration {
         fetch_plan,
@@ -509,7 +511,7 @@ pub(crate) fn stage_put(
     if !household_trust.receipt["gateway_seat"].is_null() {
         perspective["gateway_seat"] = household_trust.receipt["gateway_seat"].clone();
     }
-    let held_back_by = crate::interactables::reconcile_ruyi_with_household_trust(
+    let held_back_by = reconcile(
         &profile,
         &row,
         &roster,
@@ -520,7 +522,7 @@ pub(crate) fn stage_put(
     perspective["why"] = json!({
         "computed_at": now()?,
         "held_back_by": held_back_by,
-        "proposals": crate::interactables::ruyi_born_proposals()?
+        "proposals": read_proposals()?
     });
     perspective["written_at"] = json!(now()?);
     // Preserve the last observed seat so the next event can take the persisted
@@ -601,7 +603,9 @@ pub(crate) fn finalize(
 }
 
 /// StaffStart uses the existing self envelope; it never applies or moves a rung.
-pub(crate) fn prepare_announce() -> Result<RuyiPreparation, String> {
+pub(crate) fn prepare_announce(
+    resolve_profile: impl FnOnce() -> Result<(crate::Profile, PathBuf), String>,
+) -> Result<RuyiPreparation, String> {
     let services = DeclaredServices::read();
     let receipt_root = PathBuf::from("/var/lib/harmonia/receipts");
     let dir = receipt_root.join("ruyi-staff-start");
@@ -620,7 +624,7 @@ pub(crate) fn prepare_announce() -> Result<RuyiPreparation, String> {
             )?))
         }
     };
-    let (profile, _) = match crate::device_profile::resolve_certificate_profile() {
+    let (profile, _) = match resolve_profile() {
         Ok(profile) => profile,
         Err(error) => {
             let mut result = receipt(

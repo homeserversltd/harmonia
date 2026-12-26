@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use crate::atoms::ask::device_config::{appliance_config_path, read_device_config_at};
 
 impl LoadedModule {
     pub(crate) fn id(&self) -> &str {
@@ -14,13 +15,6 @@ impl LoadedModule {
             Self::Ladder(manifest) => Some(&manifest.version),
         }
     }
-}
-
-const APPLIANCE_CONFIG_PATH: &str = "/etc/appliance/config.json";
-
-
-fn appliance_config_path() -> PathBuf {
-    PathBuf::from(APPLIANCE_CONFIG_PATH)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -136,22 +130,6 @@ fn valid_weekday(value: &str) -> bool {
     valid_atom(value, true)
 }
 
-fn read_device_config_at(path: &Path) -> Result<Option<serde_json::Value>, String> {
-    let text = match crate::atoms::ask::raw_text(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            return Err(format!(
-                "appliance-config-read-failed {}: {err}",
-                path.display()
-            ))
-        }
-    };
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|err| format!("appliance-config-parse-failed {}: {err}", path.display()))
-}
-
 fn parse_syzygy_declaration(
     config: &serde_json::Value,
     path: &Path,
@@ -213,43 +191,6 @@ fn read_device_module_policy_at(path: &Path) -> Result<DeviceModulePolicy, Strin
         safe_modules,
         syzygy_declaration,
     })
-}
-
-/// The gateway roster port is a separate, integer device declaration.
-pub(crate) fn read_device_caduceus_seat_port() -> Result<Option<u16>, String> {
-    Ok(
-        read_device_config_at(&appliance_config_path())?.and_then(|config| {
-            let port = config.get("caduceus")?.get("seat_port")?.as_u64()?;
-            u16::try_from(port).ok().filter(|port| *port != 0)
-        }),
-    )
-}
-
-/// Read the optional door declaration independently of module/syzygy policy.
-/// Missing or ill-typed binds are an observation for door consumers, not a
-/// module-selection failure.
-pub(crate) fn read_device_caduceus_bind() -> Result<Option<String>, String> {
-    Ok(
-        read_device_config_at(&appliance_config_path())?.and_then(|config| {
-            config
-                .get("caduceus")?
-                .get("bind")?
-                .as_str()
-                .map(str::to_owned)
-        }),
-    )
-}
-
-/// Leave service-entry interpretation to the Ruyi registrant; malformed
-/// declarations must not become an engine configuration refusal.
-pub(crate) fn read_device_ruyi_service_inputs() -> Result<
-    (Option<serde_json::Value>, Option<serde_json::Value>), String,
-> {
-    let config = read_device_config_at(&appliance_config_path())?;
-    Ok((
-        config.as_ref().and_then(|config| config.get("services").cloned()),
-        config.as_ref().and_then(|config| config.get("local_ai").cloned()),
-    ))
 }
 
 /// The slot lever is Caduceus's. Harmonia only reads this optional declaration.

@@ -58,6 +58,17 @@ pub(crate) fn effective_gid() -> u32 {
     unsafe { libc::getegid() }
 }
 
+pub(crate) fn iso8601_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let timestamp = seconds.min(i64::MAX as u64) as libc::time_t;
+    utc_timestamp(timestamp).unwrap_or_else(|| "1970-01-01T00:00:00Z".into())
+}
+
 pub(crate) fn utc_timestamp(seconds: libc::time_t) -> Option<String> {
     let mut utc = MaybeUninit::<libc::tm>::uninit();
     // SAFETY: the timestamp and writable output are live; a non-null result

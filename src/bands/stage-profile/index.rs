@@ -42,7 +42,19 @@ pub(crate) fn verify_asserted_profile(asserted_profile: &str) -> Result<(), Stri
 }
 
 pub(crate) fn resolve_certificate_profile() -> Result<(Profile, std::path::PathBuf), String> {
-    let (mut profile, profile_path) = crate::atoms::ask::device_profile::observe_certificate_profile()?;
+    let (profile_id, profile_path) = crate::atoms::ask::device_profile::observe_certificate_profile_path()?;
+    let mut profile = groups::load_profile(&profile_path).map_err(|err| {
+        format!(
+            "device-profile-profile-read-failed {}: {err}",
+            profile_path.display()
+        )
+    })?;
+    if profile.id != profile_id {
+        return Err(format!(
+            "device-profile-certificate-profile-id-mismatch certificate={} profile_file={}",
+            profile_id, profile.id
+        ));
+    }
     profile.syzygy_declaration = groups::read_device_syzygy_declaration()?;
     set_run_identity_source("certificate");
     Ok((profile, profile_path))

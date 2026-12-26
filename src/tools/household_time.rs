@@ -3,8 +3,9 @@ pub(crate) fn execute_validated_step(
     module_dir: &std::path::Path,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    require_follow_mode: fn() -> Result<(), String>,
 ) -> Result<crate::OperationOutcome, String> {
-    crate::atoms::r#do::set_clock::execute_validated_step(step, module_dir, apply, invocation.copied())
+    crate::atoms::r#do::set_clock::execute_validated_step(step, module_dir, apply, invocation.copied(), require_follow_mode)
 }
 use crate::CmdResult;
 use serde_json::Value;

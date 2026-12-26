@@ -1,3 +1,4 @@
+pub(crate) use crate::atoms::ask::device_config::appliance_config_path;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,10 +18,10 @@ pub(crate) const SOURCE_PLAN_SCHEMA: &str = "harmonia.engine.source_plan.v1";
 pub(crate) const SOURCE_RECEIPT_SCHEMA: &str = "harmonia.engine.source_resolution.v1";
 pub(crate) const XENIA_SCHEMA: &str = "appliance.xenia.v1";
 pub(crate) const DEVICE_PROFILE_SCHEMA: &str = "homeserver.device-profile.v1";
-const APPLIANCE_CONFIG_PATH: &str = "/etc/appliance/config.json";
+const ENGINE_SOURCE_ROOT: &str = "/var/lib/harmonia/engine-source";
 
-pub(crate) fn appliance_config_path() -> PathBuf {
-    PathBuf::from(APPLIANCE_CONFIG_PATH)
+pub(crate) fn engine_source_root() -> PathBuf {
+    PathBuf::from(ENGINE_SOURCE_ROOT)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

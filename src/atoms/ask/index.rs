@@ -1,7 +1,7 @@
 //! Typed, bounded, non-blocking observation atoms.
+pub(crate) mod device_config;
 pub(crate) mod device_profile;
-pub(crate) mod update_check;
-pub(crate) mod update_check_releases;
+pub(crate) mod package_updates;
 pub(crate) mod kernel_purge;
 #[path = "change_unit.rs"]
 pub(crate) mod change_unit;

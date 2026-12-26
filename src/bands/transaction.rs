@@ -14,12 +14,42 @@ use crate::atoms::r#do::transaction::convergence_lock::{
 };
 use crate::atoms::r#do::transaction::{
     self, cleanup_projection_temporaries, finish_shadow_rollback, pointer_restore_errors,
-    write_transaction_rollback_receipt, ProjectionTransaction, Snapshot, TransactionCensus, UpdatePlan,
+    ProjectionTransaction, Snapshot, TransactionCensus, TransactionReceipt, TransactionState, UpdatePlan,
 };
 use crate::bands::{renew_self, run_profile_engine_with_projection, stage_profile::load_profile_projection};
 use crate::module_dispatch::ModuleExecution;
 use crate::receipts::run_id_from_stamp;
 use crate::{Profile, UpdateMode};
+
+fn write_transaction_rollback_receipt(
+    receipt_dir: &Path,
+    txn: &ProjectionTransaction,
+    mut receipt: TransactionReceipt,
+    failed_step: &str,
+    pointer_restores: &[crate::known_good_ledger::KnownGoodPointerRestore],
+) -> Result<(), String> {
+    let pointer_errors = pointer_restore_errors(pointer_restores);
+    let mut rollback_errors = txn.rollback_errors.clone();
+    rollback_errors.extend(pointer_errors.iter().cloned());
+    if !pointer_errors.is_empty() {
+        receipt.state = TransactionState::RollbackIncomplete;
+    }
+    let mint = super::syzygy_mint::committed_syzygy_mint_with_sudoers(
+        receipt_dir,
+        &receipt,
+        &txn.sealed.sudoers_fragments,
+        &txn.sealed.snapshot.roots,
+    );
+    crate::atoms::attest::write_transaction_rollback_receipt(
+        receipt_dir,
+        &receipt,
+        &mint,
+        Some(failed_step),
+        &txn.restored_paths,
+        pointer_restores,
+        &rollback_errors,
+    )
+}
 
 pub(crate) fn ensure_press_engine_lock(apply: bool) -> Result<Option<EngineRunLockGuard>, String> {
     convergence_lock::ensure_press_engine_lock(apply, renew_self::reexec_lock_handoff)
@@ -755,7 +785,7 @@ pub(crate) fn rolling_update_run(
                 return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
             }
         };
-        let mint = crate::atoms::attest::committed_syzygy_mint_with_sudoers(
+        let mint = super::syzygy_mint::committed_syzygy_mint_with_sudoers(
             &effective_receipt_dir,
             &receipt,
             &txn.sealed.sudoers_fragments,
@@ -797,7 +827,11 @@ pub(crate) fn rolling_update_run(
                                 let fetch = prepared.fetch_plan.as_ref().map(|plan| {
                                     crate::tools::staff::fetch_household_trust_enveloped(key, &plan.server, false)
                                 });
-                                match ruyi::stage_put(prepared, fetch)? {
+                                match ruyi::stage_put(
+                                    prepared, fetch,
+                                    crate::interactables::reconcile_ruyi_with_household_trust,
+                                    crate::interactables::ruyi_born_proposals,
+                                )? {
                                     RuyiPutStage::Terminal(value) => Ok(value),
                                     RuyiPutStage::Pending(pending) => {
                                         let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.url, &pending.bytes);

@@ -270,7 +270,10 @@ pub(crate) fn execute_release_binary(
     routine_id: Option<&str>, step_id: &str,
 ) -> Result<crate::OperationOutcome, String> {
     if !is_external_archive(args) {
-        return crate::tools::release_binary::execute(args, receipt_dir, apply, invocation, module_id, routine_id, step_id);
+        return crate::tools::release_binary::execute(
+            args, receipt_dir, apply, invocation, module_id, routine_id, step_id,
+            super::member_flag::resolve_binary_component,
+        );
     }
     let (outcome, outputs) = execute_release_binary_with_outputs(args, receipt_dir, apply, invocation, module_id, routine_id, step_id)?;
     let verified_current = outputs.get("verified_current").and_then(Value::as_bool) == Some(true);
@@ -293,7 +296,10 @@ pub(crate) fn execute_release_binary_with_outputs(
     routine_id: Option<&str>, step_id: &str,
 ) -> Result<(crate::OperationOutcome, BTreeMap<String, Value>), String> {
     if !is_external_archive(args) {
-        return crate::tools::release_binary::execute_with_outputs(args, receipt_dir, apply, invocation, module_id, routine_id, step_id);
+        return crate::tools::release_binary::execute_with_outputs(
+            args, receipt_dir, apply, invocation, module_id, routine_id, step_id,
+            super::member_flag::resolve_binary_component,
+        );
     }
     let mut receipt = None;
     let outcome = match crate::tools::release_binary::prepare_target(args, receipt_dir, module_id, routine_id, step_id, &mut receipt)? {
