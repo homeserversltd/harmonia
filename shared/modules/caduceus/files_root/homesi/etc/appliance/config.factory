@@ -8,6 +8,22 @@
     "members": ["harmonia", "caduceus", "sbin", "documentation", "keyman", "noesis"],
     "gui_face": "Noesis"
   },
+  "secrets": {
+    "entries": [
+      {
+        "name": "recipya_password",
+        "label": "Recipya",
+        "about": "Household recipe book login for https://recipes.home.arpa",
+        "prompt": "Save your Recipya email and password so your assistant can add recipes to https://recipes.home.arpa.",
+        "kind": "credentials",
+        "username_name": "email",
+        "username_label": "Recipya Email",
+        "password_label": "Recipya Password",
+        "submit_label": "Save Recipya Login",
+        "builtin": true
+      }
+    ]
+  },
   "global": {
     "admin": {
       "pin_required": false,
