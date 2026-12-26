@@ -805,9 +805,17 @@ pub(crate) fn snapshot(ts: &[Target]) -> Result<Snapshot, String> {
         nodes,
     })
 }
+pub(crate) struct SudoersSnapshotPreimage {
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) mode: u32,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+}
+
 fn snapshot_with_sudoers_preimages(
     targets: &[Target],
-    preimages: &[crate::bands::managed_files::SudoersSnapshotPreimage],
+    preimages: &[SudoersSnapshotPreimage],
 ) -> Result<Snapshot, String> {
     let mut snapshot = snapshot(targets)?;
     for preimage in preimages {
@@ -1715,6 +1723,7 @@ pub(crate) fn seal_projection(
     profile_identity: &str,
     source_head: &str,
     safe_modules: &BTreeSet<String>,
+    sudoers_preimages: impl FnOnce() -> Result<Vec<SudoersSnapshotPreimage>, String>,
 ) -> Result<ProjectionTransaction, String> {
     if plan.gui_member.is_none() && plan.gui_face.is_some() {
         return Err("sealed-projection-gui-missing".into());
@@ -1725,49 +1734,10 @@ pub(crate) fn seal_projection(
     let mut rollback_plan = plan.clone();
     rollback_plan.targets.retain(|target| safe_modules.contains(&target.module));
     rollback_plan.services.retain(|service| safe_modules.contains(&service.module));
-    // All planned sudoers names are excluded from supplemental preimages,
-    // including names owned by developer-mode modules.
-    let sudoers_targets = plan
-        .targets
-        .iter()
-        .filter(|target| target.member == "sudoers")
-        .collect::<Vec<_>>();
-    let sudoers_step_will_run = safe_modules.contains("sudoers")
-        && (plan.member_modules.get("sudoers").is_some_and(|modules| modules.iter().any(|module| module == "sudoers"))
-            || sudoers_targets.iter().any(|target| target.module == "sudoers"));
-    // Sudoers fragment targets enter this one filesystem snapshot;
-    // supplemental sudoers preimages extend it for common rollback.
-    let snapshot = if sudoers_step_will_run {
-        let selected_names = sudoers_targets
-            .iter()
-            .map(|target| {
-                if target.path.parent() != Some(Path::new("/etc/sudoers.d")) {
-                    return Err(format!(
-                        "update-set-sudoers-target-invalid {}",
-                        target.path.display()
-                    ));
-                }
-                target
-                    .path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(str::to_owned)
-                    .ok_or_else(|| {
-                        format!(
-                            "update-set-sudoers-target-invalid {}",
-                            target.path.display()
-                        )
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let preimages = crate::bands::managed_files::snapshot_unselected_sudoers_preimages(
-            Path::new("/etc/sudoers.d"),
-            &selected_names,
-        )?;
-        snapshot_with_sudoers_preimages(&rollback_plan.targets, &preimages)?
-    } else {
-        snapshot(&rollback_plan.targets)?
-    };
+    // Capture supplemental roots after target validation and before the
+    // planned file and service snapshots, all within the same seal.
+    let preimages = sudoers_preimages()?;
+    let snapshot = snapshot_with_sudoers_preimages(&rollback_plan.targets, &preimages)?;
     let services = SealedServices {
         states: snapshot_services(&rollback_plan)?,
         modules: rollback_plan.services.iter().map(|service| service.module.clone()).collect(),

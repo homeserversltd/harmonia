@@ -28,7 +28,7 @@ pub(crate) struct TransactionReportingSnapshot {
 }
 
 pub(crate) fn serialize_transaction_state(
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
 ) -> Result<serde_json::Value, String> {
     let value = carrier.map(|carrier| carrier.borrow());
     serde_json::to_value(TransactionReportingSnapshot {
@@ -858,7 +858,7 @@ pub(crate) fn settle(
     projection: &ProfileProjection,
     module_root: &Path,
     receipt_dir: &Path,
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
 ) -> Result<(), String> {
     let _serialized_transaction_state = state
         .transaction_state

@@ -1,5 +1,6 @@
 pub(crate) mod subscription;
 
+use crate::bands::transaction::RunContext;
 use crate::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -486,7 +487,7 @@ pub(crate) fn materialize(
     git_bearer: &str,
     key: &crate::atoms::r#do::InvocationKey,
     context: Option<&RunContext>,
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
     syzygy_declaration: Option<crate::SyzygyDeclaration>,
 ) -> Result<Profile, String> {
     materialize_from_source(
@@ -510,7 +511,7 @@ pub(crate) fn materialize_standing_profile(
     receipt_dir: &Path,
     key: &crate::atoms::r#do::InvocationKey,
     context: Option<&RunContext>,
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
     syzygy_declaration: Option<crate::SyzygyDeclaration>,
 ) -> Result<Profile, String> {
     if standing_profile_path
@@ -555,7 +556,7 @@ fn materialize_from_source(
     git_bearer: Option<&str>,
     key: &crate::atoms::r#do::InvocationKey,
     context: Option<&RunContext>,
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
     syzygy_declaration: Option<crate::SyzygyDeclaration>,
     source_kind: MaterializationSource,
 ) -> Result<Profile, String> {
@@ -624,8 +625,9 @@ fn materialize_from_source(
         &refreshed.identity,
         &source_head,
         &safe_modules,
+        || crate::bands::managed_files::projection_sudoers_preimages(&update_plan, &safe_modules),
     )?;
-    let refreshed_identity = crate::atoms::r#do::transaction::RefreshedProfileIdentity {};
+    let refreshed_identity = crate::bands::transaction::RefreshedProfileIdentity {};
     let transaction_census = crate::atoms::r#do::transaction::TransactionCensus {
         profile_id: refreshed.id.clone(),
         profile_identity: refreshed.identity.clone(),
@@ -748,7 +750,7 @@ fn materialize_from_source(
         value.module_root_consistency = Some({
             // The carrier records presence; retain the already computed proof inputs.
             let _ = (&source_modules_root, &source_tree_sha256, &installed_tree_sha256);
-            crate::atoms::r#do::transaction::ModuleRootConsistency {}
+            crate::bands::transaction::ModuleRootConsistency {}
         });
     }
     Ok(refreshed)

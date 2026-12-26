@@ -7,7 +7,7 @@ pub(crate) fn evaluate_global_beam_gate(
     receipt_dir: &Path,
     mode_apply: bool,
     projection: &mut ProfileProjection,
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
     states: &mut BTreeMap<String, ModuleExecution>,
     halted: &mut BTreeSet<String>,
     ok: &mut bool,

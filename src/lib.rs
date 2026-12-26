@@ -60,15 +60,13 @@ mod subscription;
 
 pub(crate) use atoms::attest::convergence_receipts::*;
 pub(crate) use atoms::r#do::transaction::convergence_lock::*;
-pub(crate) use atoms::r#do::transaction::RunContext;
+use bands::transaction::RunContext;
 pub(crate) use bands::renew_self::schedule;
 pub(crate) use bands::stage_profile::capsule::*;
 pub(crate) use bands::stage_profile::groups::*;
 pub(crate) use bands::stage_profile::molt::*;
 pub(crate) use bands::stage_profile::projection::*;
-pub(crate) use bands::{
-    run_profile_engine, run_profile_engine_with_preflight, run_profile_engine_with_projection,
-};
+pub(crate) use bands::{run_profile_engine, run_profile_engine_with_preflight};
 pub(crate) use device_profile::*;
 
 pub(crate) use bands::update_dispatch::{UpdateModuleArgs, update_module_typed, plan_run_value};
@@ -175,7 +173,7 @@ mod invocation_face {
             run_id: super::run_id_from_stamp(),
             face: face.to_owned(),
             carrier: std::rc::Rc::new(std::cell::RefCell::new(
-                crate::atoms::r#do::transaction::RunCarrier::default(),
+                crate::bands::transaction::RunCarrier::default(),
             )),
         });
         super::Invocation(key, context)

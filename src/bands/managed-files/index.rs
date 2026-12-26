@@ -26,9 +26,7 @@ pub(crate) mod routine_child;
 pub(crate) use dispatch::*;
 pub(crate) use fragments::*;
 pub(crate) use config_plane::*;
-pub(crate) use batch_prune::{
-    snapshot_unselected_sudoers_preimages, SudoersSnapshotPreimage,
-};
+pub(crate) use batch_prune::projection_sudoers_preimages;
 use fragments::absent_config_offer_persisted;
 use dispatch::{optional_string_arg, string_arg, string_array_arg};
 pub(crate) use sudoers_step::files_validated_sudoers_converge_step;

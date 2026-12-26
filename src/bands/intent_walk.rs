@@ -76,10 +76,10 @@ pub(crate) struct IntentWalk<'a, 'mode> {
     pub(crate) mode: &'a UpdateMode<'mode>,
     pub(crate) projection: &'a ProfileProjection,
     pub(crate) disabled_modules: &'a BTreeSet<String>,
-    pub(crate) context: Option<&'a crate::RunContext>,
+    pub(crate) context: Option<&'a crate::bands::transaction::RunContext>,
     pub(crate) active_lane: Option<&'a str>,
     pub(crate) stop_on_stage_error: bool,
-    pub(crate) carrier: Option<&'a crate::atoms::r#do::transaction::RunCarrierRef>,
+    pub(crate) carrier: Option<&'a crate::bands::transaction::RunCarrierRef>,
     pub(crate) state: &'a mut RunState,
     pub(crate) halted_modules: &'a mut BTreeSet<String>,
     pub(crate) halted_steps: &'a mut HaltedSteps,
@@ -779,7 +779,7 @@ fn band_boundary_ledger_gate_inner(
     receipt_dir: &Path,
     routine: &crate::ModuleWalkState,
     projected_children: &[ProjectedRoutineChild],
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
 ) -> Result<Value, String> {
     let producer = routine.children.iter().find(|r| r.get("ok").and_then(Value::as_bool) == Some(true)
         && matches!(r.get("tool").and_then(Value::as_str), Some("build-crate" | "fetch-artifact")));
@@ -883,8 +883,8 @@ pub(crate) fn run_single_intent_breath(
     mode: &UpdateMode<'_>,
     projection: &ProfileProjection,
     disabled_modules: &BTreeSet<String>,
-    context: Option<&crate::RunContext>,
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    context: Option<&crate::bands::transaction::RunContext>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
     active_lane: Option<&str>,
     stages: &[Band],
     managed_actions: bool,

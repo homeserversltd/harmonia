@@ -9,7 +9,7 @@ pub(crate) struct ProfileUpdatePolicy {
     pub(crate) refusal_stem: &'static str,
     pub(crate) lock_path: fn() -> PathBuf,
     pub(crate) materialize_receipt: fn(&Path, &str) -> Result<PathBuf, String>,
-    pub(crate) acquire_lock: fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockFailure>,
+    pub(crate) acquire_lock: fn(&Path, ReexecLockHandoff) -> Result<ConvergenceLockGuard, ConvergenceLockFailure>,
 }
 
 pub(crate) fn run_profile_update_with_policy(profile: &Profile, module_root: &Path, receipt_dir: &Path, mode: UpdateMode<'_>, policy: &ProfileUpdatePolicy) -> Result<(), String> {
@@ -25,7 +25,7 @@ pub(crate) fn run_profile_update_with_policy(profile: &Profile, module_root: &Pa
         Ok(debt) => debt,
         Err(reason) => { write_profile_update_refusal(receipt_dir, profile, mode.is_software_apply(), &reason)?; return Err(reason); }
     };
-    crate::atoms::r#do::transaction::rolling_update_run(profile, module_root, receipt_dir, mode, None, suite_debt,
+    super::transaction::rolling_update_run(profile, module_root, receipt_dir, mode, None, suite_debt,
         (policy.lock_path)(), policy.materialize_receipt, policy.acquire_lock)
 }
 
@@ -352,7 +352,7 @@ pub(crate) fn update_from_certificate_typed(
         )
     };
     let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
-    let _run_lock = match enter_engine_run_lock(mode.is_software_apply()) {
+    let _run_lock = match enter_engine_run_lock(mode.is_software_apply(), super::renew_self::reexec_lock_handoff()) {
         Ok(guard) => guard,
         Err(EngineRunLockFailure::Busy) => {
             let reason = "run-in-progress";
@@ -447,7 +447,7 @@ pub(crate) fn update_from_certificate_typed(
     let policy = policy_for(&profile);
     let lock_path = (policy.lock_path)();
     let result = enforce_update_suite(&profile, &module_root).and_then(|suite_debt| {
-        crate::atoms::r#do::transaction::rolling_update_run(
+        super::transaction::rolling_update_run(
             &profile, &module_root, &receipt_dir, mode, context, suite_debt,
             lock_path, policy.materialize_receipt, policy.acquire_lock,
         )

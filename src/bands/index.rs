@@ -14,6 +14,7 @@ pub(crate) mod migrations;
 pub(crate) mod module_artifact_debt;
 pub(crate) mod routine;
 pub(crate) mod update_dispatch;
+pub(crate) mod transaction;
 pub(crate) mod source_authority;
 pub(crate) mod intent_walk;
 pub(crate) use intent_walk::run_single_intent_breath;
@@ -262,7 +263,7 @@ pub(crate) fn run_profile_engine(
     receipt_dir: &Path,
     mode: UpdateMode,
 ) -> Result<(), String> {
-    let _engine_lock = ensure_press_engine_lock(mode.is_software_apply())?;
+    let _engine_lock = transaction::ensure_press_engine_lock(mode.is_software_apply())?;
     read_device_module_policy()?;
     if mode.is_software_apply() {
         crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
@@ -334,8 +335,8 @@ pub(crate) fn walk_breath(
     mut completed_preflight: Option<ModuleExecution>,
     suite_debt: Option<&str>,
     projection: &ProfileProjection,
-    context: Option<&crate::RunContext>,
-    carrier: Option<&crate::atoms::r#do::transaction::RunCarrierRef>,
+    context: Option<&crate::bands::transaction::RunContext>,
+    carrier: Option<&crate::bands::transaction::RunCarrierRef>,
     requested_latest_alias: Option<&Path>,
     materialize_on_stage: bool,
 ) -> Result<(), String> {

@@ -12,7 +12,7 @@ pub(crate) fn run(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<ModuleExecution, String> {
-    let _engine_lock = crate::ensure_press_engine_lock(apply)?;
+    let _engine_lock = super::transaction::ensure_press_engine_lock(apply)?;
     let generation_one = apply && self_update_reexec_guard_active();
     let preflight_dir = receipt_dir.join("engine-preflight");
     if generation_one {

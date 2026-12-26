@@ -1,6 +1,9 @@
+use crate::atoms::r#do::ritual::SudoersSnapshotPreimage;
+use crate::atoms::r#do::transaction::UpdatePlan;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use std::{collections::BTreeSet, ffi::{CStr, CString, OsStr, OsString}, fs, io::{Read, Seek, SeekFrom}, os::unix::{ffi::{OsStrExt, OsStringExt}, io::{AsRawFd, FromRawFd}}, time::{SystemTime, UNIX_EPOCH}};
+use std::{ffi::{CStr, CString, OsStr, OsString}, fs, io::{Read, Seek, SeekFrom}, os::unix::{ffi::{OsStrExt, OsStringExt}, io::{AsRawFd, FromRawFd}}, time::{SystemTime, UNIX_EPOCH}};
 #[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
 
@@ -484,19 +487,52 @@ fn same_stat_version(left: &libc::stat, right: &libc::stat) -> bool {
         && left.st_ctime_nsec == right.st_ctime_nsec
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) struct SudoersSnapshotPreimage {
-    pub(crate) path: PathBuf,
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) mode: u32,
-    pub(crate) uid: u32,
-    pub(crate) gid: u32,
+pub(crate) fn projection_sudoers_preimages(
+    plan: &UpdatePlan,
+    safe_modules: &BTreeSet<String>,
+) -> Result<Vec<SudoersSnapshotPreimage>, String> {
+    // All planned sudoers names are excluded from supplemental preimages,
+    // including names owned by developer-mode modules.
+    let sudoers_targets = plan
+        .targets
+        .iter()
+        .filter(|target| target.member == "sudoers")
+        .collect::<Vec<_>>();
+    let sudoers_step_will_run = safe_modules.contains("sudoers")
+        && (plan.member_modules.get("sudoers").is_some_and(|modules| modules.iter().any(|module| module == "sudoers"))
+            || sudoers_targets.iter().any(|target| target.module == "sudoers"));
+    if !sudoers_step_will_run {
+        return Ok(Vec::new());
+    }
+    let selected_names = sudoers_targets
+        .iter()
+        .map(|target| {
+            if target.path.parent() != Some(Path::new("/etc/sudoers.d")) {
+                return Err(format!(
+                    "update-set-sudoers-target-invalid {}",
+                    target.path.display()
+                ));
+            }
+            target
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    format!(
+                        "update-set-sudoers-target-invalid {}",
+                        target.path.display()
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    snapshot_unselected_sudoers_preimages(Path::new("/etc/sudoers.d"), &selected_names)
 }
 
 /// Read only the unselected regular Caduceus fragments through the already
 /// opened sudoers directory. The prune actuator retains its own behavior.
 #[cfg(target_os = "linux")]
-pub(crate) fn snapshot_unselected_sudoers_preimages(
+fn snapshot_unselected_sudoers_preimages(
     target_root: &Path,
     selected_names: &[String],
 ) -> Result<Vec<SudoersSnapshotPreimage>, String> {
@@ -566,16 +602,7 @@ pub(crate) fn snapshot_unselected_sudoers_preimages(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) struct SudoersSnapshotPreimage {
-    pub(crate) path: PathBuf,
-    pub(crate) bytes: Vec<u8>,
-    pub(crate) mode: u32,
-    pub(crate) uid: u32,
-    pub(crate) gid: u32,
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn snapshot_unselected_sudoers_preimages(
+fn snapshot_unselected_sudoers_preimages(
     _target_root: &Path,
     _selected_names: &[String],
 ) -> Result<Vec<SudoersSnapshotPreimage>, String> {

@@ -10,8 +10,16 @@ pub(crate) fn self_update_reexec_guard_active() -> bool {
     env::var(SELF_UPDATE_REEXEC_ENV).as_deref() == Ok("1")
 }
 
-pub(crate) fn self_update_carries_locks() -> bool {
-    self_update_reexec_guard_active() && env::var_os(SELF_UPDATE_ROLLBACK_ENV).is_some()
+pub(crate) fn reexec_lock_handoff() -> crate::ReexecLockHandoff {
+    use crate::ReexecLockHandoff;
+
+    if !self_update_reexec_guard_active() {
+        ReexecLockHandoff::NotReexec
+    } else if env::var_os(SELF_UPDATE_ROLLBACK_ENV).is_some() {
+        ReexecLockHandoff::Required
+    } else {
+        ReexecLockHandoff::Legacy
+    }
 }
 
 pub(crate) fn should_self_update_reexec_for_guard(
