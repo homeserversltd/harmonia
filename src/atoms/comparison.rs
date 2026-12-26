@@ -8,6 +8,11 @@
 //! A Churning comparison cannot receive `QuiescenceAuthorization`; only the
 //! real Settled branch mints it.
 
+use crate::atoms::declaration::{self, AttestProjection, Declaration};
+use crate::atoms::envelope::{AtomEnvelope, AtomStamp, CompareOutcome};
+use crate::atoms::r#do::InvocationKey;
+use serde_json::{json, Value};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffDecision {
     Empty,
@@ -115,14 +120,13 @@ impl<Observed, Movement> ComparisonRun<Observed, Movement> {
 
 fn finalize_stage7_stamp(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    result: &Result<crate::atoms::envelope::CompareOutcome, impl Sized>,
+    outcome: Option<CompareOutcome>,
 ) {
-    use serde_json::{json, Value};
     let mut stamp = envelope.stamp_template.take().unwrap_or_default();
     if stamp.module.is_null() { stamp.module = envelope.routine.get("module").cloned().unwrap_or(Value::Null); }
     if stamp.step.is_null() { stamp.step = envelope.routine.get("step").cloned().unwrap_or(Value::Null); }
     if stamp.at.is_null() { stamp.at = crate::module_dispatch::execution_stamp("", "", "", "", "", "").at; }
-    stamp.disposition = match result { Ok(outcome) => json!(outcome), Err(_) => Value::String("Blocked".into()) };
+    stamp.disposition = match outcome { Some(outcome) => json!(outcome), None => Value::String("Blocked".into()) };
     envelope.record_stamp(stamp.clone());
     crate::receipts::record_atom_stamp(stamp);
 }
@@ -174,158 +178,244 @@ impl<Failure: std::fmt::Display> std::fmt::Display for EnvelopeError<Failure> {
     }
 }
 
-/// The preparatory envelope path. Only a different, explicitly applied input
-/// reaches acquisition and the two action capabilities. Verification observes
-/// again, but never calls acquisition a second time.
-pub(crate) fn execute_envelope(
-    envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    observe: impl FnMut() -> Result<serde_json::Value, String>,
-    compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
-    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
-    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
-    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
-    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
-) -> Result<crate::atoms::envelope::CompareOutcome, String> {
-    execute_envelope_typed(envelope, invocation, observe, compare, acquire, preimage, act, rollback)
-        .map_err(|error| error.to_string())
+/// The Rust result retains both observations; `envelope.observed` is always the first.
+pub(crate) enum EnvelopeRun<O, M> {
+    Still { observation: O, outcome: CompareOutcome },
+    Moved { before: O, after: O, movement: M },
 }
 
-pub(crate) fn execute_envelope_typed(
-    envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    observe: impl FnMut() -> Result<serde_json::Value, String>,
-    compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
-    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
-    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
-    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
-    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
-) -> Result<crate::atoms::envelope::CompareOutcome, EnvelopeError> {
-    let result = execute_envelope_inner(envelope, invocation, observe, compare, acquire, preimage, act, rollback);
-    finalize_stage7_stamp(envelope, &result);
-    result
+impl<O, M> EnvelopeRun<O, M> {
+    fn outcome(&self) -> CompareOutcome {
+        match self {
+            Self::Still { outcome, .. } => *outcome,
+            Self::Moved { .. } => CompareOutcome::Different,
+        }
+    }
+
+    pub(crate) fn before(&self) -> &O {
+        match self {
+            Self::Still { observation, .. } | Self::Moved { before: observation, .. } => observation,
+        }
+    }
+}
+
+pub(crate) struct EnvelopeRunError<O, F = EnvelopeFailure> {
+    pub(crate) observation: Option<O>,
+    pub(crate) error: EnvelopeError<F>,
+}
+
+/// Explicit receipt projections; execution callbacks never read these values back.
+pub(crate) struct EnvelopeProjection<O, A, P, M> {
+    pub(crate) observed: fn(&O) -> Value,
+    pub(crate) acquire: fn(&A) -> Value,
+    pub(crate) preimage: fn(&P) -> Value,
+    pub(crate) movement: fn(&M) -> Value,
+}
+
+impl<O, M> EnvelopeProjection<O, (), (), M> {
+    pub(crate) fn without_preparation(observed: fn(&O) -> Value, movement: fn(&M) -> Value) -> Self {
+        Self { observed, acquire: |_| Value::Null, preimage: |_| Value::Null, movement }
+    }
+}
+
+const JSON_PROJECTION: EnvelopeProjection<Value, Value, Value, Value> = EnvelopeProjection {
+    observed: Value::clone,
+    acquire: Value::clone,
+    preimage: Value::clone,
+    movement: Value::clone,
+};
+
+/// Preserve the declaration gate and its stamp provenance for the typed lane.
+/// The legacy declaration adapters keep their existing public entry points.
+impl Declaration {
+    pub(crate) fn bind_generic_envelope(
+        &self,
+        envelope: &mut AtomEnvelope,
+        mut stamp: AtomStamp,
+    ) -> Result<(), String> {
+        let registered = declaration::get(self.tool)?.ok_or_else(|| format!("unknown-declaration-{}", self.tool))?;
+        if registered != self {
+            return Err(format!("declaration-seat-mismatch-{}", self.tool));
+        }
+        let permutation = self.permutations.first()
+            .ok_or_else(|| format!("missing-declaration-permutation-{}", self.tool))?;
+        declaration::validate(permutation)?;
+        if permutation.attest == AttestProjection::AskAndAttest {
+            return Err("ask-and-attest-declaration-has-no-act-path".into());
+        }
+        stamp.tool = Value::String(self.tool.into());
+        stamp.atom = self.deed.map(|deed| Value::String(deed.name().into())).unwrap_or(Value::Null);
+        envelope.set_stamp_template(stamp);
+        Ok(())
+    }
+}
+
+pub(crate) fn execute_envelope(
+    envelope: &mut AtomEnvelope,
+    invocation: Option<&InvocationKey>,
+    observe: impl FnMut() -> Result<Value, String>,
+    compare: impl FnMut(&Value) -> Result<CompareOutcome, String>,
+    acquire: impl FnOnce(&Value) -> Result<Value, String>,
+    preimage: impl FnOnce(&Value, &Value) -> Result<Option<Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &InvocationKey, &Value, &Value, Option<&Value>) -> Result<Value, String>,
+    rollback: impl FnOnce(&ActionAuthorization, &InvocationKey, &Value) -> Result<(), String>,
+) -> Result<CompareOutcome, String> {
+    execute_envelope_generic(envelope, invocation, observe, compare, acquire, preimage, act, rollback, JSON_PROJECTION)
+        .map(|run| run.outcome())
+        .map_err(|failure| failure.error.to_string())
 }
 
 /// Execute the same envelope with fresh, rollback-scoped action authority.
 pub(crate) fn execute_envelope_owned_rollback(
-    envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    observe: impl FnMut() -> Result<serde_json::Value, String>,
-    compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
-    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
-    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
-    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
-    rollback: impl FnOnce(&RollbackAuthority, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
-) -> Result<crate::atoms::envelope::CompareOutcome, String> {
-    let result = execute_envelope_inner(
+    envelope: &mut AtomEnvelope,
+    invocation: Option<&InvocationKey>,
+    observe: impl FnMut() -> Result<Value, String>,
+    compare: impl FnMut(&Value) -> Result<CompareOutcome, String>,
+    acquire: impl FnOnce(&Value) -> Result<Value, String>,
+    preimage: impl FnOnce(&Value, &Value) -> Result<Option<Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &InvocationKey, &Value, &Value, Option<&Value>) -> Result<Value, String>,
+    rollback: impl FnOnce(&RollbackAuthority, &InvocationKey, &Value) -> Result<(), String>,
+) -> Result<CompareOutcome, String> {
+    execute_envelope(
         envelope, invocation, observe, compare, acquire, preimage, act,
         |_, key, image| rollback(&RollbackAuthority(()), key, image),
-    );
-    finalize_stage7_stamp(envelope, &result);
-    result.map_err(|error| error.to_string())
+    )
 }
 
-fn execute_envelope_inner(
-    envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    mut observe: impl FnMut() -> Result<serde_json::Value, String>,
-    mut compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
-    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
-    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
-    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
-    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
-) -> Result<crate::atoms::envelope::CompareOutcome, EnvelopeError> {
-    use crate::atoms::envelope::CompareOutcome;
-    use serde_json::{json, Value};
+/// Only an explicitly applied difference reaches acquisition or action authority.
+/// Verification observes again but never acquires a second time.
+pub(crate) fn execute_envelope_generic<O, A, P, M>(
+    envelope: &mut AtomEnvelope,
+    invocation: Option<&InvocationKey>,
+    mut observe: impl FnMut() -> Result<O, String>,
+    compare: impl FnMut(&O) -> Result<CompareOutcome, String>,
+    acquire: impl FnOnce(&O) -> Result<A, String>,
+    preimage: impl FnOnce(&O, &A) -> Result<Option<P>, String>,
+    act: impl FnOnce(ActionAuthorization, &InvocationKey, &O, &A, Option<&P>) -> Result<M, String>,
+    rollback: impl FnOnce(&ActionAuthorization, &InvocationKey, &P) -> Result<(), String>,
+    projection: EnvelopeProjection<O, A, P, M>,
+) -> Result<EnvelopeRun<O, M>, EnvelopeRunError<O>> {
+    let result = execute_envelope_inner(
+        envelope, invocation, |_| observe(), compare, acquire, preimage,
+        |authority, key, observed, acquired, image| act(authority, key, observed, acquired, image).map_err(EnvelopeFailure::from),
+        rollback, projection, require_current,
+    );
+    finalize_stage7_stamp(envelope, result.as_ref().ok().map(EnvelopeRun::outcome));
+    result
+}
 
+fn require_current(outcome: CompareOutcome) -> Result<(), EnvelopeFailure> {
+    if outcome == CompareOutcome::Current {
+        Ok(())
+    } else {
+        Err(EnvelopeFailure::DidNotConverge(outcome))
+    }
+}
+
+fn execute_envelope_inner<O, A, P, M, F: From<String> + std::fmt::Display>(
+    envelope: &mut AtomEnvelope,
+    invocation: Option<&InvocationKey>,
+    mut observe: impl FnMut(Option<&M>) -> Result<O, String>,
+    mut compare: impl FnMut(&O) -> Result<CompareOutcome, String>,
+    acquire: impl FnOnce(&O) -> Result<A, String>,
+    preimage: impl FnOnce(&O, &A) -> Result<Option<P>, String>,
+    act: impl FnOnce(ActionAuthorization, &InvocationKey, &O, &A, Option<&P>) -> Result<M, F>,
+    rollback: impl FnOnce(&ActionAuthorization, &InvocationKey, &P) -> Result<(), String>,
+    projection: EnvelopeProjection<O, A, P, M>,
+    accept_verification: impl FnOnce(CompareOutcome) -> Result<(), F>,
+) -> Result<EnvelopeRun<O, M>, EnvelopeRunError<O, F>> {
     envelope.observed = Value::Null;
     envelope.diff = Value::Null;
     envelope.acquire = Value::Null;
     envelope.preimage = Value::Null;
     envelope.movement = Value::Null;
-    envelope.observed = observe()?;
-    let mut outcome = compare(&envelope.observed)?;
-    let apply = envelope.flags.get("apply").and_then(Value::as_bool).unwrap_or(false);
-    if outcome == CompareOutcome::Different && !apply {
-        outcome = CompareOutcome::Planned;
-    }
-    envelope.diff = json!(outcome);
-    if outcome != CompareOutcome::Different {
-        return Ok(outcome);
-    }
-    let invocation = invocation.ok_or_else(|| "envelope-apply-requires-invocation-key".to_string())?;
-    envelope.acquire = acquire(&envelope.observed)?;
-    let before = preimage(&envelope.observed, &envelope.acquire)?;
-    envelope.preimage = before.clone().unwrap_or(Value::Null);
-    crate::atoms::r#do::ritual::authorize_shadow()?;
-    let rollback_authorization = ActionAuthorization(());
-    let movement = match act(ActionAuthorization(()), invocation, &envelope.observed, &envelope.acquire, before.as_ref()) {
-        Ok(movement) => movement,
-        Err(error) => {
-            let restored = before.as_ref().map(|image| rollback(&rollback_authorization, invocation, image));
-            envelope.movement = json!({"action_error": error, "rollback": match &restored {
-                Some(Ok(())) => json!("restored"),
-                Some(Err(e)) => json!({"error": e}),
-                None => Value::Null,
-            }});
-            return Err(EnvelopeError {
-                failure: error.into(),
-                rollback_error: restored.and_then(Result::err),
-            });
+    let observation = observe(None).map_err(|error| EnvelopeRunError { observation: None, error: error.into() })?;
+    envelope.observed = (projection.observed)(&observation);
+
+    let execution = (|| -> Result<_, EnvelopeError<F>> {
+        let mut outcome = compare(&observation)?;
+        let apply = envelope.flags.get("apply").and_then(Value::as_bool).unwrap_or(false);
+        if outcome == CompareOutcome::Different && !apply {
+            outcome = CompareOutcome::Planned;
         }
-    };
-    envelope.movement = json!({"action": movement});
-    let verification = (|| -> Result<(), EnvelopeFailure> {
-        let after = observe()?;
-        let result = compare(&after)?;
-        envelope.movement = json!({"action": movement, "observed_after": after, "verification": result});
-        if result == CompareOutcome::Current {
-            Ok(())
-        } else {
-            Err(EnvelopeFailure::DidNotConverge(result))
+        envelope.diff = json!(outcome);
+        if outcome != CompareOutcome::Different {
+            return Ok((outcome, None));
+        }
+        let key = invocation.ok_or_else(|| "envelope-apply-requires-invocation-key".to_string())?;
+        let acquired = acquire(&observation)?;
+        envelope.acquire = (projection.acquire)(&acquired);
+        let before = preimage(&observation, &acquired)?;
+        envelope.preimage = before.as_ref().map(projection.preimage).unwrap_or(Value::Null);
+        crate::atoms::r#do::ritual::authorize_shadow()?;
+        let rollback_authorization = ActionAuthorization(());
+        let restore = || before.as_ref().map(|image| rollback(&rollback_authorization, key, image));
+        let movement = match act(ActionAuthorization(()), key, &observation, &acquired, before.as_ref()) {
+            Ok(movement) => movement,
+            Err(error) => {
+                let restored = restore();
+                envelope.movement = json!({"action_error": error.to_string(), "rollback": rollback_projection(&restored)});
+                return Err(EnvelopeError { failure: error, rollback_error: restored.and_then(Result::err) });
+            }
+        };
+        envelope.movement = json!({"action": (projection.movement)(&movement)});
+        let verified = (|| -> Result<_, String> {
+            let after = observe(Some(&movement))?;
+            let outcome = compare(&after)?;
+            envelope.movement["observed_after"] = (projection.observed)(&after);
+            envelope.movement["verification"] = json!(outcome);
+            Ok((after, outcome))
+        })();
+        let verified = match verified {
+            Ok((after, outcome)) => accept_verification(outcome).map(|()| after).map_err(|error| (error.to_string(), error)),
+            Err(error) => Err((error.clone(), error.into())),
+        };
+        match verified {
+            Ok(after) => Ok((outcome, Some((after, movement)))),
+            Err((message, error)) => {
+                let restored = restore();
+                envelope.movement["verification_error"] = json!(message);
+                envelope.movement["rollback"] = rollback_projection(&restored);
+                Err(EnvelopeError { failure: error, rollback_error: restored.and_then(Result::err) })
+            }
         }
     })();
-    if let Err(error) = verification {
-        let restored = match before.as_ref() {
-            Some(image) => Some(rollback(&rollback_authorization, invocation, image)),
-            None => None,
-        };
-        let rollback_error = restored.as_ref().and_then(|r| r.as_ref().err()).cloned();
-        envelope.movement["verification_error"] = json!(error.to_string());
-        envelope.movement["rollback"] = match restored {
-            Some(Ok(())) => json!("restored"),
-            Some(Err(ref e)) => json!({"error": e}),
-            None => Value::Null,
-        };
-        return Err(EnvelopeError { failure: error, rollback_error });
+    match execution {
+        Ok((_, Some((after, movement)))) => Ok(EnvelopeRun::Moved { before: observation, after, movement }),
+        Ok((outcome, None)) => Ok(EnvelopeRun::Still { observation, outcome }),
+        Err(error) => Err(EnvelopeRunError { observation: Some(observation), error }),
     }
-    Ok(outcome)
+}
+
+fn rollback_projection(restored: &Option<Result<(), String>>) -> Value {
+    match restored {
+        Some(Ok(())) => json!("restored"),
+        Some(Err(error)) => json!({"error": error}),
+        None => Value::Null,
+    }
 }
 
 /// Execute a ceiling-gated envelope, retaining blocker reasons in the diff.
 pub(crate) fn execute_envelope_with_ceiling(
-    envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    observe: impl FnMut() -> Result<serde_json::Value, String>,
+    envelope: &mut AtomEnvelope,
+    invocation: Option<&InvocationKey>,
+    mut observe: impl FnMut() -> Result<Value, String>,
     mut compare_ceiling: impl FnMut(&serde_json::Value) -> (CeilingComparison, Option<String>),
     acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
     preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
     act: impl FnOnce(ActionAuthorization, CeilingAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
     rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
 ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
-    use crate::atoms::envelope::CompareOutcome;
-    use std::cell::RefCell;
-
-    let reason = RefCell::new(None);
+    let mut reason = None;
     let result = execute_envelope_inner(
-        envelope, invocation, observe,
+        envelope, invocation, |_| observe(),
         |observed| {
             let (decision, blocker) = compare_ceiling(observed);
             let outcome = match decision {
                 CeilingComparison::Empty => CompareOutcome::Current,
                 CeilingComparison::DifferentAndWithinCeiling => CompareOutcome::Different,
                 CeilingComparison::CeilingExceeded | CeilingComparison::Incomparable => {
-                    *reason.borrow_mut() = blocker;
+                    reason = blocker;
                     CompareOutcome::Blocked
                 }
             };
@@ -333,15 +423,15 @@ pub(crate) fn execute_envelope_with_ceiling(
         },
         acquire, preimage,
         |authorization, key, observed, acquired, before| {
-            act(authorization, CeilingAuthorization(()), key, observed, acquired, before)
+            act(authorization, CeilingAuthorization(()), key, observed, acquired, before).map_err(EnvelopeFailure::from)
         },
-        rollback,
+        rollback, JSON_PROJECTION, require_current,
     );
-    if let Some(reason) = reason.into_inner() {
-        envelope.diff = serde_json::json!({"outcome": CompareOutcome::Blocked, "reason": reason});
+    if let Some(reason) = reason {
+        envelope.diff = json!({"outcome": CompareOutcome::Blocked, "reason": reason});
     }
-    finalize_stage7_stamp(envelope, &result);
-    result.map_err(|error| error.to_string())
+    finalize_stage7_stamp(envelope, result.as_ref().ok().map(EnvelopeRun::outcome));
+    result.map(|run| run.outcome()).map_err(|failure| failure.error.to_string())
 }
 
 /// Execute a one-shot action while retaining observation and rollback errors.
@@ -360,77 +450,37 @@ pub(crate) fn execute_envelope_once(
 }
 
 pub(crate) fn execute_envelope_once_typed<Failure: From<String> + std::fmt::Display>(
-    envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    mut observe: impl FnMut() -> Result<serde_json::Value, String>,
-    mut compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
-    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
-    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
-    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, Failure>,
-    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
-) -> Result<crate::atoms::envelope::CompareOutcome, EnvelopeError<Failure>> {
-    use crate::atoms::envelope::CompareOutcome;
-    use serde_json::{json, Value};
+    envelope: &mut AtomEnvelope,
+    invocation: Option<&InvocationKey>,
+    mut observe: impl FnMut() -> Result<Value, String>,
+    compare: impl FnMut(&Value) -> Result<CompareOutcome, String>,
+    acquire: impl FnOnce(&Value) -> Result<Value, String>,
+    preimage: impl FnOnce(&Value, &Value) -> Result<Option<Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &InvocationKey, &Value, &Value, Option<&Value>) -> Result<Value, Failure>,
+    rollback: impl FnOnce(&ActionAuthorization, &InvocationKey, &Value) -> Result<(), String>,
+) -> Result<CompareOutcome, EnvelopeError<Failure>> {
+    execute_envelope_once_generic(envelope, invocation, |_| observe(), compare, acquire, preimage, act, rollback, JSON_PROJECTION)
+        .map(|run| run.outcome())
+        .map_err(|failure| failure.error)
+}
 
-    let result = (|| -> Result<_, EnvelopeError<Failure>> {
-    envelope.observed = Value::Null;
-    envelope.diff = Value::Null;
-    envelope.acquire = Value::Null;
-    envelope.preimage = Value::Null;
-    envelope.movement = Value::Null;
-    envelope.observed = observe()?;
-    let mut outcome = compare(&envelope.observed)?;
-    let apply = envelope.flags.get("apply").and_then(Value::as_bool).unwrap_or(false);
-    if outcome == CompareOutcome::Different && !apply {
-        outcome = CompareOutcome::Planned;
-    }
-    envelope.diff = json!(outcome);
-    if outcome != CompareOutcome::Different {
-        return Ok(outcome);
-    }
-    let invocation = invocation.ok_or_else(|| "envelope-apply-requires-invocation-key".to_string())?;
-    envelope.acquire = acquire(&envelope.observed)?;
-    let before = preimage(&envelope.observed, &envelope.acquire)?;
-    envelope.preimage = before.clone().unwrap_or(Value::Null);
-    crate::atoms::r#do::ritual::authorize_shadow()?;
-    let rollback_authorization = ActionAuthorization(());
-    let movement = match act(ActionAuthorization(()), invocation, &envelope.observed, &envelope.acquire, before.as_ref()) {
-        Ok(movement) => movement,
-        Err(error) => {
-            let restored = before.as_ref().map(|image| rollback(&rollback_authorization, invocation, image));
-            envelope.movement = json!({"action_error": error.to_string(), "rollback": match &restored {
-                Some(Ok(())) => json!("restored"),
-                Some(Err(e)) => json!({"error": e}),
-                None => Value::Null,
-            }});
-            return Err(EnvelopeError {
-                failure: error,
-                rollback_error: restored.and_then(Result::err),
-            });
-        }
-    };
-    envelope.movement = json!({"action": movement});
-    let verification = observe().and_then(|after| {
-        let result = compare(&after)?;
-        envelope.movement = json!({"action": movement, "observed_after": after, "verification": result});
-        Ok(())
-    });
-    if let Err(error) = verification {
-        let restored = match before.as_ref() {
-            Some(image) => Some(rollback(&rollback_authorization, invocation, image)),
-            None => None,
-        };
-        let rollback_error = restored.as_ref().and_then(|r| r.as_ref().err()).cloned();
-        envelope.movement["verification_error"] = json!(error);
-        envelope.movement["rollback"] = match restored {
-            Some(Ok(())) => json!("restored"),
-            Some(Err(ref e)) => json!({"error": e}),
-            None => Value::Null,
-        };
-        return Err(EnvelopeError { failure: error.into(), rollback_error });
-    }
-    Ok(outcome)
-    })();
-    finalize_stage7_stamp(envelope, &result);
+/// One-shot actions still record a second observation and comparison, but do not
+/// require `Current`. The verifier receives the typed movement so an action that
+/// already obtained its post-state can carry that evidence without another probe.
+pub(crate) fn execute_envelope_once_generic<O, A, P, M, F: From<String> + std::fmt::Display>(
+    envelope: &mut AtomEnvelope,
+    invocation: Option<&InvocationKey>,
+    observe: impl FnMut(Option<&M>) -> Result<O, String>,
+    compare: impl FnMut(&O) -> Result<CompareOutcome, String>,
+    acquire: impl FnOnce(&O) -> Result<A, String>,
+    preimage: impl FnOnce(&O, &A) -> Result<Option<P>, String>,
+    act: impl FnOnce(ActionAuthorization, &InvocationKey, &O, &A, Option<&P>) -> Result<M, F>,
+    rollback: impl FnOnce(&ActionAuthorization, &InvocationKey, &P) -> Result<(), String>,
+    projection: EnvelopeProjection<O, A, P, M>,
+) -> Result<EnvelopeRun<O, M>, EnvelopeRunError<O, F>> {
+    let result = execute_envelope_inner(
+        envelope, invocation, observe, compare, acquire, preimage, act, rollback, projection, |_| Ok(()),
+    );
+    finalize_stage7_stamp(envelope, result.as_ref().ok().map(EnvelopeRun::outcome));
     result
 }

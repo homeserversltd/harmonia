@@ -95,39 +95,43 @@ impl FileEnvelopeMovement for () {
     fn envelope_value(&self) -> serde_json::Value { serde_json::Value::Null }
 }
 
-// Keep typed caller projections while the actual observation and movement flow
-// through the press envelope. A dry-run has no actuator capability.
+// The envelope carries both typed observations. A dry-run has no actuator capability.
 fn file_envelope<O: Clone + FileEnvelopeObservation, M: FileEnvelopeMovement>(
     operation: &str,
     path: &Path,
     invocation: Option<&atoms::r#do::InvocationKey>,
-    mut observe: impl FnMut() -> Result<O, String>,
+    observe: impl FnMut() -> Result<O, String>,
     mut compare: impl FnMut(&O) -> crate::atoms::comparison::DiffDecision,
     act: impl FnOnce(crate::atoms::comparison::ActionAuthorization, &O) -> Result<M, String>,
-    _require_convergence: bool,
-) -> Result<crate::atoms::comparison::ComparisonRun<O, M>, String> {
-    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+) -> Result<(O, crate::atoms::comparison::ComparisonRun<O, M>), String> {
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision, EnvelopeFailure, EnvelopeProjection, EnvelopeRun};
     use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
-    use std::cell::RefCell;
     let mut envelope = AtomEnvelope::for_active_press(operation, json!({"path": path}), invocation.is_some());
-    let observed = RefCell::new(None::<O>);
-    let movement = RefCell::new(None::<M>);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "place-file", operation, ""));
-    let result = comparison::execute_envelope(
-        &mut envelope, invocation,
-        || { let value = observe()?; let json = value.envelope_value(); *observed.borrow_mut() = Some(value); Ok(json) },
-        |_| Ok(if compare(observed.borrow().as_ref().ok_or("place-file-observation-missing")?) == DiffDecision::Empty { CompareOutcome::Current } else { CompareOutcome::Different }),
-        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
-        |authorization, _, _, _, _| { let value = act(authorization, observed.borrow().as_ref().ok_or("place-file-observation-missing")?)?; let json = value.envelope_value(); *movement.borrow_mut() = Some(value); Ok(json) },
+    let result = comparison::execute_envelope_generic(
+        &mut envelope, invocation, observe,
+        |observation| Ok(match compare(observation) {
+            DiffDecision::Empty => CompareOutcome::Current,
+            DiffDecision::Different => CompareOutcome::Different,
+        }),
+        |_| Ok(()), |_, _| Ok(None),
+        |authorization, _, observation, _, _| act(authorization, observation),
         |_, _, _| Ok(()),
+        EnvelopeProjection::without_preparation(O::envelope_value, M::envelope_value),
     );
     match result {
-        Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Empty }),
-        Ok(CompareOutcome::Planned) => Ok(ComparisonRun::Current { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Different }),
-        Ok(CompareOutcome::Different) => Ok(ComparisonRun::Moved { observation: observed.into_inner().ok_or("place-file-observation-missing")?, decision: DiffDecision::Different, movement: movement.into_inner().ok_or("place-file-movement-missing")? }),
-        Ok(other) => Err(format!("{operation}-unexpected-outcome-{other:?}")),
-        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("envelope-act-did-not-converge:")) => Err(format!("{operation}-act-did-not-converge")),
-        Err(error) => Err(error),
+        Ok(EnvelopeRun::Still { observation, outcome: outcome @ (CompareOutcome::Current | CompareOutcome::Planned) }) => {
+            let decision = if outcome == CompareOutcome::Current { DiffDecision::Empty } else { DiffDecision::Different };
+            Ok((observation.clone(), ComparisonRun::Current { observation, decision }))
+        }
+        Ok(EnvelopeRun::Moved { before, after, movement }) => Ok((before, ComparisonRun::Moved {
+            observation: after, decision: DiffDecision::Different, movement,
+        })),
+        Ok(EnvelopeRun::Still { outcome, .. }) => Err(format!("{operation}-unexpected-outcome-{outcome:?}")),
+        Err(failure) => match failure.error.failure {
+            EnvelopeFailure::DidNotConverge(_) => Err(format!("{operation}-act-did-not-converge")),
+            EnvelopeFailure::Other(_) => Err(failure.error.to_string()),
+        },
     }
 }
 
@@ -185,8 +189,7 @@ fn execute_with_authority(
             ));
         }
     }
-    let mut before_observation = None;
-    let run = file_envelope(
+    let (before_observation, run) = file_envelope(
         "place-file", request.path, request.invocation,
         || {
             let observation = probe::file(
@@ -197,9 +200,6 @@ fn execute_with_authority(
             )?;
             if matches!(&authority, Authority::XeniaExisting) && !observation.regular {
                 return Err("xenia-guest-not-installed".into());
-            }
-            if before_observation.is_none() {
-                before_observation = Some(observation.clone());
             }
             Ok(observation)
         },
@@ -237,10 +237,7 @@ fn execute_with_authority(
                 observation,
             )
         },
-        request.invocation.is_some(),
     )?;
-    let before_observation =
-        before_observation.ok_or_else(|| "place-file-initial-observation-missing".to_string())?;
     let diff_decision = run.decision();
     let observation = run.observation().clone();
     let movement = match run {
@@ -1012,8 +1009,7 @@ pub(crate) fn same_root_directory_sync(
             }
         },
         |_, _| Err::<(), String>("directory-sync-same-root-drift".into()),
-        true,
-    ).and_then(|run| if run.decision() == crate::atoms::comparison::DiffDecision::Different {
+    ).and_then(|(_, run)| if run.decision() == crate::atoms::comparison::DiffDecision::Different {
         Err("directory-sync-same-root-drift".into())
     } else { Ok(run) });
     let (observed_state, diff_decision, ok, blocker): (serde_json::Value, &str, bool, String) = match observed {

@@ -302,12 +302,10 @@ pub(crate) fn execute_step_with_outputs(
     // serialization boundary.
     validate_receipt_shapes_readonly(&request)?;
     let apply = software.is_some();
-    let binding_slot = std::cell::RefCell::new(None::<ObservationBinding>);
-    let initial_slot = std::cell::RefCell::new(None::<Observation>);
-    let movement_slot = std::cell::RefCell::new(None::<Movement>);
-    let source_skipped = std::cell::RefCell::new(Vec::<String>::new());
-    let post_slot = std::cell::RefCell::new(None::<Observation>);
-    let held_slot = std::cell::RefCell::new(None::<gateway_hold::Hold>);
+    use crate::atoms::comparison::{self, EnvelopeProjection, EnvelopeRun, EnvelopeRunError};
+    use crate::atoms::envelope::CompareOutcome;
+
+    let mut source_skipped = Vec::new();
     let declaration = crate::atoms::declaration::get("hermes-maintenance")?.ok_or("unknown-declaration-hermes-maintenance")?;
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "hermes-maintenance", serde_json::json!({"source_root": request.source_root}), apply,
@@ -316,107 +314,97 @@ pub(crate) fn execute_step_with_outputs(
         "hermes-maintenance", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "hermes-maintenance", "", "",
     );
-    let run = declaration.execute_envelope_once(
-        &mut envelope, stamp, invocation,
-        || {
-            if let Some(post) = post_slot.borrow_mut().take() {
-                return Ok(serde_json::json!({"changed": post.changed}));
-            }
-            let observation = {
-                let mut binding = binding_slot.borrow_mut();
-                observe_native::observe(&owner, &request, expected_basename, &mut binding, &mut source_skipped.borrow_mut())?
-            };
-            // Only an applying, differing step needs this final observation
-            // before it can authorize movement. A hold is neither Current nor Moved.
-            if apply && observation.changed {
-                if let Some(hold) = gateway_hold::active_work_hold(&owner.hermes_home, owner.uid) {
-                    *held_slot.borrow_mut() = Some(hold);
-                    return Ok(serde_json::json!({"changed": observation.changed, "held": true}));
+    let run = declaration.bind_generic_envelope(&mut envelope, stamp)
+        .map_err(|error| EnvelopeRunError { observation: None, error: error.into() })
+        .and_then(|()| comparison::execute_envelope_once_generic(
+            &mut envelope, invocation,
+            |movement: Option<&MaintenanceMovement>| {
+                if let Some(movement) = movement {
+                    return Ok(MaintenanceObservation {
+                        observation: movement.post.clone(), binding: None, hold: None,
+                    });
                 }
-            }
-            if initial_slot.borrow().is_none() {
-                *initial_slot.borrow_mut() = Some(observation.clone());
-            }
-            Ok(serde_json::json!({"changed": observation.changed}))
-        },
-        |observation| {
-            Ok(if observation["held"].as_bool() == Some(true) {
-                crate::atoms::envelope::CompareOutcome::Held
-            } else if observation["changed"].as_bool() == Some(true) {
-                crate::atoms::envelope::CompareOutcome::Different
-            } else {
-                crate::atoms::envelope::CompareOutcome::Current
-            })
-        },
-        |_| Ok(Value::Null), |_, _| Ok(None),
-        |_, _, _, _, _| {
-            let software = software
-                .ok_or_else(|| "hermes-maintenance-software-authorization-missing".to_string())?;
-            let key = invocation
-                .ok_or_else(|| "hermes-maintenance-invocation-key-missing".to_string())?;
-            let initial = initial_slot.borrow();
-            let observation = initial.as_ref().ok_or("hermes-maintenance-initial-observation-missing")?;
-            let movement = transact_update::apply(&owner,
-                key,
-                software,
-                &request,
-                observation,
-                expected_basename,
-            )?;
-            let mut movement = movement;
-            let post = {
-                let mut binding = binding_slot.borrow_mut();
-                observe_native::observe(&owner, &request, expected_basename, &mut binding, &mut source_skipped.borrow_mut())
-            }.and_then(|after| {
-                if apply && after.changed {
-                    Err("converge-act-did-not-converge".to_string())
+                let mut binding = None;
+                let observation = observe_native::observe(&owner, &request, expected_basename, &mut binding, &mut source_skipped)?;
+                // A hold is neither Current nor Moved, and grants no action.
+                let hold = if apply && observation.changed {
+                    gateway_hold::active_work_hold(&owner.hermes_home, owner.uid)
                 } else {
-                    *post_slot.borrow_mut() = Some(after);
-                    Ok(())
-                }
-            });
-            if let Err(mut error) = post {
-                if movement.ok {
-                    let rollback = movement.snapshot.clone()
-                        .ok_or_else(|| "rollback-snapshot-missing".to_string())
-                        .and_then(|snapshot| restore_snapshot(&owner, key, &snapshot, &mut movement));
-                    match rollback {
-                        Ok(()) => {
-                            movement.ok = false;
-                            movement.changed = false;
-                            movement.stage = "rolled-back".into();
-                            movement.error = Some("post-update-observation-failed; rollback=pre-sha-and-launcher-restored-runnable".into());
-                            movement.post_sha = git_text(&owner, &observation.source_root, &["rev-parse", "HEAD"]).ok();
-                            error = format!("failed-stage=post-update-observation rollback=pre-sha-and-launcher-restored-runnable; original={error}");
+                    None
+                };
+                Ok(MaintenanceObservation { observation, binding, hold })
+            },
+            |observed| Ok(if observed.hold.is_some() {
+                CompareOutcome::Held
+            } else if observed.observation.changed {
+                CompareOutcome::Different
+            } else {
+                CompareOutcome::Current
+            }),
+            |_| Ok(()), |_, _| Ok(None),
+            |_, key, observed, _, _| {
+                let software = software
+                    .ok_or_else(|| "hermes-maintenance-software-authorization-missing".to_string())?;
+                let observation = &observed.observation;
+                let mut binding = Some(observed.binding.clone()
+                    .ok_or_else(|| "hermes-maintenance-observation-binding-missing".to_string())?);
+                let mut movement = transact_update::apply(&owner, key, software, &request, observation, expected_basename)?;
+                // Keep the bound target and the post-probe inside the transaction:
+                // failure here must restore the snapshot and keep the native receipt.
+                let post = observe_native::observe(
+                    &owner, &request, expected_basename, &mut binding, &mut Vec::new(),
+                ).and_then(|after| {
+                    if apply && after.changed {
+                        Err("converge-act-did-not-converge".to_string())
+                    } else {
+                        Ok(after)
+                    }
+                });
+                match post {
+                    Ok(post) => Ok(MaintenanceMovement { movement, post }),
+                    Err(mut error) => {
+                        if movement.ok {
+                            let rollback = movement.snapshot.clone()
+                                .ok_or_else(|| "rollback-snapshot-missing".to_string())
+                                .and_then(|snapshot| restore_snapshot(&owner, key, &snapshot, &mut movement));
+                            match rollback {
+                                Ok(()) => {
+                                    movement.ok = false;
+                                    movement.changed = false;
+                                    movement.stage = "rolled-back".into();
+                                    movement.error = Some("post-update-observation-failed; rollback=pre-sha-and-launcher-restored-runnable".into());
+                                    movement.post_sha = git_text(&owner, &observation.source_root, &["rev-parse", "HEAD"]).ok();
+                                    error = format!("failed-stage=post-update-observation rollback=pre-sha-and-launcher-restored-runnable; original={error}");
+                                }
+                                Err(debt) => {
+                                    movement.ok = false;
+                                    movement.changed = false;
+                                    movement.stage = "rollback-refused-debt".into();
+                                    movement.error = Some(format!("rollback-refused-debt={debt}"));
+                                    error = format!("failed-stage=post-update-observation rollback-refused-debt={debt}; original={error}");
+                                }
+                            }
                         }
-                        Err(debt) => {
-                            movement.ok = false;
-                            movement.changed = false;
-                            movement.stage = "rollback-refused-debt".into();
-                            movement.error = Some(format!("rollback-refused-debt={debt}"));
-                            error = format!("failed-stage=post-update-observation rollback-refused-debt={debt}; original={error}");
-                        }
+                        Err(MaintenanceFailure { error, movement: Some(Box::new(movement)) })
                     }
                 }
-                *movement_slot.borrow_mut() = Some(movement);
-                return Err(error.into());
-            }
-            *movement_slot.borrow_mut() = Some(movement.clone());
-            Ok(Value::Null)
-        },
-        |_, _, _| Ok(()),
-    );
-    let run = match run {
-        Ok(crate::atoms::envelope::CompareOutcome::Held) => Err(StepStop::Held(
-            held_slot.into_inner().ok_or("hermes-maintenance-hold-missing")?,
-        )),
-        Ok(outcome) => Ok(outcome),
-        Err(error) if error == "envelope-apply-requires-invocation-key" => Err(StepStop::Failed("hermes-maintenance-invocation-key-missing".into())),
-        Err(error) => Err(StepStop::Failed(error)),
-    };
+            },
+            |_, _, _| Ok(()),
+            EnvelopeProjection::without_preparation(
+                |observed: &MaintenanceObservation| {
+                    let changed = observed.observation.changed;
+                    if observed.hold.is_some() {
+                        serde_json::json!({"changed": changed, "held": true})
+                    } else {
+                        serde_json::json!({"changed": changed})
+                    }
+                },
+                |_| Value::Null,
+            ),
+        ));
     match run {
-        Ok(crate::atoms::envelope::CompareOutcome::Current | crate::atoms::envelope::CompareOutcome::Planned) => {
-            let observation = initial_slot.borrow().clone().ok_or("hermes-maintenance-initial-observation-missing")?;
+        Ok(EnvelopeRun::Still { observation, outcome: CompareOutcome::Current | CompareOutcome::Planned }) => {
+            let observation = observation.observation;
             if observation.changed && !apply {
                 receipt(&owner,
                     &request,
@@ -449,13 +437,9 @@ pub(crate) fn execute_step_with_outputs(
                 BTreeMap::from([("byte_equal_paths_set_aside".into(), Value::from(observation.byte_equal_paths_set_aside as u64))]),
             ))
         }
-        Ok(crate::atoms::envelope::CompareOutcome::Different) => {
-            let movement = movement_slot.borrow().clone().ok_or("hermes-maintenance-movement-missing")?;
-            let initial = initial_slot
-                .borrow()
-                .clone()
-                .ok_or("hermes-maintenance-initial-observation-missing")?;
-            let mut movement = movement;
+        Ok(EnvelopeRun::Moved { before, movement, .. }) => {
+            let initial = before.observation;
+            let mut movement = movement.movement;
             let mut outputs = BTreeMap::new();
             if let Some(permit) = daily_permit.as_mut() {
                 if movement.ok && movement.changed && movement.stage == "complete" {
@@ -519,8 +503,8 @@ pub(crate) fn execute_step_with_outputs(
                 outputs,
             ))
         }
-        Ok(other) => Err(format!("hermes-maintenance-unexpected-outcome-{other:?}")),
-        Err(StepStop::Held(hold)) => {
+        Ok(EnvelopeRun::Still { outcome: CompareOutcome::Held, observation }) => {
+            let hold = observation.hold.ok_or("hermes-maintenance-hold-missing")?;
             let message = match hold {
                 gateway_hold::Hold::Working(units) => {
                     format!("hermes-maintenance-held-hermes-working reason=working units={units}")
@@ -539,11 +523,15 @@ pub(crate) fn execute_step_with_outputs(
                 BTreeMap::new(),
             ))
         }
-        Err(StepStop::Failed(original_error)) => {
-            let initial = initial_slot.borrow().clone();
-            let mut movement = movement_slot.borrow().clone();
-            let error = original_error;
-            if let (Some(initial), Some(movement)) = (initial.as_ref(), movement.as_mut()) {
+        Ok(EnvelopeRun::Still { outcome, .. }) => Err(format!("hermes-maintenance-unexpected-outcome-{outcome:?}")),
+        Err(failure_result) => {
+            let initial = failure_result.observation.as_ref().map(|observed| &observed.observation);
+            let mut error = failure_result.error.to_string();
+            if error == "envelope-apply-requires-invocation-key" {
+                error = "hermes-maintenance-invocation-key-missing".into();
+            }
+            let movement = failure_result.error.failure.movement;
+            if let (Some(initial), Some(movement)) = (initial, movement.as_deref()) {
                 receipt(&owner,
                     &request,
                     initial,
@@ -553,11 +541,11 @@ pub(crate) fn execute_step_with_outputs(
             } else {
                 failure(&owner,
                     &request,
-                    initial.as_ref(),
+                    initial,
                     apply,
                     "observe-or-act",
                     &error,
-                    &source_skipped.borrow(),
+                    &source_skipped,
                 )?;
             }
             Err(error)
@@ -565,14 +553,31 @@ pub(crate) fn execute_step_with_outputs(
     }
 }
 
-enum StepStop {
-    Held(gateway_hold::Hold),
-    Failed(String),
+struct MaintenanceObservation {
+    observation: Observation,
+    binding: Option<ObservationBinding>,
+    hold: Option<gateway_hold::Hold>,
 }
 
-impl From<String> for StepStop {
+struct MaintenanceMovement {
+    movement: Movement,
+    post: Observation,
+}
+
+struct MaintenanceFailure {
+    error: String,
+    movement: Option<Box<Movement>>,
+}
+
+impl From<String> for MaintenanceFailure {
     fn from(error: String) -> Self {
-        Self::Failed(error)
+        Self { error, movement: None }
+    }
+}
+
+impl std::fmt::Display for MaintenanceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error)
     }
 }
 

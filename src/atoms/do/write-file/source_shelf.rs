@@ -32,61 +32,53 @@ fn sweep_envelope<Movement: SweepMovement>(
     target: &Path,
     invocation: Option<&InvocationKey>,
     once: bool,
-    mut observe: impl FnMut() -> Result<bool, String>,
+    observe: impl FnMut() -> Result<bool, String>,
     mut compare: impl FnMut(&bool) -> crate::atoms::comparison::DiffDecision,
     act: impl FnOnce(ActionAuthorization, &bool) -> Result<Movement, String>,
 ) -> Result<crate::atoms::comparison::ComparisonRun<bool, Movement>, String> {
-    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision, EnvelopeFailure, EnvelopeProjection, EnvelopeRun};
     use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
-    use std::cell::RefCell;
 
     let mut envelope = AtomEnvelope::for_active_press(operation, serde_json::json!({"path": target.to_str()}), true);
-    let last_observation = RefCell::new(None);
-    let movement = RefCell::new(None);
-    let observe_json = || {
-        let value = observe()?;
-        *last_observation.borrow_mut() = Some(value);
-        Ok(serde_json::json!(value))
-    };
-    let compare_json = |value: &serde_json::Value| {
-        let value = value.as_bool().ok_or_else(|| "source-shelf-envelope-observation-invalid".to_string())?;
-        Ok(match compare(&value) {
-            DiffDecision::Empty => CompareOutcome::Current,
-            DiffDecision::Different => CompareOutcome::Different,
-        })
-    };
-    let act_json = |authorization, _key: &InvocationKey, value: &serde_json::Value, _: &serde_json::Value, _: Option<&serde_json::Value>| {
-        let value = value.as_bool().ok_or_else(|| "source-shelf-envelope-observation-invalid".to_string())?;
-        let result = act(authorization, &value)?;
-        let projected = result.envelope_value();
-        *movement.borrow_mut() = Some(result);
-        Ok(projected)
-    };
-    let acquire = |_: &serde_json::Value| Ok(serde_json::Value::Null);
-    let preimage = |_: &serde_json::Value, _: &serde_json::Value| Ok(None);
-    let rollback = |_: &ActionAuthorization, _: &InvocationKey, _: &serde_json::Value| Ok(());
+    let compare = |value: &bool| Ok(match compare(value) {
+        DiffDecision::Empty => CompareOutcome::Current,
+        DiffDecision::Different => CompareOutcome::Different,
+    });
     let module = crate::deeds::active_module_id();
     let step = crate::deeds::active_step_id();
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", module.as_deref().unwrap_or(""), step.as_deref().unwrap_or(""), "files", "source-shelf", ""));
+    let projection = EnvelopeProjection::without_preparation(|value| serde_json::json!(value), Movement::envelope_value);
+    let mut observe = observe;
     let result = if once {
-        comparison::execute_envelope_once(&mut envelope, invocation, observe_json, compare_json, acquire, preimage, act_json, rollback)
+        comparison::execute_envelope_once_generic(
+            &mut envelope, invocation, |_| observe(), compare,
+            |_| Ok(()), |_, _| Ok(None),
+            |authorization, _, value, _, _| act(authorization, value).map_err(EnvelopeFailure::from),
+            |_, _, _| Ok(()), projection,
+        )
     } else {
-        comparison::execute_envelope(&mut envelope, invocation, observe_json, compare_json, acquire, preimage, act_json, rollback)
+        comparison::execute_envelope_generic(
+            &mut envelope, invocation, observe, compare,
+            |_| Ok(()), |_, _| Ok(None),
+            |authorization, _, value, _, _| act(authorization, value),
+            |_, _, _| Ok(()), projection,
+        )
     };
-
     match result {
-        Ok(CompareOutcome::Current) => Ok(ComparisonRun::Current {
-            observation: last_observation.into_inner().expect("current sweep observed"),
+        Ok(EnvelopeRun::Still { observation, outcome: CompareOutcome::Current }) => Ok(ComparisonRun::Current {
+            observation,
             decision: DiffDecision::Empty,
         }),
-        Ok(CompareOutcome::Different) => Ok(ComparisonRun::Moved {
-            observation: last_observation.into_inner().expect("moved sweep observed"),
+        Ok(EnvelopeRun::Moved { after, movement, .. }) => Ok(ComparisonRun::Moved {
+            observation: after,
             decision: DiffDecision::Different,
-            movement: movement.into_inner().expect("moved sweep acted"),
+            movement,
         }),
-        Ok(other) => Err(format!("source-shelf-envelope-unexpected-outcome: {other:?}")),
-        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|signal| signal.starts_with("envelope-act-did-not-converge:")) => Err(format!("{operation}-act-did-not-converge")),
-        Err(error) => Err(error),
+        Ok(EnvelopeRun::Still { outcome, .. }) => Err(format!("source-shelf-envelope-unexpected-outcome: {outcome:?}")),
+        Err(failure) => match failure.error.failure {
+            EnvelopeFailure::DidNotConverge(_) => Err(format!("{operation}-act-did-not-converge")),
+            EnvelopeFailure::Other(_) => Err(failure.error.to_string()),
+        },
     }
 }
 

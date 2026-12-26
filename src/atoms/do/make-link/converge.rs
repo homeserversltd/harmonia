@@ -290,21 +290,15 @@ pub(crate) fn symlink_converge(
         .map_err(|error| format!("symlink-converge-group-resolution-failed: {error}"))?;
     let mut action_entered = false;
     let movement_attempted = Cell::new(false);
-    let mut observed_before = None;
-    let mut observed_source_before = None;
-    let mut captured_first_observation = false;
     let central_attested = Cell::new(false);
-    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision};
+    use crate::atoms::comparison::{self, ComparisonRun, DiffDecision, EnvelopeFailure, EnvelopeProjection, EnvelopeRun};
     use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
-    use std::cell::RefCell;
 
     let mut envelope = AtomEnvelope::for_active_press(
         "symlink-converge", json!({"target": request.target, "source": request.source}), apply,
     );
-    let observed = RefCell::new(None::<SymlinkComparisonObservation>);
-    let movement = RefCell::new(None::<crate::OperationOutcome>);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "symlink-converge", ""));
-    let result = comparison::execute_envelope_typed(
+    let result = comparison::execute_envelope_generic(
         &mut envelope, invocation,
         || {
             let before = crate::atoms::files::observe_symlink_path(&request.target)?;
@@ -312,54 +306,51 @@ pub(crate) fn symlink_converge(
                 &request.source,
                 request.required_source_kind,
             );
-            if !captured_first_observation {
-                observed_before = Some(before.clone());
-                observed_source_before = source.as_ref().ok().cloned();
-                captured_first_observation = true;
-            }
-            let value = SymlinkComparisonObservation { before, source, desired_uid, desired_gid };
-            let json = json!({"before": value.before, "source": value.source,
-                "desired_uid": value.desired_uid, "desired_gid": value.desired_gid});
-            *observed.borrow_mut() = Some(value);
-            Ok(json)
+            Ok(SymlinkComparisonObservation { before, source, desired_uid, desired_gid })
         },
-        |_| {
-            let borrowed = observed.borrow();
-            let value = borrowed.as_ref().ok_or("symlink-converge-observation-missing")?;
-            Ok(if symlink_diff_decision(value, request) == DiffDecision::Empty {
-                CompareOutcome::Current
-            } else { CompareOutcome::Different })
-        },
-        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |observation| Ok(match symlink_diff_decision(observation, request) {
+            DiffDecision::Empty => CompareOutcome::Current,
+            DiffDecision::Different => CompareOutcome::Different,
+        }),
+        |_| Ok(()), |_, _| Ok(None),
         |authorization, key, _, _, _| {
             action_entered = true;
-            let value = symlink_converge_action(
+            symlink_converge_action(
                 Some(&authorization), Some(key), request, receipt_dir, apply,
                 &central_attested, &movement_attempted,
-            )?;
-            let json = json!({"ok": value.ok, "changed": value.changed, "skipped": value.skipped, "message": value.message});
-            *movement.borrow_mut() = Some(value);
-            Ok(json)
+            )
         },
         |_, _, _| Ok(()),
+        EnvelopeProjection::without_preparation(
+            |value: &SymlinkComparisonObservation| json!({"before": value.before, "source": value.source,
+                "desired_uid": value.desired_uid, "desired_gid": value.desired_gid}),
+            |value: &crate::OperationOutcome| json!({"ok": value.ok, "changed": value.changed, "skipped": value.skipped, "message": value.message}),
+        ),
     );
-    let observation_result = match result {
-        Ok(CompareOutcome::Current) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).map(|observation| ComparisonRun::Current { observation, decision: DiffDecision::Empty }),
-        Ok(CompareOutcome::Different) => observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).and_then(|observation| Ok(ComparisonRun::Moved { observation, decision: DiffDecision::Different, movement: movement.into_inner().ok_or("symlink-converge-movement-missing")? })),
-        Ok(CompareOutcome::Planned) if !apply => {
+    let initial = match &result {
+        Ok(run) => Some(run.before()),
+        Err(failure) => failure.observation.as_ref(),
+    };
+    let observed_before = initial.map(|value| value.before.clone());
+    let observed_source_before = initial.and_then(|value| value.source.as_ref().ok().cloned());
+    let observation_result: Result<_, String> = match result {
+        Ok(EnvelopeRun::Still { observation, outcome: CompareOutcome::Current }) => Ok(ComparisonRun::Current {
+            observation, decision: DiffDecision::Empty,
+        }),
+        Ok(EnvelopeRun::Moved { after, movement, .. }) => Ok(ComparisonRun::Moved {
+            observation: after, decision: DiffDecision::Different, movement,
+        }),
+        Ok(EnvelopeRun::Still { observation, outcome: CompareOutcome::Planned }) if !apply => {
             action_entered = true;
-            observed.into_inner().ok_or("symlink-converge-observation-missing".to_string()).and_then(|observation| {
-                let movement = symlink_converge_action(
-                    None, None, request, receipt_dir, false,
-                    &central_attested, &movement_attempted,
-                )?;
-                Ok(ComparisonRun::Moved { observation, decision: DiffDecision::Different, movement })
-            })
+            symlink_converge_action(
+                None, None, request, receipt_dir, false,
+                &central_attested, &movement_attempted,
+            ).map(|movement| ComparisonRun::Moved { observation, decision: DiffDecision::Different, movement })
         },
-        Ok(other) => Err(format!("symlink-converge-unexpected-outcome-{other:?}")),
-        Err(error) => match &error.failure {
-            comparison::EnvelopeFailure::DidNotConverge(_) => Err("files-act-did-not-converge".into()),
-            comparison::EnvelopeFailure::Other(_) => Err(error.to_string()),
+        Ok(EnvelopeRun::Still { outcome, .. }) => Err(format!("symlink-converge-unexpected-outcome-{outcome:?}")),
+        Err(failure) => match failure.error.failure {
+            EnvelopeFailure::DidNotConverge(_) => Err("files-act-did-not-converge".into()),
+            EnvelopeFailure::Other(_) => Err(failure.error.to_string()),
         },
     };
     let observation = match observation_result {
