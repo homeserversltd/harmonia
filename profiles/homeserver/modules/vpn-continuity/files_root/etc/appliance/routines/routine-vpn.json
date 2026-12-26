@@ -1,0 +1,25 @@
+{
+  "schema": "caduceus.pid2.routine.v1",
+  "intent_id": "homeserver-vpn",
+  "transition": "enable",
+  "version": "1.1.0",
+  "timestamp": "2026-11-20T00:00:00Z",
+  "routine": {
+    "routine_id": "vpn",
+    "stages": [
+      {
+        "line": "vpn-observed",
+        "needs": [
+          {"kind": "observe-unit", "unit": "transmissionVPN.service"},
+          {"kind": "observe-unit", "unit": "hold-port-forward@pia.service"},
+          {"kind": "observe-link", "netns": "vpn", "link": "veth1"},
+          {"kind": "observe-link", "netns": "vpn", "link": "tun06"},
+          {"kind": "observe-link", "netns": "vpn", "link": "piawg"},
+          {"kind": "observe-file", "path": "/run/agathodaimon/transmission/pia.json", "fields": ["forwardPort","peerPortApplied","peerPortReadback","protocol","provider","rpcPort","tunnelInterface"]},
+          {"kind": "observe-file", "path": "/etc/appliance/config.json"}
+        ],
+        "do": [{"route": "transmission/status", "keep": ["on", "conditions", "forwardPort", "protocol", "firstMissingSignal"], "backstop_seconds": 21600}]
+      }
+    ]
+  }
+}

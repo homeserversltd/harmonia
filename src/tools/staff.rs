@@ -21,7 +21,13 @@ fn door() -> PathBuf {
 }
 
 fn curl_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
-    vec!["-sS".into(), "--fail-with-body".into(), "--noproxy".into(), "*".into(),
+    let mut args = vec!["-sS".into(), "--fail-with-body".into()];
+    args.extend(socket_post_args(intent, json, timeout));
+    args
+}
+
+fn socket_post_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
+    vec!["--noproxy".into(), "*".into(),
         "--unix-socket".into(), door().to_string_lossy().into_owned(),
         "--connect-timeout".into(), "2".into(), "--max-time".into(), timeout.to_string(),
         "-H".into(), "Content-Type: application/json".into(), "--data-raw".into(),
@@ -351,6 +357,130 @@ impl<'a> Convergence<'a> {
 
 fn unblocked(signal: &Value) -> bool {
     signal.is_null() || signal.as_str() == Some("none")
+}
+
+/// The split, receipt-only staff declaration used by ConfigPlane proposals.
+pub(crate) struct Proposal<'a> {
+    pub(crate) observe_intent: &'a str,
+    pub(crate) act_intent: &'a str,
+    observe: &'a Value,
+    act: &'a Value,
+    convergence: Convergence<'a>,
+    timeout: u64,
+}
+
+impl<'a> Proposal<'a> {
+    pub(crate) fn from_args(args: &'a BTreeMap<String, Value>) -> Result<Self, String> {
+        let intent = |key: &str| {
+            args.get(key).and_then(Value::as_str).filter(|path| {
+                path.contains('/') && path.split('/').all(|part| !part.is_empty()
+                    && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()
+                        || matches!(b, b'-' | b'_')))
+            }).ok_or_else(|| format!("staff-propose-{key}-invalid"))
+        };
+        let payload = |key: &str| args.get(key).filter(|v| v.is_object())
+            .ok_or_else(|| format!("staff-propose-{key}-not-object"));
+        let observe_intent = intent("observe_intent")?;
+        let act_intent = intent("act_intent")?;
+        if observe_intent == act_intent {
+            return Err("staff-propose-intents-must-differ".into());
+        }
+        let convergence = args.get("converged").and_then(Convergence::from_spec)
+            .filter(|form| matches!(form, Convergence::Receipt { .. }))
+            .ok_or("staff-propose-convergence-receipt-required")?;
+        let timeout = args.get("timeout_secs").filter(|v| !v.is_null())
+            .map(|v| v.as_u64().filter(|n| *n > 0).ok_or("staff-propose-timeout-invalid"))
+            .transpose()?.unwrap_or(DEFAULT_TIMEOUT_SECS);
+        Ok(Self {
+            observe_intent, act_intent, observe: payload("observe")?, act: payload("act")?,
+            convergence, timeout,
+        })
+    }
+
+    pub(crate) fn observe(&self, id: &str) -> Result<DiffDecision, String> {
+        use crate::atoms::r#do::run_command::{capture_command, CaptureBound};
+        let args = proposal_curl_args(self.observe_intent, id, self.observe, self.timeout)?;
+        let output = capture_command(
+            std::process::Command::new(CURL).args(&args), None, self.deadline(),
+            CaptureBound::Strict(crate::atoms::ask::DOOR_REPLY_LIMIT), CaptureBound::Prefix(0),
+        );
+        let cmd = proposal_http_body(
+            output.status.is_ok_and(|status| status.success()), &output.stdout,
+        )?;
+        self.convergence.compare(Some(&cmd), self.observe_intent)
+            .ok_or_else(|| "staff-propose-observation-receipt-refused".into())
+    }
+
+    fn deadline(&self) -> Duration {
+        Duration::from_secs(self.timeout.saturating_add(1))
+    }
+
+    pub(crate) fn accept(
+        &self, step_id: &str, invocation: &InvocationKey,
+        revalidate: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Value, String> {
+        let mut envelope = AtomEnvelope::for_active_press(
+            "staff-propose", serde_json::json!({"intent": self.act_intent}), true,
+        );
+        let changed = Cell::new(false);
+        let action_id = send_id(step_id, "accept");
+        let outcome = comparison::execute_envelope(
+            &mut envelope, Some(invocation),
+            || Ok(serde_json::json!(self.observe(&send_id(step_id, "verify"))? == DiffDecision::Empty)),
+            |current| Ok(if current.as_bool() == Some(true) {
+                CompareOutcome::Current
+            } else {
+                CompareOutcome::Different
+            }),
+            |_| revalidate().map(|()| Value::Null), |_, _| Ok(None),
+            |authorization, key, _, _, _| {
+                let args = proposal_curl_args(self.act_intent, &action_id, self.act, self.timeout)?;
+                let result = authorized_raw_curl(&authorization, *key, &args, None,
+                    self.deadline(), crate::atoms::ask::DOOR_REPLY_LIMIT)
+                    .map_err(|_| "staff-propose-act-command-failed")?;
+                let cmd = proposal_http_body(result.ok && !result.truncated, &result.stdout)?;
+                let body: Value = serde_json::from_str(&cmd.stdout)
+                    .map_err(|_| "staff-propose-act-receipt-refused")?;
+                let receipt = staff_receipt(&body, self.act_intent)
+                    .filter(|receipt| receipt["converged"].as_bool() != Some(false)
+                        && body["converged"].as_bool() != Some(false))
+                    .ok_or("staff-propose-act-receipt-refused")?;
+                if !self.convergence.act_succeeded(&cmd, self.act_intent) {
+                    return Err("staff-propose-act-receipt-refused".into());
+                }
+                changed.set(receipt["changed"].as_bool().unwrap_or(true));
+                Ok(serde_json::json!({"intent_id": action_id, "changed": changed.get()}))
+            },
+            |_, _, _| Ok(()),
+        )?;
+        Ok(serde_json::json!({
+            "executed": outcome == CompareOutcome::Different,
+            "changed": changed.get(),
+            "converged": true,
+            "intent_id": (outcome == CompareOutcome::Different).then_some(action_id),
+        }))
+    }
+}
+
+fn proposal_curl_args(intent: &str, id: &str, payload: &Value, timeout: u64) -> Result<Vec<String>, String> {
+    let json = envelope(intent, id, payload).ok_or("staff-propose-envelope-unavailable")?;
+    // Ignore curlrc, and retain the status even for non-2xx HTTP replies.
+    let mut args = vec!["-q".into(), "-sS".into(), "--write-out".into(), "\\n%{http_code}".into()];
+    args.extend(socket_post_args(intent, &json, timeout));
+    Ok(args)
+}
+
+fn proposal_http_body(ok: bool, bytes: &[u8]) -> Result<CmdResult, String> {
+    if !ok {
+        return Err("staff-propose-unix-transport-failed".into());
+    }
+    let (body, status) = std::str::from_utf8(bytes).ok().and_then(|s| s.rsplit_once('\n'))
+        .ok_or("staff-propose-http-reply-invalid")?;
+    let status = status.parse::<u16>().map_err(|_| "staff-propose-http-status-invalid")?;
+    if !(200..300).contains(&status) {
+        return Err(format!("staff-propose-http-status-{status}"));
+    }
+    Ok(CmdResult { ok: true, code: 0, stdout: body.into(), stderr: String::new() })
 }
 
 fn matches_receipt_fields(receipt: &Value, expected: &Value) -> bool {

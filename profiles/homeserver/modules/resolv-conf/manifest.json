@@ -1,0 +1,36 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "resolv-conf",
+  "title": "Sealed resolver configuration",
+  "summary": "Shows drift from the sealed HomeServer resolver configuration.",
+  "category": "interactable",
+  "version": "1.0.0",
+  "description": "Checks the birth-sealed resolver configuration through Caduceus. Only explicit owner acceptance can request convergence.",
+  "ladder": [
+    {
+      "step_id": "sealed-resolver",
+      "tool": "staff",
+      "permutation": "propose",
+      "args": {
+        "observe_intent": "network/resolv-conf/verify-the-sealed-resolv-conf-currentness",
+        "act_intent": "network/resolv-conf/converge-the-sealed-resolv-conf-now",
+        "observe": {},
+        "act": {},
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "outcome": "current",
+            "firstMissingSignal": "none"
+          },
+          "different_receipt": {
+            "outcome": "drifted"
+          },
+          "different_signals": [
+            "resolv-conf-drifted"
+          ]
+        }
+      },
+      "on_failure": "stop"
+    }
+  ]
+}

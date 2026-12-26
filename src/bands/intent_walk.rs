@@ -29,7 +29,7 @@ fn empty_execution() -> ModuleExecution {
 fn selected_single_tool(tool: &str, permutation: &str, managed_actions: bool) -> bool {
     matches!((tool, permutation),
         ("ask", "path-exists") | ("artifact-lock", "verify") | ("health", "probe")
-        | ("staff", "ask") | ("command", "capture" | "propose" | "act")
+        | ("staff", "ask" | "propose") | ("command", "capture" | "propose" | "act")
         | ("files", "json-key-proposal") | ("grub", "apply-theme")
         | ("hermes-appearance", "offer"))
         || (managed_actions && matches!((tool, permutation),

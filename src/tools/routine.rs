@@ -306,6 +306,9 @@ pub(crate) fn validate_tool_semantics(
     args: &BTreeMap<String, Value>,
 ) -> Result<(), LadderValidationError> {
     match (tool, permutation) {
+        ("staff", "propose") => tools::staff::Proposal::from_args(args)
+            .map(|_| ())
+            .map_err(|defect| LadderValidationError { step_id: step_id.into(), defect }),
         ("systemd", "enable-first-present-now") => tools::systemd::validate_candidate_units(args)
             .map_err(|defect| LadderValidationError {
                 step_id: step_id.into(),

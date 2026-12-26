@@ -357,7 +357,8 @@ pub(crate) fn run_file_config_proposal(
             }
             return Err(format!("interactable-unknown-id {proposal_id}"));
         };
-        if item.kind != "hard-stamp" || item.extra.contains_key("command_proposal") {
+        if item.kind != "hard-stamp" || item.extra.contains_key("command_proposal")
+            || item.extra.contains_key("staff_proposal") {
             return Err("config-file-proposal-kind-stale".into());
         }
         if item.extra.contains_key("json_key_proposal")
@@ -664,7 +665,7 @@ fn config_step_owns_target(
     }
 }
 
-fn read_config_act_manifest(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn read_config_act_manifest(path: &Path) -> Result<Vec<u8>, String> {
     let mut file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).map_err(|error| {
         format!("config-act-manifest-read-failed {}: {error}", path.display())
     })?;

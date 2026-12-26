@@ -261,6 +261,7 @@ pub(crate) fn execute_validated_step_with_source(
         ),
         ("ask", "path-exists") => tools::ask::execute_validated_step(step, module_dir),
         ("staff", "ask") => tools::staff::execute_validated_step(step, software_apply, active_lane, invocation),
+        ("staff", "propose") => crate::bands::config_propose::staff::observe_step(manifest, step),
         ("command", "capture") | ("command", "act") | ("command", "propose") => {
             tools::command::execute_validated_step(
                 step,

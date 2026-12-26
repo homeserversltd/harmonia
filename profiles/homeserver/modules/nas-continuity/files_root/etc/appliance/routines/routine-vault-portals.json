@@ -1,0 +1,35 @@
+{
+  "schema": "caduceus.pid2.routine.v1",
+  "intent_id": "homeserver-vault-portals",
+  "transition": "enable",
+  "version": "1.0.0",
+  "timestamp": "2026-12-08T00:00:00Z",
+  "routine": {
+    "routine_id": "vault-portals",
+    "stages": [
+      {
+        "line": "vault-opened",
+        "needs": [
+          {"kind": "await-mount", "path": "/vault"}
+        ]
+      },
+      {
+        "line": "portals-released",
+        "needs": [
+          {"kind": "await-line", "line": "vault-opened", "value": "true"}
+        ],
+        "actions": [
+          {"unit": "php-fpm.service"},
+          {"unit": "mkdocs.service"},
+          {"unit": "vaultwarden.service"},
+          {"unit": "forgejo.service"},
+          {"unit": "homeserver-forgejo-owner.service"},
+          {"unit": "woodpecker-setup.service"},
+          {"unit": "woodpecker-server.service"},
+          {"unit": "woodpecker-agent.service"},
+          {"unit": "yarr.service"}
+        ]
+      }
+    ]
+  }
+}

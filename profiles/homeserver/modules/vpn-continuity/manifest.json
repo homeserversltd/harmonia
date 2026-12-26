@@ -1,0 +1,59 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "vpn-continuity",
+  "title": "VPN continuity",
+  "summary": "Shows file and PID 2 drift for VPN continuity.",
+  "category": "interactable",
+  "version": "1.0.0",
+  "description": "Compares birth-placed routine files and checks the corresponding PID 2 declarations through Caduceus. File and runtime differences are separate owner interactables.",
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "vpn-continuity-routine-files",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "etc/appliance/routines/routine-vpn.json"
+        ],
+        "backup_existing": true,
+        "mode": 420,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "vpn-continuity-routine-files"
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "routine-vpn",
+      "tool": "staff",
+      "permutation": "propose",
+      "args": {
+        "observe_intent": "appliance/pid2-continuity/verify-one-declared-pid2-routine-currentness",
+        "act_intent": "appliance/pid2-continuity/converge-one-declared-pid2-routine-now",
+        "observe": {
+          "routine_name": "routine-vpn"
+        },
+        "act": {
+          "routine_name": "routine-vpn"
+        },
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "outcome": "current",
+            "firstMissingSignal": "none"
+          },
+          "different_receipt": {
+            "outcome": "drifted"
+          },
+          "different_signals": [
+            "pid2-routine-drifted"
+          ]
+        }
+      },
+      "on_failure": "stop"
+    }
+  ]
+}

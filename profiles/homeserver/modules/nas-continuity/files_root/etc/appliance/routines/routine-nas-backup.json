@@ -1,0 +1,5 @@
+{"schema":"caduceus.pid2.routine.v1","intent_id":"homeserver-nas-backup","transition":"enable","version":"1.0.0","timestamp":"2026-10-30T00:00:00Z","routine":{"routine_id":"nas-backup","stages":[
+{"line":"vault-opened","needs":[{"kind":"await-mount","path":"/vault"}]},
+{"line":"backup-detected","needs":[{"kind":"await-line","line":"vault-opened","value":"true"},{"kind":"await-device","properties":{"SUBSYSTEM":"block","ID_PART_ENTRY_NAME":"homeserver-backup-nas","ID_FS_TYPE":"crypto_LUKS"}}]},
+{"line":"backup-attached","needs":[{"kind":"await-line","line":"backup-detected","value":"true"}],"do":[{"staff":"storage/nas/attach","payload":{"role":"backup"},"deadline_seconds":180}],"until":[{"kind":"await-mount","path":"/mnt/nas_backup"}]}
+]}}

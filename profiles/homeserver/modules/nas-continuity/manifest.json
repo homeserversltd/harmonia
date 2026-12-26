@@ -1,0 +1,149 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "nas-continuity",
+  "title": "NAS continuity",
+  "summary": "Shows file and PID 2 drift for NAS continuity.",
+  "category": "interactable",
+  "version": "1.0.0",
+  "description": "Compares birth-placed routine files and checks the corresponding PID 2 declarations through Caduceus. File and runtime differences are separate owner interactables.",
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "nas-continuity-routine-files",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "etc/appliance/routines/routine-nas.json",
+          "etc/appliance/routines/routine-nas-backup.json",
+          "etc/appliance/routines/routine-vault-portals.json",
+          "etc/appliance/routines/routine-calibre-upload.json"
+        ],
+        "backup_existing": true,
+        "mode": 420,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "nas-continuity-routine-files"
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "routine-nas",
+      "tool": "staff",
+      "permutation": "propose",
+      "args": {
+        "observe_intent": "appliance/pid2-continuity/verify-one-declared-pid2-routine-currentness",
+        "act_intent": "appliance/pid2-continuity/converge-one-declared-pid2-routine-now",
+        "observe": {
+          "routine_name": "routine-nas"
+        },
+        "act": {
+          "routine_name": "routine-nas"
+        },
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "outcome": "current",
+            "firstMissingSignal": "none"
+          },
+          "different_receipt": {
+            "outcome": "drifted"
+          },
+          "different_signals": [
+            "pid2-routine-drifted"
+          ]
+        }
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "routine-nas-backup",
+      "tool": "staff",
+      "permutation": "propose",
+      "args": {
+        "observe_intent": "appliance/pid2-continuity/verify-one-declared-pid2-routine-currentness",
+        "act_intent": "appliance/pid2-continuity/converge-one-declared-pid2-routine-now",
+        "observe": {
+          "routine_name": "routine-nas-backup"
+        },
+        "act": {
+          "routine_name": "routine-nas-backup"
+        },
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "outcome": "current",
+            "firstMissingSignal": "none"
+          },
+          "different_receipt": {
+            "outcome": "drifted"
+          },
+          "different_signals": [
+            "pid2-routine-drifted"
+          ]
+        }
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "routine-vault-portals",
+      "tool": "staff",
+      "permutation": "propose",
+      "args": {
+        "observe_intent": "appliance/pid2-continuity/verify-one-declared-pid2-routine-currentness",
+        "act_intent": "appliance/pid2-continuity/converge-one-declared-pid2-routine-now",
+        "observe": {
+          "routine_name": "routine-vault-portals"
+        },
+        "act": {
+          "routine_name": "routine-vault-portals"
+        },
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "outcome": "current",
+            "firstMissingSignal": "none"
+          },
+          "different_receipt": {
+            "outcome": "drifted"
+          },
+          "different_signals": [
+            "pid2-routine-drifted"
+          ]
+        }
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "routine-calibre-upload",
+      "tool": "staff",
+      "permutation": "propose",
+      "args": {
+        "observe_intent": "appliance/pid2-continuity/verify-one-declared-pid2-routine-currentness",
+        "act_intent": "appliance/pid2-continuity/converge-one-declared-pid2-routine-now",
+        "observe": {
+          "routine_name": "routine-calibre-upload"
+        },
+        "act": {
+          "routine_name": "routine-calibre-upload"
+        },
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "outcome": "current",
+            "firstMissingSignal": "none"
+          },
+          "different_receipt": {
+            "outcome": "drifted"
+          },
+          "different_signals": [
+            "pid2-routine-drifted"
+          ]
+        }
+      },
+      "on_failure": "stop"
+    }
+  ]
+}

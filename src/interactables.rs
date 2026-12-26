@@ -220,6 +220,9 @@ pub(crate) fn dispatch_item(path: &Path, feed: &mut InteractablesFeed, position:
         if item.extra.contains_key("command_proposal") {
             return crate::bands::config_propose::accept::run_command_proposal(path, item, invocation);
         }
+        if item.extra.contains_key("staff_proposal") {
+            return crate::bands::config_propose::staff::run(path, item, invocation);
+        }
         crate::bands::config_propose::accept::run_file_config_proposal(path, &item.id, invocation)
 }
 
