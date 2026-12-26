@@ -1,4 +1,4 @@
-use crate::{bands, hyalos, load_ladder_manifest, load_ladder_manifest_with_context, validate_ladder, COMPILED_COMPONENT};
+use crate::{bands, hyalos, load_ladder_manifest_with_context, validate_ladder, COMPILED_COMPONENT};
 use serde_json::json;
 use std::path::Path;
 
@@ -36,10 +36,6 @@ pub(crate) fn validate_ladder_value(path: &str, require_categories: bool, profil
             Err((format!("module-invalid {signal}"), Some(diagnostic_value(lines))))
         }
     }
-}
-
-pub(crate) fn plan_manifest_value(path: &Path) -> Result<crate::tools::ladder::LadderManifest, String> {
-    load_ladder_manifest(path)
 }
 
 pub(crate) fn rollback_dismiss_payload(run_id: &str, count: usize) -> serde_json::Value {

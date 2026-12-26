@@ -200,8 +200,6 @@ fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> R
     let _intent = crate::receipts::IntentIdGuard::enter(envelope["intent_id"].as_str());
     let _stdout = crate::receipts::JsonRunStdoutGuard::enter(true);
     let result = {
-        let nested_run_id = crate::receipts::run_id_from_stamp();
-        let _nested_run_id = crate::receipts::RunIdGuard::enter(&nested_run_id);
         let _receipt_scope = explicit_receipt.map(|_| crate::receipts::ReceiptScopeGuard::enter(&receipt_dir));
         if let Some(path) = manifest {
             crate::homeconsole_sync_typed(profile.expect("sync profile validated"), path, &receipt_dir, apply, &invocation)

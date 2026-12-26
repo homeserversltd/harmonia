@@ -5,11 +5,13 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 const REGISTER_PATH: &str = "/etc/appliance/xenia.json";
 const UNIT_ROOT: &str = "/etc/systemd/system";
-static DEBUG_SCHEMA_BASE: OnceLock<String> = OnceLock::new();
+pub(crate) struct RegisterSource<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) schema_base: Option<&'a str>,
+}
 #[derive(Debug, Clone)]
 pub(crate) struct Register {
     pub raw: Value,
@@ -27,20 +29,6 @@ pub(crate) fn unit_root() -> PathBuf {
     std::env::var_os("HARMONIA_XENIA_UNIT_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(UNIT_ROOT))
-}
-
-pub(crate) fn set_debug_schema_base(base: &str) -> Result<(), String> {
-    let base = base.trim_end_matches('/');
-    if base.is_empty() || !base.starts_with("http://") || base.contains(['\n', '\r']) {
-        return Err("xenia-schema-base-invalid".into());
-    }
-    DEBUG_SCHEMA_BASE
-        .set(base.to_owned())
-        .map_err(|_| "xenia-schema-base-already-set".to_string())
-}
-
-fn debug_schema_base() -> Option<&'static str> {
-    DEBUG_SCHEMA_BASE.get().map(String::as_str)
 }
 
 pub(crate) fn load_register(path: &Path, schema_base: Option<&str>) -> Result<Register, String> {

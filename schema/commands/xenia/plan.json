@@ -25,7 +25,7 @@
           "--register",
           "<path>"
         ],
-        "meaning": "Register path installed in HARMONIA_XENIA_REGISTER for the command process."
+        "meaning": "Register path read for this plan."
       }
     }
   },
@@ -48,7 +48,7 @@
         "value": "<url>",
         "default": "unset",
         "validation": "when supplied, must begin with http:// and contain no CR/LF; trailing slashes are removed",
-        "meaning": "Sets the debug schema base before manifest loading."
+        "meaning": "Optional schema base used to validate this plan's register."
       },
       "--debug": {
         "type": "boolean",
@@ -69,10 +69,10 @@
   "six_lines": {
     "declared": "Tier 2 Xenia plan inspection route; it prints the built-in Xenia ladder manifest, not an execution plan receipt.",
     "admitted": "Requires xenia plan and --register <path>; --schema-base <url> is optional. Value lookup takes the first matching pair and unrelated trailing tokens are not explicitly rejected.",
-    "struck": "Sets HARMONIA_XENIA_REGISTER in this process and optionally sets the debug schema base, then reads and serializes the repository's homeserver Xenia manifest; it does not converge Xenia guests.",
+    "struck": "Loads the built-in homeserver Xenia manifest with the supplied register and optional schema base, then serializes the resulting ladder; it does not converge Xenia guests.",
     "done": "Prints the manifest using the harmonia.module.ladder.v1 schema.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no command receipt file is written.",
-    "home": "Manifest source is profiles/homeserver/modules/xenia/manifest.json; register defaults are not substituted because --register is mandatory."
+    "home": "Manifest bytes are embedded from profiles/homeserver/modules/xenia/manifest.json; register defaults are not substituted because --register is mandatory."
   },
   "source": {
     "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",

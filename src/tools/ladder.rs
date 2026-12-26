@@ -200,7 +200,23 @@ pub(crate) fn load_ladder_manifest_with_context(
 ) -> Result<LadderManifest, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("ladder-manifest-read-failed {}: {e}", path.display()))?;
-    let mut raw = serde_json::from_str::<Value>(&text)
+    decode_ladder_manifest(&text, path, categories_required, selected_profile_index, None)
+}
+
+pub(crate) fn load_xenia_plan(source: tools::xenia::RegisterSource<'_>) -> Result<LadderManifest, String> {
+    const MANIFEST: &str = include_str!("../../profiles/homeserver/modules/xenia/manifest.json");
+    const MANIFEST_NAME: &str = "profiles/homeserver/modules/xenia/manifest.json";
+    decode_ladder_manifest(MANIFEST, Path::new(MANIFEST_NAME), false, None, Some(source))
+}
+
+fn decode_ladder_manifest(
+    text: &str,
+    path: &Path,
+    categories_required: bool,
+    selected_profile_index: Option<&Path>,
+    xenia_source: Option<tools::xenia::RegisterSource<'_>>,
+) -> Result<LadderManifest, String> {
+    let mut raw = serde_json::from_str::<Value>(text)
         .map_err(|e| format!("ladder-manifest-parse-failed {}: {e}", path.display()))?;
     crate::tools::service_runtime::apply_profile_input(&mut raw, path, selected_profile_index)?;
     reject_restart_policy(&raw, path)?;
@@ -253,7 +269,7 @@ pub(crate) fn load_ladder_manifest_with_context(
                     &manifest.id,
                     &manifest.package_ceilings,
                 )?;
-                crate::tools::xenia::lower_xenia_steps(&mut manifest)
+                crate::tools::xenia::lower_xenia_steps(&mut manifest, xenia_source)
                     .map_err(|e| format!("ladder-manifest-lowering-failed {e}"))?;
                 lower_service_runtime_steps(&mut manifest)
                     .map_err(|e| format!("ladder-manifest-lowering-failed {e}"))?;

@@ -18,7 +18,7 @@ use crate::atoms::ask::git_head_sha;
 const CAPSULE_SCHEMA: &str = "harmonia.capsule.v1";
 
 // Project only the facts needed by the envelope; never render captured file
-// bytes or xattrs into the transient JSON observation.
+// bytes or xattrs into the receipt observation.
 pub(super) trait StageObservation {
     fn stage_observation(&self) -> Value;
 }
@@ -43,68 +43,48 @@ pub(super) fn envelope_run<O: StageObservation, M>(
     operation: &str,
     key: &InvocationKey,
     once: bool,
-    mut observe: impl FnMut() -> Result<O, String>,
+    observe: impl FnMut() -> Result<O, String>,
     mut compare: impl FnMut(&O) -> DiffDecision,
     act: impl FnOnce(comparison::ActionAuthorization, &O) -> Result<M, String>,
 ) -> Result<comparison::ComparisonRun<O, M>, String> {
     use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
-    use std::cell::RefCell;
+    use comparison::{ComparisonRun, EnvelopeFailure, EnvelopeProjection, EnvelopeRun};
 
     let mut envelope = AtomEnvelope::for_active_press(operation, serde_json::json!({"operation": operation}), true);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
         "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "stage-profile", operation, "",
     ));
-    let observations = RefCell::new(Vec::<O>::new());
-    let movement = RefCell::new(None::<M>);
-    let observe_envelope = || {
-        let value = observe()?;
-        let projection = value.stage_observation();
-        observations.borrow_mut().push(value);
-        Ok(projection)
-    };
-    let compare_envelope = |_: &Value| {
-        let observations = observations.borrow();
-        let value = observations.last().ok_or_else(|| format!("{operation}-observation-missing"))?;
-        let decision = compare(value);
-        if once && observations.len() > 1 && decision == DiffDecision::Different {
-            return Err(format!("{operation}-act-did-not-converge"));
-        }
-        Ok(if decision == DiffDecision::Empty { CompareOutcome::Current } else { CompareOutcome::Different })
-    };
-    let act_envelope = |authorization, _: &InvocationKey, _: &Value, _: &Value, _: Option<&Value>| {
-        let observations = observations.borrow();
-        let value = observations.last().ok_or_else(|| format!("{operation}-observation-missing"))?;
-        *movement.borrow_mut() = Some(act(authorization, value)?);
-        Ok(Value::Null)
-    };
-    let result = if once {
-        comparison::execute_envelope_once(&mut envelope, Some(key), observe_envelope, compare_envelope,
-            |_| Ok(Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
-    } else {
-        comparison::execute_envelope(&mut envelope, Some(key), observe_envelope, compare_envelope,
-            |_| Ok(Value::Null), |_, _| Ok(None), act_envelope, |_, _, _| Ok(()))
-    };
+    let result = comparison::execute_envelope_generic(
+        &mut envelope,
+        Some(key),
+        observe,
+        |value| Ok(match compare(value) {
+            DiffDecision::Empty => CompareOutcome::Current,
+            DiffDecision::Different => CompareOutcome::Different,
+        }),
+        |_| Ok(()),
+        |_, _| Ok(None),
+        |authorization, _, value, _, _| act(authorization, value),
+        |_, _, _| Ok(()),
+        EnvelopeProjection::without_preparation(O::stage_observation, |_| Value::Null),
+    );
     match result {
-        Ok(CompareOutcome::Current) => Ok(comparison::ComparisonRun::Current {
-            observation: observations.into_inner().pop().ok_or_else(|| format!("{operation}-observation-missing"))?,
+        Ok(EnvelopeRun::Still { observation, outcome: CompareOutcome::Current }) => Ok(ComparisonRun::Current {
+            observation,
             decision: DiffDecision::Empty,
         }),
-        Ok(CompareOutcome::Different) => {
-            let mut observations = observations.into_inner();
-            let observation = if once { observations.remove(0) } else { observations.pop().ok_or_else(|| format!("{operation}-observation-missing"))? };
-            Ok(comparison::ComparisonRun::Moved {
-                observation, decision: DiffDecision::Different,
-                movement: movement.into_inner().ok_or_else(|| format!("{operation}-movement-missing"))?,
-            })
-        }
-        Ok(other) => Err(format!("{operation}-unexpected-outcome-{other:?}")),
-        Err(error) if envelope.movement.get("verification_error").and_then(Value::as_str) == Some(error.as_str())
-            && envelope.movement.get("verification").and_then(Value::as_str)
-                .is_some_and(|outcome| error == format!("envelope-act-did-not-converge: {outcome}")) => {
-            Err(format!("{operation}-act-did-not-converge"))
-        }
-        Err(error) => Err(error),
+        Ok(EnvelopeRun::Moved { before, after, movement }) => Ok(ComparisonRun::Moved {
+            // Both modes require convergence; one-shot callers return the pre-action evidence.
+            observation: if once { before } else { after },
+            decision: DiffDecision::Different,
+            movement,
+        }),
+        Ok(EnvelopeRun::Still { outcome, .. }) => Err(format!("{operation}-unexpected-outcome-{outcome:?}")),
+        Err(failure) => match failure.error.failure {
+            EnvelopeFailure::DidNotConverge(_) => Err(format!("{operation}-act-did-not-converge")),
+            EnvelopeFailure::Other(_) => Err(failure.error.to_string()),
+        },
     }
 }
 

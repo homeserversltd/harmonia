@@ -228,10 +228,14 @@ pub(crate) use bands::report_home::diagnostics::{
 };
 
 pub(crate) fn xenia_plan_value(register: &Path, schema_base: Option<&str>) -> Result<crate::tools::ladder::LadderManifest, String> {
-    env::set_var("HARMONIA_XENIA_REGISTER", register);
-    if let Some(base) = schema_base { crate::tools::xenia::set_debug_schema_base(base)?; }
-    bands::report_home::diagnostics::plan_manifest_value(&Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("profiles/homeserver/modules/xenia/manifest.json"))
+    let schema_base = schema_base.map(|base| {
+        let base = base.trim_end_matches('/');
+        if !base.starts_with("http://") || base.contains(['\n', '\r']) {
+            return Err("xenia-schema-base-invalid".to_owned());
+        }
+        Ok(base)
+    }).transpose()?;
+    crate::tools::ladder::load_xenia_plan(crate::tools::xenia::RegisterSource { path: register, schema_base })
 }
 
 pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, String> {

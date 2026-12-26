@@ -1,4 +1,4 @@
-use super::{debug_schema_base, load_register, register_path, xenia_root};
+use super::{load_register, register_path, xenia_root, RegisterSource};
 use crate::tools::ladder::{LadderManifest, LadderStep, RoutineStep};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -136,14 +136,20 @@ fn refuse_entry(
     });
 }
 
-pub(crate) fn lower_xenia_steps(manifest: &mut LadderManifest) -> Result<(), String> {
+pub(crate) fn lower_xenia_steps(
+    manifest: &mut LadderManifest,
+    source: Option<RegisterSource<'_>>,
+) -> Result<(), String> {
     if manifest.id != "xenia" {
         return Ok(());
     }
     if manifest.isolation.as_deref() != Some("per-step") {
         return Err("xenia-isolation-must-be-per-step".into());
     }
-    let register = load_register(&register_path(), debug_schema_base())?;
+    let register = match source {
+        Some(source) => load_register(source.path, source.schema_base)?,
+        None => load_register(&register_path(), None)?,
+    };
     let mut entries: Vec<(String, Value)> = register.xenoi.clone().into_iter().collect();
     entries.sort_by(|(a_id, a), (b_id, b)| {
         let ap = a.get("priority").and_then(Value::as_i64).unwrap_or(100);

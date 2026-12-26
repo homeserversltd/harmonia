@@ -176,8 +176,9 @@ pub(crate) fn captured_content_prior_head() -> Option<Option<String>> {
 }
 
 pub(crate) fn set_content_prior_head(prior: Option<Option<String>>) {
-    let carrier = active_receipt().expect("content prior head requires an active receipt carrier");
-    carrier.borrow_mut().content_prior_head = prior;
+    if let Some(carrier) = active_receipt() {
+        carrier.borrow_mut().content_prior_head = prior;
+    }
 }
 
 pub(crate) struct KernelGuard { lease: ReceiptLease, previous: Option<serde_json::Value> }
