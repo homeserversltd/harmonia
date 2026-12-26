@@ -1,8 +1,6 @@
 use crate::atoms::comparison::ActionAuthorization;
 use crate::atoms::r#do::InvocationKey;
 use crate::atoms::CommandObservation;
-#[cfg(feature = "test-facade")]
-use std::env;
 use std::time::Duration;
 
 pub(crate) enum UnitVerb {
@@ -40,12 +38,7 @@ impl UnitVerb {
         !matches!(self, Self::DaemonReload)
     }
 }
-#[cfg(feature = "test-facade")]
-fn systemctl_program() -> String {
-    env::var("HARMONIA_SYSTEMCTL").unwrap_or_else(|_| "/usr/bin/systemctl".into())
-}
 
-#[cfg(not(feature = "test-facade"))]
 fn systemctl_program() -> String {
     "/usr/bin/systemctl".into()
 }

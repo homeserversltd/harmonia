@@ -1,9 +1,5 @@
 use serde_json::Value;
-#[cfg(feature = "test-facade")]
-use std::env;
 use std::path::Path;
-#[cfg(feature = "test-facade")]
-use std::path::PathBuf;
 
 pub(crate) const FEED_SCHEMA: &str = "harmonia.config_proposals.feed.v1";
 pub(crate) const LEGACY_FEED_SCHEMA: &str = "harmonia.interactables.feed.v1";
@@ -197,16 +193,7 @@ pub(crate) fn dispatch_item(path: &Path, feed: &mut InteractablesFeed, position:
             }
             "dns-record" => {
                 let default_target = Path::new("/etc/unbound/unbound.conf");
-                #[cfg(feature = "test-facade")]
-                let target = env::var_os("HARMONIA_INTERACTABLE_CONFIG_ROOT")
-                    .map(|root| PathBuf::from(root).join("etc/unbound/unbound.conf"))
-                    .unwrap_or_else(|| default_target.to_path_buf());
-                #[cfg(not(feature = "test-facade"))]
                 let target = default_target.to_path_buf();
-                #[cfg(feature = "test-facade")]
-                let check_program = env::var("HARMONIA_UNBOUND_CHECKCONF")
-                    .unwrap_or_else(|_| "/usr/sbin/unbound-checkconf".into());
-                #[cfg(not(feature = "test-facade"))]
                 let check_program = "/usr/sbin/unbound-checkconf".to_string();
                 return crate::bands::config_propose::dns_record::run_dns_record(
                     path,

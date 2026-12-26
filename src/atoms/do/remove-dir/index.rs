@@ -69,61 +69,34 @@ fn cpath(p: &Path) -> Result<std::ffi::CString, String> {
     std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| "remove-dir-path-nul".into())
 }
 fn attrs(p: &Path) -> Result<Xattrs, String> {
+    use crate::atoms::os::{get_xattr, list_xattr};
     let c = cpath(p)?;
-    let n = unsafe { libc::llistxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
-    if n < 0 {
-        let e = std::io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::ENOTSUP) || e.raw_os_error() == Some(libc::EOPNOTSUPP) {
-            return Ok(Xattrs {
-                supported: false,
-                values: vec![],
-            });
-        }
-        return Err(format!("remove-dir-llistxattr: {e}"));
+    let unsupported = |error: &std::io::Error| {
+        error.raw_os_error() == Some(libc::ENOTSUP)
+            || error.raw_os_error() == Some(libc::EOPNOTSUPP)
     };
-    if n == 0 {
-        return Ok(Xattrs {
-            supported: true,
-            values: vec![],
-        });
+    let n = match list_xattr(&c, &mut []) {
+        Ok(0) => return Ok(Xattrs { supported: true, values: vec![] }),
+        Ok(n) => n,
+        Err(e) if unsupported(&e) => return Ok(Xattrs { supported: false, values: vec![] }),
+        Err(e) => return Err(format!("remove-dir-llistxattr: {e}")),
     };
-    let mut b = vec![0u8; n as usize];
-    let n = unsafe { libc::llistxattr(c.as_ptr(), b.as_mut_ptr() as *mut _, b.len()) };
-    if n < 0 {
-        let e = std::io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::ENOTSUP) || e.raw_os_error() == Some(libc::EOPNOTSUPP) {
-            return Ok(Xattrs {
-                supported: false,
-                values: vec![],
-            });
-        }
-        return Err(format!("remove-dir-llistxattr: {e}"));
+    let mut b = vec![0u8; n];
+    let n = match list_xattr(&c, &mut b) {
+        Ok(n) => n,
+        Err(e) if unsupported(&e) => return Ok(Xattrs { supported: false, values: vec![] }),
+        Err(e) => return Err(format!("remove-dir-llistxattr: {e}")),
     };
+    let get_error = |e| format!("remove-dir-lgetxattr: {e}");
     let mut out = Vec::new();
-    for name in b[..n as usize].split(|v| *v == 0).filter(|v| !v.is_empty()) {
+    for name in b[..n].split(|v| *v == 0).filter(|v| !v.is_empty()) {
         let nc = std::ffi::CString::new(name).map_err(|_| "remove-dir-xattr-name-nul")?;
-        let z = unsafe { libc::lgetxattr(c.as_ptr(), nc.as_ptr(), std::ptr::null_mut(), 0) };
-        if z < 0 {
-            return Err(format!(
-                "remove-dir-lgetxattr: {}",
-                std::io::Error::last_os_error()
-            ));
-        };
-        let mut v = vec![0u8; z as usize];
-        if z > 0
-            && unsafe {
-                libc::lgetxattr(c.as_ptr(), nc.as_ptr(), v.as_mut_ptr() as *mut _, v.len())
-            } < 0
-        {
-            return Err(format!(
-                "remove-dir-lgetxattr: {}",
-                std::io::Error::last_os_error()
-            ));
-        };
-        out.push(Xattr {
-            name: name.to_vec(),
-            value: v,
-        })
+        let z = get_xattr(&c, &nc, &mut []).map_err(get_error)?;
+        let mut value = vec![0u8; z];
+        if z > 0 {
+            get_xattr(&c, &nc, &mut value).map_err(get_error)?;
+        }
+        out.push(Xattr { name: name.to_vec(), value });
     }
     Ok(Xattrs {
         supported: true,

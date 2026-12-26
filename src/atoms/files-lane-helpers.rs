@@ -515,11 +515,9 @@ pub(crate) fn resolve_uid(value: &str) -> Result<u32, String> {
         return Ok(uid);
     }
     let name = CString::new(value).map_err(|_| format!("managed-file-owner-invalid {value:?}"))?;
-    let entry = unsafe { libc::getpwnam(name.as_ptr()) };
-    if entry.is_null() {
-        return Err(format!("managed-file-owner-unknown {value}"));
-    }
-    Ok(unsafe { (*entry).pw_uid })
+    crate::atoms::os::account(&name)
+        .map(|entry| entry.uid)
+        .ok_or_else(|| format!("managed-file-owner-unknown {value}"))
 }
 
 #[cfg(not(unix))]

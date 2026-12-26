@@ -20,10 +20,6 @@ pub(crate) const DEVICE_PROFILE_SCHEMA: &str = "homeserver.device-profile.v1";
 const APPLIANCE_CONFIG_PATH: &str = "/etc/appliance/config.json";
 
 pub(crate) fn appliance_config_path() -> PathBuf {
-    #[cfg(feature = "test-facade")]
-    if let Some(path) = std::env::var_os("HARMONIA_TEST_APPLIANCE_CONFIG_PATH") {
-        return PathBuf::from(path);
-    }
     PathBuf::from(APPLIANCE_CONFIG_PATH)
 }
 

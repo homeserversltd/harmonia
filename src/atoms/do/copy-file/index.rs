@@ -18,9 +18,6 @@ pub(crate) struct Plan {
     pub uid: Option<u32>,
     pub gid: Option<u32>,
     pub no_follow: bool,
-    // The feature-gated filesystem facade still constructs this field.
-    #[cfg(feature = "test-facade")]
-    pub restore: Option<PathBuf>,
 }
 pub(crate) fn copy(a: &ActionAuthorization, i: InvocationKey, p: &Plan) -> Result<(), String> {
     copy_impl(a, i, p, true)
@@ -64,9 +61,9 @@ fn copy_impl(a: &ActionAuthorization, i: InvocationKey, p: &Plan, create_parent:
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let parent = p.target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
             let parent_metadata = fs::metadata(parent).map_err(|e| format!("copy-file-write-failed: {e}"))?;
-            let gid = if parent_metadata.mode() & 0o2000 != 0 { parent_metadata.gid() } else { unsafe { libc::getegid() } };
+            let gid = if parent_metadata.mode() & 0o2000 != 0 { parent_metadata.gid() } else { crate::atoms::os::effective_gid() };
             crate::atoms::r#do::projectio::act_create(a, &p.target, &bytes,
-                p.mode.unwrap_or(0o644), p.uid.unwrap_or_else(|| unsafe { libc::geteuid() }),
+                p.mode.unwrap_or(0o644), p.uid.unwrap_or_else(crate::atoms::os::effective_uid),
                 p.gid.unwrap_or(gid)).map(|_| ())
         }
         Err(e) => Err(e.to_string()),

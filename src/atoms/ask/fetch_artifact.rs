@@ -236,20 +236,6 @@ pub(crate) fn fetch_external_archive(
     } else {
         format!("https://{host}")
     };
-    #[cfg(feature = "test-facade")]
-    let base_url = {
-        let key = if kind == "forgejo-release" { "HARMONIA_TEST_EXTERNAL_FORGE_API" } else { "HARMONIA_TEST_EXTERNAL_GITHUB_API" };
-        match std::env::var(key) {
-            Ok(value) => {
-                let port = value.strip_prefix("http://127.0.0.1:")
-                    .and_then(|port| port.parse::<u16>().ok()).filter(|port| *port != 0)
-                    .ok_or("external-release-fixture-api-not-loopback")?;
-                format!("http://127.0.0.1:{port}")
-            }
-            Err(std::env::VarError::NotPresent) => base_url,
-            Err(_) => return Err("external-release-fixture-api-invalid".into()),
-        }
-    };
     let credential = if kind == "forgejo-release" {
         crate::atoms::forge_credential::credential_for_url(&base_url)?
     } else { None };

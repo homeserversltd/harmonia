@@ -56,7 +56,7 @@ pub(crate) fn prune_unselected_sudoers<F>(
 where
     F: FnMut(&str, &[&str], u64) -> crate::CmdResult,
 {
-    if apply && unsafe { libc::geteuid() } != 0 {
+    if apply && crate::atoms::os::effective_uid() != 0 {
         return Err("validated-sudoers-prune-root-required".into());
     }
     if module_dir.starts_with(target_root) {

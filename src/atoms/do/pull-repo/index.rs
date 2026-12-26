@@ -8,16 +8,12 @@ use crate::atoms::git_artifact::{
     self, scoped_request, source_attempt, CommandReceipt, Request, SourceAttemptReceipt,
     SourceCandidateKind, SourceOutcome, SourcePlan, SourceReceipt,
 };
-#[cfg(feature = "test-facade")]
-use crate::atoms::git_artifact::Outcome;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::atoms::git_artifact::git_command_context;
-#[cfg(feature = "test-facade")]
-use crate::atoms::git_artifact::credential_scope;
 
 fn capture_git(request: &Request, args: &[&str], cwd: Option<&str>) -> CommandReceipt {
     let context = match git_command_context(request) {
@@ -45,319 +41,6 @@ struct BearerPathPreparation {
     transcript: Vec<String>,
 }
 
-// Compatibility helper shared by pull-repo filesystem paths.
-#[cfg(feature = "test-facade")]
-pub(crate) fn preserved_non_git_path(path: &Path) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("source");
-    path.with_file_name(format!("{name}.non-git-preserved-{stamp}"))
-}
-
-// Compatibility implementation shared by pull-repo filesystem paths.
-#[cfg(feature = "test-facade")]
-pub(crate) fn apply(
-    authorization: &crate::atoms::comparison::ActionAuthorization,
-    _invocation: crate::atoms::r#do::InvocationKey,
-    request: &Request,
-    observation: &crate::atoms::ask::pull_repo::PullRepoObservation,
-) -> Outcome {
-    let sync = sync_repo(authorization, request, observation);
-    Outcome {
-        ok: sync.command.ok,
-        changed: sync.changed,
-        message: format!("git-artifact sync {}", request.path.display()),
-        command: sync.command,
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(feature = "test-facade")]
-struct SyncResult {
-    command: CommandReceipt,
-    changed: bool,
-}
-
-#[cfg(feature = "test-facade")]
-fn ownership_prepared_result(
-    mut command: CommandReceipt,
-    changed: bool,
-    transcript: &[String],
-) -> SyncResult {
-    if !transcript.is_empty() {
-        let preparation = transcript.join("\n");
-        command.stdout = if command.stdout.is_empty() {
-            preparation
-        } else {
-            format!("{preparation}\n{}", command.stdout)
-        };
-    }
-    SyncResult { command, changed }
-}
-
-// Compatibility implementation shared by pull-repo filesystem paths.
-#[cfg(feature = "test-facade")]
-fn sync_repo(authorization: &crate::atoms::comparison::ActionAuthorization, request: &Request, observation: &crate::atoms::ask::pull_repo::PullRepoObservation) -> SyncResult {
-    let mut initial_transcript = vec![
-        format!("destination_type={}", observation.destination_kind),
-        format!("requested_ref={}", request.branch),
-        format!("credential_scope={}", credential_scope(request)),
-    ];
-    if observation.destination_kind == "absent" || !request.path.exists() {
-        return SyncResult {
-            command: CommandReceipt {
-                ok: false,
-                code: 2,
-                stdout: initial_transcript.join("\n"),
-                stderr: format!("pull-repo-destination-absent {}; birth places the destination", request.path.display()),
-            },
-            changed: false,
-        };
-    }
-    let preparation = match prepare_bearer_writable_path(authorization, request) {
-        Ok(preparation) => preparation,
-        Err(stderr) => {
-            return SyncResult {
-                command: CommandReceipt {
-                    ok: false,
-                    code: -1,
-                    stdout: initial_transcript.join("\n"),
-                    stderr,
-                },
-                changed: false,
-            };
-        }
-    };
-    let ownership_changed = preparation.changed;
-    initial_transcript.extend(preparation.transcript);
-    let mut transcript = initial_transcript;
-    if !observation.destination_exists {
-        let Some(repo) = request.repo.as_deref() else {
-            return ownership_prepared_result(
-                CommandReceipt {
-                    ok: false,
-                    code: 2,
-                    stdout: String::new(),
-                    stderr: format!(
-                        "repo missing and no clone URL supplied for {}",
-                        request.path.display()
-                    ),
-                },
-                ownership_changed,
-                &transcript,
-            );
-        };
-        if request.path.exists() {
-            let preserved = preserved_non_git_path(&request.path);
-            match crate::atoms::r#do::projectio::act_rename(authorization, &request.path, &preserved, false, false) {
-                Ok(()) => transcript.push(format!(
-                    "non_git_existing_path_preserved={}",
-                    preserved.display()
-                )),
-                Err(err) => {
-                    return SyncResult {
-                        command: CommandReceipt {
-                            ok: false,
-                            code: 2,
-                            stdout: transcript.join("\n"),
-                            stderr: format!(
-                                "existing non-git path could not be preserved {}: {err}",
-                                request.path.display()
-                            ),
-                        },
-                        changed: ownership_changed,
-                    };
-                }
-            }
-        }
-        let clone = capture_git(
-            request,
-            &[
-                "clone",
-                "--branch",
-                &request.branch,
-                repo,
-                request.path.to_string_lossy().as_ref(),
-            ],
-            None,
-        );
-        transcript.push(format!("clone exit={} ok={}", clone.code, clone.ok));
-        if !clone.stdout.is_empty() {
-            transcript.push(clone.stdout.clone());
-        }
-        if !clone.stderr.is_empty() {
-            transcript.push(clone.stderr.clone());
-        }
-        if !clone.ok {
-            return SyncResult {
-                command: CommandReceipt {
-                    ok: false,
-                    code: clone.code,
-                    stdout: transcript.join("\n"),
-                    stderr: clone.stderr,
-                },
-                changed: ownership_changed,
-            };
-        }
-        transcript.push("resulting_head=post-act-ask-attested".into());
-        return SyncResult {
-            command: CommandReceipt {
-                ok: true,
-                code: 0,
-                stdout: transcript.join("\n"),
-                stderr: String::new(),
-            },
-            changed: true,
-        };
-    }
-
-    let cwd = request.path.to_str();
-    let before = observation.local_head.as_deref().map(|head| CommandReceipt { ok: true, code: 0, stdout: head.into(), stderr: String::new() }).unwrap_or_else(|| observation.destination_status.clone());
-    if !before.ok { return ownership_prepared_result(before, ownership_changed, &transcript); }
-    let destination_was_dirty = observation.dirty;
-    let dirty_paths = observation.dirty_paths.clone();
-    transcript.push(format!("prior_head={}", before.stdout.trim()));
-    transcript.push(format!("prior_branch={}", observation.prior_branch.as_deref().unwrap_or("detached-or-unavailable")));
-    transcript.push(format!("dirty_state={}", if destination_was_dirty { "dirty" } else { "clean" }));
-    transcript.push(format!("prior_remote_configured={}", observation.remote_configured));
-    transcript.push(format!("prior_remote_matches_declared={}", observation.remote_url_matches));
-    transcript.push(format!("local_credential_helpers_present={}", observation.local_credential_helpers_present));
-
-    if let Some(repo) = request.repo.as_deref() {
-        if !observation.remote_configured {
-            return ownership_prepared_result(observation.destination_status.clone(), ownership_changed, &transcript);
-        }
-        if !observation.remote_url_matches {
-            let reconcile =
-                capture_git(request, &["remote", "set-url", &request.remote, repo], cwd);
-            transcript.push(format!(
-                "remote_url_reconcile remote={} exit={} ok={}",
-                request.remote, reconcile.code, reconcile.ok
-            ));
-            if !reconcile.ok {
-                return SyncResult {
-                    command: CommandReceipt {
-                        ok: false,
-                        code: reconcile.code,
-                        stdout: transcript.join("\n"),
-                        stderr: reconcile.stderr,
-                    },
-                    changed: ownership_changed,
-                };
-            }
-        }
-    }
-
-    if observation.local_credential_helpers_present {
-        let clear = capture_git(
-            request,
-            &["config", "--local", "--unset-all", "credential.helper"],
-            cwd,
-        );
-        transcript.push(format!(
-            "local_credential_helpers_retired exit={} ok={}",
-            clear.code, clear.ok
-        ));
-        if !clear.ok {
-            return ownership_prepared_result(clear, ownership_changed, &transcript);
-        }
-    } else if !observation.credential_helpers_status_ok {
-        return ownership_prepared_result(observation.destination_status.clone(), ownership_changed, &transcript);
-    }
-
-    let remote_tracking_refspec = format!(
-        "+refs/heads/{}:refs/remotes/{}/{}",
-        request.branch, request.remote, request.branch
-    );
-    let fetch = capture_git(
-        request,
-        &["fetch", &request.remote, &remote_tracking_refspec],
-        cwd,
-    );
-    transcript.push(format!("fetch exit={} ok={}", fetch.code, fetch.ok));
-    if !fetch.ok {
-        return SyncResult {
-            command: CommandReceipt {
-                ok: false,
-                code: fetch.code,
-                stdout: transcript.join("\n"),
-                stderr: fetch.stderr,
-            },
-            changed: ownership_changed,
-        };
-    }
-    let intended_commit = observation.remote_head.as_deref().unwrap_or("");
-    transcript.push(format!("intended_resulting_head={intended_commit}"));
-    if destination_was_dirty && intended_commit.is_empty() {
-        return ownership_prepared_result(observation.destination_status.clone(), ownership_changed, &transcript);
-    }
-    if destination_was_dirty {
-        match clobber_dirty_destination(request, &request.path, intended_commit, &dirty_paths) {
-            Ok(detail) => transcript.push(detail),
-            Err(stderr) => {
-                return SyncResult {
-                    command: CommandReceipt {
-                        ok: false,
-                        code: 3,
-                        stdout: transcript.join("\n"),
-                        stderr,
-                    },
-                    changed: ownership_changed,
-                };
-            }
-        }
-    }
-    let checkout = capture_git(request, &["checkout", &request.branch], cwd);
-    transcript.push(format!(
-        "checkout exit={} ok={}",
-        checkout.code, checkout.ok
-    ));
-    if !checkout.ok {
-        return SyncResult {
-            command: CommandReceipt {
-                ok: false,
-                code: checkout.code,
-                stdout: transcript.join("\n"),
-                stderr: checkout.stderr,
-            },
-            changed: ownership_changed,
-        };
-    }
-    let pull_ref = format!("{}/{}", request.remote, request.branch);
-    let merge = capture_git(request, &["merge", "--ff-only", &pull_ref], cwd);
-    transcript.push(format!("merge_ff exit={} ok={}", merge.code, merge.ok));
-    if !merge.stdout.is_empty() {
-        transcript.push(merge.stdout.clone());
-    }
-    if !merge.ok {
-        return SyncResult {
-            command: CommandReceipt {
-                ok: false,
-                code: merge.code,
-                stdout: transcript.join("\n"),
-                stderr: merge.stderr,
-            },
-            changed: ownership_changed,
-        };
-    }
-    transcript.push(format!("before={}", before.stdout.trim()));
-    transcript.push("resulting_head=post-act-ask-attested".into());
-    SyncResult {
-        command: CommandReceipt {
-            ok: true,
-            code: 0,
-            stdout: transcript.join("\n"),
-            stderr: String::new(),
-        },
-        changed: true,
-    }
-}
-
 fn clobber_dirty_destination(
     request: &Request,
     destination: &Path,
@@ -382,67 +65,16 @@ fn clobber_dirty_destination(
 }
 
 
-// Ownership preparation shared by pull-repo filesystem paths.
-#[cfg(feature = "test-facade")]
-fn prepare_bearer_writable_path(authorization: &crate::atoms::comparison::ActionAuthorization, request: &Request) -> Result<BearerPathPreparation, String> {
-    if unsafe { libc::geteuid() } != 0 {
-        return Ok(BearerPathPreparation::default());
-    }
-    let (uid, gid) = bearer_ids(&request.bearer)?;
-    repair_tree_owned_by_bearer(authorization, &request.path, uid, gid)
-}
-
 fn bearer_ids(bearer: &str) -> Result<(u32, u32), String> {
     let name = std::ffi::CString::new(bearer).map_err(|_| "git-bearer-invalid-name".to_string())?;
-    let passwd = unsafe { libc::getpwnam(name.as_ptr()) };
-    if passwd.is_null() {
-        return Err(format!("git-bearer-unknown {bearer}"));
-    }
-    let passwd = unsafe { &*passwd };
-    if passwd.pw_uid == 0 || passwd.pw_gid == 0 {
+    let account = crate::atoms::os::account(&name)
+        .ok_or_else(|| format!("git-bearer-unknown {bearer}"))?;
+    if account.uid == 0 || account.gid == 0 {
         return Err(format!("git-bearer-root-refused {bearer}"));
     }
-    Ok((passwd.pw_uid, passwd.pw_gid))
+    Ok((account.uid, account.gid))
 }
 
-#[cfg(feature = "test-facade")]
-fn repair_tree_owned_by_bearer(
-    authorization: &crate::atoms::comparison::ActionAuthorization,
-    path: &Path,
-    uid: u32,
-    gid: u32,
-) -> Result<BearerPathPreparation, String> {
-    let metadata = fs::symlink_metadata(path).map_err(|err| {
-        format!(
-            "git-owner-source-path-stat-failed {}: {err}",
-            path.display()
-        )
-    })?;
-    let mut preparation = BearerPathPreparation::default();
-    if let Some(transcript) = chown_new_bearer_path(authorization, path, uid, gid)? {
-        preparation.changed = true;
-        preparation.transcript.push(transcript);
-    }
-    if metadata.file_type().is_dir() {
-        for entry in fs::read_dir(path).map_err(|err| {
-            format!(
-                "git-owner-source-path-read-failed {}: {err}",
-                path.display()
-            )
-        })? {
-            let entry = entry.map_err(|err| {
-                format!(
-                    "git-owner-source-path-entry-failed {}: {err}",
-                    path.display()
-                )
-            })?;
-            let child = repair_tree_owned_by_bearer(authorization, &entry.path(), uid, gid)?;
-            preparation.changed |= child.changed;
-            preparation.transcript.extend(child.transcript);
-        }
-    }
-    Ok(preparation)
-}
 
 fn chown_new_bearer_path(authorization: &crate::atoms::comparison::ActionAuthorization, path: &Path, uid: u32, gid: u32) -> Result<Option<String>, String> {
     let metadata = fs::symlink_metadata(path).map_err(|err| {
@@ -939,7 +571,7 @@ fn project_local_checkout(
 }
 
 fn prepare_source_acquisition_parent(authorization: &crate::atoms::comparison::ActionAuthorization, plan: &SourcePlan) -> Result<BearerPathPreparation, String> {
-    if unsafe { libc::geteuid() } != 0 {
+    if crate::atoms::os::effective_uid() != 0 {
         return Ok(BearerPathPreparation::default());
     }
     let parent = plan
@@ -1063,17 +695,14 @@ pub(crate) fn git_acquire(
 
 pub(crate) fn xenia_owner_ids(owner: &str) -> Result<(u32, u32), String> {
     let name = std::ffi::CString::new(owner).map_err(|_| "xenia-owner-invalid".to_string())?;
-    let passwd = unsafe { libc::getpwnam(name.as_ptr()) };
-    if passwd.is_null() {
-        return Err(format!("xenia-owner-absent {owner}"));
-    }
-    let passwd = unsafe { &*passwd };
+    let account = crate::atoms::os::account(&name)
+        .ok_or_else(|| format!("xenia-owner-absent {owner}"))?;
     let group = std::ffi::CString::new("xenia").map_err(|_| "xenia-group-invalid".to_string())?;
     let shared = unsafe { libc::getgrnam(group.as_ptr()) };
     if shared.is_null() {
         return Err("xenia-group-absent".into());
     }
-    Ok((passwd.pw_uid, unsafe { (*shared).gr_gid }))
+    Ok((account.uid, unsafe { (*shared).gr_gid }))
 }
 
 /// Source orchestration is owned by the pull-repo Do atom.

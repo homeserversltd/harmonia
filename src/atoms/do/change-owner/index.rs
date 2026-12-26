@@ -117,9 +117,8 @@ pub(crate) fn reconcile(
             let first = first.borrow();
             let first = first.as_ref().ok_or("change-owner-observation-missing")?;
             let path = CString::new(plan.path.as_os_str().as_bytes()).map_err(|_| "change-owner-path-nul")?;
-            if unsafe { libc::llistxattr(path.as_ptr(), std::ptr::null_mut(), 0) } < 0 {
-                return Err(format!("change-owner-preimage-xattrs-failed: {}", std::io::Error::last_os_error()));
-            }
+            crate::atoms::os::list_xattr(&path, &mut [])
+                .map_err(|error| format!("change-owner-preimage-xattrs-failed: {error}"))?;
             Ok(Some(json!({"identity":observed["identity"], "uid":first.prior_uid, "gid":first.prior_gid, "mode":first.preimage.mode,
                 "xattrs":first.preimage.xattrs.iter().map(|x| json!({"name":x.name,"value":x.value})).collect::<Vec<_>>()})))
         },

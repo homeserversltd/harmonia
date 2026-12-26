@@ -182,20 +182,6 @@ fn git_command_context_for_credential_source(
     Ok(GitCommandContext { env, config_args })
 }
 
-// Used by the feature-gated filesystem facade's pull-repo outcome.
-#[cfg(feature = "test-facade")]
-pub(crate) fn credential_scope(request: &Request) -> String {
-    let credential = request
-        .repo
-        .as_deref()
-        .map(crate::atoms::forge_credential::resolve_for_url);
-    let credential = match credential {
-        Some(crate::atoms::forge_credential::Outcome::Present { .. }) => "present",
-        _ => "absent",
-    };
-    format!("ssh_key_configured={};credential={credential}", request.ssh_key_path.is_some())
-}
-
 fn owner_https_credential_helper() -> String {
     let host = crate::atoms::forge_credential::ESTATE_FORGEJO_HOST;
     format!(

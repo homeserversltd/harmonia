@@ -621,7 +621,7 @@ pub(crate) fn engine_at_make_dir(dir: &File, name: &std::ffi::OsStr, mode: u32, 
     if fd < 0 { return Err(std::io::Error::last_os_error()); }
     let file = unsafe { File::from_raw_fd(fd) };
     let result = (|| {
-        if file.metadata()?.uid() != unsafe { libc::geteuid() } {
+        if file.metadata()?.uid() != crate::atoms::os::effective_uid() {
             return Err(std::io::Error::other(format!("projectio-made-directory-substituted {}", record.unwrap_or_else(|| Path::new("<fd>")).display())));
         }
         if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
@@ -1755,7 +1755,7 @@ pub(crate) enum ProposalOwnerPolicy {
 fn proposal_owner(policy: ProposalOwnerPolicy) -> (u32, u32) {
     match policy {
         ProposalOwnerPolicy::CurrentProcess => {
-            (unsafe { libc::geteuid() }, unsafe { libc::getegid() })
+            (crate::atoms::os::effective_uid(), crate::atoms::os::effective_gid())
         }
     }
 }

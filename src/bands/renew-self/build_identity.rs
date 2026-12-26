@@ -4,10 +4,6 @@ pub(crate) const ENGINE_INSTALL_BIN: &str = "/usr/local/bin/harmonia";
 pub(crate) const ENGINE_SOURCE_ROOT: &str = "/var/lib/harmonia/engine-source";
 
 pub(crate) fn engine_source_root() -> PathBuf {
-    #[cfg(feature = "test-facade")]
-    if let Some(path) = env::var_os("HARMONIA_TEST_ENGINE_SOURCE_ROOT") {
-        return PathBuf::from(path);
-    }
     PathBuf::from(ENGINE_SOURCE_ROOT)
 }
 
@@ -115,10 +111,6 @@ pub(crate) fn install_bin_fingerprint(path: &Path) -> Option<String> {
 }
 
 pub(super) fn running_binary_fingerprint() -> Option<String> {
-    #[cfg(feature = "test-facade")]
-    if let Ok(fingerprint) = env::var("HARMONIA_TEST_ENGINE_RUNNING_SHA") {
-        return Some(fingerprint);
-    }
     let proc_exe = Path::new("/proc/self/exe");
     if crate::atoms::ask::metadata(proc_exe).is_ok() {
         return install_bin_fingerprint(proc_exe);
@@ -151,17 +143,9 @@ pub(super) fn is_lower_hex_sha256(value: &str) -> bool {
 }
 
 pub(crate) fn engine_install_bin() -> PathBuf {
-    #[cfg(feature = "test-facade")]
-    if let Some(path) = env::var_os("HARMONIA_TEST_ENGINE_INSTALL_BIN") {
-        return PathBuf::from(path);
-    }
     PathBuf::from(ENGINE_INSTALL_BIN)
 }
 
 pub(crate) fn staged_bin() -> PathBuf {
-    #[cfg(feature = "test-facade")]
-    if let Some(path) = env::var_os("HARMONIA_TEST_ENGINE_STAGED_BIN") {
-        return PathBuf::from(path);
-    }
     engine_source_root().join("target/release/harmonia")
 }

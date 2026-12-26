@@ -52,10 +52,6 @@ pub(crate) mod write_file;
 pub(crate) struct InvocationKey(());
 
 impl InvocationKey {
-    #[cfg(feature = "test-facade")]
-    pub(crate) fn for_apply() -> Self {
-        Self(())
-    }
     pub(crate) fn from_apply_or_timer(
         v: bool,
         _mint: crate::invocation_face::Mint,

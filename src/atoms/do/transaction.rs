@@ -137,20 +137,14 @@ pub(crate) fn try_acquire_module_hold(scope: &str) -> Result<ModuleHoldAcquisiti
     if !crate::tools::ladder::valid_hold_scope(scope) {
         return Err("module-hold-scope-invalid".into());
     }
-    #[cfg(feature = "test-facade")]
-    let override_dir = std::env::var_os("HARMONIA_TEST_HOLD_DIR");
-    #[cfg(not(feature = "test-facade"))]
-    let override_dir: Option<std::ffi::OsString> = None;
-    let expected_uid = if override_dir.is_some() { unsafe { libc::geteuid() } } else { 0 };
-    let expected_gid = if override_dir.is_some() { unsafe { libc::getegid() } } else { 0 };
-    let dir = override_dir.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/run/harmonia/holds"));
+    let dir = PathBuf::from("/run/harmonia/holds");
     fs::DirBuilder::new().recursive(true).mode(0o755).create(&dir)
         .map_err(|e| format!("module-hold-dir-create-failed {}: {e}", dir.display()))?;
     let directory = fs::OpenOptions::new().read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&dir).map_err(|e| format!("module-hold-dir-open-failed {}: {e}", dir.display()))?;
     let meta = directory.metadata().map_err(|e| format!("module-hold-dir-stat-failed: {e}"))?;
-    if !meta.is_dir() || meta.uid() != expected_uid || meta.gid() != expected_gid {
+    if !meta.is_dir() || meta.uid() != 0 || meta.gid() != 0 {
         return Err("module-hold-dir-owner-invalid".into());
     }
     if meta.mode() & 0o7777 != 0o755 {
@@ -167,7 +161,7 @@ pub(crate) fn try_acquire_module_hold(scope: &str) -> Result<ModuleHoldAcquisiti
     use std::os::unix::io::FromRawFd;
     let file = unsafe { fs::File::from_raw_fd(fd) };
     let meta = file.metadata().map_err(|e| format!("module-hold-file-stat-failed: {e}"))?;
-    if !meta.is_file() || meta.uid() != expected_uid || meta.gid() != expected_gid || meta.nlink() != 1 {
+    if !meta.is_file() || meta.uid() != 0 || meta.gid() != 0 || meta.nlink() != 1 {
         return Err("module-hold-file-owner-or-type-invalid".into());
     }
     if meta.mode() & 0o7777 != 0o644 {
@@ -621,8 +615,6 @@ fn write_transaction_rollback_receipt(
         &txn.sealed.sudoers_fragments,
         &txn.sealed.snapshot.roots,
     );
-    #[cfg(feature = "test-facade")]
-    prepare_rollback_receipt_failure(receipt_dir)?;
     crate::atoms::attest::write_transaction_rollback_receipt(
         receipt_dir,
         &receipt,
@@ -647,8 +639,6 @@ pub(crate) use super::ritual::{
     rollback_projection, seal_projection, transaction_receipt, validate_member_scoped_target,
     ProjectionTransaction, Snapshot, TransactionReceipt, TransactionState,
 };
-#[cfg(feature = "test-facade")]
-pub(crate) use super::ritual::{validate_exact_root, validate_exact_root_at};
 
 fn content_seat_apply_failure(preflight: &ModuleExecution, apply: bool) -> Option<&str> {
     (apply)
@@ -683,30 +673,6 @@ fn write_run_refusal_receipt(
     .map_err(|error| format!("{reason}; update-refusal-receipt-failed: {error}"))
 }
 
-#[cfg(feature = "test-facade")]
-fn prepare_rollback_receipt_failure(receipt_dir: &Path) -> Result<(), String> {
-    if std::env::var_os("HARMONIA_TEST_ROLLBACK_RECEIPT_UNWRITABLE").as_deref()
-        != Some(std::ffi::OsStr::new("1"))
-    {
-        return Ok(());
-    }
-    let path = receipt_dir.join("update-set.json");
-    match fs::symlink_metadata(&path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => match fs::create_dir(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(format!(
-                "rollback-test-receipt-collision-create-failed {}: {error}",
-                path.display()
-            )),
-        },
-        Err(error) => Err(format!(
-            "rollback-test-receipt-collision-observe-failed {}: {error}",
-            path.display()
-        )),
-    }
-}
 
 fn valid_run_receipt(receipt_dir: &Path) -> Option<serde_json::Value> {
     let path = receipt_dir.join("run.json");

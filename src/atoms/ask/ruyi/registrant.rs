@@ -545,13 +545,6 @@ pub(crate) fn declaration_signal(row: &Value) -> Option<&'static str> {
 }
 
 pub(crate) fn default_gateway() -> Result<Ipv4Addr, String> {
-    #[cfg(feature = "test-facade")]
-    if let Some(gateway) = std::env::var_os("HARMONIA_DEFAULT_GATEWAY") {
-        return gateway
-            .to_string_lossy()
-            .parse()
-            .map_err(|_| "ruyi-default-gateway-unavailable".to_string());
-    }
     let routes = fs::read_to_string("/proc/net/route")
         .map_err(|_| "ruyi-default-gateway-unavailable".to_string())?;
     routes

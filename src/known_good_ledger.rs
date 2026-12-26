@@ -265,13 +265,6 @@ pub(crate) fn prove_installed_state(
     })
 }
 
-#[cfg(feature = "test-facade")]
-pub(crate) fn integration_root(_receipt_dir: &Path) -> PathBuf {
-    std::env::var_os("HARMONIA_TEST_KNOWN_GOOD_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(default_root)
-}
-#[cfg(not(feature = "test-facade"))]
 pub(crate) fn integration_root(_receipt_dir: &Path) -> PathBuf {
     default_root()
 }

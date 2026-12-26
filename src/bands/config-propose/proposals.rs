@@ -95,19 +95,7 @@ pub(crate) fn iso8601_now() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let timestamp = seconds.min(i64::MAX as u64) as libc::time_t;
-    let mut utc: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::gmtime_r(&timestamp, &mut utc) }.is_null() {
-        return "1970-01-01T00:00:00Z".into();
-    }
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        utc.tm_year + 1900,
-        utc.tm_mon + 1,
-        utc.tm_mday,
-        utc.tm_hour,
-        utc.tm_min,
-        utc.tm_sec
-    )
+    crate::atoms::os::utc_timestamp(timestamp).unwrap_or_else(|| "1970-01-01T00:00:00Z".into())
 }
 enum ConfigAncestor {
     Generated,

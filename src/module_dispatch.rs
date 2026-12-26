@@ -30,10 +30,7 @@ pub(crate) fn execution_stamp(
     let at = (|| {
         let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
         let seconds = libc::time_t::try_from(seconds).ok()?;
-        let mut utc: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::gmtime_r(&seconds, &mut utc) }.is_null() { return None; }
-        Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", utc.tm_year + 1900,
-            utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min, utc.tm_sec))
+        crate::atoms::os::utc_timestamp(seconds)
     })();
     let value = |s: &str| if s.is_empty() { serde_json::Value::Null } else { serde_json::json!(s) };
     crate::atoms::envelope::AtomStamp {

@@ -249,8 +249,6 @@ fn run_build_with_mode_and_component(
                 let plan = crate::atoms::r#do::copy_file::Plan {
                     source: built.clone(), target: artifact.to_path_buf(), mode: Some(mode.mode() & 0o7777),
                     uid: None, gid: None, no_follow: true,
-                    #[cfg(feature = "test-facade")]
-                    restore: None,
                 };
                 let copied = std::cell::Cell::new(false);
                 staging_atom("build-crate-copy", "copy-file", artifact, key,

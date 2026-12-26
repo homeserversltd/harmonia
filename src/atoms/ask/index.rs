@@ -500,12 +500,7 @@ fn read_only_command_with_env_timeout_and_limit(
     }
 }
 
-#[cfg(feature = "test-facade")]
-fn systemctl_program() -> String {
-    std::env::var("HARMONIA_SYSTEMCTL").unwrap_or_else(|_| "/usr/bin/systemctl".into())
-}
 
-#[cfg(not(feature = "test-facade"))]
 fn systemctl_program() -> String {
     "/usr/bin/systemctl".into()
 }
@@ -518,13 +513,8 @@ pub(crate) fn account_manager_ids(user: &str) -> Result<(u32, u32), String> {
         && user.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'));
     if !valid { return Err("release-binary-service-user-invalid".into()); }
     let name = std::ffi::CString::new(user).map_err(|_| "release-binary-service-user-invalid")?;
-    let mut passwd = std::mem::MaybeUninit::<libc::passwd>::uninit();
-    let mut entry = std::ptr::null_mut();
-    let mut buffer = vec![0u8; 65536];
-    let status = unsafe { libc::getpwnam_r(name.as_ptr(), passwd.as_mut_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), &mut entry) };
-    if status != 0 || entry.is_null() { return Err("release-binary-user-manager-absent".into()); }
-    let uid = unsafe { (*entry).pw_uid };
-    let gid = unsafe { (*entry).pw_gid };
+    let account = crate::atoms::os::account(&name).ok_or("release-binary-user-manager-absent")?;
+    let (uid, gid) = (account.uid, account.gid);
     let socket = format!("/run/user/{uid}/systemd/private");
     let metadata = std::fs::symlink_metadata(&socket).map_err(|_| "release-binary-user-manager-absent")?;
     if !metadata.file_type().is_socket() || metadata.uid() != uid || UnixStream::connect(&socket).is_err() {
@@ -575,7 +565,7 @@ fn systemctl_read_command(
     arguments: Vec<String>,
 ) -> (String, Vec<String>) {
     // Only bypass the login path when an existing account manager can answer.
-    if user && unsafe { libc::geteuid() } == 0 {
+    if user && crate::atoms::os::effective_uid() == 0 {
         if let Some(args) = target_user
             .filter(|target| !target.trim().is_empty())
             .and_then(|target| account_systemctl_args(target, &arguments).ok())
@@ -666,77 +656,55 @@ pub(crate) struct ParentIdentity {
 
 /// Capture no-follow extended attributes without treating errors as absence.
 pub(crate) fn capture_xattrs_strict(path: &Path) -> Result<Vec<crate::atoms::r#do::remove_dir::Xattr>, String> {
-    use std::os::unix::ffi::OsStrExt;
     use crate::atoms::r#do::remove_dir::Xattr;
-
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| "ask-path-nul".to_string())?;
-    let size = unsafe { libc::llistxattr(path.as_ptr(), std::ptr::null_mut(), 0) };
-    if size < 0 {
-        return Err(format!("ask-llistxattr: {}", std::io::Error::last_os_error()));
-    }
-    if size == 0 {
-        return Ok(Vec::new());
-    }
-    let mut names = vec![0u8; size as usize];
-    let size = unsafe { libc::llistxattr(path.as_ptr(), names.as_mut_ptr().cast(), names.len()) };
-    if size < 0 {
-        return Err(format!("ask-llistxattr: {}", std::io::Error::last_os_error()));
-    }
-    let mut out = Vec::new();
-    for name in names[..size as usize].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
-        let c_name = std::ffi::CString::new(name).map_err(|_| "ask-xattr-nul".to_string())?;
-        let size = unsafe { libc::lgetxattr(path.as_ptr(), c_name.as_ptr(), std::ptr::null_mut(), 0) };
-        if size < 0 {
-            return Err(format!("ask-lgetxattr: {}", std::io::Error::last_os_error()));
-        }
-        let mut value = vec![0u8; (size as usize).max(1)];
-        let read = unsafe { libc::lgetxattr(path.as_ptr(), c_name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
-        if read < 0 {
-            return Err(format!("ask-lgetxattr: {}", std::io::Error::last_os_error()));
-        }
-        value.truncate(read as usize);
-        out.push(Xattr { name: name.to_vec(), value });
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    let mut attrs = read_xattrs(path, true)?;
+    attrs.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(attrs.into_iter().map(|attr| Xattr { name: attr.name, value: attr.value }).collect())
 }
 
 #[cfg(unix)]
 fn observed_xattrs(path: &Path) -> Result<Vec<XattrObservation>, String> {
+    read_xattrs(path, false)
+}
+
+fn read_xattrs(path: &Path, strict: bool) -> Result<Vec<XattrObservation>, String> {
+    use crate::atoms::os::{get_xattr, list_xattr};
+    use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| "ask-path-nul")?;
-    let n = unsafe { libc::llistxattr(c.as_ptr(), std::ptr::null_mut(), 0) };
-    if n <= 0 {
-        return Ok(vec![]);
+
+    let list_error = |error: std::io::Error| {
+        if strict { format!("ask-llistxattr: {error}") } else { error.to_string() }
     };
-    let mut b = vec![0u8; n as usize];
-    let n = unsafe { libc::llistxattr(c.as_ptr(), b.as_mut_ptr() as *mut _, b.len()) };
-    if n < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+    let get_error = |error: std::io::Error| {
+        if strict { format!("ask-lgetxattr: {error}") } else { error.to_string() }
     };
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| "ask-path-nul")?;
+    let size = match list_xattr(&path, &mut []) {
+        Ok(0) => return Ok(Vec::new()),
+        Ok(size) => size,
+        Err(_) if !strict => return Ok(Vec::new()),
+        Err(error) => return Err(list_error(error)),
+    };
+    let mut names = vec![0u8; size];
+    let size = list_xattr(&path, &mut names).map_err(list_error)?;
     let mut out = Vec::new();
-    for name in b[..n as usize].split(|x| *x == 0).filter(|x| !x.is_empty()) {
-        let nc = std::ffi::CString::new(name).map_err(|_| "ask-xattr-nul")?;
-        let z = unsafe { libc::lgetxattr(c.as_ptr(), nc.as_ptr(), std::ptr::null_mut(), 0) };
-        if z < 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        };
-        let mut v = vec![0u8; z as usize];
-        if z > 0
-            && unsafe {
-                libc::lgetxattr(c.as_ptr(), nc.as_ptr(), v.as_mut_ptr() as *mut _, v.len())
-            } < 0
-        {
-            return Err(std::io::Error::last_os_error().to_string());
-        };
-        out.push(XattrObservation {
-            name: name.to_vec(),
-            value: v,
-        })
+    for name in names[..size].split(|byte| *byte == 0).filter(|name| !name.is_empty()) {
+        let c_name = CString::new(name).map_err(|_| "ask-xattr-nul")?;
+        let size = get_xattr(&path, &c_name, &mut []).map_err(get_error)?;
+        let mut value = vec![0u8; if strict { size.max(1) } else { size }];
+        if !value.is_empty() {
+            let read = get_xattr(&path, &c_name, &mut value).map_err(get_error)?;
+            // Preimages keep the exact read length; observations retain their
+            // original size-probe length if the value shrinks between calls.
+            if strict {
+                value.truncate(read);
+            }
+        }
+        out.push(XattrObservation { name: name.to_vec(), value });
     }
     Ok(out)
 }
+
 #[cfg(not(unix))]
 fn observed_xattrs(_: &Path) -> Result<Vec<XattrObservation>, String> {
     Ok(vec![])

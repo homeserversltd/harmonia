@@ -1218,53 +1218,6 @@ fn verify(s: &Snapshot) -> SnapshotVerification {
     }
 }
 
-#[cfg(feature = "test-facade")]
-fn mutate_rollback_verification_root(s: &Snapshot) -> Result<(), String> {
-    use std::io::Write as _;
-
-    let Some(requested) = std::env::var_os("HARMONIA_TEST_ROLLBACK_VERIFY_MUTATE_ROOT") else {
-        return Ok(());
-    };
-    let requested = PathBuf::from(requested);
-    let Some(root) = s.roots.iter().find(|root| root.path == requested) else {
-        return Err(format!(
-            "rollback-test-mutation-root-not-sealed {}",
-            requested.display()
-        ));
-    };
-    if root.member == "sudoers" {
-        return Err(format!(
-            "rollback-test-mutation-root-is-sudoers {}",
-            requested.display()
-        ));
-    }
-    let Some(sealed) = s.nodes.iter().find(|node| node.path == requested) else {
-        return Err(format!(
-            "rollback-test-mutation-root-snapshot-missing {}",
-            requested.display()
-        ));
-    };
-    if !matches!(&sealed.kind, Kind::File(_)) {
-        return Err(format!(
-            "rollback-test-mutation-root-not-file {}",
-            requested.display()
-        ));
-    }
-    let metadata = fs::symlink_metadata(&requested).map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return Err(format!(
-            "rollback-test-mutation-root-not-regular-file {}",
-            requested.display()
-        ));
-    }
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&requested)
-        .map_err(|error| error.to_string())?;
-    file.write_all(b"\nHARMONIA_TEST_ROLLBACK_VERIFY_MUTATION\n")
-        .map_err(|error| error.to_string())
-}
 
 // Pin one leaf through its no-follow parent. O_PATH avoids opening special files.
 fn open_restore_at(dir: &fs::File, name: &std::ffi::OsStr, flags: i32) -> Result<fs::File, String> {
@@ -1589,10 +1542,6 @@ pub(crate) fn restore(
             }
         }
         if !root_failed { restored_roots.insert(root.clone()); }
-    }
-    #[cfg(feature = "test-facade")]
-    if let Err(error) = mutate_rollback_verification_root(s) {
-        errors.push(format!("rollback-test-mutation-failed: {error}"));
     }
     let verification = verify(s);
     for (root, error) in observations {

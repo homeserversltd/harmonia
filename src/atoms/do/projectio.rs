@@ -1385,7 +1385,7 @@ pub(crate) fn act_at_make_dir<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name
     if fd < 0 { return Err(std::io::Error::last_os_error()); }
     let file = unsafe { File::from_raw_fd(fd) };
     let result = (|| {
-        if file.metadata()?.uid() != unsafe { libc::geteuid() } {
+        if file.metadata()?.uid() != crate::atoms::os::effective_uid() {
             return Err(std::io::Error::other(format!("projectio-made-directory-substituted {}", record.unwrap_or_else(|| Path::new("<fd>")).display())));
         }
         if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
@@ -1547,7 +1547,7 @@ pub(crate) fn act_fd_link<'a>(w: impl Into<PenWitness<'a>>, file: &File, to_dir:
 pub(crate) fn act_scratch_make_dir_new_mode<'a>(w: impl Into<ScratchWitness<'a>>, path: &Path, mode: u32) -> std::io::Result<()> {
     w.into().hold(); check_act_path(path)?; fs::create_dir(path)?;
     let dir = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
-    if dir.metadata()?.uid() != unsafe { libc::geteuid() } {
+    if dir.metadata()?.uid() != crate::atoms::os::effective_uid() {
         return Err(std::io::Error::other(format!("projectio-made-directory-substituted {}", path.display())));
     }
     if unsafe { libc::fchmod(dir.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
@@ -1791,8 +1791,8 @@ pub(crate) fn act_put(_auth: &crate::atoms::comparison::ActionAuthorization, tar
     };
     let mode = mode.or_else(|| existing.as_ref().map(|m| m.mode() & 0o7777))
         .ok_or_else(|| std::io::Error::other("projectio-put-absent-needs-mode"))?;
-    let uid = uid.unwrap_or_else(|| existing.as_ref().map(|m| m.uid()).unwrap_or_else(|| unsafe { libc::geteuid() }));
-    let gid = gid.unwrap_or_else(|| existing.as_ref().map(|m| m.gid()).unwrap_or_else(|| unsafe { libc::getegid() }));
+    let uid = uid.unwrap_or_else(|| existing.as_ref().map(|m| m.uid()).unwrap_or_else(crate::atoms::os::effective_uid));
+    let gid = gid.unwrap_or_else(|| existing.as_ref().map(|m| m.gid()).unwrap_or_else(crate::atoms::os::effective_gid));
     put_file(target, bytes, mode, Some(uid), Some(gid), existing.is_none(), Some("known-good"))
 }
 
@@ -1848,22 +1848,20 @@ pub(crate) fn act_exchange_files(_auth: &crate::atoms::comparison::ActionAuthori
 }
 
 fn xattr_read(path: &std::ffi::CStr, name: &std::ffi::CStr) -> std::io::Result<Option<Vec<u8>>> {
+    use crate::atoms::os::get_xattr;
     loop {
-        let size = unsafe { libc::lgetxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0) };
-        if size < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.raw_os_error() == Some(libc::ENODATA) { return Ok(None); }
-            return Err(e);
+        let size = match get_xattr(path, name, &mut []) {
+            Ok(size) => size,
+            Err(e) if e.raw_os_error() == Some(libc::ENODATA) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut value = vec![0u8; size];
+        match get_xattr(path, name, &mut value) {
+            Ok(n) => { value.truncate(n); return Ok(Some(value)); }
+            Err(e) if e.raw_os_error() == Some(libc::ERANGE) => continue,
+            Err(e) if e.raw_os_error() == Some(libc::ENODATA) => return Ok(None),
+            Err(e) => return Err(e),
         }
-        let mut value = vec![0u8; size as usize];
-        let n = unsafe { libc::lgetxattr(path.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
-        if n < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.raw_os_error() == Some(libc::ERANGE) { continue; }
-            if e.raw_os_error() == Some(libc::ENODATA) { return Ok(None); }
-            return Err(e);
-        }
-        value.truncate(n as usize); return Ok(Some(value));
     }
 }
 

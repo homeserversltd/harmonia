@@ -25,15 +25,7 @@ IOSchedulingClass=idle
 ";
 const TIMER_TEMPLATE: &str = "[Unit]\nDescription=Run Harmonia selected-profile convergence on schedule\n\n[Timer]\nOnBootSec=2min\nOnCalendar={calendar}\nAccuracySec=30s\nPersistent=true\nUnit=harmonia.service\n\n[Install]\nWantedBy=timers.target\n";
 
-#[cfg(feature = "test-facade")]
-fn timer_file_path() -> PathBuf {
-    match env::var_os("HARMONIA_TEST_SYSTEMD_ROOT") {
-        Some(root) => PathBuf::from(root).join("harmonia.timer"),
-        None => PathBuf::from(TIMER_FILE),
-    }
-}
 
-#[cfg(not(feature = "test-facade"))]
 fn timer_file_path() -> PathBuf {
     PathBuf::from(TIMER_FILE)
 }
@@ -212,7 +204,7 @@ impl TimerOptions {
         }
         let host = is_host_systemd_root(&root)?;
         let apply = !force_dry_run && !dry_run && (apply || (explicit_root && !host));
-        if host && apply && unsafe { libc::geteuid() } != 0 {
+        if host && apply && crate::atoms::os::effective_uid() != 0 {
             return Err(format!("{action}: apply requires root for the host systemd directory"));
         }
         Ok(Self {

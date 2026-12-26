@@ -524,7 +524,7 @@ fn create_skins_dir_inner(witness: &OwnerAcceptance, home: &Home, invocation: Op
         Err(_) => return Err("hermes-skins-directory-create-failed".into()),
     };
     let result = (|| {
-        if unsafe { libc::geteuid() } == 0 {
+        if crate::atoms::os::effective_uid() == 0 {
             one_shot_atom("change-owner", &home.skins, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_chown(a, *k, witness, &dir, home.uid, home.gid, Some(&home.skins)).map_err(|e| e.to_string()))
                 .map_err(|_| "hermes-skins-directory-owner-set-failed")?;
         }
@@ -597,7 +597,7 @@ fn create_asset_new(witness: &OwnerAcceptance, home: &Home, bytes: &[u8], invoca
     let mut linked_identity = None;
     let result: Result<(), String> = (|| {
         one_shot_atom("write-file", &temp_path, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_write(a, *k, witness, &file, bytes, None).map_err(|e| e.to_string())).map_err(|_| "hermes-skin-temp-write-failed")?;
-        if unsafe { libc::geteuid() } == 0 {
+        if crate::atoms::os::effective_uid() == 0 {
             one_shot_atom("change-owner", &home.asset, invocation, |a, k| crate::tools::hermes_appearance::internal_owner_fd_chown(a, *k, witness, &file, home.uid, home.gid, Some(&home.asset)).map_err(|e| e.to_string()))
                 .map_err(|_| "hermes-skin-owner-set-failed")?;
         }

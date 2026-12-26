@@ -252,13 +252,6 @@ pub struct SourceShelfSweepOutcome {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct SourceShelfSweepFault {
-    fail_setup_after_stage: bool,
-    fail_after_promotions: Option<usize>,
-    fail_cleanup: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SweepTreeEntry {
     relative_path: PathBuf,
@@ -1686,11 +1679,10 @@ pub(crate) fn source_shelf_sweep_at(
         launcher_request.target_shelf = request.launcher_target_root.clone();
         launcher_request.owned_recursive = false;
         launcher_request.receipt_name = format!("{}-launcher-pass", request.receipt_name);
-        let launcher_outcome = source_shelf_sweep_with_fault(
+        let launcher_outcome = sweep_shelf_and_launchers(
             &launcher_request,
             receipt_dir,
             apply,
-            SourceShelfSweepFault::default(),
             invocation,
             target_root,
         )?;
@@ -1743,11 +1735,10 @@ pub(crate) fn source_shelf_sweep_at(
         sync_sweep_directory(receipt_dir)?;
         return Ok(outcome);
     }
-    match source_shelf_sweep_with_fault(
+    match sweep_shelf_and_launchers(
         request,
         receipt_dir,
         apply,
-        SourceShelfSweepFault::default(),
         invocation,
         target_root,
     ) {
@@ -2778,11 +2769,10 @@ fn source_shelf_owned_recursive_sweep(
     Ok(outcome)
 }
 
-fn source_shelf_sweep_with_fault(
+fn sweep_shelf_and_launchers(
     request: &SourceShelfSweepRequest,
     receipt_dir: &Path,
     apply: bool,
-    fault: SourceShelfSweepFault,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     target_root: Option<&Path>,
 ) -> Result<SourceShelfSweepOutcome, String> {
@@ -3064,9 +3054,6 @@ fn source_shelf_sweep_with_fault(
                     uid,
                     gid,
                 )?;
-                if fault.fail_setup_after_stage {
-                    return Err("source-shelf-sweep-injected-setup-failure".into());
-                }
                 crate::atoms::r#do::projectio::act_scratch_make_dir(authorization, &quarantine).map(|_| ()).map_err(|error| error.to_string())
                     .map_err(|error| {
                         format!(
@@ -3178,12 +3165,6 @@ fn source_shelf_sweep_with_fault(
                     sync_sweep_directory(shelf_parent)?;
                     shelf_promoted = true;
                     promoted_count += 1;
-                    if fault
-                        .fail_after_promotions
-                        .is_some_and(|limit| promoted_count >= limit)
-                    {
-                        return Err("source-shelf-sweep-injected-promotion-failure".into());
-                    }
                 }
                 for name in &launcher_drift {
                     let source = launchers
@@ -3253,12 +3234,6 @@ fn source_shelf_sweep_with_fault(
                     copy_file_to_target(authorization, source, &target, request.launcher_mode, uid, gid)?;
                     sync_sweep_directory(target.parent().expect("launcher target has parent"))?;
                     promoted_count += 1;
-                    if fault
-                        .fail_after_promotions
-                        .is_some_and(|limit| promoted_count >= limit)
-                    {
-                        return Err("source-shelf-sweep-injected-promotion-failure".into());
-                    }
                 }
                 if request.prune {
                     for name in &stale {
@@ -3545,9 +3520,6 @@ fn source_shelf_sweep_with_fault(
             let mut outcome = committed_outcome
                 .ok_or_else(|| "source-shelf-sweep-committed-outcome-missing".to_string())?;
             let cleanup = (|| -> Result<(), String> {
-                if fault.fail_cleanup {
-                    return Err("source-shelf-sweep-injected-cleanup-failure".into());
-                }
                 let remove_dir_all_if_present = |path: &Path, label: &str| -> Result<(), String> {
                     if let Err(error) = remove_tree(authorization, path, true) {
                         if !error.contains("No such file") {

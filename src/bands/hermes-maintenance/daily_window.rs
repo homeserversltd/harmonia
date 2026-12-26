@@ -353,7 +353,7 @@ impl SafeDirectories {
             };
         }
         let observed = unsafe { observed.assume_init() };
-        let expected_uid = unsafe { libc::geteuid() };
+        let expected_uid = crate::atoms::os::effective_uid();
         if observed.st_mode & libc::S_IFMT != libc::S_IFREG
             || observed.st_uid != expected_uid
             || observed.st_nlink != 1
@@ -484,7 +484,7 @@ impl SafeDirectories {
             let metadata = file.metadata().map_err(|error| {
                 format!("hermes-maintenance-daily-window-record-stat-failed: {error}")
             })?;
-            if metadata.uid() != unsafe { libc::geteuid() }
+            if metadata.uid() != crate::atoms::os::effective_uid()
                 || metadata.nlink() != 1
                 || metadata.mode() & 0o777 != 0o600
             {
@@ -535,7 +535,7 @@ fn validate_base_directory(directory: &File, install_owner_uid: u32) -> Result<(
         format!("hermes-maintenance-daily-window-record-base-stat-failed: {error}")
     })?;
     if !metadata.is_dir()
-        || !(metadata.uid() == unsafe { libc::geteuid() }
+        || !(metadata.uid() == crate::atoms::os::effective_uid()
             || metadata.uid() == 0
             || metadata.uid() == install_owner_uid)
         || metadata.mode() & 0o022 != 0
@@ -549,7 +549,7 @@ fn validate_days_directory_owner(directory: &File) -> Result<(), String> {
     let metadata = directory.metadata().map_err(|error| {
         format!("hermes-maintenance-daily-window-record-days-stat-failed: {error}")
     })?;
-    if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+    if !metadata.is_dir() || metadata.uid() != crate::atoms::os::effective_uid() {
         return Err("hermes-maintenance-daily-window-record-days-unsafe".into());
     }
     Ok(())
@@ -560,7 +560,7 @@ fn validate_days_directory(directory: &File) -> Result<(), String> {
         format!("hermes-maintenance-daily-window-record-days-stat-failed: {error}")
     })?;
     if !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != crate::atoms::os::effective_uid()
         || metadata.mode() & 0o7777 != 0o700
     {
         return Err("hermes-maintenance-daily-window-record-days-unsafe".into());

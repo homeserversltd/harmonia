@@ -1367,18 +1367,12 @@ fn lookup_id(name: &str, user: bool) -> Result<u32, String> {
         return Ok(id);
     }
     let c = CString::new(name).map_err(|_| format!("update-check-owner-name-invalid-{name}"))?;
+    if user {
+        return crate::atoms::os::account(&c)
+            .map(|entry| entry.uid)
+            .ok_or_else(|| format!("update-check-owner-account-unavailable-{name}"));
+    }
     unsafe {
-        let entry = if user {
-            libc::getpwnam(c.as_ptr()).cast::<libc::passwd>() as *const libc::passwd
-        } else {
-            std::ptr::null()
-        };
-        if user {
-            if entry.is_null() {
-                return Err(format!("update-check-owner-account-unavailable-{name}"));
-            }
-            return Ok((*entry).pw_uid);
-        }
         let group = libc::getgrnam(c.as_ptr());
         if group.is_null() {
             return Err(format!("update-check-group-account-unavailable-{name}"));

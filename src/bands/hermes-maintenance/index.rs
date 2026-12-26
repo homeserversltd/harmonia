@@ -56,8 +56,8 @@ struct ReceiptCustody {
 impl ReceiptCustody {
     fn current() -> Self {
         Self {
-            uid: unsafe { libc::geteuid() },
-            gid: unsafe { libc::getegid() },
+            uid: crate::atoms::os::effective_uid(),
+            gid: crate::atoms::os::effective_gid(),
         }
     }
 
@@ -72,27 +72,20 @@ impl ReceiptCustody {
 
 fn resolve_owner_context(name: &str) -> Result<OwnerContext, String> {
     let c_name = CString::new(name).map_err(|_| "owner-account-name-invalid")?;
-    let (uid, gid, home) = unsafe {
-        let entry = libc::getpwnam(c_name.as_ptr());
-        if entry.is_null() {
-            return Err(format!("owner-account-unknown-{name}"));
-        }
-        let entry = &*entry;
-        if entry.pw_dir.is_null() {
-            return Err("owner-account-home-invalid".into());
-        }
-        let home = std::ffi::CStr::from_ptr(entry.pw_dir)
-            .to_str()
-            .map_err(|_| "owner-account-home-invalid")?;
-        (entry.pw_uid, entry.pw_gid, PathBuf::from(home))
-    };
+    let account = crate::atoms::os::account(&c_name)
+        .ok_or_else(|| format!("owner-account-unknown-{name}"))?;
+    let (uid, gid) = (account.uid, account.gid);
+    let home = account.home.as_deref()
+        .and_then(|home| home.to_str().ok())
+        .map(PathBuf::from)
+        .ok_or("owner-account-home-invalid")?;
     if uid == 0 {
         return Err("maintenance-custody-declared-owner-must-be-non-root".into());
     }
     if !home.is_absolute() {
         return Err("owner-account-home-invalid".into());
     }
-    let effective_uid = unsafe { libc::geteuid() };
+    let effective_uid = crate::atoms::os::effective_uid();
     if effective_uid != 0 && effective_uid != uid {
         return Err("maintenance-custody-euid-does-not-match-declared-owner".into());
     }
@@ -122,7 +115,7 @@ fn resolve_owner_context(name: &str) -> Result<OwnerContext, String> {
 }
 
 fn validate_caller_identity(owner: &OwnerContext) -> Result<(), String> {
-    let effective_uid = unsafe { libc::geteuid() };
+    let effective_uid = crate::atoms::os::effective_uid();
     if effective_uid == 0 || effective_uid == owner.uid {
         Ok(())
     } else {

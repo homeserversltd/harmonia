@@ -13,6 +13,7 @@ pub mod files;
 pub mod forge_credential;
 pub mod git_artifact;
 pub mod health;
+pub(crate) mod os;
 pub mod package;
 pub mod systemd;
 pub(crate) mod touch;

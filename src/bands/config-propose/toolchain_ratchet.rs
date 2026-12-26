@@ -286,7 +286,7 @@ pub(crate) fn run_toolchain_ratchet(
         if lane != "rustup" || module_id != policy.module_id {
             return Err("toolchain-ratchet-lane-module-mismatch".into());
         }
-        if unsafe { libc::geteuid() } != 0 {
+        if crate::atoms::os::effective_uid() != 0 {
             return Err("toolchain-ratchet-requires-root".into());
         }
         let (_mode, invocation_key) =

@@ -75,12 +75,9 @@ fn resolve_uid(value: &str) -> Result<u32, String> {
         return Ok(uid);
     }
     let name = std::ffi::CString::new(value).map_err(|_| "hotfix-owner-invalid".to_string())?;
-    let entry = unsafe { libc::getpwnam(name.as_ptr()) };
-    if entry.is_null() {
-        Err(format!("hotfix-owner-unknown {value}"))
-    } else {
-        Ok(unsafe { (*entry).pw_uid })
-    }
+    crate::atoms::os::account(&name)
+        .map(|entry| entry.uid)
+        .ok_or_else(|| format!("hotfix-owner-unknown {value}"))
 }
 #[cfg(not(unix))]
 fn resolve_uid(value: &str) -> Result<u32, String> {

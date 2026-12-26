@@ -301,12 +301,9 @@ fn compile_fragments_target_exists(target: &Path) -> Result<bool, String> {
 pub(crate) fn compile_fragments_owner_primary_ids(owner: &str) -> Result<(u32, u32), String> {
     let name = std::ffi::CString::new(owner)
         .map_err(|error| format!("compile-fragments-owner-invalid {owner:?}: {error}"))?;
-    let entry = unsafe { libc::getpwnam(name.as_ptr()) };
-    if entry.is_null() {
-        return Err(format!("compile-fragments-owner-account-unknown {owner}"));
-    }
-    let entry = unsafe { &*entry };
-    Ok((entry.pw_uid, entry.pw_gid))
+    crate::atoms::os::account(&name)
+        .map(|entry| (entry.uid, entry.gid))
+        .ok_or_else(|| format!("compile-fragments-owner-account-unknown {owner}"))
 }
 
 fn compile_fragments_declared_owner_group(

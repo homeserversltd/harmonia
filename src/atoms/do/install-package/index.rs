@@ -743,19 +743,7 @@ fn now_rfc3339() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let timestamp = seconds.min(i64::MAX as u64) as libc::time_t;
-    let mut utc: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::gmtime_r(&timestamp, &mut utc) }.is_null() {
-        return "1970-01-01T00:00:00Z".into();
-    }
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        utc.tm_year + 1900,
-        utc.tm_mon + 1,
-        utc.tm_mday,
-        utc.tm_hour,
-        utc.tm_min,
-        utc.tm_sec
-    )
+    crate::atoms::os::utc_timestamp(timestamp).unwrap_or_else(|| "1970-01-01T00:00:00Z".into())
 }
 fn update_sandbox(r: &Path) -> PathBuf {
     let n = UPDATE_SANDBOX_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -1089,18 +1077,12 @@ fn observe_update(
                 parent_ready = true;
                 crate::atoms::attest::scratch_make_dir(&d)
             }).and_then(|_| {
-                if unsafe { libc::geteuid() } == 0 {
+                if crate::atoms::os::effective_uid() == 0 {
                     crate::atoms::attest::scratch_mode(&d, 0o755)?;
                     let name = CString::new("alpm").map_err(io::Error::other)?;
-                    let passwd = unsafe { libc::getpwnam(name.as_ptr()) };
-                    if passwd.is_null() {
-                        return Err(io::Error::other("pacman sandbox alpm user lookup failed"));
-                    }
-                    crate::atoms::attest::scratch_chown(
-                        &d,
-                        unsafe { (*passwd).pw_uid } as u32,
-                        unsafe { (*passwd).pw_gid } as u32,
-                    )?;
+                    let account = crate::atoms::os::account(&name)
+                        .ok_or_else(|| io::Error::other("pacman sandbox alpm user lookup failed"))?;
+                    crate::atoms::attest::scratch_chown(&d, account.uid, account.gid)?;
                 }
                 crate::atoms::attest::scratch_symlink(Path::new("/var/lib/pacman/local"), &d.join("local"))
             });

@@ -966,8 +966,8 @@ fn rollback_link_exports(
 }
 
 fn ensure_tail_can_converge(desired: &MetadataTail, path: &Path) -> Result<(), String> {
-    if unsafe { libc::geteuid() } != 0
-        && (desired.uid != unsafe { libc::geteuid() } || desired.gid != unsafe { libc::getegid() })
+    if crate::atoms::os::effective_uid() != 0
+        && (desired.uid != crate::atoms::os::effective_uid() || desired.gid != crate::atoms::os::effective_gid())
     {
         return Err(format!("molt-owner-cannot-converge {}", path.display()));
     }
@@ -1028,7 +1028,7 @@ fn converge_link_tail(
     path: &Path,
     desired: MetadataTail,
 ) -> Result<(), String> {
-    if desired.uid != unsafe { libc::geteuid() } || desired.gid != unsafe { libc::getegid() } {
+    if desired.uid != crate::atoms::os::effective_uid() || desired.gid != crate::atoms::os::effective_gid() {
         return Err(format!(
             "molt-export-link-tail-cannot-converge {}",
             path.display()
@@ -1114,8 +1114,8 @@ fn export_link_image(link_text: &Path) -> crate::tools::files::RemoveDirImage {
                 .into_os_string()
                 .into_encoded_bytes(),
             mode: 0o777,
-            uid: unsafe { libc::geteuid() },
-            gid: unsafe { libc::getegid() },
+            uid: crate::atoms::os::effective_uid(),
+            gid: crate::atoms::os::effective_gid(),
             xattrs: Xattrs {
                 supported: false,
                 values: Vec::new(),
@@ -1316,8 +1316,8 @@ fn export_one(
             }
             ensure_tail_can_converge(&source_tail, output)?;
             if mode == MoltMode::Symlink
-                && (source_tail.uid != unsafe { libc::geteuid() }
-                    || source_tail.gid != unsafe { libc::getegid() })
+                && (source_tail.uid != crate::atoms::os::effective_uid()
+                    || source_tail.gid != crate::atoms::os::effective_gid())
             {
                 return Err(format!(
                     "molt-export-link-tail-cannot-converge {}",
@@ -1355,8 +1355,6 @@ fn export_one(
                             uid: None,
                             gid: None,
                             no_follow: source_tail.no_follow,
-                            #[cfg(feature = "test-facade")]
-                            restore: None,
                         },
                     )
                     .and_then(|_| converge_file_tail(&authorization, key, output, source_tail))
@@ -1730,8 +1728,8 @@ fn export_is_current(source: &Path, output: &Path, mode: MoltMode) -> Result<boo
             }
             let tail = metadata_tail(output)?;
             Ok(tail.mode == 0o777
-                && tail.uid == unsafe { libc::geteuid() }
-                && tail.gid == unsafe { libc::getegid() })
+                && tail.uid == crate::atoms::os::effective_uid()
+                && tail.gid == crate::atoms::os::effective_gid())
         }
     }
 }

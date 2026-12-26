@@ -166,66 +166,10 @@ pub(super) fn engine_release_api_root(
     provider: EngineReleaseProvider,
     production_root: &str,
 ) -> Result<String, String> {
-    #[cfg(not(feature = "test-facade"))]
     let _ = provider;
-    #[cfg(feature = "test-facade")]
-    if let Some(root) = test_engine_release_api_root(provider)? {
-        return Ok(root);
-    }
     Ok(production_root.to_owned())
 }
 
-#[cfg(feature = "test-facade")]
-pub(super) fn test_engine_release_api_root(provider: EngineReleaseProvider) -> Result<Option<String>, String> {
-    let variable = match provider {
-        EngineReleaseProvider::Forgejo => "HARMONIA_TEST_FORGEJO_RELEASE_API_BASE",
-        EngineReleaseProvider::GitHub => "HARMONIA_TEST_GITHUB_RELEASE_API_BASE",
-    };
-    let Some(value) = env::var_os(variable) else {
-        return Ok(None);
-    };
-    let value = value
-        .to_str()
-        .ok_or_else(|| {
-            format!(
-                "engine-release-test-api-base-invalid provider={}",
-                provider.name()
-            )
-        })?
-        .trim_end_matches('/');
-    let Some(rest) = value.strip_prefix("http://") else {
-        return Err(format!(
-            "engine-release-test-api-base-invalid provider={}",
-            provider.name()
-        ));
-    };
-    let (authority, path) = rest
-        .split_once('/')
-        .map_or((rest, ""), |(authority, path)| (authority, path));
-    let port = if let Some(port) = authority.strip_prefix("127.0.0.1:") {
-        port
-    } else if let Some(port) = authority.strip_prefix("[::1]:") {
-        port
-    } else {
-        return Err(format!(
-            "engine-release-test-api-base-invalid provider={}",
-            provider.name()
-        ));
-    };
-    if port.parse::<u16>().ok().filter(|port| *port != 0).is_none()
-        || path.contains(['?', '#', '\\', '\r', '\n'])
-        || match provider {
-            EngineReleaseProvider::Forgejo => !path.is_empty() && path != "api/v1",
-            EngineReleaseProvider::GitHub => !path.is_empty(),
-        }
-    {
-        return Err(format!(
-            "engine-release-test-api-base-invalid provider={}",
-            provider.name()
-        ));
-    }
-    Ok(Some(value.to_owned()))
-}
 
 pub(super) fn engine_release_source_for_candidate(
     candidate: &crate::atoms::git_artifact::SourceCandidate,

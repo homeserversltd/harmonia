@@ -16,8 +16,6 @@ pub(crate) mod build_crate;
 pub(crate) mod build_venv;
 #[path = "tools/check-health/index.rs"]
 pub(crate) mod check_health;
-#[cfg(feature = "test-facade")]
-pub mod filesystem;
 pub(crate) mod known_good_ledger;
 pub(crate) use atoms::attest::hyalos;
 
@@ -223,20 +221,6 @@ fn fallback(args: &[String]) -> Result<(), String> {
     Err(format!("unknown-command:{}", args.first().map(String::as_str).unwrap_or("")))
 }
 
-/// Validate a member-scoped update target without touching the filesystem.
-/// The appliance-facing default remains rooted at `/`; callers that operate
-/// in an isolated filesystem may provide an explicit absolute root.
-#[cfg(feature = "test-facade")]
-pub fn validate_update_target(
-    path: &Path,
-    member: &str,
-    root: Option<&Path>,
-) -> Result<(), String> {
-    match root {
-        Some(root) => atoms::r#do::transaction::validate_exact_root_at(path, member, root),
-        None => atoms::r#do::transaction::validate_exact_root(path, member),
-    }
-}
 
 pub(crate) use bands::report_home::diagnostics::{
     diagnostic_value, validate_ladder_value, version_payload, ruyi_show_value,

@@ -51,7 +51,7 @@ pub(crate) fn aur_build_pinned_action(
     let timeout_secs = bounded_timeout(timeout_secs);
     let build_dir = build_root.join(package);
     let safety_posture = "bounded-timeout;no-curl-pipe-bash;no-partial-db-sync;exact-pkgbuild-sha;unprivileged-makepkg";
-    let unprivileged_builder = if unsafe { libc::geteuid() } == 0 {
+    let unprivileged_builder = if crate::atoms::os::effective_uid() == 0 {
         builder_user.unwrap_or("nobody").to_string()
     } else {
         "current-user".to_string()
@@ -163,7 +163,7 @@ pub(crate) fn build_pinned(
         )?;
     }
     let build_dir = build_root.join(package);
-    let builder = if unsafe { libc::geteuid() } == 0 {
+    let builder = if crate::atoms::os::effective_uid() == 0 {
         builder_user.unwrap_or("nobody").to_string()
     } else {
         "current-user".to_string()
@@ -430,7 +430,7 @@ fn neutralize_pkgver_function(
         .and_then(|_| projectio::act_scratch_write_new(authorization, &pkgbuild, after.as_bytes(), metadata.mode() & 0o7777))
         .and_then(|_| projectio::act_scratch_chown(authorization, &pkgbuild, metadata.uid(), metadata.gid()))
         .map_err(|e| format!("aur-pkgver-neutralize-failed {}: {e}", pkgbuild.display()))?;
-    if unsafe { libc::geteuid() } == 0 && builder != "current-user" {
+    if crate::atoms::os::effective_uid() == 0 && builder != "current-user" {
         let verify = command::capture_with_options(
             "/usr/bin/runuser",
             &["-u", builder, "--", "/usr/bin/test", "-w", "PKGBUILD"],
@@ -489,7 +489,7 @@ fn makepkg_command(
     timeout_secs: u64,
     cwd: &Path,
 ) -> Result<CmdResult, String> {
-    if unsafe { libc::geteuid() } == 0 {
+    if crate::atoms::os::effective_uid() == 0 {
         if builder.trim().is_empty() || builder == "root" || builder == "current-user" {
             return Err("aur-unprivileged-builder-required-when-root".into());
         }
@@ -553,17 +553,13 @@ fn prepare_build_dir_for_builder(authorization: &ActionAuthorization, invocation
     // The copy-tree act carries links; do not let them reach makepkg even
     // when no ownership change is needed for a non-root builder.
     refuse_build_symlinks(build_dir)?;
-    if unsafe { libc::geteuid() } != 0 || builder == "current-user" {
+    if crate::atoms::os::effective_uid() != 0 || builder == "current-user" {
         return Ok(());
     }
     let c_user = CString::new(builder).map_err(|_| "aur-builder-user-invalid".to_string())?;
-    let passwd = unsafe { libc::getpwnam(c_user.as_ptr()) };
-    if passwd.is_null() {
-        return Err(format!("aur-builder-user-missing-{builder}"));
-    }
-    let uid = unsafe { (*passwd).pw_uid };
-    let gid = unsafe { (*passwd).pw_gid };
-    chown_recursive(authorization, invocation, build_dir, uid, gid)
+    let account = crate::atoms::os::account(&c_user)
+        .ok_or_else(|| format!("aur-builder-user-missing-{builder}"))?;
+    chown_recursive(authorization, invocation, build_dir, account.uid, account.gid)
 }
 fn refuse_build_symlinks(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| format!("aur-build-dir-chown-failed {}: {e}", path.display()))?;

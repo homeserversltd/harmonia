@@ -498,10 +498,6 @@ fn is_house_locator(locator: &str) -> bool {
 
 fn candidate_locator(candidate: &Value) -> Option<String> {
     let url = configured_locator(candidate)?;
-    #[cfg(all(feature = "test-facade", unix))]
-    if fixture_stamp_file_path(url).is_some() {
-        return Some(url.to_owned());
-    }
     safe_https_url(url).or_else(|| {
         safe_local_directory_root(url).map(|_| url.trim().to_owned())
     })
@@ -516,123 +512,8 @@ fn key_candidate_locator(candidate: &Value) -> Option<String> {
     safe_locator(url)
 }
 
-#[cfg(all(feature = "test-facade", unix))]
-const TEST_STAMP_FILE_ENV: &str = "HARMONIA_TEST_COLLECTIVE_STAMP_FILE";
 
-/// The fixture seam accepts only one explicit regular file beneath this
-/// ground's receipts tree. Production file:// candidates remain directory roots.
-#[cfg(all(feature = "test-facade", unix))]
-fn fixture_stamp_file_path(locator: &str) -> Option<std::path::PathBuf> {
-    let path_text = locator.strip_prefix("file://")?;
-    if !path_text.starts_with('/')
-        || path_text
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-        || path_text.contains(['?', '#', '\\', '%'])
-    {
-        return None;
-    }
-    let path = std::path::PathBuf::from(path_text);
-    if !path.is_absolute() || path.to_str().is_none() {
-        return None;
-    }
-    let configured = std::env::var_os(TEST_STAMP_FILE_ENV)?;
-    if std::path::PathBuf::from(configured) != path {
-        return None;
-    }
 
-    let receipts_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("receipts");
-    validate_local_path_components(&receipts_root).ok()?;
-    let root_metadata = std::fs::symlink_metadata(&receipts_root).ok()?;
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-        return None;
-    }
-    let relative = path.strip_prefix(&receipts_root).ok()?;
-    let components = relative.components().collect::<Vec<_>>();
-    if components.is_empty()
-        || components
-            .iter()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    let mut current = receipts_root;
-    for (index, component) in components.iter().enumerate() {
-        current.push(component.as_os_str());
-        let metadata = std::fs::symlink_metadata(&current).ok()?;
-        if metadata.file_type().is_symlink() {
-            return None;
-        }
-        let is_file = index + 1 == components.len();
-        if (is_file && !metadata.is_file()) || (!is_file && !metadata.is_dir()) {
-            return None;
-        }
-    }
-    (current.canonicalize().ok()? == path).then_some(path)
-}
-
-#[cfg(all(feature = "test-facade", unix))]
-fn fetch_fixture_stamp_file(
-    locator: &str,
-    configured_key_candidates: &[String],
-) -> Result<FetchedStamp, CandidateFailure> {
-    let path = fixture_stamp_file_path(locator).ok_or_else(|| CandidateFailure {
-        verdict: "UNKNOWN".into(),
-        signal: "wukong-staff-source-candidate-invalid".into(),
-        selected_release: "unknown".into(),
-        http_status: None,
-    })?;
-    let selected_release = "test-facade-file".to_owned();
-    let file = crate::atoms::attest::open_nofollow_read(&path).map_err(|_| CandidateFailure {
-        verdict: "UNAVAILABLE".into(),
-        signal: "wukong-staff-stamp-unreachable".into(),
-        selected_release: selected_release.clone(),
-        http_status: None,
-    })?;
-    let mut bytes = Vec::with_capacity(MAX_STAMP_BYTES.min(1024));
-    file.take((MAX_STAMP_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| CandidateFailure {
-            verdict: "UNAVAILABLE".into(),
-            signal: "wukong-staff-stamp-unreachable".into(),
-            selected_release: selected_release.clone(),
-            http_status: None,
-        })?;
-    if bytes.len() > MAX_STAMP_BYTES {
-        return Err(CandidateFailure {
-            verdict: "INVALID".into(),
-            signal: "wukong-staff-stamp-response-oversized".into(),
-            selected_release,
-            http_status: None,
-        });
-    }
-    let parsed = parse_collective_stamp(&bytes).map_err(|(verdict, signal)| CandidateFailure {
-        verdict,
-        signal,
-        selected_release: selected_release.clone(),
-        http_status: None,
-    })?;
-    let mirror_base = MirrorBase::None;
-    let key_attempts = verify_parsed_stamp(
-        &parsed,
-        configured_key_candidates,
-        None,
-        &mirror_base,
-    )
-    .map_err(|failure| CandidateFailure {
-        selected_release: selected_release.clone(),
-        ..failure
-    })?;
-    Ok(FetchedStamp {
-        parsed,
-        stamp_source: locator.to_owned(),
-        selected_release,
-        key_attempts,
-        key_candidates: configured_key_candidates.to_vec(),
-        fire_asset_urls: std::collections::BTreeMap::new(),
-        mirror_base,
-    })
-}
 
 fn safe_locator(locator: &str) -> Option<String> {
     let locator = locator.trim();
@@ -858,9 +739,6 @@ struct FetchedStamp {
 }
 
 enum MirrorBase {
-    // Constructed only by the local test-facade stamp reader.
-    #[cfg(feature = "test-facade")]
-    None,
     HttpsFile(String),
     LocalRoot(std::path::PathBuf),
     Forgejo {
@@ -891,8 +769,6 @@ impl FetchedStamp {
             return None;
         }
         match &self.mirror_base {
-            #[cfg(feature = "test-facade")]
-            MirrorBase::None => None,
             MirrorBase::HttpsFile(stamp_url) => {
                 let rest = stamp_url.strip_prefix("https://")?;
                 let (authority, path) = rest.split_once('/')?;
@@ -916,8 +792,6 @@ impl FetchedStamp {
     fn fire_seal_locator(&self, profile: &str) -> Option<String> {
         let asset = format!("fire-{profile}.mgla");
         match &self.mirror_base {
-            #[cfg(feature = "test-facade")]
-            MirrorBase::None => None,
             MirrorBase::HttpsFile(stamp_url) => https_sibling(stamp_url, &asset),
             MirrorBase::LocalRoot(root) => Some(local_file_url(
                 &root.join("fire").join(profile).join("latest.mgla"),
@@ -1217,10 +1091,6 @@ fn fetch_candidate_stamp(
     configured_key_candidates: &[String],
     release_pages_read: &mut Option<usize>,
 ) -> Result<FetchedStamp, CandidateFailure> {
-    #[cfg(all(feature = "test-facade", unix))]
-    if fixture_stamp_file_path(locator).is_some() {
-        return fetch_fixture_stamp_file(locator, configured_key_candidates);
-    }
     if let Some((api, authority, repo_path)) = release_endpoint(locator) {
         return fetch_release_stamp(&api, &authority, &repo_path, configured_key_candidates, release_pages_read);
     }
@@ -1603,8 +1473,6 @@ fn mirror_base_key_url(mirror_base: &MirrorBase, key_id: &str) -> Option<String>
         return None;
     }
     match mirror_base {
-        #[cfg(feature = "test-facade")]
-        MirrorBase::None => None,
         MirrorBase::HttpsFile(stamp_url) => {
             let rest = stamp_url.strip_prefix("https://")?;
             let (authority, path) = rest.split_once('/')?;

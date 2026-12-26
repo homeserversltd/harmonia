@@ -6,24 +6,6 @@ use super::super::git_artifact::{
 use crate::atoms::comparison::DiffDecision;
 use std::path::{Path, PathBuf};
 
-// Constructed by the managed-files test facade and the retained pull-repo adapter.
-#[cfg(feature = "test-facade")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PullRepoObservation {
-    pub destination_exists: bool,
-    pub destination_kind: &'static str,
-    pub dirty: bool,
-    pub local_head: Option<String>,
-    pub remote_head: Option<String>,
-    pub remote_url_matches: bool,
-    pub destination_status: CommandReceipt,
-    pub dirty_paths: Vec<String>,
-    pub prior_branch: Option<String>,
-    pub remote_configured: bool,
-    pub local_credential_helpers_present: bool,
-    pub credential_helpers_status_ok: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceObservation {
     pub dirty: bool,
@@ -59,53 +41,6 @@ fn dirty_paths(status: &str) -> Vec<String> {
 fn observe_head(request: &git_artifact::Request, cwd: Option<&str>) -> Option<String> {
     let result = git_observe(request, &["rev-parse", "HEAD^{commit}"], cwd);
     result.ok.then(|| result.stdout.trim().to_string()).filter(|v| git_artifact::is_lower_hex_sha(v))
-}
-
-// The managed-files test facade exercises this legacy comparison contract.
-#[cfg(feature = "test-facade")]
-pub(crate) fn compare_pull_repo(observation: &PullRepoObservation) -> DiffDecision {
-    if observation.destination_exists
-        && !observation.dirty
-        && observation.local_head.is_some()
-        && observation.local_head == observation.remote_head
-        && observation.remote_url_matches
-        && !observation.local_credential_helpers_present
-        && observation.credential_helpers_status_ok
-    { DiffDecision::Empty } else { DiffDecision::Different }
-}
-
-// The managed-files test facade exercises this observation contract.
-#[cfg(feature = "test-facade")]
-pub(crate) fn observe_request(request: &git_artifact::Request) -> PullRepoObservation {
-    let destination_exists = request.path.join(".git").exists();
-    let destination_kind = if request.path.join(".git").is_dir() { "git-checkout" } else if request.path.exists() { "other" } else { "absent" };
-    let cwd = request.path.to_str();
-    let local_head = destination_exists.then(|| observe_head(request, cwd)).flatten();
-    let destination_status = if destination_exists {
-        git_observe(request, &["status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude).worktrees"], cwd)
-    } else { CommandReceipt { ok: true, code: 0, stdout: String::new(), stderr: String::new() } };
-    let dirty_paths = dirty_paths(&destination_status.stdout);
-    let dirty = !destination_status.ok || !dirty_paths.is_empty();
-    let prior_branch = destination_exists.then(|| git_observe(request, &["symbolic-ref", "--short", "HEAD"], cwd))
-        .and_then(|r| r.ok.then(|| r.stdout.trim().to_string()));
-    let configured = git_observe(request, &["remote", "get-url", &request.remote], cwd);
-    let remote_configured = configured.ok;
-    let configured_url = configured.stdout.trim().to_string();
-    let remote_url_matches = request.repo.as_deref().map_or(remote_configured, |repo| {
-        remote_configured && configured_url == repo
-    });
-    let remote_url = request.repo.as_deref().unwrap_or(&configured_url);
-    let reference = format!("refs/heads/{}", request.branch);
-    let remote = if remote_configured && !remote_url.is_empty() {
-        git_observe(request, &["ls-remote", "--refs", remote_url, &reference], None)
-    } else {
-        configured
-    };
-    let remote_head = remote.ok
-        .then(|| git_artifact::parse_declared_remote_head(&remote.stdout, &reference))
-        .flatten();
-    let helpers = if destination_exists { git_observe(request, &["config", "--local", "--get-all", "credential.helper"], cwd) } else { CommandReceipt { ok: false, code: 1, stdout: String::new(), stderr: String::new() } };
-    PullRepoObservation { destination_exists, destination_kind, dirty, local_head, remote_head, remote_url_matches, destination_status, dirty_paths, prior_branch, remote_configured, local_credential_helpers_present: helpers.ok && !helpers.stdout.trim().is_empty(), credential_helpers_status_ok: helpers.ok || helpers.code == 1 }
 }
 
 pub(crate) fn observe_source_candidate(plan: &SourcePlan, candidate: &git_artifact::SourceCandidate) -> SourceObservation {

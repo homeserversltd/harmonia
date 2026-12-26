@@ -487,10 +487,6 @@ pub(super) fn apply(owner: &OwnerContext,
         ];
         let mut updater_env = source_catalog::git_environment(&observed.source_selection.candidate)?;
         updater_env.insert("TMPDIR".into(), action_scratch.path.to_string_lossy().into_owned());
-        #[cfg(feature = "test-facade")]
-        if let Ok(dir) = std::env::var("HARMONIA_TEST_HERMES_GATEWAY_LOCK_DIR") {
-            updater_env.insert("HERMES_GATEWAY_LOCK_DIR".into(), dir);
-        }
         let authenticated = updater_env.contains_key("HARMONIA_FORGEJO_TOKEN");
         movement.restart_obligation_settle = Some(settle_restart_obligation(
             &owner,

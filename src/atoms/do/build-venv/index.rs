@@ -60,8 +60,8 @@ pub(crate) fn converge(
                 crate::atoms::r#do::write_file::FileWriteOptions {
                     write_bytes: true,
                     mode: Some(0o600),
-                    uid: Some(unsafe { libc::geteuid() }),
-                    gid: Some(unsafe { libc::getegid() }),
+                    uid: Some(crate::atoms::os::effective_uid()),
+                    gid: Some(crate::atoms::os::effective_gid()),
                     backup_to: None,
                 },
             )?;

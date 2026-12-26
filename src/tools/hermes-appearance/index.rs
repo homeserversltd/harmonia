@@ -264,7 +264,7 @@ pub(crate) struct Observation {
     pub(crate) skin_sha256: Option<String>,
 }
 pub(crate) fn discover_runtime() -> Result<Option<Runtime>, String> {
-    let owner_home = if unsafe { libc::geteuid() } == 0 {
+    let owner_home = if crate::atoms::os::effective_uid() == 0 {
         let owner = env::var("SUDO_USER").unwrap_or_else(|_| "owner".into());
         if owner == "root" { return Err("hermes-owner-account-invalid".into()); }
         passwd_home(&owner)?
@@ -297,7 +297,7 @@ pub(crate) fn discover_runtime() -> Result<Option<Runtime>, String> {
     let uid = root_meta.uid();
     if uid == 0 { return Err("hermes-home-root-owner-is-root".into()); }
     let owner_name = passwd_name(uid)?;
-    if unsafe { libc::geteuid() } != 0 && unsafe { libc::geteuid() } != uid {
+    if crate::atoms::os::effective_uid() != 0 && crate::atoms::os::effective_uid() != uid {
         return Err("hermes-appearance-owner-custody-mismatch".into());
     }
     let owner_home = passwd_home(&owner_name)?;
@@ -353,11 +353,10 @@ fn passwd_name(uid: u32) -> Result<String, String> {
 }
 fn passwd_home(name: &str) -> Result<PathBuf, String> {
     let name = CString::new(name).map_err(|_| "hermes-owner-account-invalid")?;
-    let entry = unsafe { libc::getpwnam(name.as_ptr()) };
-    if entry.is_null() { return Err("hermes-owner-account-unavailable".into()); }
-    let path = unsafe { CStr::from_ptr((*entry).pw_dir) }.to_string_lossy().into_owned();
-    if path.is_empty() { return Err("hermes-owner-home-unavailable".into()); }
-    Ok(PathBuf::from(path))
+    let account = crate::atoms::os::account(&name).ok_or("hermes-owner-account-unavailable")?;
+    let path = account.home.as_deref().filter(|home| !home.to_bytes().is_empty())
+        .ok_or("hermes-owner-home-unavailable")?;
+    Ok(PathBuf::from(path.to_string_lossy().into_owned()))
 }
 
 pub(crate) fn enumerate_homes(runtime: &Runtime, preflight: bool) -> Result<Vec<Home>, String> {

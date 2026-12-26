@@ -18,14 +18,8 @@ impl LoadedModule {
 
 const APPLIANCE_CONFIG_PATH: &str = "/etc/appliance/config.json";
 
-#[cfg(feature = "test-facade")]
-pub(crate) const TEST_APPLIANCE_CONFIG_PATH_ENV: &str = "HARMONIA_TEST_APPLIANCE_CONFIG_PATH";
 
 fn appliance_config_path() -> PathBuf {
-    #[cfg(feature = "test-facade")]
-    if let Some(path) = std::env::var_os(TEST_APPLIANCE_CONFIG_PATH_ENV) {
-        return PathBuf::from(path);
-    }
     PathBuf::from(APPLIANCE_CONFIG_PATH)
 }
 

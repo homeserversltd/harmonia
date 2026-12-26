@@ -1,12 +1,8 @@
 use crate::CmdResult;
-#[cfg(feature = "test-facade")]
-use std::collections::HashMap;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-#[cfg(feature = "test-facade")]
-use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
@@ -121,108 +117,15 @@ impl CommandBearer {
     }
 }
 
-#[cfg(feature = "test-facade")]
-#[derive(Clone)]
-enum TestBearerOverride {
-    #[cfg(feature = "test-facade")]
-    CurrentEffectiveUser,
-    Fixed(Bearer),
-}
 
-#[cfg(feature = "test-facade")]
-struct TestBearerScope {
-    id: u64,
-    value: TestBearerOverride,
-}
 
-#[cfg(feature = "test-facade")]
-#[derive(Default)]
-struct TestBearerRegistry {
-    next_scope_id: u64,
-    by_thread: HashMap<thread::ThreadId, Vec<TestBearerScope>>,
-}
 
-#[cfg(feature = "test-facade")]
-static TEST_BEARER: OnceLock<Mutex<TestBearerRegistry>> = OnceLock::new();
 
-#[cfg(feature = "test-facade")]
-pub(crate) struct TestBearerGuard {
-    thread_id: thread::ThreadId,
-    scope_id: u64,
-}
 
-#[cfg(feature = "test-facade")]
-impl Drop for TestBearerGuard {
-    fn drop(&mut self) {
-        let mut registry = TEST_BEARER
-            .get_or_init(|| Mutex::new(TestBearerRegistry::default()))
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let remove_thread = if let Some(scopes) = registry.by_thread.get_mut(&self.thread_id) {
-            if let Some(index) = scopes.iter().position(|scope| scope.id == self.scope_id) {
-                scopes.remove(index);
-            }
-            scopes.is_empty()
-        } else {
-            false
-        };
-        if remove_thread {
-            registry.by_thread.remove(&self.thread_id);
-        }
-    }
-}
 
-#[cfg(feature = "test-facade")]
-fn install_test_bearer_override(value: TestBearerOverride) -> TestBearerGuard {
-    let thread_id = thread::current().id();
-    let mut registry = TEST_BEARER
-        .get_or_init(|| Mutex::new(TestBearerRegistry::default()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let scope_id = registry.next_scope_id;
-    registry.next_scope_id = registry.next_scope_id.wrapping_add(1);
-    registry
-        .by_thread
-        .entry(thread_id)
-        .or_default()
-        .push(TestBearerScope {
-            id: scope_id,
-            value,
-        });
-    TestBearerGuard {
-        thread_id,
-        scope_id,
-    }
-}
 
-#[cfg(feature = "test-facade")]
-pub(crate) fn install_test_bearer(name: &str, uid: u32, gid: u32, home: &Path) -> TestBearerGuard {
-    install_test_bearer_override(TestBearerOverride::Fixed(Bearer {
-        uid,
-        gid,
-        name: name.to_string(),
-        home: home.display().to_string(),
-    }))
-}
 
-#[cfg(feature = "test-facade")]
-pub(crate) fn install_test_current_effective_user() -> TestBearerGuard {
-    install_test_bearer_override(TestBearerOverride::CurrentEffectiveUser)
-}
 
-#[cfg(feature = "test-facade")]
-fn current_test_bearer_override() -> Option<TestBearerOverride> {
-    let thread_id = thread::current().id();
-    let registry = TEST_BEARER
-        .get_or_init(|| Mutex::new(TestBearerRegistry::default()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    registry
-        .by_thread
-        .get(&thread_id)
-        .and_then(|scopes| scopes.last())
-        .map(|scope| scope.value.clone())
-}
 
 impl<'a> CaptureOptions<'a> {
     pub fn new() -> Self {
@@ -415,14 +318,7 @@ pub(crate) fn capture_with_cwd_as_bearer_and_env_and_timeout(
 }
 
 fn resolve_bearer_for_capture(bearer: &str) -> Result<Option<Bearer>, String> {
-    #[cfg(feature = "test-facade")]
-    if matches!(
-        current_test_bearer_override(),
-        Some(TestBearerOverride::CurrentEffectiveUser)
-    ) {
-        return Ok(None);
-    }
-    if unsafe { libc::geteuid() } != 0 {
+    if crate::atoms::os::effective_uid() != 0 {
         Ok(None)
     } else {
         resolve_non_root_bearer(bearer).map(Some)
@@ -431,38 +327,25 @@ fn resolve_bearer_for_capture(bearer: &str) -> Result<Option<Bearer>, String> {
 
 fn resolve_non_root_bearer(bearer: &str) -> Result<Bearer, String> {
     let name = std::ffi::CString::new(bearer).map_err(|_| "git-bearer-invalid-name".to_string())?;
-    #[cfg(feature = "test-facade")]
-    if let Some(TestBearerOverride::Fixed(injected)) = current_test_bearer_override() {
-        if injected.name != bearer {
-            return Err(format!("git-bearer-unknown {bearer}"));
-        }
-        if injected.uid == 0 {
-            return Err(format!("git-bearer-root-refused {bearer}"));
-        }
-        return Ok(injected);
-    }
-    let passwd = unsafe { libc::getpwnam(name.as_ptr()) };
-    if passwd.is_null() {
-        return Err(format!("git-bearer-unknown {bearer}"));
-    }
-    let passwd = unsafe { &*passwd };
-    if passwd.pw_uid == 0 {
+    let account = crate::atoms::os::account(&name)
+        .ok_or_else(|| format!("git-bearer-unknown {bearer}"))?;
+    if account.uid == 0 {
         return Err(format!("git-bearer-root-refused {bearer}"));
     }
-    let home = unsafe { std::ffi::CStr::from_ptr(passwd.pw_dir) }
-        .to_str()
-        .map_err(|_| format!("git-bearer-home-invalid {bearer}"))?
-        .to_string();
+    let home = account.home.as_deref()
+        .and_then(|home| home.to_str().ok())
+        .ok_or_else(|| format!("git-bearer-home-invalid {bearer}"))?
+        .to_owned();
     Ok(Bearer {
-        uid: passwd.pw_uid,
-        gid: passwd.pw_gid,
+        uid: account.uid,
+        gid: account.gid,
         name: bearer.to_string(),
         home,
     })
 }
 
 pub(crate) fn current_command_bearer_name() -> String {
-    let uid = unsafe { libc::geteuid() };
+    let uid = crate::atoms::os::effective_uid();
     if uid == 0 {
         return "root".to_string();
     }
@@ -486,7 +369,7 @@ pub(crate) fn resolve_command_bearer(bearer: Option<&str>) -> CommandBearer {
             failure: None,
         };
     };
-    if unsafe { libc::geteuid() } == 0 {
+    if crate::atoms::os::effective_uid() == 0 {
         return match resolve_bearer_for_capture(name) {
             Ok(Some(bearer)) => CommandBearer {
                 bearer: Some(bearer),
@@ -512,7 +395,7 @@ pub(crate) fn resolve_command_bearer(bearer: Option<&str>) -> CommandBearer {
         };
     }
     match resolve_non_root_bearer(name) {
-        Ok(resolved) if resolved.uid == unsafe { libc::geteuid() } => CommandBearer {
+        Ok(resolved) if resolved.uid == crate::atoms::os::effective_uid() => CommandBearer {
             bearer: Some(resolved),
             drop_privileges: false,
             actual: name.to_string(),
