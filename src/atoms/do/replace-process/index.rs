@@ -78,11 +78,42 @@ fn write_receipt(p: &Plan, proof: bool) -> Result<Receipt, String> {
         .map_err(|e| format!("replace-process-receipt-parse: {e}"))
 }
 
+pub(crate) struct ReplaceProcessFailure {
+    cause: String,
+    rollback_error: Option<String>,
+}
+
+impl ReplaceProcessFailure {
+    pub(crate) fn after_rollback(cause: String, rollback: Result<(), String>) -> Self {
+        Self { cause, rollback_error: rollback.err() }
+    }
+
+    pub(crate) fn rollback_failed(&self) -> bool {
+        self.rollback_error.is_some()
+    }
+}
+
+impl From<String> for ReplaceProcessFailure {
+    fn from(cause: String) -> Self {
+        Self { cause, rollback_error: None }
+    }
+}
+
+impl std::fmt::Display for ReplaceProcessFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.cause)?;
+        if let Some(error) = &self.rollback_error {
+            write!(f, "; replace-process-rollback-failed: {error}")?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn replace(
     p: &Plan,
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: InvocationKey,
-) -> Result<(), String> {
+) -> Result<(), ReplaceProcessFailure> {
     replace_with_exec(p, authorization, invocation, || {
         let mut command = Command::new(&p.successor);
         command.args(&p.argv).env(&p.guard_name, &p.guard_value)
@@ -115,30 +146,14 @@ pub(crate) fn replace_with_exec(
     authorization: crate::atoms::comparison::ActionAuthorization,
     invocation: InvocationKey,
     exec: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    if let Err(error) = validate(p) {
-        return match rollback_installed(p, &authorization, invocation) {
-            Ok(()) => Err(error),
-            Err(rollback_error) => Err(format!("{error}; replace-process-rollback-failed: {rollback_error}")),
-        };
-    }
-    if let Err(error) = write_receipt(p, false) {
-        return match rollback_installed(p, &authorization, invocation) {
-            Ok(()) => Err(error),
-            Err(rollback_error) => Err(format!(
-                "{error}; replace-process-rollback-failed: {rollback_error}"
-            )),
-        };
-    }
-    if let Err(error) = exec() {
-        if let Err(rollback_error) = rollback_installed(p, &authorization, invocation) {
-            return Err(format!(
-                "{error}; replace-process-rollback-failed: {rollback_error}"
-            ));
-        }
-        return Err(error);
-    }
-    Ok(())
+) -> Result<(), ReplaceProcessFailure> {
+    validate(p)
+        .and_then(|()| write_receipt(p, false).map(|_| ()))
+        .and_then(|()| exec())
+        .map_err(|cause| ReplaceProcessFailure::after_rollback(
+            cause,
+            rollback_installed(p, &authorization, invocation),
+        ))
 }
 
 pub(crate) fn rollback_installed(p: &Plan, authorization: &crate::atoms::comparison::ActionAuthorization, invocation: InvocationKey) -> Result<(), String> {

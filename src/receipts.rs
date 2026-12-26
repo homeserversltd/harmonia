@@ -68,17 +68,21 @@ pub(crate) fn write_command_receipt(
     result: &CmdResult,
 ) -> Result<(), String> {
     write_json(
-        &receipt_dir.join(format!("{}.json", name)),
-        &json!({
-            "schema": "harmonia.command_receipt.v1",
-            "name": name,
-            "ok": result.ok,
-            "exit_code": result.code,
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-            "first_missing_signal": command_first_missing_signal(result),
-        }),
+        &receipt_dir.join(format!("{name}.json")),
+        &command_receipt(name, result),
     )
+}
+
+pub(crate) fn command_receipt(name: &str, result: &CmdResult) -> serde_json::Value {
+    json!({
+        "schema": "harmonia.command_receipt.v1",
+        "name": name,
+        "ok": result.ok,
+        "exit_code": result.code,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "first_missing_signal": command_first_missing_signal(result),
+    })
 }
 
 pub(crate) fn write_command_comparison_receipt(

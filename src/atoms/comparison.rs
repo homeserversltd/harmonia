@@ -115,7 +115,7 @@ impl<Observed, Movement> ComparisonRun<Observed, Movement> {
 
 fn finalize_stage7_stamp(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
-    result: &Result<crate::atoms::envelope::CompareOutcome, String>,
+    result: &Result<crate::atoms::envelope::CompareOutcome, impl Sized>,
 ) {
     use serde_json::{json, Value};
     let mut stamp = envelope.stamp_template.take().unwrap_or_default();
@@ -125,6 +125,53 @@ fn finalize_stage7_stamp(
     stamp.disposition = match result { Ok(outcome) => json!(outcome), Err(_) => Value::String("Blocked".into()) };
     envelope.record_stamp(stamp.clone());
     crate::receipts::record_atom_stamp(stamp);
+}
+
+pub(crate) enum EnvelopeFailure {
+    DidNotConverge(crate::atoms::envelope::CompareOutcome),
+    Other(String),
+}
+
+impl From<String> for EnvelopeFailure {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl std::fmt::Display for EnvelopeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DidNotConverge(outcome) => write!(f, "envelope-act-did-not-converge: {outcome:?}"),
+            Self::Other(error) => f.write_str(error),
+        }
+    }
+}
+
+pub(crate) struct EnvelopeError<Failure = EnvelopeFailure> {
+    pub(crate) failure: Failure,
+    rollback_error: Option<String>,
+}
+
+impl<Failure> EnvelopeError<Failure> {
+    pub(crate) fn rollback_failed(&self) -> bool {
+        self.rollback_error.is_some()
+    }
+}
+
+impl<Failure: From<String>> From<String> for EnvelopeError<Failure> {
+    fn from(error: String) -> Self {
+        Self { failure: error.into(), rollback_error: None }
+    }
+}
+
+impl<Failure: std::fmt::Display> std::fmt::Display for EnvelopeError<Failure> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.failure)?;
+        if let Some(error) = &self.rollback_error {
+            write!(f, "; rollback-failed: {error}")?;
+        }
+        Ok(())
+    }
 }
 
 /// The preparatory envelope path. Only a different, explicitly applied input
@@ -140,6 +187,20 @@ pub(crate) fn execute_envelope(
     act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
     rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
 ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+    execute_envelope_typed(envelope, invocation, observe, compare, acquire, preimage, act, rollback)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn execute_envelope_typed(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    observe: impl FnMut() -> Result<serde_json::Value, String>,
+    compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
+    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
+    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
+) -> Result<crate::atoms::envelope::CompareOutcome, EnvelopeError> {
     let result = execute_envelope_inner(envelope, invocation, observe, compare, acquire, preimage, act, rollback);
     finalize_stage7_stamp(envelope, &result);
     result
@@ -161,7 +222,7 @@ pub(crate) fn execute_envelope_owned_rollback(
         |_, key, image| rollback(&RollbackAuthority(()), key, image),
     );
     finalize_stage7_stamp(envelope, &result);
-    result
+    result.map_err(|error| error.to_string())
 }
 
 fn execute_envelope_inner(
@@ -173,7 +234,7 @@ fn execute_envelope_inner(
     preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
     act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
     rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
-) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+) -> Result<crate::atoms::envelope::CompareOutcome, EnvelopeError> {
     use crate::atoms::envelope::CompareOutcome;
     use serde_json::{json, Value};
 
@@ -207,38 +268,36 @@ fn execute_envelope_inner(
                 Some(Err(e)) => json!({"error": e}),
                 None => Value::Null,
             }});
-            return Err(match restored {
-                Some(Err(e)) => format!("{error}; rollback-failed: {e}"),
-                _ => error,
+            return Err(EnvelopeError {
+                failure: error.into(),
+                rollback_error: restored.and_then(Result::err),
             });
         }
     };
     envelope.movement = json!({"action": movement});
-    let verification = observe().and_then(|after| {
+    let verification = (|| -> Result<(), EnvelopeFailure> {
+        let after = observe()?;
         let result = compare(&after)?;
         envelope.movement = json!({"action": movement, "observed_after": after, "verification": result});
         if result == CompareOutcome::Current {
             Ok(())
         } else {
-            Err(format!("envelope-act-did-not-converge: {result:?}"))
+            Err(EnvelopeFailure::DidNotConverge(result))
         }
-    });
+    })();
     if let Err(error) = verification {
         let restored = match before.as_ref() {
             Some(image) => Some(rollback(&rollback_authorization, invocation, image)),
             None => None,
         };
         let rollback_error = restored.as_ref().and_then(|r| r.as_ref().err()).cloned();
-        envelope.movement["verification_error"] = json!(error);
+        envelope.movement["verification_error"] = json!(error.to_string());
         envelope.movement["rollback"] = match restored {
             Some(Ok(())) => json!("restored"),
             Some(Err(ref e)) => json!({"error": e}),
             None => Value::Null,
         };
-        return Err(match rollback_error {
-            Some(rollback_error) => format!("{error}; rollback-failed: {rollback_error}"),
-            None => error,
-        });
+        return Err(EnvelopeError { failure: error, rollback_error });
     }
     Ok(outcome)
 }
@@ -282,24 +341,38 @@ pub(crate) fn execute_envelope_with_ceiling(
         envelope.diff = serde_json::json!({"outcome": CompareOutcome::Blocked, "reason": reason});
     }
     finalize_stage7_stamp(envelope, &result);
-    result
+    result.map_err(|error| error.to_string())
 }
 
 /// Execute a one-shot action while retaining observation and rollback errors.
 pub(crate) fn execute_envelope_once(
     envelope: &mut crate::atoms::envelope::AtomEnvelope,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    mut observe: impl FnMut() -> Result<serde_json::Value, String>,
-    mut compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+    observe: impl FnMut() -> Result<serde_json::Value, String>,
+    compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
     acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
     preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
     act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, String>,
     rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
 ) -> Result<crate::atoms::envelope::CompareOutcome, String> {
+    execute_envelope_once_typed(envelope, invocation, observe, compare, acquire, preimage, act, rollback)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn execute_envelope_once_typed<Failure: From<String> + std::fmt::Display>(
+    envelope: &mut crate::atoms::envelope::AtomEnvelope,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    mut observe: impl FnMut() -> Result<serde_json::Value, String>,
+    mut compare: impl FnMut(&serde_json::Value) -> Result<crate::atoms::envelope::CompareOutcome, String>,
+    acquire: impl FnOnce(&serde_json::Value) -> Result<serde_json::Value, String>,
+    preimage: impl FnOnce(&serde_json::Value, &serde_json::Value) -> Result<Option<serde_json::Value>, String>,
+    act: impl FnOnce(ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value, &serde_json::Value, Option<&serde_json::Value>) -> Result<serde_json::Value, Failure>,
+    rollback: impl FnOnce(&ActionAuthorization, &crate::atoms::r#do::InvocationKey, &serde_json::Value) -> Result<(), String>,
+) -> Result<crate::atoms::envelope::CompareOutcome, EnvelopeError<Failure>> {
     use crate::atoms::envelope::CompareOutcome;
     use serde_json::{json, Value};
 
-    let result = (|| {
+    let result = (|| -> Result<_, EnvelopeError<Failure>> {
     envelope.observed = Value::Null;
     envelope.diff = Value::Null;
     envelope.acquire = Value::Null;
@@ -325,14 +398,14 @@ pub(crate) fn execute_envelope_once(
         Ok(movement) => movement,
         Err(error) => {
             let restored = before.as_ref().map(|image| rollback(&rollback_authorization, invocation, image));
-            envelope.movement = json!({"action_error": error, "rollback": match &restored {
+            envelope.movement = json!({"action_error": error.to_string(), "rollback": match &restored {
                 Some(Ok(())) => json!("restored"),
                 Some(Err(e)) => json!({"error": e}),
                 None => Value::Null,
             }});
-            return Err(match restored {
-                Some(Err(e)) => format!("{error}; rollback-failed: {e}"),
-                _ => error,
+            return Err(EnvelopeError {
+                failure: error,
+                rollback_error: restored.and_then(Result::err),
             });
         }
     };
@@ -354,10 +427,7 @@ pub(crate) fn execute_envelope_once(
             Some(Err(ref e)) => json!({"error": e}),
             None => Value::Null,
         };
-        return Err(match rollback_error {
-            Some(rollback_error) => format!("{error}; rollback-failed: {rollback_error}"),
-            None => error,
-        });
+        return Err(EnvelopeError { failure: error.into(), rollback_error });
     }
     Ok(outcome)
     })();

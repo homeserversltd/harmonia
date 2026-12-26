@@ -1,4 +1,5 @@
 use super::*;
+use crate::atoms::r#do::replace_process::ReplaceProcessFailure;
 use std::os::unix::fs::MetadataExt;
 
 pub(super) fn read_install_preimage(path: &Path) -> Result<(Option<Vec<u8>>, Option<u32>), String> {
@@ -23,6 +24,59 @@ pub(super) fn profile_index_from(module_root: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("profiles/homeconsole/index.json"))
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct PromotionPlacement {
+    pub(super) changed: bool,
+    pub(super) backed_up: bool,
+}
+
+struct PromotionResult {
+    command: CmdResult,
+    placement: Option<PromotionPlacement>,
+}
+
+impl PromotionResult {
+    fn unobserved(command: CmdResult) -> Self {
+        Self { command, placement: None }
+    }
+
+    fn observed(&self) -> Option<PromotionPlacement> {
+        self.placement.filter(|_| self.command.ok)
+    }
+
+    fn write_receipt(&self, preflight_dir: &Path) -> Result<(), String> {
+        let name = "promote-successor";
+        let mut receipt = crate::receipts::command_receipt(name, &self.command);
+        receipt["promotion"] = json!(self.placement);
+        write_json(&preflight_dir.join(format!("{name}.json")), &receipt)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub(crate) enum EngineArtifactFailure {
+    CandidatesExhausted { candidate_count: usize },
+}
+
+impl EngineArtifactFailure {
+    pub(crate) fn signal(self) -> String {
+        match self {
+            Self::CandidatesExhausted { candidate_count } => {
+                format!("engine-artifact-candidates-exhausted count={candidate_count}")
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PreflightEvidence<'a> {
+    proof_battery_observed: bool,
+    promotion: Option<PromotionPlacement>,
+    reexec: Option<&'a SelfUpdateReexec>,
+    artifact_failure: Option<EngineArtifactFailure>,
+    rollback_failed: bool,
+}
+
 pub(crate) fn promote_staged_binary(
     staged: &Path,
     install_bin: &Path,
@@ -31,6 +85,7 @@ pub(crate) fn promote_staged_binary(
     receipt_dir: &Path,
 ) -> Result<CmdResult, String> {
     promote_staged_binary_with_identity(staged, install_bin, apply, invocation, receipt_dir, &mut None)
+        .map(|result| result.command)
 }
 
 fn promote_staged_binary_with_identity(
@@ -40,17 +95,17 @@ fn promote_staged_binary_with_identity(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     receipt_dir: &Path,
     promoted_identity: &mut Option<(u64, u64)>,
-) -> Result<CmdResult, String> {
+) -> Result<PromotionResult, String> {
     if !crate::atoms::ask::exists(staged) {
-        return Ok(CmdResult {
+        return Ok(PromotionResult::unobserved(CmdResult {
             ok: false,
             code: -1,
             stdout: String::new(),
             stderr: format!("staged-binary-missing {}", staged.display()),
-        });
+        }));
     }
     if !apply {
-        return Ok(CmdResult {
+        return Ok(PromotionResult::unobserved(CmdResult {
             ok: true,
             code: 0,
             stdout: format!(
@@ -59,7 +114,7 @@ fn promote_staged_binary_with_identity(
                 install_bin.display()
             ),
             stderr: String::new(),
-        });
+        }));
     }
     let bytes = crate::atoms::ask::bytes(staged)
         .map_err(|e| format!("staged-binary-read-failed {}: {e}", staged.display()))?;
@@ -85,17 +140,24 @@ fn promote_staged_binary_with_identity(
     if !placed.receipt.ok || placed.movement.changed() {
         crate::atoms::attest::attest(&receipt_dir.join("harmonia"), &placed.receipt, &[], placed.movement.changed())?;
     }
-    Ok(CmdResult {
-        ok: placed.receipt.ok,
-        code: if placed.receipt.ok { 0 } else { -1 },
-        stdout: format!(
-            "atomic placement {} -> {} changed={} backed_up={}",
-            staged.display(),
-            install_bin.display(),
-            placed.movement.changed(),
-            placed.movement.backed_up.is_some()
-        ),
-        stderr: String::new(),
+    let placement = PromotionPlacement {
+        changed: placed.movement.changed(),
+        backed_up: placed.movement.backed_up.is_some(),
+    };
+    Ok(PromotionResult {
+        command: CmdResult {
+            ok: placed.receipt.ok,
+            code: if placed.receipt.ok { 0 } else { -1 },
+            stdout: format!(
+                "atomic placement {} -> {} changed={} backed_up={}",
+                staged.display(),
+                install_bin.display(),
+                placement.changed,
+                placement.backed_up,
+            ),
+            stderr: String::new(),
+        },
+        placement: Some(placement),
     })
 }
 
@@ -131,9 +193,9 @@ pub(super) fn emit_preflight_receipt(
     first_missing_signal: &str,
     operation_count: usize,
     staged_build_identity: Option<&BuildEnvironmentIdentity>,
-    proof_battery_observed: bool,
-    reexec: Option<&SelfUpdateReexec>,
+    evidence: PreflightEvidence<'_>,
 ) -> Result<(), String> {
+    let PreflightEvidence { proof_battery_observed, promotion, reexec, artifact_failure, rollback_failed } = evidence;
     let content_path = preflight_dir.join("content-seat.json");
     let content_seat = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::ContentSeat, &content_path)
         .or_else(|| crate::atoms::ask::raw_text(&content_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()));
@@ -142,8 +204,6 @@ pub(super) fn emit_preflight_receipt(
         .or_else(|| crate::atoms::ask::raw_text(&run_path).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()))
         .and_then(|receipt| receipt.get("old_engine_preserved").and_then(Value::as_bool))
         .unwrap_or(true);
-    let rollback_failed = first_missing_signal.contains("engine-rollback-failed")
-        || first_missing_signal.contains("replace-process-rollback-failed");
     let old_engine_preserved = previous_preservation && installed_sha.is_some() && !rollback_failed;
     let content_seat_is_fresh = source_head.is_some()
         && content_seat.as_ref().is_some_and(|seat| {
@@ -163,28 +223,7 @@ pub(super) fn emit_preflight_receipt(
                     .then(|| "paired".to_string())
             })
     });
-    // This observation is passed from post_stage_preflight only after the
-    // current invocation's proof battery and successor promotion both succeed.
-    let promotion = crate::atoms::ask::raw_text(&preflight_dir.join("promote-successor.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let promotion_observed = promotion.as_ref().is_some_and(|receipt| {
-        receipt.get("ok").and_then(Value::as_bool) == Some(true)
-            && receipt.get("stdout").and_then(Value::as_str).is_some_and(|stdout| {
-                stdout.contains("atomic placement")
-            })
-    });
-    let promotion_changed = promotion.as_ref().and_then(|receipt| {
-        receipt.get("stdout").and_then(Value::as_str).and_then(|stdout| {
-            if stdout.contains("changed=true") {
-                Some(true)
-            } else if stdout.contains("changed=false") {
-                Some(false)
-            } else {
-                None
-            }
-        })
-    });
+    let promotion_changed = promotion.map(|placement| placement.changed);
     let reexec_observed = reexec.is_some_and(|receipt| {
         !receipt.from_sha.is_empty()
             && !receipt.to_sha.is_empty()
@@ -194,7 +233,6 @@ pub(super) fn emit_preflight_receipt(
     let proven_engine_change = ok
         && apply
         && proof_battery_observed
-        && promotion_observed
         && promotion_changed == Some(true)
         && staged_sha.is_some()
         && staged_sha == installed_sha
@@ -202,7 +240,6 @@ pub(super) fn emit_preflight_receipt(
     let proven_no_engine_change = ok
         && apply
         && proof_battery_observed
-        && promotion_observed
         && promotion_changed == Some(false)
         && staged_sha.is_some()
         && staged_sha == installed_sha;
@@ -234,9 +271,7 @@ pub(super) fn emit_preflight_receipt(
     } else {
         "not-observed"
     };
-    crate::receipts::write_sibling_receipt(
-        &preflight_dir.join("run.json"),
-        &json!({
+    let mut receipt = json!({
             "schema": PREFLIGHT_SCHEMA,
             "ok": ok,
             "apply": apply,
@@ -310,7 +345,13 @@ pub(super) fn emit_preflight_receipt(
             "retired_sidecar_gate": "absent",
             "profile_runtime_module": profile_runtime_module,
             "old_engine_preserved": old_engine_preserved,
-        }),
+        });
+    if let Some(failure) = artifact_failure {
+        receipt["artifact_failure"] = json!(failure);
+    }
+    crate::receipts::write_sibling_receipt(
+        &preflight_dir.join("run.json"),
+        &receipt,
         crate::receipts::SiblingReceipt::Preflight,
     )
 }
@@ -424,6 +465,7 @@ pub(super) fn post_stage_preflight(
     mut operation_count: usize,
     mut changed: bool,
     first_missing_signal: String,
+    mut artifact_failure: Option<EngineArtifactFailure>,
     mut staged_sha: Option<String>,
     staged_build_identity: Option<BuildEnvironmentIdentity>,
     stage_command: Option<&CmdResult>,
@@ -432,7 +474,7 @@ pub(super) fn post_stage_preflight(
         &crate::atoms::r#do::replace_process::Plan,
         crate::atoms::comparison::ActionAuthorization,
         crate::atoms::r#do::InvocationKey,
-    ) -> Result<(), String>,
+    ) -> Result<(), ReplaceProcessFailure>,
 ) -> Result<ModuleExecution, String> {
     let mut first_missing_signal = first_missing_signal;
     let handoff = if self_update_reexec_guard_active() {
@@ -440,20 +482,22 @@ pub(super) fn post_stage_preflight(
             Ok(handoff) => handoff,
             Err(error) => {
                 first_missing_signal = error;
+                artifact_failure = None;
                 None
             }
         }
     } else {
         None
     };
-    let mut promote = CmdResult {
+    let mut promote = PromotionResult::unobserved(CmdResult {
         ok: true,
         code: 0,
         stdout: "promotion skipped before successful proof".into(),
         stderr: String::new(),
-    };
+    });
     let mut reexec = None;
     let mut proof_battery_observed = false;
+    let mut rollback_failed = false;
     if first_missing_signal == "none" && apply {
         let staged_digest = match staged_sha.as_deref() {
             Some(digest) => Some(digest.to_string()),
@@ -515,28 +559,28 @@ pub(super) fn post_stage_preflight(
                         Ok(result) => result,
                         Err(error) => {
                             rollback_done = true;
-                            first_missing_signal = rollback_after_install(
+                            InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                 &rollback_plan,
                                 invocation,
                                 &preflight_dir,
                                 &format!("engine-promotion-failed: {error}"),
                             );
-                            CmdResult {
+                            PromotionResult::unobserved(CmdResult {
                                 ok: false,
                                 code: -1,
                                 stdout: String::new(),
                                 stderr: error,
-                            }
+                            })
                         }
                     };
                     operation_count += 1;
-                    if !promote.ok {
+                    if !promote.command.ok {
                         if !rollback_done {
-                            first_missing_signal = rollback_after_install(
+                            InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                 &rollback_plan,
                                 invocation,
                                 &preflight_dir,
-                                &format!("engine-promotion-failed: {}", promote.stderr),
+                                &format!("engine-promotion-failed: {}", promote.command.stderr),
                             );
                         }
                         changed = false;
@@ -545,14 +589,14 @@ pub(super) fn post_stage_preflight(
                             .filter(|m| m.is_file() && !m.file_type().is_symlink())
                             .map(|m| (m.dev(), m.ino()));
                         let installed_digest = install_bin_fingerprint(&install_bin);
-                        if promote.stdout.contains("changed=true") && promoted.is_none() {
-                            first_missing_signal = rollback_after_install(
+                        if promote.observed().is_some_and(|placement| placement.changed) && promoted.is_none() {
+                            InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                 &rollback_plan, invocation, &preflight_dir,
                                 "engine-promoted-identity-unavailable",
                             );
                             changed = false;
                         } else if installed_digest.as_deref() != Some(staged_digest.as_str()) {
-                            first_missing_signal = rollback_after_install(
+                            InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                 &rollback_plan,
                                 invocation,
                                 &preflight_dir,
@@ -573,7 +617,7 @@ pub(super) fn post_stage_preflight(
                                 // press's backup, not this pass's local preimage.
                                 first_missing_signal = "engine-reexec-guard-running-digest-mismatch".into();
                             } else if running_digest.is_none() {
-                                first_missing_signal = rollback_after_install(
+                                InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                     &rollback_plan,
                                 invocation,
                                     &preflight_dir,
@@ -593,12 +637,8 @@ pub(super) fn post_stage_preflight(
                                     Some(to_sha.clone()),
                                 );
                                 reexec = proof;
-                                if let Err(error) = write_command_receipt(
-                                    &preflight_dir,
-                                    "promote-successor",
-                                    &promote,
-                                ) {
-                                    first_missing_signal = rollback_after_install(
+                                if let Err(error) = promote.write_receipt(preflight_dir) {
+                                    InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                         &rollback_plan,
                                         invocation,
                                         &preflight_dir,
@@ -619,10 +659,15 @@ pub(super) fn post_stage_preflight(
                                     "none",
                                     operation_count,
                                     staged_build_identity.as_ref(),
-                                    proof_battery_observed,
-                                    reexec.as_ref(),
+                                    PreflightEvidence {
+                                        proof_battery_observed,
+                                        promotion: promote.observed(),
+                                        reexec: reexec.as_ref(),
+                                        artifact_failure: None,
+                                        rollback_failed: false,
+                                    },
                                 ) {
-                                    first_missing_signal = rollback_after_install(
+                                    InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                         &rollback_plan,
                                         invocation,
                                         &preflight_dir,
@@ -635,7 +680,7 @@ pub(super) fn post_stage_preflight(
                                     resolved_sha,
                                     blocked_target.as_deref(),
                                 ) {
-                                    first_missing_signal = rollback_after_install(
+                                    InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                         &rollback_plan,
                                         invocation,
                                         &preflight_dir,
@@ -648,11 +693,12 @@ pub(super) fn post_stage_preflight(
                                         &from_sha,
                                         &to_sha,
                                         proof_battery_observed,
-                                        &promote,
+                                        &promote.command,
+                                        promote.observed(),
                                     ) {
                                         Ok(path) => path,
                                         Err(error) => {
-                                            first_missing_signal = rollback_after_install(
+                                            InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                                 &rollback_plan,
                                                 Some(invocation),
                                                 &preflight_dir,
@@ -672,10 +718,10 @@ pub(super) fn post_stage_preflight(
                                             rollback_witness(&rollback_plan, &handoff_path).to_string().into()));
                                         plan.handoff_env.push((SELF_UPDATE_REEXEC_RECORD_ENV, handoff_path.into_os_string()));
                                         let replacement = crate::tools::files::internal_validate_successor(&plan).map_err(|error| {
-                                            match crate::tools::files::internal_rollback_installed(&plan, Some(invocation)) {
-                                                Ok(()) => error,
-                                                Err(rollback_error) => format!("{error}; replace-process-rollback-failed: {rollback_error}"),
-                                            }
+                                            InstallRollbackReport::from(ReplaceProcessFailure::after_rollback(
+                                                error,
+                                                crate::tools::files::internal_rollback_installed(&plan, Some(invocation)),
+                                            ))
                                         }).and_then(|()| {
                                             let action_started = std::cell::Cell::new(false);
                                             let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
@@ -683,7 +729,7 @@ pub(super) fn post_stage_preflight(
                                                 json!({"successor": plan.successor}),
                                                 apply,
                                             );
-                                            let replacement = crate::atoms::comparison::execute_envelope_once(
+                                            let replacement = crate::atoms::comparison::execute_envelope_once_typed::<ReplaceProcessFailure>(
                                                 &mut envelope,
                                                 Some(invocation),
                                                 || {
@@ -713,17 +759,21 @@ pub(super) fn post_stage_preflight(
                                                 if outcome == crate::atoms::envelope::CompareOutcome::Different {
                                                     Ok(())
                                                 } else {
-                                                    Err(format!("replace-process-unexpected-outcome: {outcome:?}"))
+                                                    Err(format!("replace-process-unexpected-outcome: {outcome:?}").into())
                                                 }
                                             });
                                             match replacement {
                                                 Err(error) if !action_started.get() => {
-                                                    match crate::tools::files::internal_rollback_installed(&plan, Some(invocation)) {
-                                                        Ok(()) => Err(error),
-                                                        Err(rollback_error) => Err(format!("{error}; replace-process-rollback-failed: {rollback_error}")),
-                                                    }
+                                                    Err(ReplaceProcessFailure::after_rollback(
+                                                        error.to_string(),
+                                                        crate::tools::files::internal_rollback_installed(&plan, Some(invocation)),
+                                                    ).into())
                                                 }
-                                                other => other,
+                                                Err(error) => Err(InstallRollbackReport {
+                                                    signal: error.to_string(),
+                                                    failed: error.failure.rollback_failed() || error.rollback_failed(),
+                                                }),
+                                                Ok(()) => Ok(()),
                                             }
                                         });
                                         match replacement {
@@ -741,13 +791,15 @@ pub(super) fn post_stage_preflight(
                                                     stamps: Vec::new(),
                                                 });
                                             }
-                                            Err(error) => {
+                                            Err(report) => {
                                                 changed = false;
+                                                rollback_failed = report.failed;
                                                 first_missing_signal =
-                                                    format!("engine-reexec-failed: {error}");
+                                                    format!("engine-reexec-failed: {}", report.signal);
                                                 if let Err(receipt_error) = mark_reexec_failure(
                                                     &preflight_dir,
                                                     &first_missing_signal,
+                                                    rollback_failed,
                                                 ) {
                                                     first_missing_signal = format!(
                                                         "{first_missing_signal}; engine-reexec-red-receipt-failed: {receipt_error}"
@@ -758,7 +810,7 @@ pub(super) fn post_stage_preflight(
                                         }
                                     }
                                 } else {
-                                    first_missing_signal = rollback_after_install(
+                                    InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
                                         &rollback_plan,
                                         invocation,
                                         &preflight_dir,
@@ -773,11 +825,11 @@ pub(super) fn post_stage_preflight(
             }
         }
     }
-    write_command_receipt(&preflight_dir, "promote-successor", &promote)?;
+    promote.write_receipt(preflight_dir)?;
     let installed_after = install_bin_fingerprint(&install_bin);
     if self_update_reexec_guard_active()
         && handoff.is_none()
-        && promote.stdout.contains("changed=true")
+        && promote.observed().is_some_and(|placement| placement.changed)
         && first_missing_signal == "none"
     {
         first_missing_signal = "engine-reexec-handoff-required-for-change".into();
@@ -802,8 +854,13 @@ pub(super) fn post_stage_preflight(
         &first_missing_signal,
         operation_count,
         staged_build_identity.as_ref(),
-        proof_battery_observed,
-        reexec.as_ref(),
+        PreflightEvidence {
+            proof_battery_observed,
+            promotion: promote.observed(),
+            reexec: reexec.as_ref(),
+            artifact_failure,
+            rollback_failed,
+        },
     )?;
     let whole_press_changed = whole_press_reexec.is_some();
     if let Some(record) = whole_press_reexec {
@@ -825,13 +882,13 @@ pub(super) fn post_stage_preflight(
     );
     let failure_summary = (!ok).then(|| ModuleExecution::failure_summary_for_signal(&first_missing_signal));
     let failure_detail = (!ok).then(|| {
-        let failed_command = if !promote.ok
+        let failed_command = if !promote.command.ok
             && (first_missing_signal.contains("promotion")
                 || first_missing_signal.contains("promote")
                 || first_missing_signal.contains("rollback")
                 || first_missing_signal.contains("reexec"))
         {
-            Some(&promote)
+            Some(&promote.command)
         } else if first_missing_signal.contains("possession") || first_missing_signal.contains("content-seat") {
             possession_command.filter(|command| !command.ok)
         } else if first_missing_signal.contains("stage") || first_missing_signal.contains("build") {

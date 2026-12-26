@@ -41,28 +41,13 @@ fn execute_routine_tool(
             on_failure: OnFailure::Stop,
         };
         // The declared category selects whether this routine child may apply.
-        let execution = match crate::bands::managed_files::managed_files_step_with_authorization(
+        let execution = crate::bands::managed_files::managed_files_step_with_authorization(
             &step,
             manifest,
             receipt_dir,
             software_authorization,
             invocation,
-        ) {
-            Ok(execution) => execution,
-            Err(error) if error == "files-act-did-not-converge" => {
-                return Ok((
-                    crate::OperationOutcome {
-                        ok: true,
-                        changed: false,
-                        skipped: true,
-                        message: "files-proposal-observed".to_string(),
-                        command: None,
-                    },
-                    BTreeMap::from([("truthful_changed".to_string(), Value::Bool(false))]),
-                ));
-            }
-            Err(error) => return Err(error),
-        };
+        )?;
         let mut outcome = execution.outcome;
         outcome.changed = execution.truthful_changed;
         let outputs = BTreeMap::from([(

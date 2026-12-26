@@ -85,7 +85,9 @@ pub(super) fn write_self_update_reexec_handoff(
     to_sha: &str,
     proof_battery_passed: bool,
     promote: &CmdResult,
+    placement: Option<PromotionPlacement>,
 ) -> Result<PathBuf, String> {
+    let placement = placement.ok_or("engine-reexec-promotion-receipt-unproven")?;
     let run_path = preflight_dir.join("run.json");
     let run: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &run_path) {
         Some(receipt) => receipt,
@@ -107,7 +109,6 @@ pub(super) fn write_self_update_reexec_handoff(
         .ok_or_else(|| "engine-reexec-handoff-pre-sync-source-build-unobserved".to_string())?;
     let promotion_stdout = promote.stdout.clone();
     let backup_path = preflight_dir.join("backups/prior-binary");
-    let backed_up = promotion_stdout.contains("backed_up=true");
     let handoff = SelfUpdateReexecHandoff {
         schema: "harmonia.engine.self_update_reexec_handoff.v1".into(),
         generation: SELF_UPDATE_REEXEC_GENERATION,
@@ -115,12 +116,12 @@ pub(super) fn write_self_update_reexec_handoff(
         to_sha: to_sha.to_owned(),
         prior_head: content_prior_head(),
         proof_battery_passed,
-        promotion_changed: promotion_stdout.contains("changed=true"),
+        promotion_changed: placement.changed,
         old_engine_preserved,
         bootstrap_order: bootstrap_order.to_owned(),
         pre_sync_source_build: pre_sync_source_build.to_owned(),
         backup: SelfUpdateBackupEvidence {
-            backed_up,
+            backed_up: placement.backed_up,
             path: backup_path.display().to_string(),
             promotion_stdout,
         },
@@ -177,16 +178,15 @@ pub(super) fn write_self_update_reexec_handoff(
             .map_err(|error| format!("engine-reexec-proof-receipt-preserve-failed: {error}"))?;
     }
     let promotion_source = preflight_dir.join("promote-successor.json");
-    let promotion: Value = serde_json::from_slice(
-        &crate::atoms::ask::bytes(&promotion_source).map_err(|error| format!("engine-reexec-promotion-receipt-read-failed: {error}"))?,
-    ).map_err(|error| format!("engine-reexec-promotion-receipt-parse-failed: {error}"))?;
-    if promotion.get("ok").and_then(Value::as_bool) != Some(true)
-        || !promotion.get("stdout").and_then(Value::as_str).is_some_and(|stdout| stdout.contains("changed=true") && stdout.contains("atomic placement"))
+    let promotion_bytes = crate::atoms::ask::bytes(&promotion_source)
+        .map_err(|error| format!("engine-reexec-promotion-receipt-read-failed: {error}"))?;
+    let promotion: Value = serde_json::from_slice(&promotion_bytes)
+        .map_err(|error| format!("engine-reexec-promotion-receipt-parse-failed: {error}"))?;
+    if !placement.changed || !promotion_command_succeeded(&promotion)
+        || promotion.get("promotion").and_then(decode_placement) != Some(placement)
     {
         return Err("engine-reexec-promotion-receipt-unproven".into());
     }
-    let promotion_bytes = crate::atoms::ask::bytes(&promotion_source)
-        .map_err(|error| format!("engine-reexec-promotion-receipt-read-failed: {error}"))?;
     crate::atoms::attest::write_receipt_bytes_atomic(
         &preflight_dir.join("promote-successor.generation-1.json"),
         &promotion_bytes,
@@ -194,6 +194,16 @@ pub(super) fn write_self_update_reexec_handoff(
     .map_err(|error| format!("engine-reexec-promotion-receipt-preserve-failed: {error}"))?;
     crate::atoms::ask::canonicalize_path(&record_path)
         .map_err(|error| format!("engine-reexec-handoff-path-absolute-failed: {error}"))
+}
+
+fn promotion_command_succeeded(promotion: &Value) -> bool {
+    promotion.get("schema").and_then(Value::as_str) == Some("harmonia.command_receipt.v1")
+        && promotion.get("name").and_then(Value::as_str) == Some("promote-successor")
+        && promotion.get("ok").and_then(Value::as_bool) == Some(true)
+}
+
+fn decode_placement(value: &Value) -> Option<PromotionPlacement> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 fn handoff_preflight_dir(preflight_dir: &Path, record_path: &Path) -> Result<PathBuf, String> {
@@ -253,8 +263,6 @@ pub(super) fn read_self_update_reexec_handoff(
         || handoff.bootstrap_order.is_empty()
         || handoff.pre_sync_source_build.is_empty()
         || handoff.backup.path != preflight_dir.join("backups/prior-binary").display().to_string()
-        || !handoff.backup.promotion_stdout.contains("changed=true")
-        || handoff.backup.promotion_stdout.contains("backed_up=true") != handoff.backup.backed_up
     {
         return Err("engine-reexec-handoff-fields-invalid".into());
     }
@@ -264,14 +272,33 @@ pub(super) fn read_self_update_reexec_handoff(
             .map_err(|error| format!("engine-reexec-first-promotion-read-failed: {error}"))?,
     )
     .map_err(|error| format!("engine-reexec-first-promotion-parse-failed: {error}"))?;
-    let promotion_stdout = promotion.get("stdout").and_then(Value::as_str).unwrap_or("");
-    if promotion.get("schema").and_then(Value::as_str) != Some("harmonia.command_receipt.v1")
-        || promotion.get("name").and_then(Value::as_str) != Some("promote-successor")
-        || promotion.get("ok").and_then(Value::as_bool) != Some(true)
-        || !promotion_stdout.contains("changed=true")
-        || !promotion_stdout.contains("atomic placement")
-    {
+    if !promotion_command_succeeded(&promotion) {
         return Err("engine-reexec-first-promotion-unproven".into());
+    }
+    match promotion.get("promotion") {
+        Some(value) => {
+            // A present null or malformed field is not a legacy receipt.
+            let expected = PromotionPlacement {
+                changed: handoff.promotion_changed,
+                backed_up: handoff.backup.backed_up,
+            };
+            if decode_placement(value) != Some(expected) {
+                return Err("engine-reexec-first-promotion-unproven".into());
+            }
+        }
+        None => {
+            // Compatibility only: the predecessor can exec this binary using a
+            // generation-one receipt from before structured placement existed.
+            if !handoff.backup.promotion_stdout.contains("changed=true")
+                || handoff.backup.promotion_stdout.contains("backed_up=true") != handoff.backup.backed_up
+            {
+                return Err("engine-reexec-handoff-fields-invalid".into());
+            }
+            let stdout = promotion.get("stdout").and_then(Value::as_str).unwrap_or("");
+            if !stdout.contains("changed=true") || !stdout.contains("atomic placement") {
+                return Err("engine-reexec-first-promotion-unproven".into());
+            }
+        }
     }
     let replace_path = preflight_dir.join("replace-process.json");
     let replace: Value = serde_json::from_slice(
@@ -322,7 +349,11 @@ pub(super) fn self_update_reexec_receipt(
     })
 }
 
-pub(super) fn mark_reexec_failure(preflight_dir: &Path, signal: &str) -> Result<(), String> {
+pub(super) fn mark_reexec_failure(
+    preflight_dir: &Path,
+    signal: &str,
+    replace_rollback_failed: bool,
+) -> Result<(), String> {
     let path = preflight_dir.join("run.json");
     let mut receipt: Value = match crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &path) {
         Some(receipt) => receipt,
@@ -335,7 +366,10 @@ pub(super) fn mark_reexec_failure(preflight_dir: &Path, signal: &str) -> Result<
     receipt["installed_sha256"] = json!(install_bin_fingerprint(&engine_install_bin()));
     receipt["stage"] = json!(signal);
     receipt["first_missing_signal"] = json!(signal);
-    if signal.contains("replace-process-rollback-failed") {
+    if let Some(receipt) = receipt.as_object_mut() {
+        receipt.remove("artifact_failure");
+    }
+    if replace_rollback_failed {
         receipt["old_engine_preserved"] = json!(false);
     }
     crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight)
@@ -498,7 +532,7 @@ pub(super) fn refuse_generation_one(
     match restore_generation_one(preflight_dir, invocation) {
         Ok(first) => {
             let signal = format!("{signal}; engine-prior-binary-restored");
-            match mark_reexec_failure(&first, &signal) {
+            match mark_reexec_failure(&first, &signal, false) {
                 Ok(()) => signal,
                 Err(error) => format!("{signal}; engine-red-receipt-failed: {error}"),
             }
@@ -507,19 +541,30 @@ pub(super) fn refuse_generation_one(
     }
 }
 
+pub(super) struct InstallRollbackReport {
+    pub(super) signal: String,
+    pub(super) failed: bool,
+}
+
+impl From<crate::atoms::r#do::replace_process::ReplaceProcessFailure> for InstallRollbackReport {
+    fn from(error: crate::atoms::r#do::replace_process::ReplaceProcessFailure) -> Self {
+        Self { signal: error.to_string(), failed: error.rollback_failed() }
+    }
+}
+
 pub(super) fn rollback_after_install(
     plan: &crate::atoms::r#do::replace_process::Plan,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     preflight_dir: &Path,
     signal: &str,
-) -> String {
+) -> InstallRollbackReport {
     let rollback = crate::tools::files::internal_rollback_installed(plan, invocation);
     let preserved = rollback.is_ok();
     let mut reported = match rollback {
         Ok(()) => signal.to_string(),
         Err(error) => format!("{signal}; engine-rollback-failed: {error}"),
     };
-    if let Err(error) = mark_reexec_failure(preflight_dir, &reported) {
+    if let Err(error) = mark_reexec_failure(preflight_dir, &reported, false) {
         reported = format!("{reported}; engine-red-receipt-failed: {error}");
     }
     if !preserved {
@@ -532,5 +577,5 @@ pub(super) fn rollback_after_install(
             }
         }
     }
-    reported
+    InstallRollbackReport { signal: reported, failed: !preserved }
 }

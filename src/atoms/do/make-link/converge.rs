@@ -304,7 +304,7 @@ pub(crate) fn symlink_converge(
     let observed = RefCell::new(None::<SymlinkComparisonObservation>);
     let movement = RefCell::new(None::<crate::OperationOutcome>);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""), crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "symlink-converge", ""));
-    let result = comparison::execute_envelope(
+    let result = comparison::execute_envelope_typed(
         &mut envelope, invocation,
         || {
             let before = crate::atoms::files::observe_symlink_path(&request.target)?;
@@ -357,8 +357,10 @@ pub(crate) fn symlink_converge(
             })
         },
         Ok(other) => Err(format!("symlink-converge-unexpected-outcome-{other:?}")),
-        Err(_error) if envelope.movement.get("verification_error").and_then(serde_json::Value::as_str).is_some_and(|v| v.starts_with("envelope-act-did-not-converge:")) => Err("files-act-did-not-converge".into()),
-        Err(error) => Err(error),
+        Err(error) => match &error.failure {
+            comparison::EnvelopeFailure::DidNotConverge(_) => Err("files-act-did-not-converge".into()),
+            comparison::EnvelopeFailure::Other(_) => Err(error.to_string()),
+        },
     };
     let observation = match observation_result {
         Ok(observation) => observation,

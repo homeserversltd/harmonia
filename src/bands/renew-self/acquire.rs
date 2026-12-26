@@ -314,8 +314,7 @@ pub(crate) fn run_engine_preflight(
                         &signal,
                         0,
                         None,
-                        false,
-                        None,
+                        PreflightEvidence::default(),
                     )?;
                     update_engine_preflight_contract(&preflight_dir, None, None, Some(&signal))?;
                     forward_preflight_receipt(
@@ -343,8 +342,7 @@ pub(crate) fn run_engine_preflight(
                 &signal,
                 0,
                 None,
-                false,
-                None,
+                PreflightEvidence::default(),
             )?;
             if let Some(handoff) = handoff_signal.as_ref() {
                 compose_self_update_reexec_receipt(&preflight_dir, handoff)?;
@@ -392,6 +390,7 @@ pub(crate) fn run_engine_preflight(
     let mut staged_from_artifact = false;
     let mut artifact_download = None;
     let mut release_candidate_receipts = Vec::new();
+    let mut artifact_failure = None;
 
     match resolution.source_policy.as_str() {
         "artifact" => {
@@ -449,7 +448,7 @@ pub(crate) fn run_engine_preflight(
                                             module_root, &preflight_dir, &component,
                                             engine_component_ignored.as_deref(), Some(&observed_head),
                                             None, Some(installed), ok, apply, seat.changed, signal,
-                                            operation_count, None, false, None,
+                                            operation_count, None, PreflightEvidence::default(),
                                         )?;
                                         update_engine_preflight_contract(
                                             &preflight_dir, Some("artifact"), Some(&observed_head), None,
@@ -539,10 +538,11 @@ pub(crate) fn run_engine_preflight(
                 build.stderr = first_missing_signal.clone();
             } else {
                 blocked_target = Some("configured-source@ordered-engine-release-candidates".into());
-                first_missing_signal = format!(
-                    "engine-artifact-candidates-exhausted count={}",
-                    source_plan.candidates.len()
-                );
+                let failure = EngineArtifactFailure::CandidatesExhausted {
+                    candidate_count: source_plan.candidates.len(),
+                };
+                first_missing_signal = failure.signal();
+                artifact_failure = Some(failure);
                 build.stderr = first_missing_signal.clone();
             }
         }
@@ -789,6 +789,7 @@ pub(crate) fn run_engine_preflight(
         operation_count,
         changed,
         first_missing_signal,
+        artifact_failure,
         staged_sha,
         staged_build_identity,
         Some(&build),

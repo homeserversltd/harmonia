@@ -626,10 +626,55 @@ fn write_transaction_rollback_receipt(
     )
 }
 
-fn append_errors(target: &mut String, errors: &[String]) {
-    for error in errors {
-        target.push_str("; ");
-        target.push_str(error);
+#[derive(Default)]
+struct TransactionFailureReport {
+    primary: String,
+    rollback_error: Option<String>,
+    pointer_errors: Vec<String>,
+    rollback_receipt_error: Option<String>,
+    touch_refresh_error: Option<String>,
+    failure_receipt_error: Option<String>,
+}
+
+impl TransactionFailureReport {
+    fn new(primary: String, rollback_error: Option<String>, pointer_errors: Vec<String>) -> Self {
+        Self { primary, rollback_error, pointer_errors, ..Self::default() }
+    }
+
+    fn finish_receipts(
+        mut self,
+        carrier: &RunCarrierRef,
+        rollback_receipt: Result<(), String>,
+        failure_receipt: Result<(), String>,
+    ) -> Self {
+        self.rollback_receipt_error = rollback_receipt.err();
+        if failure_receipt.is_ok() {
+            self.touch_refresh_error = refresh_run_touch_after_rollback(carrier).err();
+        }
+        self.failure_receipt_error = failure_receipt.err();
+        self
+    }
+}
+
+impl std::fmt::Display for TransactionFailureReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.primary)?;
+        if let Some(error) = &self.rollback_error {
+            write!(f, "; {error}")?;
+        }
+        for error in &self.pointer_errors {
+            write!(f, "; {error}")?;
+        }
+        if let Some(error) = &self.rollback_receipt_error {
+            write!(f, "; rollback-incomplete: rollback-receipt-write-failed: {error}")?;
+        }
+        if let Some(error) = &self.touch_refresh_error {
+            write!(f, "; touch-refresh-failed: {error}")?;
+        }
+        if let Some(error) = &self.failure_receipt_error {
+            write!(f, "; transaction-failure-receipt-write-failed: {error}")?;
+        }
+        Ok(())
     }
 }
 
@@ -1019,25 +1064,14 @@ pub(crate) fn rolling_update_run(
                 );
                 let restores = restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
                 let restore_errors = pointer_restore_errors(&restores);
-                let mut return_error = error.clone();
-                append_errors(&mut return_error, &restore_errors);
-                if let Err(write_error) = attach_pointer_rollback_to_run_receipt(
+                let report = TransactionFailureReport::new(error, None, restore_errors);
+                let rollback_receipt = attach_pointer_rollback_to_run_receipt(
                     &carrier,
-                    &error,
+                    &report.primary,
                     &restores,
-                    &restore_errors,
-                ) {
-                    return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
-                }
-                if failure_receipt.is_ok() {
-                    if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
-                        return_error.push_str(&format!("; touch-refresh-failed: {error}"));
-                    }
-                }
-                if let Err(write_error) = failure_receipt {
-                    return_error.push_str(&format!("; transaction-failure-receipt-write-failed: {write_error}"));
-                }
-                return Err(return_error);
+                    &report.pointer_errors,
+                );
+                return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
             };
             let failure_receipt = write_transaction_failure_run_receipt(
                 &effective_receipt_dir,
@@ -1051,7 +1085,6 @@ pub(crate) fn rolling_update_run(
                 &carrier,
                 run_started,
             );
-            let mut return_error = error.clone();
             // Only a completely known developer-only red may skip restoration.
             let skip_rollback = {
                 let carried = carrier.borrow();
@@ -1099,35 +1132,15 @@ pub(crate) fn rolling_update_run(
             };
             let pointer_errors = pointer_restore_errors(&restores);
             finish_shadow_rollback(&mut rollback_error, &pointer_errors);
-            if let Some(rollback_error) = rollback_error.as_ref() {
-                return_error.push_str(&format!("; {rollback_error}"));
-            }
-            append_errors(&mut return_error, &pointer_errors);
-            let failed_step = std::iter::once(error.as_str())
-                .chain(rollback_error.as_deref())
-                .chain(pointer_errors.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join("; ");
-            if let Err(write_error) = write_transaction_rollback_receipt(
+            let report = TransactionFailureReport::new(error, rollback_error, pointer_errors);
+            let rollback_receipt = write_transaction_rollback_receipt(
                 &effective_receipt_dir,
                 &txn,
                 receipt,
-                &failed_step,
+                &report.to_string(),
                 &restores,
-            ) {
-                return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
-            }
-            if failure_receipt.is_ok() {
-                if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
-                    return_error.push_str(&format!("; touch-refresh-failed: {error}"));
-                }
-            }
-            if let Err(write_error) = failure_receipt {
-                return_error = format!(
-                    "{return_error}; transaction-failure-receipt-write-failed: {write_error}"
-                );
-            }
-            return Err(return_error);
+            );
+            return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
         }
         let Some(mut txn) = transaction_guard else {
             let failure_receipt = write_transaction_failure_run_receipt(
@@ -1144,25 +1157,14 @@ pub(crate) fn rolling_update_run(
             );
             let restores = restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
             let restore_errors = pointer_restore_errors(&restores);
-            let mut return_error = "stage-profile-transaction-missing".to_string();
-            append_errors(&mut return_error, &restore_errors);
-            if let Err(write_error) = attach_pointer_rollback_to_run_receipt(
+            let report = TransactionFailureReport::new("stage-profile-transaction-missing".into(), None, restore_errors);
+            let rollback_receipt = attach_pointer_rollback_to_run_receipt(
                 &carrier,
-                &return_error,
+                &report.to_string(),
                 &restores,
-                &restore_errors,
-            ) {
-                return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
-            }
-            if failure_receipt.is_ok() {
-                if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
-                    return_error.push_str(&format!("; touch-refresh-failed: {error}"));
-                }
-            }
-            if let Err(write_error) = failure_receipt {
-                return_error.push_str(&format!("; transaction-failure-receipt-write-failed: {write_error}"));
-            }
-            return Err(return_error);
+                &report.pointer_errors,
+            );
+            return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
         };
         if let Some(key) = mode.invocation() {
             for child in 0..txn.sealed.children.len() {
@@ -1194,36 +1196,15 @@ pub(crate) fn rolling_update_run(
                         restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
                     let pointer_errors = pointer_restore_errors(&restores);
                     finish_shadow_rollback(&mut rollback_error, &pointer_errors);
-                    let mut return_error = error.clone();
-                    if let Some(rollback_error) = rollback_error.as_ref() {
-                        return_error.push_str(&format!("; {rollback_error}"));
-                    }
-                    append_errors(&mut return_error, &pointer_errors);
-                    let failed_step = std::iter::once(error.as_str())
-                        .chain(rollback_error.as_deref())
-                        .chain(pointer_errors.iter().map(String::as_str))
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    if let Err(write_error) = write_transaction_rollback_receipt(
+                    let report = TransactionFailureReport::new(error, rollback_error, pointer_errors);
+                    let rollback_receipt = write_transaction_rollback_receipt(
                         &effective_receipt_dir,
                         &txn,
                         receipt,
-                        &failed_step,
+                        &report.to_string(),
                         &restores,
-                    ) {
-                        return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
-                    }
-                    if failure_receipt.is_ok() {
-                        if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
-                            return_error.push_str(&format!("; touch-refresh-failed: {error}"));
-                        }
-                    }
-                    if let Err(write_error) = failure_receipt {
-                        return_error = format!(
-                            "{return_error}; transaction-failure-receipt-write-failed: {write_error}"
-                        );
-                    }
-                    return Err(return_error);
+                    );
+                    return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
                 }
             }
         } else {
@@ -1241,28 +1222,16 @@ pub(crate) fn rolling_update_run(
             );
             let restores = restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
             let restore_errors = pointer_restore_errors(&restores);
-            let mut return_error = "stage-profile-invocation-missing".to_string();
-            append_errors(&mut return_error, &restore_errors);
-            let transaction_receipt =
-                crate::atoms::r#do::transaction::transaction_receipt(&txn);
-            if let Err(write_error) = write_transaction_rollback_receipt(
+            let report = TransactionFailureReport::new("stage-profile-invocation-missing".into(), None, restore_errors);
+            let transaction_receipt = crate::atoms::r#do::transaction::transaction_receipt(&txn);
+            let rollback_receipt = write_transaction_rollback_receipt(
                 &effective_receipt_dir,
                 &txn,
                 transaction_receipt,
-                &return_error,
+                &report.to_string(),
                 &restores,
-            ) {
-                return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
-            }
-            if failure_receipt.is_ok() {
-                if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
-                    return_error.push_str(&format!("; touch-refresh-failed: {error}"));
-                }
-            }
-            if let Err(write_error) = failure_receipt {
-                return_error.push_str(&format!("; transaction-failure-receipt-write-failed: {write_error}"));
-            }
-            return Err(return_error);
+            );
+            return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
         }
         let receipt = match crate::atoms::r#do::transaction::commit_projection(&mut txn) {
             Ok(receipt) => receipt,
@@ -1296,34 +1265,15 @@ pub(crate) fn rolling_update_run(
                 let restores = restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
                 let pointer_errors = pointer_restore_errors(&restores);
                 finish_shadow_rollback(&mut rollback_error, &pointer_errors);
-                let mut return_error = error.clone();
-                if let Some(rollback_error) = rollback_error.as_ref() {
-                    return_error.push_str(&format!("; {rollback_error}"));
-                }
-                append_errors(&mut return_error, &pointer_errors);
-                let failed_step = std::iter::once(error.as_str())
-                    .chain(rollback_error.as_deref())
-                    .chain(pointer_errors.iter().map(String::as_str))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                if let Err(write_error) = write_transaction_rollback_receipt(
+                let report = TransactionFailureReport::new(error, rollback_error, pointer_errors);
+                let rollback_receipt = write_transaction_rollback_receipt(
                     &effective_receipt_dir,
                     &txn,
                     receipt,
-                    &failed_step,
+                    &report.to_string(),
                     &restores,
-                ) {
-                    return_error.push_str(&format!("; rollback-incomplete: rollback-receipt-write-failed: {write_error}"));
-                }
-                if failure_receipt.is_ok() {
-                    if let Err(error) = refresh_run_touch_after_rollback(&carrier) {
-                        return_error.push_str(&format!("; touch-refresh-failed: {error}"));
-                    }
-                }
-                if let Err(write_error) = failure_receipt {
-                    return_error.push_str(&format!("; transaction-failure-receipt-write-failed: {write_error}"));
-                }
-                return Err(return_error);
+                );
+                return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
             }
         };
         let mint = crate::atoms::attest::committed_syzygy_mint_with_sudoers(

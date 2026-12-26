@@ -93,20 +93,14 @@ pub(crate) fn engine_artifact_exhaustion_debt(
     let preflight_path = receipt_dir.join("engine-preflight/run.json");
     let receipt = crate::receipts::sibling_receipt(crate::receipts::SiblingReceipt::Preflight, &preflight_path)
         .or_else(|| serde_json::from_str::<serde_json::Value>(&crate::atoms::ask::raw_text(&preflight_path).ok()?).ok())?;
-    let signal = receipt
-        .get("first_missing_signal")
-        .and_then(serde_json::Value::as_str)?;
-    if let Some(preflight) = preflight {
-        if preflight.ok
-            || preflight.changed
-            || preflight.first_missing_signal.as_deref() != Some(signal)
-        {
-            return None;
-        }
+    if preflight.is_some_and(|preflight| preflight.ok || preflight.changed) {
+        return None;
     }
-    let count_text = signal.strip_prefix("engine-artifact-candidates-exhausted count=")?;
-    let candidate_count = count_text.parse::<usize>().ok()?;
-    if candidate_count == 0 || candidate_count.to_string() != count_text {
+    use crate::bands::renew_self::EngineArtifactFailure;
+    let failure: EngineArtifactFailure =
+        serde_json::from_value(receipt.get("artifact_failure")?.clone()).ok()?;
+    let EngineArtifactFailure::CandidatesExhausted { candidate_count } = failure;
+    if candidate_count == 0 {
         return None;
     }
     if receipt.get("schema").and_then(serde_json::Value::as_str)
@@ -162,7 +156,7 @@ pub(crate) fn engine_artifact_exhaustion_debt(
     }
     Some(crate::bands::report_home::EngineArtifactExhaustionDebt {
         ok: false,
-        first_missing_signal: signal.to_owned(),
+        first_missing_signal: failure.signal(),
         candidate_count,
         candidates: candidates.clone(),
         preflight_receipt: "engine-preflight/run.json".to_owned(),

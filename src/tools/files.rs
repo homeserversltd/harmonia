@@ -5,7 +5,7 @@ pub(crate) use crate::atoms::comparison::ActionAuthorization;
 pub(crate) use crate::atoms::r#do::write_file::{FileWriteOptions, FileWriteResult};
 pub(crate) use crate::atoms::r#do::write_file::RestoreAtError;
 
-pub(crate) fn internal_replace_process(p: &crate::atoms::r#do::replace_process::Plan, a: ActionAuthorization, k: InvocationKey) -> Result<(), String> {
+pub(crate) fn internal_replace_process(p: &crate::atoms::r#do::replace_process::Plan, a: ActionAuthorization, k: InvocationKey) -> Result<(), crate::atoms::r#do::replace_process::ReplaceProcessFailure> {
     crate::atoms::r#do::replace_process::replace(p, a, k)
 }
 

@@ -292,6 +292,44 @@ pub(crate) struct Movement {
     pub(super) snapshot: Option<RollbackSnapshot>,
 }
 
+#[derive(Clone, Copy)]
+enum ApplyStage {
+    PreAction,
+    PreserveHeadRef,
+    PreserveLocalWorktree,
+    OriginSelection,
+    NativeUpdate,
+    PostUpdateProof,
+}
+
+impl ApplyStage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::PreAction => "pre-action",
+            Self::PreserveHeadRef => "preserve-head-ref",
+            Self::PreserveLocalWorktree => "preserve-local-worktree",
+            Self::OriginSelection => "origin-selection",
+            Self::NativeUpdate => "native-update",
+            Self::PostUpdateProof => "post-update-proof",
+        }
+    }
+
+    fn failed(self, cause: impl Into<String>) -> ApplyError {
+        ApplyError::RollbackRequired { stage: self, cause: cause.into() }
+    }
+}
+
+enum LiveUpdaterRetry {
+    BeforeStash,
+    AfterStash,
+    AfterStashCheckFailed(String),
+}
+
+enum ApplyError {
+    Retry(LiveUpdaterRetry),
+    RollbackRequired { stage: ApplyStage, cause: String },
+}
+
 pub(super) fn apply(owner: &OwnerContext,
     invocation: &InvocationKey,
     _software: &SoftwareApplyAuthorization,
@@ -386,30 +424,30 @@ pub(super) fn apply(owner: &OwnerContext,
     let mut pre_update_stash_sha = None;
     let mut pre_update_work_snapshot = None;
     let mut pre_update_work_snapshot_error = None;
-    let mut live_after_stash = false;
-    let action_result = (|| -> Result<(), String> {
-        if updater_is_live(&observed.source_root, &owner)? {
-            return Err("native-updater-live-retry".into());
+    let action_result = (|| -> Result<(), ApplyError> {
+        let mut stage = ApplyStage::PreAction;
+        if updater_is_live(&observed.source_root, &owner).map_err(|cause| stage.failed(cause))? {
+            return Err(ApplyError::Retry(LiveUpdaterRetry::BeforeStash));
         }
-        movement.stage = "preserve-head-ref".into();
-        let ref_name = preserve_head_ref(owner, &observed.source_root, &pre_sha)?;
+        stage = ApplyStage::PreserveHeadRef;
+        let ref_name = preserve_head_ref(owner, &observed.source_root, &pre_sha).map_err(|cause| stage.failed(cause))?;
         movement.preserved_refs_created.push(ref_name);
-        movement.stage = "preserve-local-worktree".into();
+        stage = ApplyStage::PreserveLocalWorktree;
         let status = git_output_raw(owner,
             &observed.source_root,
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-        )?;
+        ).map_err(|cause| stage.failed(cause))?;
         if !status.status.success() {
-            return Err("source-status-before-stash-failed".into());
+            return Err(stage.failed("source-status-before-stash-failed"));
         }
-        if !local_work_status(owner, &observed.source_root, &status.stdout)?.0.is_empty() {
+        if !local_work_status(owner, &observed.source_root, &status.stdout).map_err(|cause| stage.failed(cause))?.0.is_empty() {
             match snapshot_local_worktree(owner, &observed.source_root) {
                 Ok(snapshot) => pre_update_work_snapshot = Some(snapshot),
                 Err(error) => pre_update_work_snapshot_error = Some(error),
             }
             let stash_message = unique_name("hermes-maintenance-preserved");
-            if updater_is_live(&observed.source_root, &owner)? {
-                return Err("native-updater-live-retry".into());
+            if updater_is_live(&observed.source_root, &owner).map_err(|cause| stage.failed(cause))? {
+                return Err(ApplyError::Retry(LiveUpdaterRetry::BeforeStash));
             }
             let stash = git_output(owner,
                 &observed.source_root,
@@ -420,28 +458,28 @@ pub(super) fn apply(owner: &OwnerContext,
                     "--message",
                     &stash_message,
                 ],
-            )?;
+            ).map_err(|cause| stage.failed(cause))?;
             if !stash.status.success() {
-                return Err("local-work-stash-failed".into());
+                return Err(stage.failed("local-work-stash-failed"));
             }
             let stash_subject = git_text(owner,
                 &observed.source_root,
                 &["stash", "list", "--format=%gs", "-n", "1"],
-            )?;
+            ).map_err(|cause| stage.failed(cause))?;
             if !stash_subject.contains(&stash_message) {
-                return Err("local-work-stash-readback-missing".into());
+                return Err(stage.failed("local-work-stash-readback-missing"));
             }
             let stash_sha = git_text(owner,
                 &observed.source_root,
                 &["rev-parse", "--verify", "refs/stash"],
-            )?;
-            validate_sha(&stash_sha, "stash")?;
+            ).map_err(|cause| stage.failed(cause))?;
+            validate_sha(&stash_sha, "stash").map_err(|cause| stage.failed(cause))?;
             let after_stash = git_output_raw(owner,
                 &observed.source_root,
                 &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            )?;
-            if !after_stash.status.success() || !local_work_status(owner, &observed.source_root, &after_stash.stdout)?.0.is_empty() {
-                return Err("local-work-stash-incomplete".into());
+            ).map_err(|cause| stage.failed(cause))?;
+            if !after_stash.status.success() || !local_work_status(owner, &observed.source_root, &after_stash.stdout).map_err(|cause| stage.failed(cause))?.0.is_empty() {
+                return Err(stage.failed("local-work-stash-incomplete"));
             }
             pre_update_stash_sha = Some(stash_sha.clone());
             movement
@@ -450,33 +488,25 @@ pub(super) fn apply(owner: &OwnerContext,
         }
         match updater_is_live(&observed.source_root, &owner) {
             Ok(false) => {}
-            Ok(true) => {
-                live_after_stash = true;
-                return Err("native-updater-live-retry".into());
-            }
-            Err(error) => {
-                live_after_stash = true;
-                return Err(format!(
-                    "native-updater-live-check-after-stash-failed: {error}"
-                ));
-            }
+            Ok(true) => return Err(ApplyError::Retry(LiveUpdaterRetry::AfterStash)),
+            Err(error) => return Err(ApplyError::Retry(LiveUpdaterRetry::AfterStashCheckFailed(error))),
         }
-        movement.stage = "origin-selection".into();
-        if git_text(owner, &observed.source_root, &["remote", "get-url", "origin"])? != observed.origin_before {
-            return Err("origin-changed-by-another-actor".into());
+        stage = ApplyStage::OriginSelection;
+        if git_text(owner, &observed.source_root, &["remote", "get-url", "origin"]).map_err(|cause| stage.failed(cause))? != observed.origin_before {
+            return Err(stage.failed("origin-changed-by-another-actor"));
         }
         if observed.origin_before != observed.source_selection.candidate.url {
-            let set = git_output(owner, &observed.source_root, &["remote", "set-url", "origin", &observed.source_selection.candidate.url])?;
+            let set = git_output(owner, &observed.source_root, &["remote", "set-url", "origin", &observed.source_selection.candidate.url]).map_err(|cause| stage.failed(cause))?;
             if !set.status.success() {
-                return Err("origin-set-url-failed".into());
+                return Err(stage.failed("origin-set-url-failed"));
             }
         }
-        if git_text(owner, &observed.source_root, &["remote", "get-url", "origin"])?
+        if git_text(owner, &observed.source_root, &["remote", "get-url", "origin"]).map_err(|cause| stage.failed(cause))?
             != observed.source_selection.candidate.url
         {
-            return Err("selected-origin-effective-url-mismatch".into());
+            return Err(stage.failed("selected-origin-effective-url-mismatch"));
         }
-        movement.stage = "native-update".into();
+        stage = ApplyStage::NativeUpdate;
         let args = [
             "update",
             "--yes",
@@ -485,7 +515,7 @@ pub(super) fn apply(owner: &OwnerContext,
             "--branch",
             "main",
         ];
-        let mut updater_env = source_catalog::git_environment(&observed.source_selection.candidate)?;
+        let mut updater_env = source_catalog::git_environment(&observed.source_selection.candidate).map_err(|cause| stage.failed(cause))?;
         updater_env.insert("TMPDIR".into(), action_scratch.path.to_string_lossy().into_owned());
         let authenticated = updater_env.contains_key("HARMONIA_FORGEJO_TOKEN");
         movement.restart_obligation_settle = Some(settle_restart_obligation(
@@ -509,63 +539,68 @@ pub(super) fn apply(owner: &OwnerContext,
                     movement.updater_stderr_tail = output.stderr_tail.clone();
                 }
                 if let Some(error) = output.error {
-                    return Err(if authenticated { "native-updater-capture-failed".into() } else { format!("native-updater-capture-failed: {error}") });
+                    let cause = if authenticated {
+                        "native-updater-capture-failed".into()
+                    } else {
+                        format!("native-updater-capture-failed: {error}")
+                    };
+                    return Err(stage.failed(cause));
                 }
                 if !output.status.success() {
-                    return Err("native-updater-returned-nonzero".into());
+                    return Err(stage.failed("native-updater-returned-nonzero"));
                 }
             }
-            Err(error) => return Err(format!("native-updater-start-failed: {error}")),
+            Err(error) => return Err(stage.failed(format!("native-updater-start-failed: {error}"))),
         }
-        movement.stage = "post-update-proof".into();
-        let post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"])?;
-        validate_sha(&post_sha, "post-update-head")?;
-        if !is_ancestor(owner, &observed.source_root, &observed.target_sha, &post_sha)? {
-            return Err("post-update-head-is-not-target-or-descendant".into());
+        stage = ApplyStage::PostUpdateProof;
+        let post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).map_err(|cause| stage.failed(cause))?;
+        validate_sha(&post_sha, "post-update-head").map_err(|cause| stage.failed(cause))?;
+        if !is_ancestor(owner, &observed.source_root, &observed.target_sha, &post_sha).map_err(|cause| stage.failed(cause))? {
+            return Err(stage.failed("post-update-head-is-not-target-or-descendant"));
         }
-        if validate_origin(owner, &observed.source_root, &observed.source_selection.catalog)? != observed.source_selection.candidate.url {
-            return Err("post-update-origin-changed".into());
+        if validate_origin(owner, &observed.source_root, &observed.source_selection.catalog).map_err(|cause| stage.failed(cause))? != observed.source_selection.candidate.url {
+            return Err(stage.failed("post-update-origin-changed"));
         }
         let post_branch = git_optional_text(owner,
             &observed.source_root,
             &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        )?;
+        ).map_err(|cause| stage.failed(cause))?;
         if post_branch.as_deref() != Some("main") {
-            return Err("post-update-branch-is-not-main".into());
+            return Err(stage.failed("post-update-branch-is-not-main"));
         }
         let source_status = git_output_raw(owner,
             &observed.source_root,
             &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-        )?;
+        ).map_err(|cause| stage.failed(cause))?;
         if !source_status.status.success() {
-            return Err("post-update-source-not-clean".into());
+            return Err(stage.failed("post-update-source-not-clean"));
         }
         let launcher_after = crate::atoms::ask::bytes(&observed.launcher)
-            .map_err(|error| format!("post-update-launcher-read-failed: {error}"))?;
+            .map_err(|error| format!("post-update-launcher-read-failed: {error}")).map_err(|cause| stage.failed(cause))?;
         validate_launcher_binding(
             &observed.source_root,
             &observed.launcher,
             &owner,
             &launcher_after,
             expected_basename,
-        )?;
-        static_runnable_probe(&observed.launcher, &launcher_after)?;
+        ).map_err(|cause| stage.failed(cause))?;
+        static_runnable_probe(&observed.launcher, &launcher_after).map_err(|cause| stage.failed(cause))?;
         let native_state =
-            inspect_native_install_state(&observed.source_root, &observed.launcher, &owner, &post_sha, expected_basename)?;
-        if !native_state.reasons.is_empty() || update_marker_present(&observed.source_root, &owner)? {
-            return Err(format!(
+            inspect_native_install_state(&observed.source_root, &observed.launcher, &owner, &post_sha, expected_basename).map_err(|cause| stage.failed(cause))?;
+        if !native_state.reasons.is_empty() || update_marker_present(&observed.source_root, &owner).map_err(|cause| stage.failed(cause))? {
+            return Err(stage.failed(format!(
                 "post-update-native-install-not-current reasons={}",
                 native_state.reasons.join(",")
-            ));
+            )));
         }
-        let (local_status, _) = local_work_status(owner, &observed.source_root, &source_status.stdout)?;
+        let (local_status, _) = local_work_status(owner, &observed.source_root, &source_status.stdout).map_err(|cause| stage.failed(cause))?;
         if !source_status_is_clean(&local_status, native_state.stamp_coherent) {
-            return Err("post-update-source-not-clean".into());
+            return Err(stage.failed("post-update-source-not-clean"));
         }
-        prove_launch_isolated(owner, &observed.launcher, &observed.source_root)?;
+        prove_launch_isolated(owner, &observed.launcher, &observed.source_root).map_err(|cause| stage.failed(cause))?;
         movement.post_sha = Some(post_sha.clone());
-        movement.config_sha256_after = hash_optional_file(&owner.hermes_home.join("config.yaml"))?;
-        movement.env_sha256_after = hash_optional_file(&owner.hermes_home.join(".env"))?;
+        movement.config_sha256_after = hash_optional_file(&owner.hermes_home.join("config.yaml")).map_err(|cause| stage.failed(cause))?;
+        movement.env_sha256_after = hash_optional_file(&owner.hermes_home.join(".env")).map_err(|cause| stage.failed(cause))?;
         let current_native_receipt =
             latest_native_receipt(&owner.hermes_home.join("logs/update_receipts"));
         movement.native_update_receipt_path =
@@ -587,108 +622,73 @@ pub(super) fn apply(owner: &OwnerContext,
         movement.stage = "complete".into();
         Ok(())
     })();
-    if let Err(action_error) = action_result {
-        movement.stage = stage_from_error(&action_error, &movement.stage);
-        let failed_stage = movement.stage.clone();
-        movement.error = Some(format!("failed-stage={failed_stage}; {action_error}"));
-        if live_after_stash {
+    match action_result {
+        Ok(()) => {}
+        Err(ApplyError::Retry(retry)) => {
+            let (after_stash, cause) = match retry {
+                LiveUpdaterRetry::BeforeStash => (false, "native-updater-live-retry".into()),
+                LiveUpdaterRetry::AfterStash => (true, "native-updater-live-retry".into()),
+                LiveUpdaterRetry::AfterStashCheckFailed(error) => (
+                    true,
+                    format!("native-updater-live-check-after-stash-failed: {error}"),
+                ),
+            };
             movement.movement = "retry-live-native-updater".into();
             movement.stage = "live-updater-retry".into();
             movement.post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).ok();
             movement.config_sha256_after =
-                hash_optional_file(&owner.hermes_home.join("config.yaml"))
-                    .ok()
-                    .flatten();
-            movement.env_sha256_after = hash_optional_file(&owner.hermes_home.join(".env"))
-                .ok()
-                .flatten();
-            if let Some(stash_sha) = pre_update_stash_sha.as_deref() {
-                movement.stash_restore_sha = Some(stash_sha.to_owned());
-                match restore_created_stash(owner,
-                    &observed.source_root,
-                    stash_sha,
-                    pre_update_work_snapshot.as_ref(),
-                    pre_update_work_snapshot_error.as_deref(),
-                ) {
-                    Ok(()) => {
-                        movement.stash_restore_outcome = Some("restored-and-verified".into());
+                hash_optional_file(&owner.hermes_home.join("config.yaml")).ok().flatten();
+            movement.env_sha256_after =
+                hash_optional_file(&owner.hermes_home.join(".env")).ok().flatten();
+            let mut error = format!("failed-stage={}; {cause}", ApplyStage::NativeUpdate.as_str());
+            if after_stash {
+                if let Some(stash_sha) = pre_update_stash_sha.as_deref() {
+                    movement.stash_restore_sha = Some(stash_sha.to_owned());
+                    match restore_created_stash(
+                        owner,
+                        &observed.source_root,
+                        stash_sha,
+                        pre_update_work_snapshot.as_ref(),
+                        pre_update_work_snapshot_error.as_deref(),
+                    ) {
+                        Ok(()) => movement.stash_restore_outcome = Some("restored-and-verified".into()),
+                        Err(debt) => {
+                            movement.stash_restore_outcome = Some(format!("restore-refused-debt={debt}"));
+                            error = format!("{error}; stash-restore-refused-debt={debt}");
+                        }
                     }
-                    Err(error) => {
-                        movement.stash_restore_outcome =
-                            Some(format!("restore-refused-debt={error}"));
-                        movement.error = Some(format!(
-                            "{}; stash-restore-refused-debt={error}",
-                            movement
-                                .error
-                                .as_deref()
-                                .unwrap_or("native-updater-live-retry")
-                        ));
-                    }
+                } else {
+                    movement.stash_restore_outcome = Some("not-needed-no-stash".into());
                 }
-            } else {
-                movement.stash_restore_outcome = Some("not-needed-no-stash".into());
             }
-            movement.duration_ms = started.elapsed().as_millis();
-            return Ok(movement);
+            movement.error = Some(error);
         }
-        if action_error.contains("native-updater-live-retry") {
-            movement.movement = "retry-live-native-updater".into();
-            movement.stage = "live-updater-retry".into();
+        Err(ApplyError::RollbackRequired { stage, cause }) => {
+            movement.stage = stage.as_str().into();
+            movement.movement = "rolled-back-after-native-update-failure".into();
+            let rollback_result = restore_snapshot(owner, invocation, &snapshot, &mut movement);
             movement.post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).ok();
             movement.config_sha256_after =
-                hash_optional_file(&owner.hermes_home.join("config.yaml"))
-                    .ok()
-                    .flatten();
-            movement.env_sha256_after = hash_optional_file(&owner.hermes_home.join(".env"))
-                .ok()
-                .flatten();
-            movement.duration_ms = started.elapsed().as_millis();
-            return Ok(movement);
-        }
-        movement.movement = "rolled-back-after-native-update-failure".into();
-        let rollback_result = restore_snapshot(owner, invocation, &snapshot, &mut movement);
-        movement.post_sha = git_text(owner, &observed.source_root, &["rev-parse", "HEAD"]).ok();
-        movement.config_sha256_after = hash_optional_file(&owner.hermes_home.join("config.yaml"))
-            .ok()
-            .flatten();
-        movement.env_sha256_after = hash_optional_file(&owner.hermes_home.join(".env"))
-            .ok()
-            .flatten();
-        movement.native_update_receipt_path =
-            latest_native_receipt(&owner.hermes_home.join("logs/update_receipts"))
-                .filter(|path| Some(path) != previous_native_receipt.as_ref());
-        if let Err(rollback_error) = rollback_result {
+                hash_optional_file(&owner.hermes_home.join("config.yaml")).ok().flatten();
+            movement.env_sha256_after =
+                hash_optional_file(&owner.hermes_home.join(".env")).ok().flatten();
+            movement.native_update_receipt_path =
+                latest_native_receipt(&owner.hermes_home.join("logs/update_receipts"))
+                    .filter(|path| Some(path) != previous_native_receipt.as_ref());
+            let rollback = match rollback_result {
+                Ok(()) => {
+                    movement.stage = "rolled-back".into();
+                    "rollback=pre-sha-and-launcher-restored-runnable".into()
+                }
+                Err(error) => format!("rollback-refused-debt={error}"),
+            };
             movement.changed = false;
             movement.ok = false;
-            movement.error = Some(format!(
-                "{}; rollback-refused-debt={rollback_error}",
-                movement.error.as_deref().unwrap_or("update-failed")
-            ));
-        } else {
-            movement.stage = "rolled-back".into();
-            movement.changed = false;
-            movement.ok = false;
-            movement.error = Some(format!(
-                "{}; rollback=pre-sha-and-launcher-restored-runnable",
-                movement.error.as_deref().unwrap_or("update-failed")
-            ));
+            movement.error = Some(format!("failed-stage={}; {cause}; {rollback}", stage.as_str()));
         }
     }
     movement.duration_ms = started.elapsed().as_millis();
     Ok(movement)
-}
-
-fn stage_from_error(error: &str, current: &str) -> String {
-    if error.contains("native-updater") || error.contains("live-retry") {
-        "native-update".into()
-    } else if error.contains("post-update")
-        || error.contains("target-or-descendant")
-        || error.contains("launch")
-    {
-        "post-update-proof".into()
-    } else {
-        current.to_owned()
-    }
 }
 
 fn snapshot_launchers(
