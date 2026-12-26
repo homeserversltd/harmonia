@@ -24,6 +24,7 @@
     "optional": [
       "--json",
       "--silenced",
+      "--all",
       "--debug"
     ],
     "fields": {
@@ -33,7 +34,11 @@
       },
       "--silenced": {
         "type": "boolean",
-        "meaning": "Restricts results to silenced proposals; by default both active and silenced proposals are included."
+        "meaning": "Lists only silenced proposals instead of the default active-only list. Cannot be combined with --all."
+      },
+      "--all": {
+        "type": "boolean",
+        "meaning": "Lists both active and silenced proposals. Cannot be combined with --silenced."
       },
       "--debug": {
         "type": "boolean",
@@ -49,10 +54,10 @@
     "payload_schema": "harmonia.config_proposals.feed.v1"
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/interactable/list (no .json); exact tokens are harmonia interactable list; optional flags are --json, --silenced, and global --debug.",
-    "admitted": "Public read-only projection of the existing proposal feed; it does not accept or execute proposals.",
-    "struck": "Reads the ledger without writing. Excludes proposals whose JSON key is already satisfied.",
-    "done": "Returns the filtered proposal feed as the receipt payload. --silenced selects only silenced items.",
+    "declared": "Tier 1 path commands/interactable/list (no .json); exact tokens are harmonia interactable list; optional flags are --json, --silenced, --all, and global --debug.",
+    "admitted": "Public read-only projection of the existing proposal feed; --silenced and --all are mutually exclusive.",
+    "struck": "Reads the ledger without writing; excludes proposals whose JSON key is already satisfied.",
+    "done": "Lists active proposals by default. Use --silenced for silenced only or --all for both; the flags cannot be combined.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.config_proposals.feed.v1 payload.",
     "home": "Public harmonia. File schema/commands/interactable/list.json; source src/bands/config-propose/catalog.rs; src/command_envelope/dispatch.rs."
   },

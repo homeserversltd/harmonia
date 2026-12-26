@@ -426,11 +426,23 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>, pretty: bool) ->
             let invocation = crate::invocation_face::staff_start();
             crate::ruyi_announce_value(Some(&invocation))
         },
-        "interactable/list" => crate::interactables::list_value(
-            (flag(&envelope, "silenced", "--silenced").and_then(Value::as_bool) == Some(true)).then_some(true)
-        ).and_then(|feed| serde_json::to_value(feed).map_err(|e| e.to_string())),
+        "interactable/list" => {
+            let silenced = flag(&envelope, "silenced", "--silenced").and_then(Value::as_bool) == Some(true);
+            let all = flag(&envelope, "all", "--all").and_then(Value::as_bool) == Some(true);
+            if silenced && all {
+                Err("interactable-list-conflicting-flags: --silenced and --all are mutually exclusive".into())
+            } else {
+                crate::interactables::list_value((!all).then_some(silenced))
+                    .and_then(|feed| serde_json::to_value(feed).map_err(|e| e.to_string()))
+            }
+        },
         "interactable/inspect" => target_id(&envelope).and_then(crate::interactables::inspect_value)
-            .and_then(|item| serde_json::to_value(item).map_err(|e| e.to_string())),
+            .and_then(|item| serde_json::to_value(item).map_err(|e| e.to_string()))
+            .map(|mut payload| {
+                // Inspect always answers the diff field; list and storage keep their existing shape.
+                if payload.get("diff").is_none() { payload["diff"] = Value::Null; }
+                payload
+            }),
         "interactable/silence" | "interactable/unsilence" => target_id(&envelope)
             .and_then(|id| crate::interactables::silence_value(id, transition == "interactable/silence")),
         "interactable/run" => match target_id(&envelope) {

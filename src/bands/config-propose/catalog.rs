@@ -86,25 +86,54 @@ pub(crate) struct Interactable {
     pub(crate) extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// Compare configuration by meaningful lines, not formatting noise. The score is
-/// the shared normalized-line set divided by the known-good/reference set.
+fn nonempty_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty())
+}
+
+fn substantive(line: &str) -> bool {
+    let section = line.strip_prefix('[').and_then(|name| name.strip_suffix(']'))
+        .is_some_and(|name| name.chars().any(char::is_alphabetic)
+            && !name.contains(['[', ']', ',', '"', '\'']));
+    !section && !line.starts_with(['#', ';']) && !line.starts_with("//")
+        && !line.chars().all(|c| c.is_whitespace() || c.is_ascii_punctuation())
+}
+
+fn config_key(line: &str) -> Option<&str> {
+    let end = line.find(|c: char| c == '=' || c == ':' || c.is_whitespace())?;
+    let (key, rest) = line.split_at(end);
+    let mut chars = key.bytes();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'));
+    let rest = rest.trim_start();
+    let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim_start();
+    (valid && !value.is_empty()).then_some(key)
+}
+
+/// Score overlap against substantive known-good lines, with key matching as a
+/// second signal when the reference has no more than five substantive lines.
 pub(crate) fn normalized_line_score(live: &str, reference: &str) -> f64 {
     use std::collections::BTreeSet;
-    let lines = |text: &str| -> BTreeSet<String> {
-        text.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()
-    };
-    let live = lines(live);
-    let reference = lines(reference);
-    let denominator = reference.len();
-    if denominator == 0 {
-        0.0
-    } else {
-        live.intersection(&reference).count() as f64 / denominator as f64
+    let mut reference_lines: Vec<_> = nonempty_lines(reference)
+        .filter(|line| substantive(line)).collect();
+    let substantive_count = reference_lines.len();
+    if substantive_count == 0 {
+        // A structural-only reference can still be compared by exact lines.
+        reference_lines.extend(nonempty_lines(reference));
     }
+    let reference: BTreeSet<_> = reference_lines.into_iter().collect();
+    if reference.is_empty() { return 0.0; }
+
+    let live: BTreeSet<_> = nonempty_lines(live)
+        .filter(|line| substantive_count == 0 || substantive(line)).collect();
+    let denominator = reference.len() as f64;
+    let exact = live.intersection(&reference).count() as f64 / denominator;
+    if !(1..=5).contains(&substantive_count) { return exact; }
+
+    let live_keys: BTreeSet<_> = live.into_iter().filter_map(config_key).collect();
+    let reference_keys: BTreeSet<_> = reference.into_iter().filter_map(config_key).collect();
+    // Keep unkeyed substantive lines in the denominator so one valid key
+    // cannot stand in for an otherwise unmatched reference.
+    exact.max(live_keys.intersection(&reference_keys).count() as f64 / denominator)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -257,11 +286,8 @@ pub(crate) fn silence_value(id: &str, silenced: bool) -> Result<Value, String> {
 }
 
 pub(crate) fn inspect_value(id: &str) -> Result<Interactable, String> {
-    let item = crate::ledger::load_proposal(id)?
-        .ok_or_else(|| format!("interactable-unknown-id {id}"))?;
-    item.diff.as_deref()
-        .ok_or_else(|| format!("interactable-diff-absent {id}"))?;
-    Ok(item)
+    crate::ledger::load_proposal(id)?
+        .ok_or_else(|| format!("interactable-unknown-id {id}"))
 }
 
 /// Execute one interactable and return its receipt without writing to stdout.
