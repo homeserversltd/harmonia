@@ -967,7 +967,12 @@ pub(crate) fn rolling_update_run(
                     Some("rollback-invocation-missing".to_owned()),
                 )
             };
-            let restores = restore_known_good_pointer_movements(&carrier, &effective_receipt_dir);
+            let restores = if skip_rollback {
+                // Safe module writes stand, so their known-good pointers stand too.
+                Vec::new()
+            } else {
+                restore_known_good_pointer_movements(&carrier, &effective_receipt_dir)
+            };
             let pointer_errors = pointer_restore_errors(&restores);
             finish_shadow_rollback(&mut rollback_error, &pointer_errors);
             if let Some(rollback_error) = rollback_error.as_ref() {

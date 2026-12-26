@@ -700,6 +700,11 @@ fn rollback_has_pending_pointer_column(connection: &Connection) -> Result<bool, 
         [], |row| row.get(0)).map_err(database_error)
 }
 
+fn rollback_has_service_identity(connection: &Connection) -> Result<bool, String> {
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('rollback_service') WHERE name='main_pid')",
+        [], |row| row.get(0)).map_err(database_error)
+}
+
 fn rollback_insert_roots(connection: &Connection, run_id: &str, rows: &RollbackRows, building: bool) -> Result<(), String> {
     let mut insert_root = connection.prepare("INSERT INTO rollback_root(run_id,path,member,building) VALUES (?1,?2,?3,?4)").map_err(database_error)?;
     for (path, member) in &rows.roots {
@@ -730,6 +735,10 @@ pub(crate) fn rollback_begin(run_id: &str, rows: &RollbackRows, services: &[crat
         if !rollback_has_pending_pointer_column(connection)? {
             connection.execute_batch("ALTER TABLE rollback_pointer ADD COLUMN pending_to_run_id TEXT;").map_err(database_error)?;
         }
+        if !services.is_empty() && !rollback_has_service_identity(connection)? {
+            connection.execute_batch("ALTER TABLE rollback_service ADD COLUMN main_pid INTEGER;
+                ALTER TABLE rollback_service ADD COLUMN exec_main_start_timestamp_monotonic INTEGER;").map_err(database_error)?;
+        }
         // With no press, these can only be orphaned rows. Leave the table pages and schema in place.
         for table in ["rollback_root", "rollback_node", "rollback_service", "rollback_pointer"] {
             connection.execute(&format!("DELETE FROM {table} WHERE EXISTS(SELECT 1 FROM {table})"), []).map_err(database_error)?;
@@ -738,7 +747,8 @@ pub(crate) fn rollback_begin(run_id: &str, rows: &RollbackRows, services: &[crat
             params![run_id, std::process::id(), crate::atoms::attest::convergence_receipts::current_process_start_ticks()]).map_err(database_error)?;
         rollback_insert_roots(connection, run_id, rows, false)?;
         for service in services {
-            connection.execute("INSERT INTO rollback_service(run_id,name,user,target_user,enabled,active) VALUES (?1,?2,?3,?4,?5,?6)", params![run_id,service.name,service.user,service.target_user,service.enabled,service.active]).map_err(database_error)?;
+            connection.execute("INSERT INTO rollback_service(run_id,name,user,target_user,enabled,active,main_pid,exec_main_start_timestamp_monotonic) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![run_id,service.name,service.user,service.target_user,service.enabled,service.active,service.main_pid,service.exec_main_start_timestamp_monotonic]).map_err(database_error)?;
         }
         Ok(())
     })
@@ -871,8 +881,17 @@ pub(crate) fn rollback_rows(run_id: &str) -> Result<(
     let roots = query.query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
     let mut query = connection.prepare("SELECT path,kind,mode,uid,gid,sha256,link FROM rollback_node WHERE run_id=?1").map_err(database_error)?;
     let nodes = query.query_map([run_id], |r| Ok(RollbackNodeRow { path:r.get(0)?,kind:r.get(1)?,mode:r.get(2)?,uid:r.get(3)?,gid:r.get(4)?,sha256:r.get(5)?,link:r.get(6)? })).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
-    let mut query = connection.prepare("SELECT name,user,target_user,enabled,active FROM rollback_service WHERE run_id=?1").map_err(database_error)?;
-    let services = query.query_map([run_id], |r| Ok(crate::atoms::ask::change_unit::ServiceStateSnapshot { name:r.get(0)?,user:r.get(1)?,target_user:r.get(2)?,enabled:r.get(3)?,active:r.get(4)? })).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
+    // An older held press is recovered before the additive writer migration.
+    let service_sql = if rollback_has_service_identity(&connection)? {
+        "SELECT name,user,target_user,enabled,active,main_pid,exec_main_start_timestamp_monotonic FROM rollback_service WHERE run_id=?1"
+    } else {
+        "SELECT name,user,target_user,enabled,active,NULL,NULL FROM rollback_service WHERE run_id=?1"
+    };
+    let mut query = connection.prepare(service_sql).map_err(database_error)?;
+    let services = query.query_map([run_id], |r| Ok(crate::atoms::ask::change_unit::ServiceStateSnapshot {
+        name: r.get(0)?, user: r.get(1)?, target_user: r.get(2)?, enabled: r.get(3)?, active: r.get(4)?,
+        main_pid: r.get(5)?, exec_main_start_timestamp_monotonic: r.get(6)?, needs_reload: false,
+    })).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
     let pointers = if rollback_table_exists(&connection, "rollback_pointer")? {
         // A dead press from an older engine must be readable before migration.
         let sql = if rollback_has_pending_pointer_column(&connection)? {

@@ -1635,19 +1635,36 @@ pub(crate) fn snapshot_services(plan: &UpdatePlan) -> Result<Vec<ServiceStateSna
 }
 pub(crate) fn restore_services(states: &[ServiceStateSnapshot], key: &InvocationKey) -> Result<(), String> {
     let mut errors = Vec::new();
+    let mut scopes = BTreeMap::<_, Vec<_>>::new();
     for sealed in states {
-        let result = (|| {
-            let observed = crate::atoms::ask::change_unit::snapshot_service_state(
-                &sealed.name,
-                sealed.user,
-                sealed.target_user.as_deref(),
-            )?;
-            if observed.enabled != sealed.enabled || observed.active != sealed.active {
-                crate::atoms::r#do::change_unit::restore_service_state(*key, sealed)?;
+        let observed = match crate::atoms::ask::change_unit::snapshot_service_state(
+            &sealed.name, sealed.user, sealed.target_user.as_deref(),
+        ) {
+            Ok(observed) => observed,
+            Err(error) => {
+                errors.push(format!("{}: {error}", sealed.name));
+                continue;
             }
-            Ok::<(), String>(())
-        })();
-        if let Err(error) = result { errors.push(format!("{}: {error}", sealed.name)); }
+        };
+        let restart = sealed.active && (observed.process_changed_from(sealed) || observed.needs_reload);
+        if observed.enabled != sealed.enabled || observed.active != sealed.active || restart || observed.needs_reload {
+            let target_user = sealed.target_user.as_deref().filter(|name| !name.trim().is_empty());
+            let scope = (sealed.user, if sealed.user { target_user } else { None });
+            scopes.entry(scope).or_default().push((sealed, restart));
+        }
+    }
+    for ((user, target_user), services) in scopes {
+        // Files have already been restored. Never start/restart from a stale
+        // unit cache, and do not repeat the reload for each unit in this scope.
+        if let Err(error) = crate::atoms::r#do::change_unit::restore_daemon_reload(*key, user, target_user) {
+            errors.push(format!("systemd-rollback-scope user={user} target={target_user:?}: {error}"));
+            continue;
+        }
+        for (sealed, restart) in services {
+            if let Err(error) = crate::atoms::r#do::change_unit::restore_service_state(*key, sealed, restart) {
+                errors.push(format!("{}: {error}", sealed.name));
+            }
+        }
     }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }

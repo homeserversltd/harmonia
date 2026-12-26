@@ -133,12 +133,14 @@ pub(crate) fn run_dns_record(
     }
     let invocation =
         invocation.ok_or_else(|| "dns-record-systemd-invocation-key-missing".to_string())?;
+    let backup_stamp = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("dns-record-backup-clock-failed: {error}"))?.as_nanos();
     let backup = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("interactables-backups")
         .join(&item.id)
-        .join(format!("{}-{backup_filename}", now_seconds()));
+        .join(format!("{backup_stamp}-{backup_filename}"));
     let projection = match crate::tools::files::internal_project_strike(Some(invocation), crate::tools::files::ProjectionRequest {
         target: &target,
         desired_bytes: &candidate,
@@ -156,6 +158,9 @@ pub(crate) fn run_dns_record(
         }
     };
     receipt["projectio"] = serde_json::to_value(&projection).map_err(|e| e.to_string())?;
+    receipt["target"] = serde_json::json!(target);
+    receipt["backup_path"] = serde_json::json!(projection.backup_path);
+    let rollback = super::accept::ConfigFileRollback::from_projection(projection, metadata);
     let reload = crate::tools::systemd::internal_reload_unit_enveloped(
         Some(invocation), dns_reload_unit, 30,
     ).map_err(|error| {
@@ -166,24 +171,49 @@ pub(crate) fn run_dns_record(
         } else {
             error
         }
-    })?;
-    receipt["reload"] = serde_json::json!({"ok": reload.ok, "code": reload.code,
-        "stdout": reload.stdout, "stderr": reload.stderr});
-    receipt["ok"] = serde_json::json!(reload.ok);
+    });
+    let failure = match reload {
+        Ok(reload) => {
+            receipt["reload"] = serde_json::json!({"ok": reload.ok, "code": reload.code,
+                "stdout": reload.stdout, "stderr": reload.stderr});
+            (!reload.ok).then(|| "dns-record-reload-failed".to_owned())
+        }
+        Err(error) => {
+            receipt["reload"] = serde_json::json!({"ok": false, "error": error});
+            Some(error)
+        }
+    };
+    if let Some(mut error) = failure {
+        match rollback.restore(target, Some(invocation)) {
+            Ok(()) => {
+                let recovery = crate::tools::systemd::internal_reload_unit_enveloped(Some(invocation), dns_reload_unit, 30);
+                let recovery = match recovery {
+                    Ok(result) => serde_json::json!({"ok": result.ok, "code": result.code, "stderr": result.stderr}),
+                    Err(error) => serde_json::json!({"ok": false, "error": error}),
+                };
+                let ok = recovery["ok"].as_bool() == Some(true);
+                receipt["rollback"] = serde_json::json!({"ok": ok, "file_restored": true, "reload": recovery});
+                if !ok { error.push_str("; rollback-systemd-failed"); }
+            }
+            Err(restore_error) => {
+                receipt["rollback"] = serde_json::json!({"ok": false, "error": restore_error});
+                error.push_str(&format!("; rollback-failed: {restore_error}"));
+            }
+        }
+        receipt["first_missing_signal"] = serde_json::json!(error);
+        if let Err(persist_error) = persist_dns_receipt(path, feed, &receipt) {
+            error.push_str(&format!("; dns-record-receipt-write-failed: {persist_error}"));
+        }
+        return Ok(ActionOutcome::value_failure(receipt, error));
+    }
+    receipt["ok"] = serde_json::Value::Bool(true);
     if let Ok(seat) = &crate::atoms::ask::mint_seats::interactables_at_start().dns_record_receipt {
         seat.validate(&receipt)?;
     }
-    let intent = if reload.ok {
-        crate::bands::config_propose::FeedPersistenceIntent::Remove {
-            ids: [item.id.clone()].into_iter().collect(),
-            receipts: vec![receipt.clone()],
-        }
-    } else {
-        crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
+    let intent = crate::bands::config_propose::FeedPersistenceIntent::Remove {
+        ids: [item.id.clone()].into_iter().collect(),
+        receipts: vec![receipt.clone()],
     };
     crate::bands::config_propose::persist_feed_with_intent(path, intent)?;
-    if !reload.ok {
-        return Ok(ActionOutcome::value_failure(receipt, "dns-record-reload-failed"));
-    }
     ActionOutcome::receipt(receipt, true, None)
 }

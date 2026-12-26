@@ -50,25 +50,51 @@ fn systemctl_program() -> String {
     "/usr/bin/systemctl".into()
 }
 
+pub(crate) fn restore_daemon_reload(
+    invocation: InvocationKey,
+    user: bool,
+    target_user: Option<&str>,
+) -> Result<(), String> {
+    use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+    let mut envelope = AtomEnvelope::for_active_press(
+        "systemd-rollback-daemon-reload", serde_json::json!({"user": user, "target_user": target_user}), true,
+    );
+    envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+        crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-rollback-daemon-reload", ""));
+    let reloaded = std::cell::Cell::new(false);
+    let outcome = crate::atoms::comparison::execute_envelope_once(
+        &mut envelope, Some(&invocation),
+        || Ok(serde_json::json!({"reloaded": reloaded.get()})),
+        |observed| Ok(if observed["reloaded"].as_bool() == Some(true) { CompareOutcome::Current } else { CompareOutcome::Different }),
+        |_| Ok(serde_json::Value::Null), |_, _| Ok(None),
+        |authorization, key, _, _, _| {
+            let result = unit_change_scoped_inner(&authorization, *key, "", UnitVerb::DaemonReload, user, target_user, 30)?;
+            if !result.ok {
+                return Err(format!("systemd-rollback-daemon-reload-failed: {}", result.stderr.trim()));
+            }
+            reloaded.set(true);
+            Ok(serde_json::Value::Null)
+        },
+        |_, _, _| Ok(()),
+    )?;
+    if outcome != CompareOutcome::Different {
+        return Err(format!("systemd-rollback-daemon-reload-not-executed: {outcome:?}"));
+    }
+    Ok(())
+}
+
 pub(crate) fn restore_service_state(
     invocation: InvocationKey,
     state_before: &crate::atoms::ask::change_unit::ServiceStateSnapshot,
+    restart: bool,
 ) -> Result<(), String> {
-    let before = crate::atoms::ask::change_unit::snapshot_service_state(
-        &state_before.name,
-        state_before.user,
-        state_before.target_user.as_deref(),
-    )?;
-    let needs_enabled = before.enabled != state_before.enabled;
-    let needs_active = before.active != state_before.active;
-    if !needs_enabled && !needs_active {
-        return Ok(());
-    }
+    use crate::atoms::ask::change_unit::ServiceStateSnapshot;
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "systemd-state-restore", serde_json::json!({"unit": state_before.name}), true,
     );
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp("", crate::deeds::active_module_id().as_deref().unwrap_or(""),
         crate::deeds::active_step_id().as_deref().unwrap_or(""), "systemd", "systemd-state-restore", ""));
+    let restarted = std::cell::Cell::new(false);
     let result = crate::atoms::comparison::execute_envelope_once(
         &mut envelope, Some(&invocation),
         || {
@@ -77,10 +103,13 @@ pub(crate) fn restore_service_state(
                 state_before.user,
                 state_before.target_user.as_deref(),
             )?;
-            Ok(serde_json::json!({"enabled": observed.enabled, "active": observed.active}))
+            serde_json::to_value(observed).map_err(|error| error.to_string())
         },
         |observed| {
-            Ok(if observed["enabled"].as_bool() == Some(state_before.enabled) && observed["active"].as_bool() == Some(state_before.active) {
+            Ok(if observed["enabled"].as_bool() == Some(state_before.enabled)
+                && observed["active"].as_bool() == Some(state_before.active)
+                && (!restart || restarted.get())
+            {
                 crate::atoms::envelope::CompareOutcome::Current
             } else {
                 crate::atoms::envelope::CompareOutcome::Different
@@ -124,8 +153,10 @@ pub(crate) fn restore_service_state(
                     ));
                 }
             }
-            if observed["active"].as_bool() != Some(state_before.active) {
-                let verb = if state_before.active {
+            if restart || observed["active"].as_bool() != Some(state_before.active) {
+                let verb = if restart {
+                    UnitVerb::Restart
+                } else if state_before.active {
                     UnitVerb::Start
                 } else {
                     UnitVerb::Stop
@@ -156,6 +187,16 @@ pub(crate) fn restore_service_state(
                         state_before.name
                     ));
                 }
+                if restart {
+                    let before: ServiceStateSnapshot = serde_json::from_value(observed.clone())
+                        .map_err(|error| error.to_string())?;
+                    let had_process = before.main_pid.unwrap_or(0) != 0
+                        || before.exec_main_start_timestamp_monotonic.unwrap_or(0) != 0;
+                    if had_process && !readback.process_changed_from(&before) {
+                        return Err(format!("systemd-state-restore-restart-not-observed-{}", state_before.name));
+                    }
+                    restarted.set(true);
+                }
             }
             Ok(serde_json::Value::Null)
         },
@@ -167,7 +208,9 @@ pub(crate) fn restore_service_state(
         state_before.user,
         state_before.target_user.as_deref(),
     )?;
-    if final_state.enabled != state_before.enabled || final_state.active != state_before.active {
+    if final_state.enabled != state_before.enabled || final_state.active != state_before.active
+        || (restart && !restarted.get())
+    {
         return Err(format!(
             "systemd-state-restore-final-mismatch-{}",
             state_before.name

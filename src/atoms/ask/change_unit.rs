@@ -31,13 +31,28 @@ fn is_syntactic_unit_basename(unit: &str) -> bool {
         && !unit.chars().any(char::is_whitespace)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ServiceStateSnapshot {
     pub name: String,
     pub user: bool,
     pub target_user: Option<String>,
     pub enabled: bool,
     pub active: bool,
+    #[serde(default)]
+    pub main_pid: Option<u64>,
+    #[serde(default)]
+    pub exec_main_start_timestamp_monotonic: Option<u64>,
+    #[serde(default)]
+    pub needs_reload: bool,
+}
+
+impl ServiceStateSnapshot {
+    pub(crate) fn process_changed_from(&self, before: &Self) -> bool {
+        [
+            self.main_pid.zip(before.main_pid),
+            self.exec_main_start_timestamp_monotonic.zip(before.exec_main_start_timestamp_monotonic),
+        ].into_iter().flatten().any(|(observed, sealed)| observed != sealed)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1026,12 +1041,32 @@ pub(crate) fn snapshot_service_state(
     if observation.enabled.is_none() || observation.active.is_none() {
         return Err(format!("systemd-state-readback-failed-{name}"));
     }
+    let active = matches!(observation.active.as_deref(), Some("active" | "reloading"));
+    let process = systemctl("service-process-identity", name, user, target_user, 30);
+    if active && name.ends_with(".service") && !process.ok {
+        return Err(format!("systemd-process-readback-failed-{name}: {}", process.stderr.trim()));
+    }
+    let property = |name: &str| {
+        if !process.ok { return None; }
+        process.stdout.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            if key == name { value.trim().parse::<u64>().ok() } else { None }
+        })
+    };
+    let main_pid = property("MainPID");
+    let exec_main_start_timestamp_monotonic = property("ExecMainStartTimestampMonotonic");
+    if active && name.ends_with(".service") && main_pid.is_none() && exec_main_start_timestamp_monotonic.is_none() {
+        return Err(format!("systemd-process-identity-missing-{name}"));
+    }
     Ok(ServiceStateSnapshot {
         name: name.to_string(),
         user,
         target_user: target_user.map(str::to_string),
         enabled: observation.enabled.as_deref() == Some("enabled"),
-        active: observation.active.as_deref() == Some("active"),
+        active,
+        main_pid,
+        exec_main_start_timestamp_monotonic,
+        needs_reload: observation.needs_reload.as_deref() == Some("yes"),
     })
 }
 
@@ -1076,6 +1111,15 @@ pub(crate) fn systemctl(
                 service.to_string(),
             ]);
         }
+        // Keep names: systemctl emits properties in manager order, which need
+        // not be the order of the -p list.
+        "service-process-identity" => args.extend([
+            "show".to_string(),
+            "--property=MainPID,ExecMainStartTimestampMonotonic".to_string(),
+            "--all".to_string(),
+            "--".to_string(),
+            service.to_string(),
+        ]),
         "is-active-probe" => {
             args.extend(["is-active".to_string(), service.to_string()]);
         }

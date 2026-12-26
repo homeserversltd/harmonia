@@ -254,6 +254,93 @@ struct ConfigActContinuation {
     active_lane: Option<String>,
 }
 
+pub(super) struct ConfigFileRollback {
+    postimage_sha256: String,
+    backup: Option<(PathBuf, String, std::fs::Metadata)>,
+}
+
+impl ConfigFileRollback {
+    pub(super) fn from_projection(projection: crate::tools::files::ProjectionReceipt, before: std::fs::Metadata) -> Self {
+        Self {
+            postimage_sha256: projection.target_sha256,
+            backup: Some((projection.backup_path, projection.before_sha256, before)),
+        }
+    }
+
+    fn read_regular(path: &Path) -> Result<(Vec<u8>, std::fs::Metadata), String> {
+        let read = || -> std::io::Result<_> {
+            let mut file = crate::atoms::ask::open_read_only_with_flags(path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() {
+                return Err(std::io::Error::other("not a regular file"));
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok((bytes, metadata))
+        };
+        read().map_err(|error| format!("config-rollback-read-failed {}: {error}", path.display()))
+    }
+
+    pub(super) fn restore(&self, target: &Path, key: Option<&crate::atoms::r#do::InvocationKey>) -> Result<(), String> {
+        use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
+        let mut envelope = AtomEnvelope::for_active_press(
+            "config-acceptance-restore", serde_json::json!({"target": target}), true,
+        );
+        envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
+            "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
+            crate::deeds::active_step_id().as_deref().unwrap_or(""), "files", "config-acceptance-restore", "",
+        ));
+        let verified = std::cell::Cell::new(false);
+        let outcome = crate::atoms::comparison::execute_envelope_once(
+            &mut envelope, key,
+            || Ok(serde_json::json!({"restored": verified.get()})),
+            |observed| Ok(if observed["restored"].as_bool() == Some(true) { CompareOutcome::Current } else { CompareOutcome::Different }),
+            |_| Ok(Value::Null), |_, _| Ok(None),
+            |authorization, invocation, _, _, _| {
+                // Backups contain bytes, not the original ownership and mode.
+                let preimage = self.backup.as_ref().map(|(backup_path, before_sha, metadata)| {
+                    let (bytes, _) = Self::read_regular(backup_path)?;
+                    if format!("{:x}", Sha256::digest(&bytes)) != *before_sha {
+                        return Err(format!("config-rollback-backup-changed {}", backup_path.display()));
+                    }
+                    Ok((bytes, metadata))
+                }).transpose()?;
+                let (current, _) = Self::read_regular(target)?;
+                if format!("{:x}", Sha256::digest(&current)) != self.postimage_sha256 {
+                    return Err(format!("config-rollback-target-changed {}", target.display()));
+                }
+                if let Some((bytes, metadata)) = preimage {
+                    let mode = metadata.mode() & 0o7777;
+                    crate::tools::files::internal_file_write(&authorization, *invocation, target, &bytes,
+                        crate::tools::files::FileWriteOptions { write_bytes: true, mode: Some(mode),
+                            uid: Some(metadata.uid()), gid: Some(metadata.gid()), backup_to: None })?;
+                    let (after, restored) = Self::read_regular(target)?;
+                    if after != bytes || restored.mode() & 0o7777 != mode
+                        || restored.uid() != metadata.uid() || restored.gid() != metadata.gid()
+                    {
+                        return Err(format!("config-rollback-readback-mismatch {}", target.display()));
+                    }
+                } else {
+                    // Compiled-absent proposals have no backup; restore absence.
+                    crate::tools::files::internal_remove_file(&authorization, *invocation, target)?;
+                    match crate::atoms::ask::nofollow_metadata(target) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                        _ => return Err(format!("config-rollback-absence-not-verified {}", target.display())),
+                    }
+                }
+                crate::atoms::touch::record_lane(target, "interactable");
+                verified.set(true);
+                Ok(serde_json::json!({"restored": true}))
+            },
+            |_, _, _| Ok(()),
+        )?;
+        if outcome != CompareOutcome::Different {
+            return Err(format!("config-rollback-not-executed: {outcome:?}"));
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn run_file_config_proposal(
     path: &Path,
     proposal_id: &str,
@@ -286,26 +373,90 @@ pub(crate) fn run_file_config_proposal(
         {
             return Err("config-acceptance-owner-invocation-required".into());
         }
-        let receipt = accept_config_file_locked(connection, path, &item, invocation.and_then(crate::Invocation::key))?;
-        Ok(Some((receipt, continuation)))
+        let (receipt, rollback) = accept_config_file_locked(path, &item, invocation.and_then(crate::Invocation::key))?;
+        Ok(Some((item, receipt, rollback, continuation)))
     })?;
-    let Some((mut receipt, continuation)) = accepted else {
+    let Some((item, mut receipt, rollback, continuation)) = accepted else {
         return Ok(ActionOutcome::no_output());
     };
-    let mut failed_step = None;
-    if let Some(continuation) =
-        continuation.filter(|continuation| !continuation.steps.is_empty())
-    {
-        let (acts, failure) = run_config_act_continuation(
-            &continuation,
-            invocation.and_then(crate::Invocation::key),
-        );
-        receipt["module_acts"] = Value::Array(acts);
-        failed_step = failure;
-        if failed_step.is_some() { receipt["ok"] = Value::Bool(false); }
+    let key = invocation.and_then(crate::Invocation::key);
+    let continuation = continuation.filter(|continuation| !continuation.steps.is_empty());
+    let (acts, failed_step) = continuation.as_ref()
+        .map(|continuation| run_config_act_continuation(continuation, key)).unwrap_or_default();
+    if continuation.is_some() {
+        receipt["module_acts"] = Value::Array(acts.clone());
     }
-    let error = failed_step.map(|step_id| format!("config-acceptance-module-act-failed step_id={step_id}"));
-    ActionOutcome::receipt(receipt, true, error)
+    let settlement = if let Some(step_id) = failed_step {
+        Err(format!("config-acceptance-module-act-failed step_id={step_id}"))
+    } else {
+        crate::ledger::with_proposal_transaction(|connection| {
+            let pending = crate::ledger::load_proposal_on(connection, proposal_id)?
+                .ok_or("interactable-acceptance-proposal-no-longer-pending")?;
+            if serde_json::to_value(&pending).map_err(|error| error.to_string())?
+                != serde_json::to_value(&item).map_err(|error| error.to_string())?
+            {
+                return Err("interactable-acceptance-proposal-changed".into());
+            }
+            let receipts = if item.extra.contains_key("json_key_proposal")
+                || item.extra.get("compiled_target_absent").and_then(Value::as_bool) == Some(true)
+            {
+                Vec::new()
+            } else {
+                vec![serde_json::json!({
+                    "schema": "harmonia.config_state.receipt.v1", "config_state": "interactable",
+                    "id": item.id, "target": item.target_path, "reference_id": item.reference_source_path,
+                    "score": item.recognition_score, "actuator": receipt.clone(),
+                })]
+            };
+            if !crate::bands::config_propose::resolve_config_proposal_locked(connection, proposal_id, receipts)? {
+                return Err("interactable-acceptance-proposal-no-longer-pending".into());
+            }
+            Ok(())
+        })
+    };
+    if let Err(mut error) = settlement {
+        receipt["ok"] = Value::Bool(false);
+        receipt["has_run"] = Value::Bool(false);
+        if let Some(rollback) = rollback {
+            let restored = item.target_path.as_deref().ok_or("interactable-target-path-absent".to_string())
+                .and_then(|target| rollback.restore(target, key));
+            match restored {
+                Ok(()) => {
+                    receipt["rollback"] = serde_json::json!({"ok": true, "file_restored": true});
+                    if let Some(continuation) = &continuation {
+                        let recovery = restore_config_systemd(continuation, &acts, key);
+                        if recovery.iter().any(|act| act["ok"].as_bool() == Some(false)) {
+                            error.push_str("; rollback-systemd-failed");
+                            receipt["rollback"]["ok"] = Value::Bool(false);
+                        }
+                        receipt["rollback"]["systemd"] = Value::Array(recovery);
+                    }
+                }
+                Err(restore_error) => {
+                    receipt["rollback"] = serde_json::json!({"ok": false, "error": restore_error});
+                    error.push_str(&format!("; rollback-failed: {restore_error}"));
+                }
+            }
+        }
+        receipt["first_missing_signal"] = serde_json::json!(error);
+        return ActionOutcome::receipt(receipt, true, Some(error));
+    }
+    ActionOutcome::receipt(receipt, true, None)
+}
+
+fn restore_config_systemd(
+    continuation: &ConfigActContinuation,
+    acts: &[Value],
+    key: Option<&crate::atoms::r#do::InvocationKey>,
+) -> Vec<Value> {
+    // Reapply only systemd steps that could have loaded the rejected bytes.
+    // In particular, do not replay generic command or staff acts as rollback.
+    continuation.steps.iter().zip(acts)
+        .filter(|(step, act)| step.tool == "systemd" && act["executed"].as_bool() != Some(false))
+        .map(|(step, _)| match crate::atoms::systemd::execute_after_config_acceptance(step, key) {
+            Ok(outcome) => serde_json::json!({"step_id": step.step_id, "ok": outcome.ok, "message": outcome.message}),
+            Err(error) => serde_json::json!({"step_id": step.step_id, "ok": false, "error": error}),
+        }).collect()
 }
 
 fn prepare_config_act_continuation(
@@ -652,13 +803,12 @@ fn run_config_act_continuation(
 }
 
 fn accept_config_file_locked(
-    connection: &rusqlite::Connection,
     path: &Path,
     item: &Interactable,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<ConfigFileRollback>), String> {
     if item.extra.contains_key("json_key_proposal") {
-        return json_key::accept_locked(connection, path, item, invocation);
+        return json_key::accept_locked(path, item, invocation);
     }
     let path = path.to_path_buf();
     let backup_root = path
@@ -684,7 +834,7 @@ fn accept_config_file_locked(
         .ok_or_else(|| format!("interactable-reference-source-row-absent {}", item.id))?;
     let reference_mode = 0o644;
     let reference_sha256 = format!("{:x}", Sha256::digest(&desired_bytes));
-    let mut receipt = if compiled_target_absent {
+    let (mut receipt, rollback) = if compiled_target_absent {
         if item.live_sha.is_some()
             || item
                 .reference_sha
@@ -772,7 +922,7 @@ fn accept_config_file_locked(
                 witness: crate::tools::files::projection_owner(operator_hand()),
             },
         )?;
-        serde_json::json!({
+        let receipt = serde_json::json!({
             "schema": "harmonia.interactables.hard_stamp.receipt.v1",
             "ok": true,
             "id": item.id.clone(),
@@ -786,7 +936,8 @@ fn accept_config_file_locked(
             "reference_source": item.reference_source_path.clone(),
             "compiled_target_absent": true,
             "changed": true,
-        })
+        });
+        (receipt, ConfigFileRollback { postimage_sha256: projectio_receipt.target_sha256, backup: None })
     } else {
         let target_metadata = crate::atoms::ask::nofollow_metadata(target_path).map_err(|error| {
             format!(
@@ -846,7 +997,7 @@ fn accept_config_file_locked(
             backup_path: &backup,
             witness: crate::tools::files::projection_owner(operator_hand()),
         }, &preimage, &preimage_metadata)?;
-        serde_json::json!({
+        let receipt = serde_json::json!({
             "schema": "harmonia.interactables.hard_stamp.receipt.v1",
             "ok": true,
             "id": item.id.clone(),
@@ -859,31 +1010,12 @@ fn accept_config_file_locked(
             "target": item.target_path.clone(),
             "reference_source": item.reference_source_path.clone(),
             "changed": true,
-        })
+        });
+        (receipt, ConfigFileRollback::from_projection(projectio_receipt, preimage_metadata))
     };
     receipt["has_run"] = serde_json::Value::Bool(true);
     receipt["config_state"] = serde_json::Value::String("interactable".into());
-    let receipts = if compiled_target_absent {
-        Vec::new()
-    } else {
-        vec![serde_json::json!({
-            "schema": "harmonia.config_state.receipt.v1",
-            "config_state": "interactable",
-            "id": item.id,
-            "target": item.target_path,
-            "reference_id": item.reference_source_path,
-            "score": item.recognition_score,
-            "actuator": receipt.clone(),
-        })]
-    };
-    if !crate::bands::config_propose::resolve_config_proposal_locked(
-        connection,
-        &item.id,
-        receipts,
-    )? {
-        return Err("interactable-acceptance-proposal-no-longer-pending".into());
-    }
-    Ok(receipt)
+    Ok((receipt, Some(rollback)))
 }
 
 

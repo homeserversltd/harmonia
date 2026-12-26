@@ -469,11 +469,10 @@ pub(crate) fn propose(
 /// The shared Config acceptance path holds its proposal transaction for this act.
 /// Return evidence to that path so it can run the owning module continuation.
 pub(super) fn accept_locked(
-    connection: &rusqlite::Connection,
     path: &Path,
     item: &Interactable,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<super::accept::ConfigFileRollback>), String> {
     let marker: Marker = serde_json::from_value(
         item.extra
             .get(MARKER)
@@ -540,6 +539,7 @@ pub(super) fn accept_locked(
         return Err("json-key-proposal-preimage-stale".into());
     }
     let mut backup_path = None;
+    let mut rollback = None;
     if changed {
         let bytes = document.edit(&marker.key, step.args.get("value"))?;
         let (reread, current_metadata) = read_regular(target, "json-key-target")?;
@@ -588,7 +588,8 @@ pub(super) fn accept_locked(
             &metadata,
         )?;
         // Do not serialize Projectio::Receipt: it contains struck_bytes.
-        backup_path = Some(struck.backup_path);
+        backup_path = Some(struck.backup_path.clone());
+        rollback = Some(super::accept::ConfigFileRollback::from_projection(struck, metadata.clone()));
     }
     let (readback, _) = observe(target)?;
     let after = KeyState::of(readback.object.get(&marker.key));
@@ -611,9 +612,8 @@ pub(super) fn accept_locked(
         return Err("json-key-unowned-values-readback-mismatch".into());
     }
     let untouched_keys: Vec<_> = before_other.keys().cloned().collect();
-    crate::bands::config_propose::resolve_config_proposal_locked(connection, &item.id, Vec::new())?;
     // Receipts go home; no completed receipt or value is cached in the feed.
-    Ok(json!({"schema":"harmonia.interactables.hard_stamp.receipt.v1",
+    Ok((json!({"schema":"harmonia.interactables.hard_stamp.receipt.v1",
         "ok":true,"id":item.id,"kind":"hard-stamp","config_state":"interactable",
         "target":target,"key":marker.key,
         "changed":changed,"has_run":true,"formatting_preserved":formatting_preserved,
@@ -621,5 +621,5 @@ pub(super) fn accept_locked(
         "untouched_keys":untouched_keys,"untouched_key_count":untouched_keys.len(),
         "formatting_scope":"outside-owned-value","backup_path":backup_path,
         "mode":metadata.mode() & 0o7777,"uid":metadata.uid(),"gid":metadata.gid(),
-        "first_missing_signal":"none"}))
+        "first_missing_signal":"none"}), rollback))
 }

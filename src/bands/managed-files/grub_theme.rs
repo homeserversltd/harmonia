@@ -345,8 +345,13 @@ fn atomic_copy_tree(source: &Path, target: &Path, name: &str, invocation: Option
             rename(target, &backup, false, true, invocation).map_err(|e| format!("grub-theme-backup-failed:{e}"))?;
         }
         if let Err(error) = rename(&staged_tree, target, true, false, invocation) {
-            if had_prior { let _ = rename(&backup, target, true, false, invocation); }
-            return Err(format!("grub-theme-promote-failed:{error}"));
+            let mut error = format!("grub-theme-promote-failed:{error}");
+            if had_prior {
+                if let Err(rollback) = rename(&backup, target, true, false, invocation) {
+                    error.push_str(&format!("; rollback-failed:{rollback}"));
+                }
+            }
+            return Err(error);
         }
         if had_prior { remove_scratch(&backup, invocation).map_err(|e| format!("grub-theme-prior-remove-failed:{e}"))?; }
         Ok(())
