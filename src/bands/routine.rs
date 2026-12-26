@@ -388,6 +388,10 @@ fn collect_routine_receipts(child_dir: &Path) -> Result<Vec<Value>, String> {
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|v| v.to_str()) == Some("json"))
         .filter(|p| p.file_name().and_then(|v| v.to_str()) != Some("routine-child.json"))
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(b".projectio-"))
+        })
         .collect::<Vec<_>>();
     paths.sort();
     paths

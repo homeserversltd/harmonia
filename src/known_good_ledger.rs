@@ -342,6 +342,12 @@ pub(crate) fn read_history(root: &Path, surface: &str) -> Result<Vec<KnownGoodRu
     let mut history = Vec::new();
     for entry in entries {
         let path = entry.map_err(|e| e.to_string())?.path();
+        if path
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b".projectio-"))
+        {
+            continue;
+        }
         if path.extension().and_then(|v| v.to_str()) == Some("json") {
             let identity = path
                 .file_stem()
