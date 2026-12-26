@@ -17,6 +17,17 @@ pub(crate) fn run(
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<ModuleExecution, String> {
+    let _engine_lock = crate::ensure_press_engine_lock(apply)?;
+    let generation_one = apply && self_update_reexec_guard_active();
+    let preflight_dir = receipt_dir.join("engine-preflight");
+    if generation_one {
+        // Validate before any acquisition, build, proof child or promotion.
+        let check = crate::atoms::attest::prepare_receipt_parent(&preflight_dir)
+            .and_then(|()| read_self_update_reexec_handoff(&preflight_dir));
+        if let Err(signal) = check {
+            return Err(refuse_generation_one(&preflight_dir, invocation, &signal));
+        }
+    }
     let _content_prior_head_guard = crate::receipts::ContentPriorHeadGuard::enter();
     clear_content_prior_head();
     #[cfg(feature = "test-facade")]
@@ -27,10 +38,25 @@ pub(crate) fn run(
     };
     #[cfg(not(feature = "test-facade"))]
     let outcome = run_engine_preflight(module_root, receipt_dir, apply, invocation);
-    let mut execution = outcome?;
+    let mut execution = match outcome {
+        Ok(execution) => execution,
+        Err(signal) if generation_one && is_handoff_failure(&signal) => {
+            return Err(refuse_generation_one(&preflight_dir, invocation, &signal));
+        }
+        Err(signal) => return Err(signal),
+    };
+    if generation_one {
+        if let Some(signal) = execution.first_missing_signal.as_deref().filter(|signal| is_handoff_failure(signal)) {
+            return Err(refuse_generation_one(&preflight_dir, invocation, signal));
+        }
+    }
     let disposition = if execution.ok { "completed" } else { "failed" };
     execution.record_stamp("RenewSelf", "harmonia", "preflight", "renew-self", "", disposition);
     Ok(execution)
+}
+
+fn is_handoff_failure(signal: &str) -> bool {
+    signal.contains("engine-reexec-") || signal.contains(SELF_UPDATE_REEXEC_RUNNING_FINGERPRINT_MISSING)
 }
 
 #[cfg(feature = "test-facade")]

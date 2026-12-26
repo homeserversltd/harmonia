@@ -619,7 +619,7 @@ fn run_toolchain_ratchet_action(
     let mut args = vec!["update".into(), "--apply".into(), "--receipt-dir".into(), receipt_dir.into()];
     if crate::hyalos::debug_enabled() { args.push(crate::DEBUG_FLAG.into()); }
     let envs = [(policy.rustup_home_key, policy.rustup_home), (policy.cargo_home_key, policy.cargo_home), (policy.handoff_env_key, "1")];
-    let output = match crate::tools::files::internal_run_command_env(authorization, *key, executable, &args, &envs, Duration::from_secs(7200)) {
+    let output = match crate::tools::files::internal_run_command_env_with_engine_lock(authorization, *key, executable, &args, &envs, Duration::from_secs(7200)) {
         Ok(output) => output,
         Err(error) => { apply_failed.set(true); return Err(error); }
     };

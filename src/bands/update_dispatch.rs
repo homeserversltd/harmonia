@@ -9,7 +9,7 @@ pub(crate) struct ProfileUpdatePolicy {
     pub(crate) refusal_stem: &'static str,
     pub(crate) lock_path: fn() -> PathBuf,
     pub(crate) materialize_receipt: fn(&Path, &str) -> Result<PathBuf, String>,
-    pub(crate) acquire_lock: fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockBusy>,
+    pub(crate) acquire_lock: fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockFailure>,
 }
 
 pub(crate) fn run_profile_update_with_policy(profile: &Profile, module_root: &Path, receipt_dir: &Path, mode: UpdateMode<'_>, policy: &ProfileUpdatePolicy) -> Result<(), String> {
@@ -168,10 +168,6 @@ pub(crate) fn plan_run_value(path: &str, receipt_dir: PathBuf, require_categorie
 }
 
 pub(crate) fn run_certificate_update_typed(apply: bool, receipt_dir: &Path, invocation: Invocation, policy_for: fn(&Profile) -> ProfileUpdatePolicy, unavailable: fn(), before: fn(&Profile), after: fn(&Profile)) -> Result<(), String> {
-    let authorized_apply = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key()).is_software_apply();
-    if env::var("HARMONIA_TOOLCHAIN_RATCHET_HANDOFF").ok().as_deref() != Some("1") {
-        schedule::reconcile_update_timer(authorized_apply, invocation.key())?;
-    }
     update_from_certificate_typed(apply, receipt_dir, invocation, policy_for, unavailable, before, after)
 }
 
@@ -356,7 +352,7 @@ pub(crate) fn update_from_certificate_typed(
         )
     };
     let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
-    let _run_lock = match try_acquire_engine_run_lock() {
+    let _run_lock = match enter_engine_run_lock(mode.is_software_apply()) {
         Ok(guard) => guard,
         Err(EngineRunLockFailure::Busy) => {
             let reason = "run-in-progress";
@@ -398,6 +394,11 @@ pub(crate) fn update_from_certificate_typed(
             return Err(reason);
         }
     };
+    if env::var(TOOLCHAIN_HANDOFF).as_deref() != Ok("1")
+        && !crate::bands::renew_self::self_update_reexec_guard_active()
+    {
+        schedule::reconcile_update_timer(mode.is_software_apply(), invocation.key())?;
+    }
     let certificate_path = device_profile_certificate_path();
     let (profile, profile_path) = match resolve_certificate_profile() {
         Ok(resolved) => resolved,

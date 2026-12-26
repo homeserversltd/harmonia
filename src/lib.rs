@@ -193,6 +193,10 @@ fn take_debug_flag(args: &mut Vec<String>) -> hyalos::DebugGuard {
 }
 
 pub fn invoke_with_exit_code(mut args: Vec<String>) -> i32 {
+    if let Err(error) = seal_inherited_lock_fds() {
+        eprintln!("harmonia_error={error}");
+        return 1;
+    }
     let _debug = take_debug_flag(&mut args);
     if let Some(code) = command_envelope::invoke(&args) {
         return code;

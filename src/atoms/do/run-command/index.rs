@@ -287,6 +287,16 @@ pub(crate) fn command_with_timeout_in_dir_env(
     timeout: Duration,
 ) -> Result<CommandObservation, String> {
     let result = run_with_timeout_in_dir_env(program, args, cwd, environment, timeout);
+    attest_result(authorization, invocation, program, args, result)
+}
+
+fn attest_result(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    program: &str,
+    args: &[String],
+    result: ResultData,
+) -> Result<CommandObservation, String> {
     let _ = (authorization, invocation);
     let outcome = CommandObservation {
         program: program.into(),
@@ -320,6 +330,19 @@ pub(crate) fn command_with_env_and_timeout(
 ) -> Result<CommandObservation, String> {
     let environment = envs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect::<Vec<_>>();
     command_with_timeout_in_dir_env(authorization, invocation, program, args, None, &environment, timeout)
+}
+
+pub(crate) fn command_with_env_and_engine_lock(
+    authorization: &ActionAuthorization,
+    invocation: InvocationKey,
+    program: &str,
+    args: &[String],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<CommandObservation, String> {
+    let environment = envs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect::<Vec<_>>();
+    let result = run_with_input(program, args, None, &environment, timeout, None, true);
+    attest_result(authorization, invocation, program, args, result)
 }
 
 /// The public command ceremony's action entry seals its action to the run log.
@@ -412,7 +435,7 @@ fn run_with_timeout_in_dir_env(
     environment: &[(String, String)],
     timeout: Duration,
 ) -> ResultData {
-    run_with_input(program, args, cwd, environment, timeout, None)
+    run_with_input(program, args, cwd, environment, timeout, None, false)
 }
 
 fn run_with_input(
@@ -422,10 +445,16 @@ fn run_with_input(
     environment: &[(String, String)],
     timeout: Duration,
     stdin: Option<Vec<u8>>,
+    carry_engine_lock: bool,
 ) -> ResultData {
     let mut command = Command::new(program);
     command.args(args);
     command.envs(environment.iter().map(|(key, value)| (key, value)));
+    if carry_engine_lock {
+        if let Err(error) = crate::carry_toolchain_lock(&mut command) {
+            return ResultData { ok: false, code: None, stdout: String::new(), stderr: error };
+        }
+    }
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }

@@ -2,11 +2,16 @@ use super::*;
 
 pub(super) const SELF_UPDATE_REEXEC_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC";
 pub(super) const SELF_UPDATE_REEXEC_RECORD_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC_RECORD";
+pub(super) const SELF_UPDATE_ROLLBACK_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC_ROLLBACK";
 pub(super) const SELF_UPDATE_REEXEC_GENERATION: u64 = 1;
 pub(super) const SELF_UPDATE_REEXEC_RUNNING_FINGERPRINT_MISSING: &str =
     "harmonia-self-update-reexec-running-fingerprint-missing";
 pub(crate) fn self_update_reexec_guard_active() -> bool {
     env::var(SELF_UPDATE_REEXEC_ENV).as_deref() == Ok("1")
+}
+
+pub(crate) fn self_update_carries_locks() -> bool {
+    self_update_reexec_guard_active() && env::var_os(SELF_UPDATE_ROLLBACK_ENV).is_some()
 }
 
 pub(crate) fn should_self_update_reexec_for_guard(
@@ -191,49 +196,46 @@ pub(super) fn write_self_update_reexec_handoff(
         .map_err(|error| format!("engine-reexec-handoff-path-absolute-failed: {error}"))
 }
 
-pub(super) fn read_self_update_reexec_handoff(
-    preflight_dir: &Path,
-) -> Result<Option<SelfUpdateReexecHandoff>, String> {
-    if !self_update_reexec_guard_active() {
-        return Ok(None);
-    }
-    let Some(raw_path) = env::var_os(SELF_UPDATE_REEXEC_RECORD_ENV) else {
-        return Ok(None);
-    };
-    let record_path = PathBuf::from(raw_path);
+fn handoff_preflight_dir(preflight_dir: &Path, record_path: &Path) -> Result<PathBuf, String> {
     if !record_path.is_absolute()
         || record_path.file_name().and_then(|name| name.to_str())
             != Some("self-update-reexec.generation-1.json")
     {
         return Err("engine-reexec-handoff-path-foreign".into());
     }
-    let canonical_record = crate::atoms::ask::canonicalize_path(&record_path)
-        .map_err(|_| "engine-reexec-handoff-path-foreign".to_string())?;
-    let first_preflight_dir = canonical_record
-        .parent()
-        .ok_or_else(|| "engine-reexec-handoff-path-foreign".to_string())?;
-    if canonical_record.file_name().and_then(|name| name.to_str())
-        != Some("self-update-reexec.generation-1.json")
-    {
+    let first = record_path.parent().ok_or("engine-reexec-handoff-path-foreign")?;
+    if !crate::atoms::ask::canonicalize_path(first).is_ok_and(|path| path == first) {
         return Err("engine-reexec-handoff-path-foreign".into());
     }
-    let current_preflight_dir = crate::atoms::ask::canonicalize_path(preflight_dir)
-        .map_err(|error| format!("engine-reexec-current-receipt-path-canonicalize-failed: {error}"))?;
-    let same_directory = first_preflight_dir == current_preflight_dir;
-    let first_run_dir = first_preflight_dir.parent();
-    let current_run_dir = current_preflight_dir.parent();
-    let rolling_layout_compatible = first_preflight_dir.file_name().and_then(|name| name.to_str())
-        == Some("engine-preflight")
-        && current_preflight_dir.file_name().and_then(|name| name.to_str()) == Some("engine-preflight")
-        && first_run_dir.is_some()
-        && current_run_dir.is_some()
-        && first_run_dir != current_run_dir
-        && first_preflight_dir.parent().and_then(Path::parent)
-            == current_preflight_dir.parent().and_then(Path::parent);
-    if !same_directory && !rolling_layout_compatible {
+    // The new preflight directory itself might not be writable. Its parent
+    // still binds this invocation to the original run's receipt family.
+    let parent = preflight_dir.parent().ok_or("engine-reexec-current-receipt-parent-missing")?;
+    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    let current = crate::atoms::ask::canonicalize_path(parent)
+        .map_err(|error| format!("engine-reexec-current-receipt-path-canonicalize-failed: {error}"))?
+        .join(preflight_dir.file_name().ok_or("engine-reexec-current-receipt-name-missing")?);
+    let rolling = first.file_name() == Some(std::ffi::OsStr::new("engine-preflight"))
+        && first.file_name() == current.file_name()
+        && first.parent().and_then(Path::parent).is_some()
+        && first.parent().and_then(Path::parent) == current.parent().and_then(Path::parent);
+    if first != current && !rolling {
         return Err("engine-reexec-handoff-path-foreign".into());
     }
-    let preflight_dir = first_preflight_dir;
+    Ok(first.to_path_buf())
+}
+
+pub(super) fn read_self_update_reexec_handoff(
+    preflight_dir: &Path,
+) -> Result<Option<SelfUpdateReexecHandoff>, String> {
+    if !self_update_reexec_guard_active() {
+        return Ok(None);
+    }
+    let record_path = PathBuf::from(env::var_os(SELF_UPDATE_REEXEC_RECORD_ENV)
+        .ok_or("engine-reexec-handoff-record-missing")?);
+    let preflight_dir = handoff_preflight_dir(preflight_dir, &record_path)?;
+    if !crate::atoms::ask::nofollow_metadata(&record_path).is_ok_and(|m| m.is_file()) {
+        return Err("engine-reexec-handoff-record-not-regular".into());
+    }
     let handoff: SelfUpdateReexecHandoff = serde_json::from_slice(
         &crate::atoms::ask::bytes(&record_path)
             .map_err(|error| format!("engine-reexec-handoff-read-failed: {error}"))?,
@@ -384,8 +386,127 @@ pub(super) fn rollback_process_plan(
         rollback_bytes: bytes,
         rollback_mode: mode,
         promoted_identity: None,
+        handoff_env: Vec::new(),
     }
 }
+#[derive(Serialize, Deserialize)]
+struct RollbackWitness {
+    pid: u32,
+    preflight_dir: PathBuf,
+    installed: PathBuf,
+    promoted_identity: Option<(u64, u64)>,
+    prior_sha256: Option<String>,
+    prior_mode: Option<u32>,
+}
+
+// Bound to the generation-zero preimage, not to the running digest (which
+// can differ from what was installed) or a receipt that generation one rejects.
+pub(super) fn rollback_witness(plan: &crate::atoms::r#do::replace_process::Plan, handoff_path: &Path) -> Value {
+    json!(RollbackWitness {
+        pid: std::process::id(),
+        preflight_dir: handoff_path.parent().unwrap_or(Path::new("")).to_path_buf(),
+        installed: plan.successor.clone(),
+        promoted_identity: plan.promoted_identity,
+        prior_sha256: plan.rollback_bytes.as_deref().map(|bytes| format!("{:x}", Sha256::digest(bytes))),
+        prior_mode: plan.rollback_mode,
+    })
+}
+
+// A generation-zero engine built before lock carriage can still enter this
+// binary. Its existing record carries the running SHA (not the installed
+// preimage SHA), so recovery is safe only if the backup actually matches it.
+fn legacy_rollback_witness(preflight_dir: &Path, installed: &Path) -> Result<RollbackWitness, String> {
+    let record = PathBuf::from(env::var_os(SELF_UPDATE_REEXEC_RECORD_ENV)
+        .ok_or("engine-reexec-rollback-witness-missing")?);
+    let first = handoff_preflight_dir(preflight_dir, &record)?;
+    let handoff: SelfUpdateReexecHandoff = serde_json::from_value(
+        crate::atoms::attest::convergence_receipts::read_regular_json(&record)?
+            .ok_or("engine-reexec-rollback-witness-missing")?,
+    ).map_err(|error| format!("engine-reexec-rollback-witness-invalid: {error}"))?;
+    let replace: crate::atoms::r#do::replace_process::Receipt = serde_json::from_value(
+        crate::atoms::attest::convergence_receipts::read_regular_json(&first.join("replace-process.json"))?
+            .ok_or("engine-reexec-rollback-replace-witness-missing")?,
+    ).map_err(|error| format!("engine-reexec-rollback-replace-witness-invalid: {error}"))?;
+    if handoff.schema != "harmonia.engine.self_update_reexec_handoff.v1"
+        || handoff.generation != SELF_UPDATE_REEXEC_GENERATION
+        || !handoff.backup.backed_up || handoff.from_sha == handoff.to_sha
+        || replace.schema != "harmonia.replace-process.v1"
+        || replace.guard_name != SELF_UPDATE_REEXEC_ENV || replace.guard_value != "1"
+        || !replace.synced || replace.proof || Path::new(&replace.successor) != installed
+    {
+        return Err("engine-reexec-rollback-witness-foreign".into());
+    }
+    Ok(RollbackWitness {
+        pid: std::process::id(), preflight_dir: first, installed: installed.to_owned(),
+        promoted_identity: Some((replace.successor_dev, replace.successor_ino)),
+        prior_sha256: Some(handoff.from_sha), prior_mode: None,
+    })
+}
+
+fn restore_generation_one(
+    preflight_dir: &Path,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+) -> Result<PathBuf, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let installed = engine_install_bin();
+    let witness = match env::var(SELF_UPDATE_ROLLBACK_ENV) {
+        Ok(raw) => serde_json::from_str::<RollbackWitness>(&raw)
+            .map_err(|error| format!("engine-reexec-rollback-witness-invalid: {error}"))?,
+        Err(env::VarError::NotPresent) => legacy_rollback_witness(preflight_dir, &installed)?,
+        Err(error) => return Err(format!("engine-reexec-rollback-witness-invalid: {error}")),
+    };
+    if witness.pid != std::process::id() || witness.installed != installed {
+        return Err("engine-reexec-rollback-witness-foreign".into());
+    }
+    let first = handoff_preflight_dir(preflight_dir, &witness.preflight_dir.join("self-update-reexec.generation-1.json"))?;
+    let prior_sha = witness.prior_sha256.as_deref().filter(|sha| is_lower_hex_sha256(sha))
+        .ok_or("engine-reexec-prior-binary-preimage-unavailable")?;
+    let backups = first.join("backups");
+    if !crate::atoms::ask::nofollow_metadata(&backups).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err("engine-reexec-prior-binary-backups-directory-invalid".into());
+    }
+    let backup = backups.join("prior-binary");
+    let mut file = crate::atoms::ask::open_read_only_with_flags(&backup, libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .map_err(|error| format!("engine-reexec-prior-binary-open-failed: {error}"))?;
+    let metadata = file.metadata().map_err(|error| format!("engine-reexec-prior-binary-stat-failed: {error}"))?;
+    if !metadata.is_file() {
+        return Err("engine-reexec-prior-binary-not-regular".into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|error| format!("engine-reexec-prior-binary-read-failed: {error}"))?;
+    if format!("{:x}", Sha256::digest(&bytes)) != prior_sha {
+        return Err("engine-reexec-prior-binary-digest-mismatch".into());
+    }
+    let mode = witness.prior_mode.unwrap_or_else(|| metadata.mode()) & 0o7777;
+    let mut plan = rollback_process_plan(&installed, &first.join("replace-process.json"), Some(bytes), Some(mode));
+    plan.promoted_identity = witness.promoted_identity;
+    crate::tools::files::internal_rollback_installed(&plan, invocation)?;
+    if install_bin_fingerprint(&installed).as_deref() != Some(prior_sha)
+        || !crate::atoms::ask::nofollow_metadata(&installed).is_ok_and(|m| m.is_file() && m.mode() & 0o7777 == mode)
+    {
+        return Err("engine-reexec-rollback-readback-mismatch".into());
+    }
+    Ok(first)
+}
+
+pub(super) fn refuse_generation_one(
+    preflight_dir: &Path,
+    invocation: Option<&crate::atoms::r#do::InvocationKey>,
+    signal: &str,
+) -> String {
+    match restore_generation_one(preflight_dir, invocation) {
+        Ok(first) => {
+            let signal = format!("{signal}; engine-prior-binary-restored");
+            match mark_reexec_failure(&first, &signal) {
+                Ok(()) => signal,
+                Err(error) => format!("{signal}; engine-red-receipt-failed: {error}"),
+            }
+        }
+        Err(error) => format!("{signal}; engine-rollback-failed: {error}"),
+    }
+}
+
 pub(super) fn rollback_after_install(
     plan: &crate::atoms::r#do::replace_process::Plan,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,

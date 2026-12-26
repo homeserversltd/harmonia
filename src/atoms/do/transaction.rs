@@ -5,6 +5,121 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use std::cell::Cell;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+
+const ENGINE_LOCK_FD: &str = "HARMONIA_INHERITED_ENGINE_LOCK_FD";
+const PROFILE_LOCK_FD: &str = "HARMONIA_INHERITED_PROFILE_LOCK_FD";
+pub(crate) const TOOLCHAIN_HANDOFF: &str = "HARMONIA_TOOLCHAIN_RATCHET_HANDOFF";
+
+thread_local! {
+    static ENGINE_LOCK: Cell<Option<RawFd>> = const { Cell::new(None) };
+    static PROFILE_LOCK: Cell<Option<RawFd>> = const { Cell::new(None) };
+}
+
+struct HeldLock {
+    _file: fs::File,
+    slot: &'static std::thread::LocalKey<Cell<Option<RawFd>>>,
+    _on_press_thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl HeldLock {
+    fn new(file: fs::File, slot: &'static std::thread::LocalKey<Cell<Option<RawFd>>>) -> Self {
+        assert!(slot.replace(Some(file.as_raw_fd())).is_none());
+        Self { _file: file, slot, _on_press_thread: std::marker::PhantomData }
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        self.slot.set(None);
+        // Close, never LOCK_UN: a fork/exec successor can share this description.
+    }
+}
+
+pub(crate) fn set_lock_cloexec(fd: RawFd, enabled: bool) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let new = if enabled { flags | libc::FD_CLOEXEC } else { flags & !libc::FD_CLOEXEC };
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, new) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn inherited_fd(key: &str) -> Result<Option<RawFd>, String> {
+    std::env::var_os(key).map(|value| {
+        value.to_str().and_then(|text| text.parse::<RawFd>().ok()).filter(|fd| *fd > 2)
+            .ok_or_else(|| format!("inherited-lock-fd-invalid {key}"))
+    }).transpose()
+}
+
+// Close-on-exec before dispatch, including refusals that never reach adoption.
+pub(crate) fn seal_inherited_lock_fds() -> Result<(), String> {
+    for key in [ENGINE_LOCK_FD, PROFILE_LOCK_FD] {
+        if let Some(fd) = inherited_fd(key)? {
+            set_lock_cloexec(fd, true).map_err(|e| format!("inherited-lock-fd-flags-failed {key}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn adopt_lock(key: &str, path: &Path, allowed: bool) -> Result<Option<fs::File>, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(fd) = inherited_fd(key)? else { return Ok(None) };
+    std::env::remove_var(key);
+    let invalid = || format!("inherited-lock-invalid {key} {}", path.display());
+    let other = if key == ENGINE_LOCK_FD { PROFILE_LOCK_FD } else { ENGINE_LOCK_FD };
+    if !allowed || inherited_fd(other)? == Some(fd) {
+        return Err(invalid());
+    }
+    set_lock_cloexec(fd, true).map_err(|e| format!("{}: {e}", invalid()))?;
+    let mut opened = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, opened.as_mut_ptr()) } != 0 {
+        return Err(format!("{}: {}", invalid(), io::Error::last_os_error()));
+    }
+    let opened = unsafe { opened.assume_init() };
+    let named = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", invalid()))?;
+    if !named.is_file() || (opened.st_dev, opened.st_ino) != (named.dev(), named.ino()) {
+        return Err(invalid());
+    }
+    // Inode equality alone also accepts an independently opened, unlocked FD.
+    // Linux fdinfo shows locks owned by this open file description.
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
+        .map_err(|e| format!("{}: {e}", invalid()))?;
+    if !info.lines().any(|line| line.strip_prefix("lock:").is_some_and(|lock| {
+        lock.split_whitespace().skip(1).take(3).eq(["FLOCK", "ADVISORY", "WRITE"])
+    })) {
+        return Err(invalid());
+    }
+    // Only take ownership after checking a live, distinct, exclusive lock FD.
+    Ok(Some(unsafe { fs::File::from_raw_fd(fd) }))
+}
+
+pub(crate) fn carry_renew_self_locks(command: &mut std::process::Command) -> Result<[Option<RawFd>; 2], String> {
+    let engine = ENGINE_LOCK.get().ok_or("engine-reexec-engine-lock-not-held")?;
+    let profile = PROFILE_LOCK.get();
+    command.env(ENGINE_LOCK_FD, engine.to_string()).env_remove(PROFILE_LOCK_FD);
+    if let Some(fd) = profile {
+        command.env(PROFILE_LOCK_FD, fd.to_string());
+    }
+    Ok([Some(engine), profile])
+}
+
+pub(crate) fn carry_toolchain_lock(command: &mut std::process::Command) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+
+    let fd = ENGINE_LOCK.get().ok_or("toolchain-ratchet-engine-lock-not-held")?;
+    command.env(ENGINE_LOCK_FD, fd.to_string());
+    // Only the forked child clears the flag. The parent keeps both its lock
+    // and CLOEXEC through the child's completion and the parent's readback.
+    unsafe { command.pre_exec(move || set_lock_cloexec(fd, false)); }
+    Ok(())
+}
+
 pub(crate) enum ModuleHoldAcquisition {
     Held,
     Acquired(ModuleHoldGuard),
@@ -89,8 +204,42 @@ pub(crate) enum EngineRunLockFailure {
 }
 
 pub(crate) struct EngineRunLockGuard {
-    // Closing this descriptor releases the lock; the pathname must persist.
-    _file: fs::File,
+    _held: HeldLock,
+}
+
+impl EngineRunLockFailure {
+    pub(crate) fn signal(self) -> String {
+        match self {
+            Self::Busy => "run-in-progress".into(),
+            Self::Unavailable(reason) => reason,
+        }
+    }
+}
+
+pub(crate) fn enter_engine_run_lock(allow_toolchain: bool) -> Result<EngineRunLockGuard, EngineRunLockFailure> {
+    let self_exec = crate::bands::renew_self::self_update_reexec_guard_active();
+    let toolchain = allow_toolchain && std::env::var(TOOLCHAIN_HANDOFF).as_deref() == Ok("1");
+    if let Some(file) = adopt_lock(ENGINE_LOCK_FD, &engine_run_lock_path(), self_exec || toolchain)
+        .map_err(EngineRunLockFailure::Unavailable)?
+    {
+        return Ok(EngineRunLockGuard { _held: HeldLock::new(file, &ENGINE_LOCK) });
+    }
+    if crate::bands::renew_self::self_update_carries_locks() {
+        return Err(EngineRunLockFailure::Unavailable("engine-reexec-engine-lock-not-inherited".into()));
+    }
+    if toolchain && !self_exec {
+        return Err(EngineRunLockFailure::Unavailable("toolchain-ratchet-engine-lock-not-inherited".into()));
+    }
+    // The first upgrade from a pre-handoff engine carries no lock descriptor.
+    try_acquire_engine_run_lock()
+}
+
+pub(crate) fn ensure_press_engine_lock(apply: bool) -> Result<Option<EngineRunLockGuard>, String> {
+    if apply && ENGINE_LOCK.get().is_none() {
+        enter_engine_run_lock(false).map(Some).map_err(EngineRunLockFailure::signal)
+    } else {
+        Ok(None)
+    }
 }
 
 #[cfg(unix)]
@@ -150,8 +299,7 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
         )));
     }
     let fd = file.as_raw_fd();
-    // engine_at_open_write uses O_CLOEXEC: explicitly refuse a descriptor that would
-    // survive renew-self's exec and keep its own successor from acquiring the lock.
+    // Normally CLOEXEC; only the named handoff temporarily clears it.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
     if flags < 0 {
         return Err(failure("fd-flags", io::Error::last_os_error()));
@@ -171,7 +319,7 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
     let contents = format!("pid={}\n", std::process::id());
     crate::atoms::attest::engine_fd_write(&file, contents.as_bytes(), Some(&path))
         .map_err(|error| failure("write", error))?;
-    Ok(EngineRunLockGuard { _file: file })
+    Ok(EngineRunLockGuard { _held: HeldLock::new(file, &ENGINE_LOCK) })
 }
 
 #[cfg(not(unix))]
@@ -180,39 +328,47 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
 }
 
 #[derive(Debug)]
-pub(crate) struct ConvergenceLockBusy;
+pub(crate) enum ConvergenceLockFailure {
+    Busy,
+    Unavailable(String),
+}
 
 pub(crate) struct ConvergenceLockGuard {
-    _file: std::fs::File,
+    _held: HeldLock,
 }
 
 #[cfg(unix)]
 pub(crate) fn try_acquire_homeconsole_update_lock(
     lock_path: &Path,
-) -> Result<ConvergenceLockGuard, ConvergenceLockBusy> {
-    use std::os::unix::io::AsRawFd;
-    if let Some(parent) = lock_path.parent() {
-        crate::atoms::attest::ensure_engine_dir(parent).map_err(|_| ConvergenceLockBusy)?;
+) -> Result<ConvergenceLockGuard, ConvergenceLockFailure> {
+    if let Some(file) = adopt_lock(PROFILE_LOCK_FD, lock_path, crate::bands::renew_self::self_update_reexec_guard_active())
+        .map_err(ConvergenceLockFailure::Unavailable)?
+    {
+        return Ok(ConvergenceLockGuard { _held: HeldLock::new(file, &PROFILE_LOCK) });
     }
-    let file = crate::atoms::attest::open_engine_lock(lock_path)
-        .map_err(|_| ConvergenceLockBusy)?;
-    let fd = file.as_raw_fd();
-    let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == -1 {
+    if crate::bands::renew_self::self_update_carries_locks() {
+        return Err(ConvergenceLockFailure::Unavailable("engine-reexec-profile-lock-not-inherited".into()));
+    }
+    let failure = |op: &str, error: io::Error| ConvergenceLockFailure::Unavailable(
+        format!("profile-update-lock-{op}-failed {}: {error}", lock_path.display())
+    );
+    let parent = lock_path.parent().ok_or_else(|| ConvergenceLockFailure::Unavailable(
+        format!("profile-update-lock-parent-missing {}", lock_path.display())
+    ))?;
+    crate::atoms::attest::ensure_engine_dir(parent).map_err(|e| failure("parent-create", e))?;
+    let file = crate::atoms::attest::open_engine_lock(lock_path).map_err(|e| failure("open", e))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == -1 {
         let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::WouldBlock
-            || err.raw_os_error() == Some(libc::EWOULDBLOCK)
-            || err.raw_os_error() == Some(libc::EAGAIN)
-        {
-            return Err(ConvergenceLockBusy);
+        if err.raw_os_error() == Some(libc::EWOULDBLOCK) || err.raw_os_error() == Some(libc::EAGAIN) {
+            return Err(ConvergenceLockFailure::Busy);
         }
-        return Err(ConvergenceLockBusy);
+        return Err(failure("flock", err));
     }
-    Ok(ConvergenceLockGuard { _file: file })
+    Ok(ConvergenceLockGuard { _held: HeldLock::new(file, &PROFILE_LOCK) })
 }
 pub(crate) fn try_acquire_homeserver_update_lock(
     lock_path: &Path,
-) -> Result<ConvergenceLockGuard, ConvergenceLockBusy> {
+) -> Result<ConvergenceLockGuard, ConvergenceLockFailure> {
     try_acquire_homeconsole_update_lock(lock_path)
 }
 pub(crate) fn homeconsole_update_lock_path() -> PathBuf {
@@ -238,14 +394,14 @@ pub(crate) fn hometv_update_lock_path() -> PathBuf {
 }
 pub(crate) fn try_acquire_hometv_update_lock(
     lock_path: &Path,
-) -> Result<ConvergenceLockGuard, ConvergenceLockBusy> {
+) -> Result<ConvergenceLockGuard, ConvergenceLockFailure> {
     try_acquire_homeconsole_update_lock(lock_path)
 }
 #[cfg(not(unix))]
 pub(crate) fn try_acquire_homeconsole_update_lock(
     _lock_path: &Path,
-) -> Result<ConvergenceLockGuard, ConvergenceLockBusy> {
-    Err(ConvergenceLockBusy)
+) -> Result<ConvergenceLockGuard, ConvergenceLockFailure> {
+    Err(ConvergenceLockFailure::Unavailable("profile-update-lock-unsupported".into()))
 }
 }
 
@@ -662,7 +818,7 @@ pub(crate) fn rolling_update_run(
     suite_debt: Option<String>,
     lock_path: PathBuf,
     materialize_receipt: fn(&Path, &str) -> Result<PathBuf, String>,
-    try_acquire_lock: fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockBusy>,
+    try_acquire_lock: fn(&Path) -> Result<ConvergenceLockGuard, ConvergenceLockFailure>,
 ) -> Result<(), String> {
     let _receipt_carrier = crate::receipts::ReceiptCarrierGuard::start();
     let _deed_carrier = crate::deeds::DeedCarrierGuard::press();
@@ -670,10 +826,11 @@ pub(crate) fn rolling_update_run(
     let run_started = std::time::Instant::now();
     let _mint_seats = crate::atoms::ask::mint_seats::at_start();
     let apply = mode.is_software_apply();
+    let _engine_lock = ensure_press_engine_lock(apply)?;
     let _convergence_lock = if apply {
         match try_acquire_lock(&lock_path) {
             Ok(guard) => Some(guard),
-            Err(ConvergenceLockBusy) => {
+            Err(ConvergenceLockFailure::Busy) => {
                 crate::atoms::attest::convergence_receipts::emit_convergence_skipped_stdout(
                     receipt_dir,
                     "lock-held",
@@ -681,6 +838,7 @@ pub(crate) fn rolling_update_run(
                 );
                 return Ok(());
             }
+            Err(ConvergenceLockFailure::Unavailable(reason)) => return Err(reason),
         }
     } else {
         None

@@ -319,6 +319,7 @@ pub(crate) fn run_profile_engine(
     receipt_dir: &Path,
     mode: UpdateMode,
 ) -> Result<(), String> {
+    let _engine_lock = ensure_press_engine_lock(mode.is_software_apply())?;
     read_device_module_policy()?;
     if mode.is_software_apply() {
         crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;

@@ -15,6 +15,7 @@ pub(crate) struct Plan {
     pub rollback_bytes: Option<Vec<u8>>,
     pub rollback_mode: Option<u32>,
     pub promoted_identity: Option<(u64, u64)>,
+    pub handoff_env: Vec<(&'static str, std::ffi::OsString)>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Receipt {
@@ -84,9 +85,28 @@ pub(crate) fn replace(
 ) -> Result<(), String> {
     replace_with_exec(p, authorization, invocation, || {
         let mut command = Command::new(&p.successor);
-        command.args(&p.argv);
-        let error = std::os::unix::process::CommandExt::exec(&mut command);
-        Err(format!("replace-process-exec-failed: {error}"))
+        command.args(&p.argv).env(&p.guard_name, &p.guard_value)
+            .envs(p.handoff_env.iter().map(|(key, value)| (*key, value)));
+        let locks = crate::carry_renew_self_locks(&mut command)?;
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(move || {
+                for fd in locks.into_iter().flatten() {
+                    crate::set_lock_cloexec(fd, false)?;
+                }
+                Ok(())
+            });
+        }
+        let error = command.exec();
+        // This is the same process on exec failure, including pre_exec failure.
+        // Re-arm both flags before any rollback work can invoke another child.
+        let mut signal = format!("replace-process-exec-failed: {error}");
+        for fd in locks.into_iter().flatten() {
+            if let Err(error) = crate::set_lock_cloexec(fd, true) {
+                signal.push_str(&format!("; replace-process-lock-cloexec-restore-failed: {error}"));
+            }
+        }
+        Err(signal)
     })
 }
 
@@ -110,10 +130,7 @@ pub(crate) fn replace_with_exec(
             )),
         };
     }
-    std::env::set_var(&p.guard_name, &p.guard_value);
-    let result = exec();
-    std::env::remove_var(&p.guard_name);
-    if let Err(error) = result {
+    if let Err(error) = exec() {
         if let Err(rollback_error) = rollback_installed(p, &authorization, invocation) {
             return Err(format!(
                 "{error}; replace-process-rollback-failed: {rollback_error}"
@@ -121,7 +138,6 @@ pub(crate) fn replace_with_exec(
         }
         return Err(error);
     }
-    std::env::remove_var(&p.guard_name);
     Ok(())
 }
 

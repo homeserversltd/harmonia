@@ -273,6 +273,13 @@ pub(crate) fn interactable_run_args_value(
     args: &[String],
     invocation: Option<&crate::Invocation>,
 ) -> ActionOutcome {
+    let [id] = args else {
+        return ActionOutcome::failure("config-proposal accept requires exactly one <id>".to_string());
+    };
+    let _run_lock = match crate::try_acquire_engine_run_lock() {
+        Ok(guard) => guard,
+        Err(error) => return ActionOutcome::failure(error.signal()),
+    };
     let _touch = crate::atoms::touch::TouchGuard::start();
     let (profile_id, profile_error) = match crate::device_profile::resolve_certificate_profile() {
         Ok((profile, _)) => {
@@ -283,19 +290,13 @@ pub(crate) fn interactable_run_args_value(
         }
         Err(error) => ("interactable".to_owned(), Some(error)),
     };
-    let proposal_id = match args {
-        [id] => match crate::atoms::r#do::ritual::guard_unarmed_act(
-            invocation.and_then(crate::Invocation::key),
-            &profile_id,
-        ) {
-            Ok(()) => Ok(id),
-            Err(error) => return ActionOutcome::failure(error),
-        },
-        _ => Err("config-proposal accept requires exactly one <id>".to_string()),
-    };
+    if let Err(error) = crate::atoms::r#do::ritual::guard_unarmed_act(
+        invocation.and_then(crate::Invocation::key), &profile_id,
+    ) {
+        return ActionOutcome::failure(error);
+    }
     let mut pressed_kind = None;
     let result: Result<ActionOutcome, String> = (|| {
-        let id = proposal_id?;
         // Run is a mutation: import a pre-molt feed before the first keyed lookup.
         drop(crate::ledger::writer()?);
         let path = crate::ledger::database_path();

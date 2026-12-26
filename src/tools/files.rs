@@ -69,6 +69,9 @@ pub(crate) fn internal_run_command(a: &ActionAuthorization, k: InvocationKey, p:
 pub(crate) fn internal_run_command_env(a: &ActionAuthorization, k: InvocationKey, p: &str, args: &[String], envs: &[(&str, &str)], timeout: std::time::Duration) -> Result<crate::atoms::CommandObservation, String> {
     crate::atoms::r#do::run_command::command_with_env_and_timeout(a, k, p, args, envs, timeout)
 }
+pub(crate) fn internal_run_command_env_with_engine_lock(a: &ActionAuthorization, k: InvocationKey, p: &str, args: &[String], envs: &[(&str, &str)], timeout: std::time::Duration) -> Result<crate::atoms::CommandObservation, String> {
+    crate::atoms::r#do::run_command::command_with_env_and_engine_lock(a, k, p, args, envs, timeout)
+}
 pub(crate) fn internal_make_dir_raw(a: ActionAuthorization, k: InvocationKey, p: &Path) -> std::io::Result<()> {
     crate::atoms::r#do::make_dir::make_dir_raw(a, k, p)
 }

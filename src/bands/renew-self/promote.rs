@@ -423,7 +423,7 @@ pub(super) fn post_stage_preflight(
     blocked_target: Option<String>,
     mut operation_count: usize,
     mut changed: bool,
-    mut first_missing_signal: String,
+    first_missing_signal: String,
     mut staged_sha: Option<String>,
     staged_build_identity: Option<BuildEnvironmentIdentity>,
     stage_command: Option<&CmdResult>,
@@ -569,12 +569,9 @@ pub(super) fn post_stage_preflight(
                             if guard_active
                                 && running_digest.as_deref() != installed_digest.as_deref()
                             {
-                                first_missing_signal = rollback_after_install(
-                                    &rollback_plan,
-                                invocation,
-                                    &preflight_dir,
-                                    "engine-reexec-guard-running-digest-mismatch",
-                                );
+                                // A generation-one refusal uses the original
+                                // press's backup, not this pass's local preimage.
+                                first_missing_signal = "engine-reexec-guard-running-digest-mismatch".into();
                             } else if running_digest.is_none() {
                                 first_missing_signal = rollback_after_install(
                                     &rollback_plan,
@@ -668,12 +665,12 @@ pub(super) fn post_stage_preflight(
                                     };
                                     if first_missing_signal == "none" {
                                         let mut plan = rollback_plan.clone();
+                                        plan.receipt_path = handoff_path.with_file_name("replace-process.json");
                                         plan.argv = env::args().skip(1).collect();
                                         crate::command_envelope::materialize_stdin_envelope(&mut plan.argv);
-                                        env::set_var(
-                                            SELF_UPDATE_REEXEC_RECORD_ENV,
-                                            &handoff_path,
-                                        );
+                                        plan.handoff_env.push((SELF_UPDATE_ROLLBACK_ENV,
+                                            rollback_witness(&rollback_plan, &handoff_path).to_string().into()));
+                                        plan.handoff_env.push((SELF_UPDATE_REEXEC_RECORD_ENV, handoff_path.into_os_string()));
                                         let replacement = crate::tools::files::internal_validate_successor(&plan).map_err(|error| {
                                             match crate::tools::files::internal_rollback_installed(&plan, Some(invocation)) {
                                                 Ok(()) => error,
@@ -745,7 +742,6 @@ pub(super) fn post_stage_preflight(
                                                 });
                                             }
                                             Err(error) => {
-                                                env::remove_var(SELF_UPDATE_REEXEC_RECORD_ENV);
                                                 changed = false;
                                                 first_missing_signal =
                                                     format!("engine-reexec-failed: {error}");
