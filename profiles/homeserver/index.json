@@ -52,6 +52,7 @@
     "grub-branding",
     "adblock",
     "journal-vacuum",
-    "sshd-pq-kex"
+    "sshd-pq-kex",
+    "memory-pressure"
   ]
 }

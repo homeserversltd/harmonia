@@ -1,0 +1,11 @@
+[Unit]
+Description=Configure compressed RAM swap
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/sovereign-zram start
+ExecStop=/usr/local/libexec/sovereign-zram stop
+
+[Install]
+WantedBy=multi-user.target

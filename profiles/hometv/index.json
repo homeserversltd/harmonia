@@ -37,6 +37,7 @@
     "dot-files",
     "journal-vacuum",
     "sshd-pq-kex",
+    "memory-pressure",
     "rebis"
   ],
   "identity": "hometv",
