@@ -86,39 +86,7 @@ pub fn act_rung(name: &str) -> ActRung {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Placement {
-    RenewSelf,
-    Migrations,
-    StageProfile,
-    ManagedFiles,
-    ServiceRuntime,
-    PackageSet,
-    AurRatchet,
-    DotFiles,
-    ConfigPropose,
-    SystemdUnits,
-    HermesMaintenance,
-    ReportHome,
-}
-impl Placement {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::RenewSelf => "renew-self",
-            Self::Migrations => "migrations",
-            Self::StageProfile => "stage-profile",
-            Self::ManagedFiles => "managed-files",
-            Self::ServiceRuntime => "service-runtime",
-            Self::PackageSet => "package-set",
-            Self::AurRatchet => "aur-ratchet",
-            Self::DotFiles => "dot-files",
-            Self::ConfigPropose => "config-propose",
-            Self::SystemdUnits => "systemd-units",
-            Self::HermesMaintenance => "hermes-maintenance",
-            Self::ReportHome => "report-home",
-        }
-    }
-}
+pub use Band as Placement;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolContract {

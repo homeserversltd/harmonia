@@ -12,11 +12,12 @@
     { "id": "service-runtime", "deed": "Acquire, place, restart, and check service artifacts." },
     { "id": "package-set", "deed": "Converge packages and ceilings." },
     { "id": "aur-ratchet", "deed": "Build and update pinned AUR packages." },
-    { "id": "dot-files", "deed": "Converge operator rc files and login shell." },
     { "id": "config-propose", "deed": "Project config-plane interactables under the recognition wall." },
     { "id": "systemd-units", "deed": "Place, reload, and activate units." },
     { "id": "hermes-maintenance", "deed": "Manage agent runtime maintenance and convergence." },
-    { "id": "renew-self", "deed": "Update the engine and hand off by re-execution." },
-    { "id": "migrations", "deed": "Apply scoped hotfix migrations with a per-body ledger." }
+    { "id": "renew-self", "intent": false, "deed": "Update the engine and hand off by re-execution." },
+    { "id": "migrations", "intent": false, "deed": "Apply scoped hotfix migrations with a per-body ledger." },
+    { "id": "stage-profile", "intent": false, "deed": "Stage the active profile and seal its projection." },
+    { "id": "report-home", "intent": false, "deed": "Settle the run and emit its receipt." }
   ]
 }

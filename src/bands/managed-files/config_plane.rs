@@ -23,7 +23,7 @@ pub(crate) fn preflight_file_targets(
             .map(Vec::as_slice)
             .unwrap_or(&[])
         {
-            if band.is_none() || crate::bands::Band::from_placement(child.band) == band.unwrap() {
+            if band.is_none() || child.band == band.unwrap() {
                 let child_step = ValidatedStep {
                     step_id: child.name.clone(),
                     tool: child.tool.clone(),

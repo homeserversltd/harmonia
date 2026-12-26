@@ -1,14 +1,9 @@
-use super::Band;
 use std::path::Path;
 
 use crate::module_dispatch::ModuleExecution;
 
 #[path = "schedule.rs"]
 pub(crate) mod schedule;
-
-pub(crate) fn enter(enter: &mut impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
-    enter(Band::RenewSelf)
-}
 
 /// Renew-self band entry point for the existing engine-preflight implementation.
 pub(crate) fn run(

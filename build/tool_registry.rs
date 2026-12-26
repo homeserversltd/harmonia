@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::{fs, path::Path};
 
+const BAND_INDEX: &str = "src/bands/index.json";
 const INDEX: &str = "src/tools/index.json";
 
 #[derive(Deserialize)]
@@ -60,12 +61,62 @@ fn kind(value: &str, context: &str) -> &'static str {
     }
 }
 
-fn placement(value: Option<&str>, context: &str) -> String {
+#[derive(Deserialize)]
+struct BandIndex {
+    schema: String,
+    bands: Vec<BandSeat>,
+}
+
+#[derive(Deserialize)]
+struct BandSeat {
+    id: String,
+    intent: Option<bool>,
+}
+
+fn generate_bands(table: &mut String) -> BTreeSet<String> {
+    println!("cargo:rerun-if-changed={BAND_INDEX}");
+    let bytes = fs::read(BAND_INDEX).unwrap_or_else(|e| panic!("{BAND_INDEX}: {e}"));
+    let index: BandIndex = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("{BAND_INDEX}: {e}"));
+    assert_eq!(index.schema, "harmonia.band-spine.v1", "{BAND_INDEX}: schema");
+    assert!(!index.bands.is_empty(), "{BAND_INDEX}: empty bands");
+
+    let mut variants = BTreeSet::new();
+    let bands: Vec<_> = index.bands.iter().map(|seat| {
+        let mut variant = String::new();
+        for word in seat.id.split('-') {
+            assert!(!word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()),
+                "{BAND_INDEX}: invalid band id {:?}", seat.id);
+            variant.push_str(&word[..1].to_ascii_uppercase());
+            variant.push_str(&word[1..]);
+        }
+        assert!(variants.insert(variant.clone()), "{BAND_INDEX}: duplicate band {:?}", seat.id);
+        (seat, variant)
+    }).collect();
+
+    table.push_str("#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum Band {\n");
+    for (_, variant) in &bands {
+        writeln!(table, "    {variant},").unwrap();
+    }
+    table.push_str("}\nimpl Band {\n    pub const fn name(self) -> &'static str {\n        match self {\n");
+    for (seat, variant) in &bands {
+        writeln!(table, "            Self::{variant} => {:?},", seat.id).unwrap();
+    }
+    table.push_str("        }\n    }\n}\n");
+    table.push_str("/// Intent vocabulary, not an execution schedule.\npub(crate) const CANONICAL_INTENT_BANDS: &[Band] = &[\n");
+    for (seat, variant) in &bands {
+        if seat.intent.unwrap_or(true) {
+            writeln!(table, "    Band::{variant},").unwrap();
+        }
+    }
+    table.push_str("];\n");
+    variants
+}
+
+fn placement(value: Option<&str>, bands: &BTreeSet<String>, context: &str) -> String {
     match value {
         None => "None".into(),
-        Some(value @ ("RenewSelf" | "Migrations" | "StageProfile" | "ManagedFiles"
-            | "ServiceRuntime" | "PackageSet" | "AurRatchet" | "DotFiles" | "ConfigPropose"
-            | "SystemdUnits" | "HermesMaintenance" | "ReportHome")) => format!("Some(Placement::{value})"),
+        Some(value) if bands.contains(value) => format!("Some(Band::{value})"),
         Some(value) => panic!("{context}: unknown tool placement: {value}"),
     }
 }
@@ -156,7 +207,9 @@ pub fn generate(out: &Path) -> Value {
     assert_eq!(registry.registry_authority, "embedded JSON tool registry", "{INDEX}: registry_authority");
     assert!(!registry.entries.is_empty(), "{INDEX}: empty entries");
 
-    let mut table = String::from("static CONTRACTS: &[ToolContract] = &[\n");
+    let mut table = String::new();
+    let bands = generate_bands(&mut table);
+    table.push_str("static CONTRACTS: &[ToolContract] = &[\n");
     let mut tools = BTreeSet::new();
     let mut summonable = BTreeSet::new();
     for tool in &registry.entries {
@@ -173,7 +226,7 @@ pub fn generate(out: &Path) -> Value {
             if !perm.internal && perm.routine_summonable.unwrap_or(tool.routine_summonable) {
                 summonable.insert((&tool.name, &perm.name));
             }
-            let placement = placement(perm.placement.as_deref(), &context);
+            let placement = placement(perm.placement.as_deref(), &bands, &context);
             writeln!(table, "ToolPermutation {{ name: {:?}, description: {:?}, placement: {placement}, internal: {}, args: &[",
                 perm.name, perm.description, perm.internal).unwrap();
             let mut args = BTreeSet::new();

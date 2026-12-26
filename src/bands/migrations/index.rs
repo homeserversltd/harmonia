@@ -1,9 +1,4 @@
-use super::Band;
 use crate::{subscription_path, write_json, Profile};
-
-pub(crate) fn enter(enter: &mut impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
-    enter(Band::Migrations)
-}
 
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};

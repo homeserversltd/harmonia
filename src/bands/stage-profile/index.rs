@@ -1,6 +1,5 @@
 pub(crate) mod subscription;
 
-use super::Band;
 use crate::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -100,10 +99,6 @@ pub(crate) fn enforce_update_suite(
         }
     }
     Ok(None)
-}
-
-pub(crate) fn enter(enter: &mut impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
-    enter(Band::StageProfile)
 }
 
 pub(crate) fn shared_module_root(module_root: &Path) -> Option<std::path::PathBuf> {

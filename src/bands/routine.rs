@@ -605,7 +605,7 @@ pub(crate) fn execute_routine(
     };
     let managed_child_will_execute = projected_children
         .iter()
-        .any(|child| (local || crate::bands::Band::from_placement(child.band) == band) && is_managed_child_name(&child.name));
+        .any(|child| (local || child.band == band) && is_managed_child_name(&child.name));
     if !managed_child_will_execute {
         state
             .context
@@ -617,7 +617,7 @@ pub(crate) fn execute_routine(
             .or_insert(Value::Bool(false));
     }
     for child in projected_children {
-        if !local && crate::bands::Band::from_placement(child.band) != band {
+        if !local && child.band != band {
             continue;
         }
         if state
@@ -656,7 +656,7 @@ pub(crate) fn execute_routine(
                 apply,
             );
             crate::write_json(&child_dir.join("routine-child.json"), &receipt)?;
-            let mut stamp = crate::module_dispatch::execution_stamp(&format!("{:?}", crate::bands::Band::from_placement(child.band)), &manifest.id, &child.name, &child.tool, "", "blocked");
+            let mut stamp = crate::module_dispatch::execution_stamp(&format!("{:?}", child.band), &manifest.id, &child.name, &child.tool, "", "blocked");
             stamp.extra.insert("routine".into(), json!(source.step_id));
             state.stamps.push(stamp);
             state.children.push(receipt);
@@ -887,7 +887,7 @@ pub(crate) fn execute_routine(
             }
         };
         let atom = if child.tool == "ask" && child.permutation == "path-exists" { "crate::atoms::ask::exists" } else { "" };
-        let mut stamp = crate::module_dispatch::execution_stamp(&format!("{:?}", crate::bands::Band::from_placement(child.band)), &manifest.id, &child.name, &child.tool, atom, status);
+        let mut stamp = crate::module_dispatch::execution_stamp(&format!("{:?}", child.band), &manifest.id, &child.name, &child.tool, atom, status);
         stamp.extra.insert("routine".into(), json!(source.step_id));
         state.stamps.push(stamp);
         if child_ok {

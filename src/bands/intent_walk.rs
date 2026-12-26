@@ -53,7 +53,7 @@ pub(crate) fn declared_bands_for_intent(
                 .get(&step.step_id)
                 .ok_or_else(|| "routine-step-missing".to_string())?;
             for child in children {
-                let band = Band::from_placement(child.band);
+                let band = child.band;
                 if CANONICAL_INTENT_BANDS.contains(&band) {
                     declared.push(band);
                 }
@@ -306,11 +306,11 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                     let children = projected.routines.get(&step.step_id).ok_or_else(|| "routine-step-missing".to_string())?;
                     let mut cursor = 0;
                     while cursor < children.len() {
-                        let band = Band::from_placement(children[cursor].band);
+                        let band = children[cursor].band;
                         if !selected(band) { cursor += 1; continue; }
                         let begin = cursor;
                         cursor += 1;
-                        while cursor < children.len() && Band::from_placement(children[cursor].band) == band { cursor += 1; }
+                        while cursor < children.len() && children[cursor].band == band { cursor += 1; }
                         let segment = children[begin..cursor].iter().filter(|child| stage_filter.is_none()
                             || selected_single_tool(&child.tool, &child.permutation, managed_actions))
                             .cloned().collect::<Vec<_>>();
@@ -873,8 +873,8 @@ fn aggregate_execution(profile: &Profile, states: &BTreeMap<String, ModuleExecut
     aggregate
 }
 
-/// Run only intent stages inside the engine-breath skeleton; renewal and
-/// staging remain the caller's responsibility.
+/// Run a single intent and return its aggregate; the caller owns renewal,
+/// staging, and terminal reporting.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_single_intent_breath(
     profile: &Profile,
@@ -901,23 +901,13 @@ pub(crate) fn run_single_intent_breath(
     let mut halted_steps = HaltedSteps::new();
     let mut halt_origins = BTreeMap::new();
     let mut routine_states = BTreeMap::new();
-    let mut report = None;
-    let mut intent_error = None;
-    let _ = super::walk_breath(|breath| match breath {
-        super::EngineBreath::RenewSelf | super::EngineBreath::StageProfile => Ok(()),
-        super::EngineBreath::WalkIntents => {
-            let mut intent = IntentWalk {
-                profile, module_root, receipt_dir, mode, projection, disabled_modules, context, active_lane,
-                stop_on_stage_error: true, carrier, state: &mut state, halted_modules: &mut halted_modules,
-                halted_steps: &mut halted_steps, halt_origins: &mut halt_origins, routine_states: &mut routine_states,
-            };
-            if let Err(error) = intent.execute_intent(Some(stages), managed_actions) { intent_error = Some(error); }
-            Ok(())
-        }
-        super::EngineBreath::ReportHome => { report = Some(aggregate_execution(profile, &state.module_states)); Ok(()) }
-    });
-    let mut report = report.ok_or_else(|| "band-walk-report-home-missing".to_string())?;
-    if let Some(error) = intent_error { return Err(error); }
+    let mut intent = IntentWalk {
+        profile, module_root, receipt_dir, mode, projection, disabled_modules, context, active_lane,
+        stop_on_stage_error: true, carrier, state: &mut state, halted_modules: &mut halted_modules,
+        halted_steps: &mut halted_steps, halt_origins: &mut halt_origins, routine_states: &mut routine_states,
+    };
+    intent.execute_intent(Some(stages), managed_actions)?;
+    let mut report = aggregate_execution(profile, &state.module_states);
     if state.first_missing_signal != "none" {
         report.ok &= state.ok;
         report.first_missing_signal.get_or_insert(state.first_missing_signal);

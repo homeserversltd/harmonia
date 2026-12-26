@@ -125,20 +125,32 @@ pub fn intent(path: &str) -> Option<&'static Value> { registry().intents.get(pat
 pub fn intent_raw(path: &str) -> Option<&'static str> { raw(embedded::EMBEDDED_INTENTS, path) }
 pub fn touch_resolved_raw(profile: &str) -> Option<&'static str> { raw(embedded::EMBEDDED_TOUCH_RESOLVED, profile) }
 
-/// The diagnostic version and timestamp must be present, but their values do
-/// not decide admission. The identity and transition must be nonempty strings.
+/// Check the kernel shape without imposing a specific version or timestamp value.
 pub fn accepts_kernel(envelope: &Value) -> bool {
     let Some(object) = envelope.as_object() else { return false; };
-    ["schema", "intent_id", "transition"].iter().all(|key| {
-        object.get(*key).and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-    }) && object.contains_key("version") && object.contains_key("timestamp")
+    let nonempty_text = |value: &Value| value.as_str().is_some_and(|s| !s.is_empty());
+    ["schema", "intent_id", "transition", "timestamp"].iter().all(|key| {
+        object.get(*key).is_some_and(nonempty_text)
+    }) && object.get("version").is_some_and(|version| {
+        nonempty_text(version) || version.is_i64() || version.is_u64()
+    })
 }
 
 pub fn accepts(id: &str, value: &Value) -> bool {
-    if !value.is_object() || value.get("schema").and_then(Value::as_str) != Some(id) {
+    let Some(object) = value.as_object() else { return false; };
+    if object.get("schema").and_then(Value::as_str) != Some(id) {
         return false;
     }
-    let declares_kernel = seat(id).and_then(|seat| seat.pointer("/kernel/required"))
+    let schema = seat(id);
+    if let Some(required) = schema.and_then(|seat| seat.get("required")) {
+        let Some(keys) = required.as_array() else { return false; };
+        if !keys.iter().all(|key| {
+            key.as_str().and_then(|key| object.get(key)).is_some_and(|field| !field.is_null())
+        }) {
+            return false;
+        }
+    }
+    let declares_kernel = schema.and_then(|seat| seat.pointer("/kernel/required"))
         .and_then(Value::as_array).is_some();
     !declares_kernel || accepts_kernel(value)
 }

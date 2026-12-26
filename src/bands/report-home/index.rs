@@ -2,7 +2,6 @@ pub(crate) mod diagnostics;
 pub(crate) mod plan_receipts;
 pub(crate) mod refusal;
 
-use super::Band;
 use crate::bands::stage_profile::ProfileProjection;
 use crate::module_dispatch::ModuleExecution;
 use crate::receipts::{
@@ -15,10 +14,6 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-
-pub(crate) fn enter(enter: &mut impl FnMut(Band) -> Result<(), String>) -> Result<(), String> {
-    enter(Band::ReportHome)
-}
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct TransactionReportingSnapshot {
