@@ -5,8 +5,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use super::{capture_command, CaptureBound};
-use std::process::Command;
+use super::http;
 use std::sync::OnceLock;
 
 const MEMBERS: [&str; 9] = [
@@ -619,45 +618,21 @@ fn request(url: &str, max_bytes: usize) -> Result<HttpResponse, String> {
             return Err("wukong-staff-forge-credential-unavailable".into())
         }
     };
-    let mut command = Command::new("/usr/bin/curl");
-    command.args([
-        "-q",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--max-redirs",
-        "5",
-        "--connect-timeout",
-        "5",
-        "--max-time",
-        "15",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--write-out",
-        "%{stderr}\n%{http_code}\n",
-    ]);
-    let config_line = credential.as_deref().map(|token| {
-        command.args(["--config", "-"]);
-        curl_authorization_config(token).ok_or("wukong-staff-forge-credential-invalid")
-    }).transpose()?;
-    command.arg(&url);
-    // Pump stdout and stderr concurrently under one deadline. Retain the body
-    // prefix and only the final five stderr bytes (curl's write-out trailer).
-    let capture = capture_command(&mut command, config_line.as_deref().map(str::as_bytes),
-        std::time::Duration::from_secs(20), CaptureBound::Prefix(max_bytes), CaptureBound::Tail(5));
-    if !capture.status.is_ok_and(|status| status.success()) {
+    let response = http::get(http::Request::read(&url, max_bytes), credential.as_deref())
+        .map_err(|error| match error {
+            http::Error::InvalidToken => "wukong-staff-forge-credential-invalid",
+            http::Error::InsecureUrl => "wukong-staff-source-candidate-invalid",
+            http::Error::Capture(_) => "wukong-staff-stamp-unreachable",
+        })?;
+    // A curl filesize refusal is a bounded HTTP response, not a dial failure.
+    let oversized = response.code == 63 && response.status.is_some_and(|status| status != 0);
+    if !response.ok && !oversized {
         return Err("wukong-staff-stamp-unreachable".into());
     }
-    let status_code = match capture.stderr.as_slice() {
-        [b'\n', a, b, c, b'\n'] => std::str::from_utf8(&[*a, *b, *c]).ok().and_then(|value| value.parse::<u16>().ok()),
-        _ => None,
-    }.ok_or("wukong-staff-stamp-http-status-invalid")?;
     Ok(HttpResponse {
-        status: status_code,
-        body: capture.stdout,
-        oversized: capture.stdout_truncated,
+        status: response.status.ok_or("wukong-staff-stamp-http-status-invalid")?,
+        body: response.body,
+        oversized: oversized || response.body_truncated,
     })
 }
 
@@ -718,14 +693,6 @@ fn read_locator(locator: &str, max_bytes: usize) -> Result<HttpResponse, String>
         });
     }
     request(locator, max_bytes)
-}
-
-fn curl_authorization_config(token: &str) -> Option<String> {
-    if token.bytes().any(|byte| byte.is_ascii_control()) {
-        return None;
-    }
-    let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-    Some(format!("header = \"Authorization: token {escaped}\"\n"))
 }
 
 struct FetchedStamp {

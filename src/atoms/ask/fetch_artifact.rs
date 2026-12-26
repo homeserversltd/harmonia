@@ -4,13 +4,11 @@ use crate::atoms::attest;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::process::Command;
-use super::{capture_command, CaptureBound, CaptureError};
+use super::{http, CaptureError};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 const MAX_ARCHIVE_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
 
 fn safe_archive_member(value: &str) -> bool {
@@ -94,17 +92,12 @@ const INSPECTION_MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 const INSPECTION_OVERSIZE_BLOCKER: &str = "release-inspection-fetch-oversize max_bytes=16777216";
 const RELEASE_CURL_SECONDS: u64 = 120;
 const REGISTRY_CURL_SECONDS: u64 = 30;
-const CURL_WATCHDOG_GRACE_SECONDS: u64 = 5;
 
 struct FetchStage(PathBuf);
 
 impl FetchStage {
     fn create(prefix: &str) -> std::io::Result<Self> {
-        // Like update-check, never trust TMPDIR to point into profile or state roots.
-        let parent = [std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/var/tmp")]
-            .into_iter().filter_map(|path| fs::canonicalize(path).ok())
-            .find(|path| (path == Path::new("/tmp") || path == Path::new("/var/tmp")) && path.is_dir())
-            .ok_or_else(|| std::io::Error::other("no trusted temporary root"))?;
+        let parent = http::trusted_temp_root()?;
         Self::create_in(&parent, prefix).map(Self)
     }
 
@@ -169,10 +162,10 @@ pub(crate) fn memo_release_identity<T>(
     Ok(result)
 }
 
-fn memo_curl(url: &str, path: &Path, args: &[String], credential: Option<&crate::atoms::forge_credential::Credential>, inspection_bounds: bool, own_forge: bool) -> Result<crate::CmdResult, String> {
+fn memo_curl(url: &str, path: &Path, max_bytes: u64, credential: Option<&crate::atoms::forge_credential::Credential>, inspection_bounds: bool, own_forge: bool) -> Result<crate::CmdResult, String> {
     let memo_key = if own_forge { format!("xenia-own-forge:{url}") } else { url.to_owned() };
     memo_release_identity(&memo_key, path, || {
-        let result = run_release_curl(args, credential, own_forge)?;
+        let result = run_release_curl(url, &path.to_string_lossy(), max_bytes, credential, own_forge, true)?;
         let status = match (result.code, result.stdout.trim()) {
             (0, "200") => Some(200),
             (22, "404") => Some(404),
@@ -416,9 +409,7 @@ fn lookup_release_metadata_with_tag_mode(
     let path = r
         .cache_dir
         .join(format!(".metadata-{}", unique_temp_suffix()));
-    let mut args = inspection_curl_args(&url, &path.to_string_lossy())?;
-    args.extend(["-w".into(), "%{http_code}".into()]);
-    let result = memo_curl(&url, &path, &args, r.credential_for_url(&url), true, r.own_forge_for_url(&url))?;
+    let result = memo_curl(&url, &path, INSPECTION_MAX_BODY_BYTES, r.credential_for_url(&url), true, r.own_forge_for_url(&url))?;
     if result.stdout.trim() == "404" {
         let _ = attest::scratch_remove(&path);
         return Ok(None);
@@ -521,16 +512,11 @@ fn download_release_asset_with_role(
 ) -> Result<Vec<u8>, String> {
     let p = r.cache_dir.join(format!(".asset-{}", unique_temp_suffix()));
     let metadata = !matches!(role, ReleaseBody::Artifact);
-    let mut args = if metadata {
-        inspection_curl_args(url, &p.to_string_lossy())?
-    } else {
-        curl_args(url, &p.to_string_lossy())?
-    };
+    let max_bytes = if metadata { INSPECTION_MAX_BODY_BYTES } else { ARTIFACT_MAX_BODY_BYTES };
     let x = if matches!(role, ReleaseBody::Identity) && (name == "release.flag" || name.ends_with(".sha256")) {
-        args.extend(["-w".into(), "%{http_code}".into()]);
-        memo_curl(url, &p, &args, r.credential_for_url(url), true, r.own_forge_for_url(url))?
+        memo_curl(url, &p, max_bytes, r.credential_for_url(url), true, r.own_forge_for_url(url))?
     } else {
-        run_release_curl(&args, r.credential_for_url(url), r.own_forge_for_url(url))?
+        run_release_curl(url, &p.to_string_lossy(), max_bytes, r.credential_for_url(url), r.own_forge_for_url(url), false)?
     };
     if inspection_bounds && metadata && x.code == 63 {
         let _ = attest::scratch_remove(&p);
@@ -1022,29 +1008,6 @@ pub(crate) fn source_sha_from_release_tag(tag: &str) -> Option<&str> {
     .then_some(source_sha)
 }
 
-fn curl_args(url: &str, output: &str) -> Result<Vec<String>, String> {
-    bounded_curl_args(url, output, RELEASE_CURL_SECONDS, ARTIFACT_MAX_BODY_BYTES)
-}
-
-fn inspection_curl_args(url: &str, output: &str) -> Result<Vec<String>, String> {
-    bounded_curl_args(url, output, RELEASE_CURL_SECONDS, INSPECTION_MAX_BODY_BYTES)
-}
-
-fn bounded_curl_args(url: &str, output: &str, seconds: u64, max_bytes: u64) -> Result<Vec<String>, String> {
-    let protocols = if url.starts_with("https://") {
-        "=https"
-    } else if url.starts_with("http://") {
-        "=http,https"
-    } else {
-        return Err("fetch-artifact-url-must-be-http-or-https".into());
-    };
-    Ok([
-        "-q", "-fsSL", "--globoff", "--proto", protocols, "--proto-redir", protocols,
-        "--max-redirs", "5", "--connect-timeout", "15", "--max-time", &seconds.to_string(),
-        "--max-filesize", &max_bytes.to_string(), "--output", output, "--url", url,
-    ].map(String::from).into())
-}
-
 fn safe_release_segment(value: &str) -> bool {
     !value.is_empty()
         && value != "."
@@ -1059,59 +1022,49 @@ fn safe_asset_name(value: &str) -> bool {
 }
 
 fn run_release_curl(
-    args: &[String],
+    url: &str,
+    destination: &str,
+    max_bytes: u64,
     credential: Option<&crate::atoms::forge_credential::Credential>,
     own_forge: bool,
+    report_status: bool,
 ) -> Result<crate::CmdResult, String> {
-    if !own_forge { return run_curl(args, credential); }
-    let has_status = args.iter().any(|arg| arg == "-w");
-    let mut loopback = args.to_vec();
-    if !has_status { loopback.extend(["-w".into(), "%{http_code}".into()]); }
-    loopback.extend(["--resolve".into(), "git.home.arpa:443:127.0.0.1".into(),
-        "--noproxy".into(), "git.home.arpa".into()]);
+    let mut request = http::Request::download(url, destination, max_bytes, RELEASE_CURL_SECONDS);
     let cert = std::env::var_os("CADUCEUS_CERT_DIR")
         .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/lib/caduceus/certs"))
         .join("ca.pem");
-    if fs::File::open(&cert).is_ok() {
-        loopback.extend(["--cacert".into(), cert.to_string_lossy().into_owned()]);
+    if own_forge {
+        request.route = Some(http::Route {
+            resolve: "git.home.arpa:443:127.0.0.1",
+            no_proxy: "git.home.arpa",
+            ca_cert: fs::File::open(&cert).is_ok().then_some(cert.as_path()),
+        });
     }
-    let mut result = run_curl(&loopback, credential)?;
-    if matches!(result.code, 7 | 35 | 60) && result.stdout.trim() == "000" {
-        result = run_curl(args, credential)?;
-    } else if !has_status {
-        result.stdout.clear();
+    let token = credential.map(|credential| credential.token.as_str());
+    let mut response = run_curl(request, token)?;
+    if own_forge && matches!(response.code, 7 | 35 | 60) && response.status == Some(0) {
+        request.route = None;
+        response = run_curl(request, token)?;
     }
-    Ok(result)
-}
-
-fn run_curl(
-    args: &[String],
-    credential: Option<&crate::atoms::forge_credential::Credential>,
-) -> Result<crate::CmdResult, String> {
-    let header = credential.map(|credential| {
-        format!("Authorization: token {}\n", credential.token)
-    });
-    let mut command = Command::new("/usr/bin/curl");
-    command.args(args);
-    if header.is_some() { command.args(["-H", "@-"]); }
-    capture_curl(&mut command, header.as_deref(), RELEASE_CURL_SECONDS).map_err(|error| match error {
-        CaptureError::Spawn(error) => format!("release-curl-start-failed: {error}"),
-        CaptureError::Input(error) => format!("release-token-delivery-failed: {error}"),
-        CaptureError::Timeout => "release-curl-timed-out".into(),
-        error => format!("release-curl-wait-failed: {error}"),
+    Ok(crate::CmdResult {
+        ok: response.ok,
+        code: response.code,
+        stdout: match response.status.filter(|_| report_status) {
+            Some(status) => format!("{status:03}"),
+            None => String::new(),
+        },
+        stderr: response.stderr,
     })
 }
 
-fn capture_curl(command: &mut Command, input: Option<&str>, seconds: u64) -> Result<crate::CmdResult, CaptureError> {
-    let timeout = Duration::from_secs(seconds + CURL_WATCHDOG_GRACE_SECONDS);
-    let output = capture_command(command, input.map(str::as_bytes), timeout,
-        CaptureBound::Prefix(MAX_STDERR_BYTES), CaptureBound::Prefix(MAX_STDERR_BYTES));
-    let status = output.status?;
-    Ok(crate::CmdResult {
-        ok: status.success(),
-        code: status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+fn run_curl(request: http::Request<'_>, token: Option<&str>) -> Result<http::Response, String> {
+    http::get(request, token).map_err(|error| match error {
+        http::Error::Capture(CaptureError::Spawn(error)) => format!("release-curl-start-failed: {error}"),
+        http::Error::Capture(CaptureError::Input(error)) => format!("release-token-delivery-failed: {error}"),
+        http::Error::Capture(CaptureError::Timeout) => "release-curl-timed-out".into(),
+        http::Error::InvalidToken => "release-token-delivery-failed: invalid credential".into(),
+        http::Error::InsecureUrl => "fetch-artifact-url-must-be-https".into(),
+        http::Error::Capture(error) => format!("release-curl-wait-failed: {error}"),
     })
 }
 
@@ -1120,7 +1073,6 @@ pub(crate) const DEFAULT_FORGE_API_ROOT: &str = "https://git.home.arpa/api/v1";
 pub(crate) const DEFAULT_PROFILE_SOURCE: &str = "/etc/appliance/profile.json";
 pub(crate) const PROFILE_AXIS: &str = "profile";
 pub(crate) const BUILD_TARGET: &str = "x86_64-unknown-linux-gnu";
-const MAX_STDERR_BYTES: usize = 16 * 1024;
 const REGISTRY_MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
 fn trim_trailing_crlf(value: &str) -> &str {
@@ -1492,21 +1444,16 @@ fn curl_to_file(
     token: Option<&str>,
     max_bytes: u64,
 ) -> Result<u16, String> {
-    let mut args = bounded_curl_args(url, destination.to_str().ok_or("fetch-artifact-path-invalid")?, REGISTRY_CURL_SECONDS, max_bytes)?;
-    args.extend(["--write-out".into(), "%{http_code}".into()]);
-    let mut command = Command::new("/usr/bin/curl");
-    command.args(args);
-    let config = token.map(|token| {
-        command.args(["--config", "-"]);
-        let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("header = \"Authorization: token {escaped}\"\n")
-    });
-    let output = capture_curl(&mut command, config.as_deref(), REGISTRY_CURL_SECONDS).map_err(|error| match error {
-        CaptureError::Input(error) => format!("fetch-artifact-auth-config-failed: {error}"),
-        CaptureError::Timeout => "fetch-artifact-registry-timed-out".into(),
-        error => format!("fetch-artifact-registry-unreachable: {error}"),
+    let path = destination.to_str().ok_or("fetch-artifact-path-invalid")?;
+    let request = http::Request::download(url, path, max_bytes, REGISTRY_CURL_SECONDS);
+    let output = http::get(request, token).map_err(|error| match error {
+        http::Error::Capture(CaptureError::Input(error)) => format!("fetch-artifact-auth-config-failed: {error}"),
+        http::Error::Capture(CaptureError::Timeout) => "fetch-artifact-registry-timed-out".into(),
+        http::Error::InvalidToken => "fetch-artifact-auth-config-failed: invalid credential".into(),
+        http::Error::InsecureUrl => "fetch-artifact-url-must-be-https".into(),
+        http::Error::Capture(error) => format!("fetch-artifact-registry-unreachable: {error}"),
     })?;
-    let status = output.stdout.parse::<u16>().unwrap_or(0);
+    let status = output.status.unwrap_or(0);
     if token.is_none() && (status == 401 || status == 403) {
         return Err(format!("fetch-artifact-auth-required url={url}"));
     }
@@ -2946,10 +2893,7 @@ fn lookup_published_releases(request: &ReleaseRequest) -> Result<Vec<PublishedRe
         let path = request
             .cache_dir
             .join(format!(".release-list-{}", unique_temp_suffix()));
-        let args = inspection_curl_args(&page_url, &path.to_string_lossy())?;
-        let mut args = args;
-        args.extend(["-w".into(), "%{http_code}".into()]);
-        let response = memo_curl(&page_url, &path, &args, request.credential_for_url(&page_url), true, request.own_forge_for_url(&page_url))?;
+        let response = memo_curl(&page_url, &path, INSPECTION_MAX_BODY_BYTES, request.credential_for_url(&page_url), true, request.own_forge_for_url(&page_url))?;
         if response.code == 63 {
             let _ = attest::scratch_remove(&path);
             return Err(INSPECTION_OVERSIZE_BLOCKER.into());

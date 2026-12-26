@@ -334,32 +334,9 @@ fn capsule_pack_inner(
     let extension = crate::bands::stage_profile::profile_extends(&module_root)?;
     let excluded_module_ids = crate::bands::stage_profile::profile_excludes(&module_root)?;
     if let Some(base_id) = extension {
-        let mut materialized: serde_json::Value = serde_json::from_slice(
-            &crate::atoms::ask::bytes(&profile_dst).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        materialized["modules"] = serde_json::json!(profile.modules);
-        let has_own_dotfile_pool = materialized
-            .get("dotfile_pool")
-            .is_some_and(|value| !value.is_null());
-        if !has_own_dotfile_pool {
-            if let Some(pool) = profile.dotfile_pool.as_ref() {
-                materialized["dotfile_pool"] = serde_json::json!(pool);
-            }
-        }
-        if materialized.get("dotfile_overlay_pools").is_none_or(serde_json::Value::is_null) {
-            if let Some(pools) = profile.dotfile_overlay_pools.as_ref() {
-                materialized["dotfile_overlay_pools"] = serde_json::json!(pools);
-            }
-        }
-        if let Some(object) = materialized.as_object_mut() {
-            object.remove("extends");
-            object.remove("excludes");
-            object.insert("source_extends".to_owned(), serde_json::json!(base_id));
-            if let Some(module_ids) = excluded_module_ids.as_ref() {
-                object.insert("source_excludes".to_owned(), serde_json::json!(module_ids));
-            }
-        }
+        let materialized = super::materialize_union_index(
+            &profile_dst, &profile, &base_id, excluded_module_ids.as_deref(), true,
+        )?;
         write_manifest_json_atomic(&profile_dst, &materialized, key)?;
     }
     let mut modules = Vec::new();

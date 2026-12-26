@@ -325,35 +325,12 @@ fn molt_from_source_kind_inner(
             link_rollback_journal,
         )?;
     }
-    if mode == MoltMode::Copy && extension.is_some() && !same_standing_profile {
+    if let Some(base_id) = extension.as_deref().filter(|_| mode == MoltMode::Copy && !same_standing_profile) {
         let index_path = output_dir.join("index.json");
-        let mut materialized: serde_json::Value =
-            serde_json::from_slice(&crate::atoms::ask::bytes(&index_path).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?;
-        materialized["modules"] = serde_json::json!(profile.modules);
-        let has_own_dotfile_pool = materialized
-            .get("dotfile_pool")
-            .is_some_and(|value| !value.is_null());
-        if matches!(source_kind, MoltSourceKind::EngineSource) && !has_own_dotfile_pool {
-            if let Some(pool) = profile.dotfile_pool.as_ref() {
-                materialized["dotfile_pool"] = serde_json::json!(pool);
-            }
-        }
-        if materialized.get("dotfile_overlay_pools").is_none_or(serde_json::Value::is_null) {
-            if let Some(pools) = profile.dotfile_overlay_pools.as_ref() {
-                materialized["dotfile_overlay_pools"] = serde_json::json!(pools);
-            }
-        }
-        // Keep source lineage as inert metadata. Runtime profile selection uses
-        // the flattened modules and must not resolve another installed profile.
-        if let Some(object) = materialized.as_object_mut() {
-            object.remove("extends");
-            object.remove("excludes");
-            object.insert("source_extends".to_owned(), serde_json::json!(extension));
-            if let Some(module_ids) = excluded_module_ids.as_ref() {
-                object.insert("source_excludes".to_owned(), serde_json::json!(module_ids));
-            }
-        }
+        let materialized = super::materialize_union_index(
+            &index_path, &profile, base_id, excluded_module_ids.as_deref(),
+            matches!(source_kind, MoltSourceKind::EngineSource),
+        )?;
         let bytes = serde_json::to_vec_pretty(&materialized).map_err(|error| error.to_string())?;
         super::capsule::envelope_run(
             "molt-materialize-profile-union-index", key, false,

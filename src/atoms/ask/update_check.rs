@@ -650,11 +650,10 @@ impl Drop for PacmanScratch {
 }
 
 fn refresh_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use crate::atoms::ask::{capture_command, CaptureBound};
+    use std::process::Command;
     let failure = || "update-check-index-refresh-failed".to_string();
-    let mut command = match backend {
+    let (mut command, input) = match backend {
         PackageBackend::Apt => {
             let lists = scratch.ok_or_else(failure)?;
             let mut command = Command::new("/usr/bin/apt-get");
@@ -662,39 +661,18 @@ fn refresh_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Result<()
                 .arg("-o").arg(format!("Dir::State::lists={}", lists.display()))
                 .arg("-o").arg(format!("Dir::State::lists::partial={}", lists.join("partial").display()))
                 .arg("update");
-            command.stdin(Stdio::piped());
-            command
+            // Clear hooks after system config without writing a configuration file.
+            let input: &[u8] = b"#clear APT::Update::Pre-Invoke;\n#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n";
+            (command, Some(input))
         }
         PackageBackend::Pacman => {
             let mut command = Command::new(crate::atoms::package::pacman_program());
             command.arg("-Sy").arg("--dbpath").arg(scratch.ok_or_else(failure)?).args(["--logfile", "/dev/null"]);
-            command.stdin(Stdio::null());
-            command
+            (command, None)
         }
     };
-    command.stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-    let mut child = command.spawn().map_err(|_| failure())?;
-    if let Some(mut input) = child.stdin.take() {
-        // Hooks may write outside the OS lists; clear them after system config
-        // has been loaded without writing a configuration file of our own.
-        if input.write_all(b"#clear APT::Update::Pre-Invoke;\n#clear APT::Update::Post-Invoke;\n#clear APT::Update::Post-Invoke-Success;\n").is_err() {
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
-            let _ = child.wait();
-            return Err(failure());
-        }
-    }
-    let deadline = std::time::Instant::now() + CHECK_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return if status.success() { Ok(()) } else { Err(failure()) },
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
-                let _ = child.wait();
-                return Err(failure());
-            }
-        }
-    }
+    let output = capture_command(&mut command, input, CHECK_TIMEOUT, CaptureBound::Prefix(0), CaptureBound::Prefix(0));
+    if output.status.is_ok_and(|status| status.success()) { Ok(()) } else { Err(failure()) }
 }
 
 fn ensure_cached_indexes(backend: PackageBackend, scratch: Option<&Path>) -> Result<Vec<String>, String> {
@@ -1372,11 +1350,6 @@ fn lookup_id(name: &str, user: bool) -> Result<u32, String> {
             .map(|entry| entry.uid)
             .ok_or_else(|| format!("update-check-owner-account-unavailable-{name}"));
     }
-    unsafe {
-        let group = libc::getgrnam(c.as_ptr());
-        if group.is_null() {
-            return Err(format!("update-check-group-account-unavailable-{name}"));
-        }
-        Ok((*group).gr_gid)
-    }
+    crate::atoms::files::resolve_gid(name)
+        .map_err(|_| format!("update-check-group-account-unavailable-{name}"))
 }

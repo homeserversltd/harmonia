@@ -48,6 +48,40 @@ pub(crate) fn resolve_certificate_profile() -> Result<(Profile, std::path::PathB
     Ok((profile, profile_path))
 }
 
+/// Flatten the staged union; retain the source lineage as inert metadata.
+fn materialize_union_index(
+    index_path: &Path,
+    profile: &Profile,
+    base_id: &str,
+    excluded_module_ids: Option<&[String]>,
+    inherit_dotfile_pool: bool,
+) -> Result<serde_json::Value, String> {
+    let mut materialized: serde_json::Value = serde_json::from_slice(
+        &crate::atoms::ask::bytes(index_path).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    materialized["modules"] = serde_json::json!(profile.modules);
+    if inherit_dotfile_pool && materialized.get("dotfile_pool").is_none_or(serde_json::Value::is_null) {
+        if let Some(pool) = profile.dotfile_pool.as_ref() {
+            materialized["dotfile_pool"] = serde_json::json!(pool);
+        }
+    }
+    if materialized.get("dotfile_overlay_pools").is_none_or(serde_json::Value::is_null) {
+        if let Some(pools) = profile.dotfile_overlay_pools.as_ref() {
+            materialized["dotfile_overlay_pools"] = serde_json::json!(pools);
+        }
+    }
+    if let Some(object) = materialized.as_object_mut() {
+        object.remove("extends");
+        object.remove("excludes");
+        object.insert("source_extends".to_owned(), serde_json::json!(base_id));
+        if let Some(module_ids) = excluded_module_ids {
+            object.insert("source_excludes".to_owned(), serde_json::json!(module_ids));
+        }
+    }
+    Ok(materialized)
+}
+
 pub(crate) fn lawful_module_manifest_exists(module_dir: &Path) -> bool {
     crate::atoms::ask::exists(&module_dir.join("manifest.json"))
 }
