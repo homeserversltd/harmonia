@@ -889,15 +889,15 @@ fn refresh_interactables_at_path_with_policy_and_step(
             .as_ref()
             .map(|item| item.created_at.clone())
             .unwrap_or_else(|| now.clone());
-        let recognized = interactables::recognize_against_known_goods(
-            &live_bytes,
-            &[interactables::RecognitionCandidate {
-                reference_id: &reference_source_id,
-                bytes: &reference_bytes,
-            }],
-        )
-        .ok_or_else(|| "config-recognition-no-known-good".to_string())?;
-        let score = recognized.score;
+        let interactables::RecognitionResult { score, reference_id } =
+            interactables::recognize_against_known_goods(
+                &live_bytes,
+                &[interactables::RecognitionCandidate {
+                    reference_id: &reference_source_id,
+                    bytes: &reference_bytes,
+                }],
+            )
+            .ok_or_else(|| "config-recognition-no-known-good".to_string())?;
         let threshold = 0.33;
         let state = if score >= threshold {
             "interactable"
@@ -922,7 +922,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             feed.interactables.retain(|item| !is_own_config(item));
             recognitions.push(ConfigRecognition {
                 config_state: state.to_string(), score,
-                reference_id: Some(recognized.reference_id.clone()),
+                reference_id: Some(reference_id.clone()),
                 nearest_reference: Some(reference_source.clone()), target: entry.target.clone(),
                 live_sha: Some(live_sha.clone()), target_absent: false, reference_sha: reference_sha.clone(),
                 interactable_id: None,
@@ -931,7 +931,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         }
         let owner_kept = || ConfigRecognition {
             config_state: "owner-kept".to_string(), score,
-            reference_id: Some(recognized.reference_id.clone()),
+            reference_id: Some(reference_id.clone()),
             nearest_reference: Some(reference_source.clone()), target: entry.target.clone(),
             live_sha: Some(live_sha.clone()), target_absent: false, reference_sha: reference_sha.clone(),
             interactable_id: None,
@@ -1071,7 +1071,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         recognitions.push(ConfigRecognition {
             config_state: state.to_string(),
             score,
-            reference_id: Some(recognized.reference_id),
+            reference_id: Some(reference_id),
             nearest_reference: Some(reference_source),
             target: entry.target.clone(),
             live_sha: Some(live_sha),
