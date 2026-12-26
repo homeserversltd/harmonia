@@ -229,14 +229,6 @@
       "file": "schema/intents/hermes/update/await-stillness.json",
       "schema_version": null
     },
-    "intents/network/dns/blocklist/converge": {
-      "file": "schema/intents/network/dns/blocklist/converge.json",
-      "schema_version": null
-    },
-    "intents/network/dns/blocklist/verify": {
-      "file": "schema/intents/network/dns/blocklist/verify.json",
-      "schema_version": null
-    },
     "intents/settings/datetime/household-time/state": {
       "file": "schema/intents/settings/datetime/household-time/state.json",
       "schema_version": null

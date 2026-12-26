@@ -38,6 +38,20 @@
     },
     "unknown_fields_preserved": true
   },
+  "target": {
+    "optional": true,
+    "absent": "local appliance body (primitive)",
+    "null": "explicit null is read exactly as absent: local appliance body (primitive)",
+    "fields": {
+      "body": "optional string: destination body name",
+      "mac": "optional string: destination MAC address",
+      "ip": "optional string: destination IP address",
+      "id": "optional string: destination or subject identifier",
+      "unit": "optional string: destination or subject unit",
+      "service": "optional string: destination or subject service"
+    },
+    "unknown_fields_preserved": true
+  },
   "payload": {
     "optional": true,
     "fields": "command-specific fields declared by the intent's own seat (schema/intents/<noun…>/<verb>.json) once it stands; until then, by the route template (routes/<namespace>/index.json) and the stop",
@@ -81,7 +95,7 @@
             },
             "existing_http_policy": true,
             "attendance": true,
-            "peer_credentials": "observational/audit-only; not admission"
+            "peer_credentials": "SO_PEERCRED uid == 0 admits local root to administrative routes over /run/caduceus/staff.sock without PIN material; non-root Unix peers and TCP callers remain subject to Exousia/attendance"
           },
           "lifecycle": {
             "parent_directory": {
