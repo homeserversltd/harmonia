@@ -2,9 +2,12 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{File, Metadata, OpenOptions};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::ledger::{ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
@@ -59,7 +62,37 @@ fn public_mode(path: &Path, mode: u32) -> Result<(), String> {
     crate::atoms::attest::ensure_engine_mode_if_needed(path, mode)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DatabaseIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl DatabaseIdentity {
+    fn from_metadata(metadata: &Metadata) -> Result<Self, String> {
+        if !metadata.is_file() { return Err("harmonia-state-not-regular".into()); }
+        Ok(Self { device: metadata.dev(), inode: metadata.ino() })
+    }
+}
+
+struct InitializedDatabase {
+    identity: DatabaseIdentity,
+    // Keep the inode from being recycled while this cache entry exists. An
+    // O_PATH descriptor does not participate in SQLite's POSIX file locks.
+    _pin: File,
+}
+
+fn database_identity(path: &Path) -> Result<Option<DatabaseIdentity>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => DatabaseIdentity::from_metadata(&metadata).map(Some),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("harmonia-state-observe-failed: {error}")),
+    }
+}
+
 pub(crate) fn writer() -> Result<Connection, String> {
+    static INITIALIZED: Mutex<BTreeMap<PathBuf, InitializedDatabase>> = Mutex::new(BTreeMap::new());
+
     let database = database_path();
     let parent = database.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     // Preserve the public-mode refusal even though the directory helper now
@@ -69,15 +102,40 @@ pub(crate) fn writer() -> Result<Connection, String> {
     }
     crate::atoms::attest::ensure_engine_dir(parent).map_err(|error| format!("harmonia-state-parent-failed: {error}"))?;
     public_mode(parent, 0o755)?;
-    match crate::atoms::ask::path_kind(&database) {
-        Ok(Some(crate::atoms::ask::PathKind::Symlink | crate::atoms::ask::PathKind::Other)) => return Err("harmonia-state-not-regular".into()),
-        Err(error) => return Err(format!("harmonia-state-observe-failed: {error}")),
-        _ => {}
+    // Serialize the first open and migration, not callers' write transactions.
+    let mut initialized = INITIALIZED.lock().map_err(|_| "harmonia-state-init-lock-poisoned")?;
+    let before = database_identity(&database)?;
+    // Forget a missing or replaced file before opening, even if open fails.
+    if initialized.get(&database).is_some_and(|entry| Some(entry.identity) != before) {
+        initialized.remove(&database);
     }
-    let mut connection = Connection::open(&database).map_err(database_error)?;
+    let mut connection = Connection::open_with_flags(
+        &database, OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    ).map_err(database_error)?;
     connection.pragma_update(None, "secure_delete", "ON").map_err(database_error)?;
     public_mode(&database, 0o644)?;
     connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
+    let identity = database_identity(&database)?.ok_or("harmonia-state-missing-after-open")?;
+    if before.is_some_and(|before| before != identity) {
+        return Err("harmonia-state-replaced-during-open".into());
+    }
+    if !initialized.contains_key(&database) {
+        let pin = OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(&database).map_err(|error| format!("harmonia-state-pin-failed: {error}"))?;
+        let pinned = pin.metadata().map_err(|error| format!("harmonia-state-pin-stat-failed: {error}"))?;
+        if DatabaseIdentity::from_metadata(&pinned)? != identity {
+            return Err("harmonia-state-replaced-during-open".into());
+        }
+        initialize_schema(&mut connection, &database)?;
+        if database_identity(&database)? != Some(identity) {
+            return Err("harmonia-state-replaced-during-init".into());
+        }
+        initialized.insert(database, InitializedDatabase { identity, _pin: pin });
+    }
+    Ok(connection)
+}
+
+fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(), String> {
     // The entire schema becomes visible in one transaction.
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database_error)?;
     transaction.execute_batch(
@@ -97,7 +155,8 @@ pub(crate) fn writer() -> Result<Connection, String> {
     transaction.execute_batch(PROPOSALS_TABLE).map_err(database_error)?;
     transaction.execute_batch(CONFIG_PROPOSALS_TABLE).map_err(database_error)?;
     let migrated = migrate_proposal_identity(&transaction)?;
-    migrate_proposal_documents(&transaction, &database)?;
+    migrate_proposal_documents(&transaction, database)?;
+    initialize_rollback_schema(&transaction)?;
     transaction.commit().map_err(database_error)?;
     if migrated {
         // Erase bytes freed before secure deletion was enabled too. Record the
@@ -109,7 +168,7 @@ pub(crate) fn writer() -> Result<Connection, String> {
         connection.execute("INSERT OR IGNORE INTO migrations(id) VALUES(?1)", [PROPOSAL_IDENTITY_MIGRATION])
             .map_err(database_error)?;
     }
-    Ok(connection)
+    Ok(())
 }
 
 fn migrate_proposal_documents(connection: &Connection, database: &Path) -> Result<(), String> {
@@ -717,28 +776,31 @@ fn rollback_insert_roots(connection: &Connection, run_id: &str, rows: &RollbackR
     Ok(())
 }
 
+fn initialize_rollback_schema(connection: &Connection) -> Result<(), String> {
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS rollback_press (run_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, start_ticks INTEGER, state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS rollback_root (run_id TEXT NOT NULL, path BLOB NOT NULL, member TEXT NOT NULL, building INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,path));
+        CREATE TABLE IF NOT EXISTS rollback_node (run_id TEXT NOT NULL, path BLOB NOT NULL, kind INTEGER NOT NULL, mode INTEGER NOT NULL, uid INTEGER NOT NULL, gid INTEGER NOT NULL, sha256 BLOB, link BLOB, PRIMARY KEY(run_id,path));
+        CREATE TABLE IF NOT EXISTS rollback_service (run_id TEXT NOT NULL, name TEXT NOT NULL, user INTEGER NOT NULL, target_user TEXT, enabled INTEGER NOT NULL, active INTEGER NOT NULL, main_pid INTEGER, exec_main_start_timestamp_monotonic INTEGER);
+        CREATE TABLE IF NOT EXISTS rollback_pointer (run_id TEXT NOT NULL, integration_root BLOB NOT NULL, surface TEXT NOT NULL, from_run_id TEXT, to_run_id TEXT NOT NULL, pending_to_run_id TEXT, PRIMARY KEY(run_id,integration_root,surface));"
+    ).map_err(database_error)?;
+    if !rollback_has_building_column(connection)? {
+        connection.execute_batch("ALTER TABLE rollback_root ADD COLUMN building INTEGER NOT NULL DEFAULT 0;").map_err(database_error)?;
+    }
+    if !rollback_has_pending_pointer_column(connection)? {
+        connection.execute_batch("ALTER TABLE rollback_pointer ADD COLUMN pending_to_run_id TEXT;").map_err(database_error)?;
+    }
+    if !rollback_has_service_identity(connection)? {
+        connection.execute_batch("ALTER TABLE rollback_service ADD COLUMN main_pid INTEGER;
+            ALTER TABLE rollback_service ADD COLUMN exec_main_start_timestamp_monotonic INTEGER;").map_err(database_error)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn rollback_begin(run_id: &str, rows: &RollbackRows, services: &[crate::atoms::ask::change_unit::ServiceStateSnapshot]) -> Result<(), String> {
     with_proposal_transaction(|connection| {
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS rollback_press (run_id TEXT PRIMARY KEY, pid INTEGER NOT NULL, start_ticks INTEGER, state TEXT NOT NULL);"
-        ).map_err(database_error)?;
         let present: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM rollback_press)", [], |row| row.get(0)).map_err(database_error)?;
         if present { return Err("rollback-shadow-record-present".into()); }
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS rollback_root (run_id TEXT NOT NULL, path BLOB NOT NULL, member TEXT NOT NULL, building INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,path));
-            CREATE TABLE IF NOT EXISTS rollback_node (run_id TEXT NOT NULL, path BLOB NOT NULL, kind TEXT NOT NULL, mode INTEGER NOT NULL, uid INTEGER NOT NULL, gid INTEGER NOT NULL, sha256 BLOB, link BLOB, PRIMARY KEY(run_id,path));
-            CREATE TABLE IF NOT EXISTS rollback_service (run_id TEXT NOT NULL, name TEXT NOT NULL, user INTEGER NOT NULL, target_user TEXT, enabled INTEGER NOT NULL, active INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS rollback_pointer (run_id TEXT NOT NULL, integration_root BLOB NOT NULL, surface TEXT NOT NULL, from_run_id TEXT, to_run_id TEXT NOT NULL, PRIMARY KEY(run_id,integration_root,surface));").map_err(database_error)?;
-        if !rollback_has_building_column(connection)? {
-            connection.execute_batch("ALTER TABLE rollback_root ADD COLUMN building INTEGER NOT NULL DEFAULT 0;").map_err(database_error)?;
-        }
-        if !rollback_has_pending_pointer_column(connection)? {
-            connection.execute_batch("ALTER TABLE rollback_pointer ADD COLUMN pending_to_run_id TEXT;").map_err(database_error)?;
-        }
-        if !services.is_empty() && !rollback_has_service_identity(connection)? {
-            connection.execute_batch("ALTER TABLE rollback_service ADD COLUMN main_pid INTEGER;
-                ALTER TABLE rollback_service ADD COLUMN exec_main_start_timestamp_monotonic INTEGER;").map_err(database_error)?;
-        }
         // With no press, these can only be orphaned rows. Leave the table pages and schema in place.
         for table in ["rollback_root", "rollback_node", "rollback_service", "rollback_pointer"] {
             connection.execute(&format!("DELETE FROM {table} WHERE EXISTS(SELECT 1 FROM {table})"), []).map_err(database_error)?;

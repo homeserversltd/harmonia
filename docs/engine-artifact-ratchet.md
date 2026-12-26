@@ -54,9 +54,10 @@ to unrelated failures.
 
 `/etc/appliance/config.json` is the source authority. Its `sources`
 declaration supplies candidate URLs and refs for each source, and the forge
-provides the release/source acquisition surface. The engine component identity
-is compiled into the binary from `HARMONIA_COMPONENT` (defaulting to
-`harmonia`), and renew-self resolves the matching source entry.
+provides the release/source acquisition surface. The build requires an explicit
+`HARMONIA_COMPONENT` and has no default. Set `HARMONIA_COMPONENT=harmonia` when
+building this repository. The build embeds the chosen component identity in the
+binary, and renew-self resolves the matching source entry.
 
 If the compiled component has no matching source entry, acquisition, build,
 and promotion are refused and the existing engine remains untouched. The

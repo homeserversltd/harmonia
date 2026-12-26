@@ -107,7 +107,7 @@ steps:
         printf "%s\n" "$rustc_version" > .release/rustc-version
         env_sha=$(printf '%s\n%s\n%s\n' "$rustc_info" "$(cargo -V)" x86_64-unknown-linux-gnu | sha256sum | cut -d' ' -f1)
         printf "%s\n" "$env_sha" > .release/env-sha
-        HARMONIA_COMPONENT="$CI_REPO_NAME" HARMONIA_BUILD_SHA="$CI_COMMIT_SHA" HARMONIA_BUILD_ENV_SHA="$env_sha" HARMONIA_SOURCE_SHA="$${CI_COMMIT_SHA}" cargo build --release --locked
+        HARMONIA_COMPONENT="$${CI_REPO_NAME}" HARMONIA_BUILD_SHA="$${CI_COMMIT_SHA}" HARMONIA_BUILD_ENV_SHA="$env_sha" HARMONIA_SOURCE_SHA="$${CI_COMMIT_SHA}" cargo build --release --locked
 
   - name: pool-publish-harmonia
     image: python:3.12-alpine
@@ -198,6 +198,8 @@ steps:
 
   - name: ci-outcome-harmonia
     image: python:3.12-alpine
+    # Report failure without changing the build and release verdict.
+    failure: ignore
     backend_options:
       docker:
         user: "0"
@@ -220,7 +222,6 @@ steps:
         fi
         export KETHER_ENDPOINT
         python3 - <<'PY'
-        import http.client
         import json
         import os
         import ssl
@@ -238,47 +239,36 @@ steps:
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 raise urllib.error.URLError("redirect refused")
 
-        def refusal(message):
-            print(f"ci-outcome-harmonia: refusal: {message}", file=sys.stderr)
-
         def load_seat():
             token = os.environ.get("FORGEJO_TOKEN", "")
-            ca_path = None
+            with tempfile.NamedTemporaryFile(prefix="kether-ca-", suffix=".pem") as ca_file:
+                ca_request = urllib.request.Request(CA_URL, method="GET")
+                ca_opener = urllib.request.build_opener(NoRedirect())
+                with ca_opener.open(ca_request, timeout=15) as response:
+                    ca_status = response.status
+                    ca_raw = response.read()
+                if ca_status < 200 or ca_status >= 300 or not ca_raw:
+                    raise RuntimeError(f"CA bundle HTTP {ca_status}")
+                ca_file.write(ca_raw)
+                ca_file.flush()
+                context = ssl.create_default_context(cafile=ca_file.name)
+            opener = urllib.request.build_opener(
+                NoRedirect(), urllib.request.HTTPSHandler(context=context),
+            )
+            seat_request = urllib.request.Request(
+                SEAT_URL,
+                headers={"Authorization": f"token {token}"},
+                method="GET",
+            )
+            with opener.open(seat_request, timeout=15) as response:
+                seat_status = response.status
+                seat_raw = response.read()
+            if seat_status < 200 or seat_status >= 300:
+                raise RuntimeError(f"seat HTTP {seat_status}")
             try:
-                with tempfile.NamedTemporaryFile(prefix="kether-ca-", suffix=".pem", delete=False) as ca_file:
-                    ca_path = ca_file.name
-                    ca_request = urllib.request.Request(CA_URL, method="GET")
-                    ca_opener = urllib.request.build_opener(NoRedirect())
-                    with ca_opener.open(ca_request, timeout=15) as response:
-                        ca_status = response.status
-                        ca_raw = response.read()
-                    if ca_status < 200 or ca_status >= 300 or not ca_raw:
-                        raise RuntimeError(f"CA bundle HTTP {ca_status}")
-                    ca_file.write(ca_raw)
-                context = ssl.create_default_context(cafile=ca_path)
-                opener = urllib.request.build_opener(
-                    NoRedirect(), urllib.request.HTTPSHandler(context=context),
-                )
-                seat_request = urllib.request.Request(
-                    SEAT_URL,
-                    headers={"Authorization": f"token {token}"},
-                    method="GET",
-                )
-                with opener.open(seat_request, timeout=15) as response:
-                    seat_status = response.status
-                    seat_raw = response.read()
-                if seat_status < 200 or seat_status >= 300:
-                    raise RuntimeError(f"seat HTTP {seat_status}")
-                try:
-                    seat = json.loads(seat_raw)
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    raise RuntimeError("seat invalid JSON") from exc
-            finally:
-                if ca_path is not None:
-                    try:
-                        os.unlink(ca_path)
-                    except OSError:
-                        pass
+                seat = json.loads(seat_raw)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise RuntimeError("seat invalid JSON") from exc
 
             if not isinstance(seat, dict) or seat.get("schema") != "kether.ci_pipeline_outcome.v1":
                 raise RuntimeError("seat schema != kether.ci_pipeline_outcome.v1")
@@ -344,29 +334,24 @@ steps:
                 },
                 method="POST",
             )
-            try:
-                with opener.open(request, timeout=15) as response:
-                    status = response.status
-                    raw = response.read()
-            except urllib.error.HTTPError as exc:
-                status = exc.code
-                raw = exc.read()
+            with opener.open(request, timeout=15) as response:
+                status = response.status
+                raw = response.read()
+            if status < 200 or status >= 300:
+                raise RuntimeError(f"POST {endpoint} returned HTTP {status}")
             print(f"ci-outcome-harmonia: http_status={status}")
             print("response_body=")
             sys.stdout.write(raw.decode("utf-8", errors="replace"))
             print()
-            if status < 200 or status >= 300:
-                refusal(f"POST {endpoint} returned HTTP {status}")
 
         def main():
             try:
                 _seat, fields, required, opener = load_seat()
                 payload = build_payload(fields, required)
                 post_outcome(opener, payload)
-            except (urllib.error.URLError, http.client.RemoteDisconnected, TimeoutError, OSError) as exc:
-                refusal(f"transport failure: {exc}")
-            except Exception as exc:
-                refusal(str(exc))
+            except Exception:
+                print("ERROR: ci-outcome-harmonia: outcome reporting failed", file=sys.stderr)
+                raise
 
         main()
         PY
