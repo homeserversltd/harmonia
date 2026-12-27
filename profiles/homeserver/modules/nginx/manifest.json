@@ -4,8 +4,8 @@
   "title": "Website access",
   "summary": "Keeps your HomeServer's web addresses and secure connections working.",
   "category": "interactable",
-  "version": "1.1.14",
-  "description": "Keeps birth-provided HomeServer nginx configuration current with backups and reloads systemd unit definitions.",
+  "version": "1.1.15",
+  "description": "Keeps birth-provided HomeServer nginx configuration current with backups and validates before graceful reloads.",
   "files_root": "files_root",
   "ladder": [
     {
@@ -20,7 +20,7 @@
           "etc/nginx/conf.d/00-hestia-http.conf",
           "etc/nginx/conf.d/01-hestia-http-redirect.conf",
           "etc/nginx/snippets/hestia/proxy.conf",
-          "etc/nginx/snippets/hestia/tls.conf",
+          "etc/nginx/snippets/hestia/headers.conf",
           "etc/nginx/hestia/templates/static.conf",
           "etc/nginx/hestia/templates/php.conf",
           "etc/nginx/hestia/notes/cors-open.conf",
@@ -43,6 +43,16 @@
       "tool": "systemd",
       "permutation": "daemon-reload",
       "args": {
+        "timeout_secs": 30
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "nginx-service-reload",
+      "tool": "systemd",
+      "permutation": "reload",
+      "args": {
+        "service": "nginx.service",
         "timeout_secs": 30
       },
       "on_failure": "stop"
