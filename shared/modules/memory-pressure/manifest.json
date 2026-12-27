@@ -17,6 +17,7 @@
         "target_root": "/",
         "files": [
           "etc/sysctl.d/90-sovereign-memory-pressure.conf",
+          "etc/sysctl.d/91-sovereign-network-hardening.conf",
           "etc/systemd/system/sovereign-zram.service"
         ],
         "mode": 420,

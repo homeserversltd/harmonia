@@ -5,8 +5,10 @@ Name=wan0
 ActivationPolicy=always-up
 
 [Network]
-DHCP=yes
-IPForward=yes
+DHCP=ipv4
+IPForward=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no
 DNSDefaultRoute=no
 DNS=127.0.0.1
 ConfigureWithoutCarrier=yes

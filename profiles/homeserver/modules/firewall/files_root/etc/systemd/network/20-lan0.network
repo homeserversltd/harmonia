@@ -6,7 +6,9 @@ ActivationPolicy=always-up
 
 [Network]
 Address=192.168.123.1/24
-IPForward=yes
+IPForward=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no
 ConfigureWithoutCarrier=yes
 IgnoreCarrierLoss=yes
 

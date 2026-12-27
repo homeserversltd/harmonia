@@ -16,6 +16,7 @@
         "source_root": "files_root",
         "target_root": "/",
         "files": [
+          "etc/avahi/avahi-daemon.conf",
           "etc/avahi/hosts",
           "etc/avahi/services/homeserver.service",
           "etc/systemd/system/wsdd2.service.d/lan-only.conf"
