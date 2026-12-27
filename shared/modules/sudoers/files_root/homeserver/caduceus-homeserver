@@ -14,3 +14,10 @@ Cmnd_Alias CADUCEUS_KEA_READ = /usr/bin/cat /etc/kea/kea-dhcp4.conf, /usr/bin/ca
 Defaults!CADUCEUS_KEA_READ !log_allowed, !pam_session
 # Box-sync receive: pass the authenticated peer MAC to the sbin receiver stop.
 Defaults:caduceus env_keep += "CADUCEUS_BOX_SYNC_MAC"
+# HomeServer xenos seat, census, install and uninstall crossings.
+caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^seat [a-z0-9][a-z0-9-]{0\,62}$
+caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^census [a-z0-9][a-z0-9-]{0\,62}$
+caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^install [a-z0-9][a-z0-9-]{0\,62}$
+caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^uninstall [a-z0-9][a-z0-9-]{0\,62}$
+# forgejo_token vault pop for Xenia remote release reads (local-CLI-only, never routed over HTTP)
+caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/cli.py storage backup forgejo credential

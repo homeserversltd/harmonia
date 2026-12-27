@@ -2,19 +2,9 @@
 caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/cli.py ^[a-z0-9][a-z0-9/_.-]*( [a-z0-9][a-z0-9/_.-]*)?$
 # An allowed staff crossing writes no journal line and opens no PAM session; the deed is the staff's own hyalos row.
 Defaults!/usr/local/sbin/agathodaimon/cli.py !log_allowed, !pam_session
-caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^seat [a-z0-9][a-z0-9-]{0\,62}$
-caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^census [a-z0-9][a-z0-9-]{0\,62}$
-caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^install [a-z0-9][a-z0-9-]{0\,62}$
-caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/caduceus-xenos-run ^uninstall [a-z0-9][a-z0-9-]{0\,62}$
 # PID 2 watches the owner's user units through its owner-sense child.
 caduceus ALL=(owner) NOPASSWD: /usr/local/bin/caduceus pid2-owner-sense
 Cmnd_Alias CADUCEUS_OWNER_SENSE = /usr/local/bin/caduceus pid2-owner-sense
 Defaults!CADUCEUS_OWNER_SENSE !log_allowed, !pam_session
-# PID 2 hears Hermes's work through its Hermes-sense child.
-caduceus ALL=(hermes) NOPASSWD: /usr/local/bin/caduceus pid2-hermes-sense
-Cmnd_Alias CADUCEUS_HERMES_SENSE = /usr/local/bin/caduceus pid2-hermes-sense
-Defaults!CADUCEUS_HERMES_SENSE !log_allowed, !pam_session
 # keyman admin-password door: Caduceus execs keyman admin-password across all Sovereign Three profiles; secrets ride stdin, never argv
 caduceus ALL=(root) NOPASSWD: /vault/keyman/keyman ^admin-password$
-# forgejo_token vault pop for Xenia remote release reads (local-CLI-only, never routed over HTTP)
-caduceus ALL=(root) NOPASSWD: /usr/local/sbin/agathodaimon/cli.py storage backup forgejo credential

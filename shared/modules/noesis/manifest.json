@@ -45,13 +45,12 @@
           {
             "path": "/etc/systemd/system/noesis.service",
             "mode": 420,
-            "content": "[Unit]\nDescription=Noesis HomeSI face\n\n[Service]\nType=simple\nUser=noesis\nGroup=noesis\nSupplementaryGroups=caduceus\nExecStart=/usr/local/bin/noesis\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
+            "content": "[Unit]\nDescription=Noesis HomeSI face\n\n[Service]\nType=simple\nUser=noesis\nGroup=noesis\nExecStart=/usr/local/bin/noesis\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
           }
         ],
         "expected_unit_properties": {
           "User": "noesis",
-          "Group": "noesis",
-          "SupplementaryGroups": "caduceus"
+          "Group": "noesis"
         }
       },
       "on_failure": "stop"

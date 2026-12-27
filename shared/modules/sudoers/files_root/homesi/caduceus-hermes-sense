@@ -1,0 +1,4 @@
+# PID 2 hears Hermes's work through its Hermes-sense child.
+caduceus ALL=(hermes) NOPASSWD: /usr/local/bin/caduceus pid2-hermes-sense
+Cmnd_Alias CADUCEUS_HERMES_SENSE = /usr/local/bin/caduceus pid2-hermes-sense
+Defaults!CADUCEUS_HERMES_SENSE !log_allowed, !pam_session
