@@ -4,6 +4,7 @@ pub(super) const SELF_UPDATE_REEXEC_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC";
 pub(super) const SELF_UPDATE_REEXEC_RECORD_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC_RECORD";
 pub(super) const SELF_UPDATE_ROLLBACK_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC_ROLLBACK";
 pub(super) const SELF_UPDATE_REEXEC_GENERATION: u64 = 1;
+const HANDOFF_RECORD: &str = "self-update-reexec.generation-1.json";
 pub(super) const SELF_UPDATE_REEXEC_RUNNING_FINGERPRINT_MISSING: &str =
     "harmonia-self-update-reexec-running-fingerprint-missing";
 pub(crate) fn self_update_reexec_guard_active() -> bool {
@@ -134,7 +135,7 @@ pub(super) fn write_self_update_reexec_handoff(
             promotion_stdout,
         },
     };
-    let record_path = preflight_dir.join("self-update-reexec.generation-1.json");
+    let record_path = preflight_dir.join(HANDOFF_RECORD);
     let record = serde_json::to_value(handoff)
         .map_err(|error| format!("engine-reexec-handoff-serialize-failed: {error}"))?;
     crate::atoms::attest::write_json_atomic(&record_path, &record)
@@ -217,7 +218,7 @@ fn decode_placement(value: &Value) -> Option<PromotionPlacement> {
 fn handoff_preflight_dir(preflight_dir: &Path, record_path: &Path) -> Result<PathBuf, String> {
     if !record_path.is_absolute()
         || record_path.file_name().and_then(|name| name.to_str())
-            != Some("self-update-reexec.generation-1.json")
+            != Some(HANDOFF_RECORD)
     {
         return Err("engine-reexec-handoff-path-foreign".into());
     }
@@ -338,6 +339,54 @@ pub(super) fn read_self_update_reexec_handoff(
         return Err("engine-reexec-handoff-current-binary-mismatch".into());
     }
     Ok(Some(handoff))
+}
+
+/// Called after the rolling press and its receipt marker close, under the press locks.
+/// Keep closure evidence with the handoff itself: an ordinary later press overwrites
+/// preflight/run.json and cannot use that receipt to clear an abandoned handoff.
+pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path) -> Result<bool, String> {
+    use crate::atoms::attest::convergence_receipts::read_regular_json;
+
+    let path = preflight_dir.join(HANDOFF_RECORD);
+    let record = read_regular_json(&path)?;
+    if !self_update_reexec_guard_active() {
+        if env::var_os(SELF_UPDATE_REEXEC_ENV).is_some()
+            || env::var_os(SELF_UPDATE_REEXEC_RECORD_ENV).is_some()
+            || env::var_os(SELF_UPDATE_ROLLBACK_ENV).is_some()
+        {
+            return Ok(false);
+        }
+        return match record {
+            Some(record) => Ok(record["schema"].as_str() == Some("harmonia.engine.self_update_reexec_handoff.v1")
+                && record["generation"].as_u64() == Some(SELF_UPDATE_REEXEC_GENERATION)
+                && record["whole_press_closed"].as_bool() == Some(true)),
+            None => Ok(read_regular_json(&preflight_dir.join("replace-process.json"))?.is_none()),
+        };
+    }
+
+    let Some(mut record) = record else { return Ok(false); };
+    let absolute = crate::atoms::ask::canonicalize_path(preflight_dir)
+        .map_err(|error| error.to_string())?.join(HANDOFF_RECORD);
+    if env::var_os(SELF_UPDATE_REEXEC_RECORD_ENV).as_deref() != Some(absolute.as_os_str()) {
+        return Ok(false);
+    }
+    let Some(handoff) = read_self_update_reexec_handoff(preflight_dir)? else { return Ok(false); };
+    let preflight = crate::receipts::sibling_receipt(
+        crate::receipts::SiblingReceipt::Preflight, &preflight_dir.join("run.json"),
+    );
+    if !preflight.is_some_and(|receipt| {
+        crate::receipts::is_current_run_receipt(&receipt)
+            && receipt["ok"].as_bool() == Some(true)
+            && receipt["old_engine_preserved"].as_bool() == Some(true)
+            && receipt["reexec"]["generation"].as_u64() == Some(handoff.generation)
+            && receipt["reexec"]["from_sha"].as_str() == Some(handoff.from_sha.as_str())
+            && receipt["reexec"]["to_sha"].as_str() == Some(handoff.to_sha.as_str())
+    }) {
+        return Ok(false);
+    }
+    record["whole_press_closed"] = json!(true);
+    crate::atoms::attest::write_json_atomic(&path, &record)?;
+    Ok(true)
 }
 
 pub(super) fn self_update_reexec_receipt(

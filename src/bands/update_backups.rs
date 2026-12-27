@@ -1,0 +1,98 @@
+//! Retirement of binary preimages from the fixed update receipt, not rollback shadows.
+
+use std::ffi::{CString, OsStr};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}};
+use std::path::{Path, PathBuf};
+
+use crate::atoms::attest::{convergence_receipts::read_regular_json, engine_at_unlink};
+
+pub(super) fn retire_after_close(receipt_dir: &Path, clean_close: Option<&serde_json::Value>) -> Result<(), String> {
+    if receipt_dir.file_name() != Some(OsStr::new("update-latest"))
+        || !clean_close.is_some_and(|receipt| {
+            crate::receipts::is_current_run_receipt(receipt)
+                && receipt["ok"].as_bool() == Some(true)
+                && receipt.pointer("/final_receipt/converged").and_then(serde_json::Value::as_bool) == Some(true)
+        })
+    {
+        return Ok(());
+    }
+    // A shadow close can return without deleting a record when recovery is still owed.
+    if crate::ledger::rollback_read()?.is_some() {
+        return Ok(());
+    }
+    let io_error = |error: io::Error| format!("{}: {error}", receipt_dir.display());
+    if fs::canonicalize(receipt_dir).map_err(io_error)? != std::path::absolute(receipt_dir).map_err(io_error)? {
+        return Err("update receipt directory is not canonical".into());
+    }
+    let root = OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(receipt_dir).map_err(io_error)?;
+    let preflight_path = receipt_dir.join("engine-preflight");
+    let preflight = child_dir(&root, OsStr::new("engine-preflight")).map_err(io_error)?;
+    if read_regular_json(&preflight_path.join("run.json"))?
+        .is_some_and(|receipt| receipt["old_engine_preserved"].as_bool() == Some(false))
+        || !crate::bands::renew_self::close_handoff_for_backup_retirement(&preflight_path)?
+    {
+        return Ok(());
+    }
+    if let Some(preflight) = preflight {
+        retire_in(&preflight, &preflight_path).map_err(io_error)?;
+    }
+    if let Some(modules) = child_dir(&root, OsStr::new("modules")).map_err(io_error)? {
+        for entry in fs::read_dir(fd_path(&modules)).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            if !entry.file_type().map_err(io_error)?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            if let Some(module) = child_dir(&modules, &name).map_err(io_error)? {
+                retire_in(&module, &receipt_dir.join("modules").join(&name)).map_err(io_error)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fd_path(dir: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+}
+
+fn child_dir(parent: &File, name: &OsStr) -> io::Result<Option<File>> {
+    let name = CString::new(name.as_bytes()).map_err(|error| io::Error::new(ErrorKind::InvalidInput, error))?;
+    let fd = unsafe {
+        libc::openat(parent.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+    };
+    if fd >= 0 {
+        return Ok(Some(unsafe { File::from_raw_fd(fd) }));
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == ErrorKind::NotFound { Ok(None) } else { Err(error) }
+}
+
+fn retire_in(parent: &File, path: &Path) -> io::Result<()> {
+    let name = OsStr::new("backups");
+    let Some(backups) = child_dir(parent, name)? else { return Ok(()); };
+    let backup_path = path.join(name);
+    for name in ["prior-binary", "prior-staged-binary"] {
+        match fs::symlink_metadata(fd_path(&backups).join(name)) {
+            Ok(metadata) if metadata.is_file() => {
+                engine_at_unlink(&backups, OsStr::new(name), false, Some(&backup_path.join(name)))?;
+            }
+            Ok(_) => (),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    let held = backups.metadata()?;
+    let named = fs::symlink_metadata(fd_path(parent).join(name))?;
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Err(io::Error::other("backup directory changed during retirement"));
+    }
+    match engine_at_unlink(parent, name, true, Some(&backup_path)) {
+        Err(error) if matches!(error.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::NotFound) => Ok(()),
+        result => result,
+    }
+}

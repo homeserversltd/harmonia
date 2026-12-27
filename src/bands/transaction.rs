@@ -21,6 +21,9 @@ use crate::module_dispatch::ModuleExecution;
 use crate::receipts::run_id_from_stamp;
 use crate::{Profile, UpdateMode};
 
+#[path = "update_backups.rs"]
+mod update_backups;
+
 fn write_transaction_rollback_receipt(
     receipt_dir: &Path,
     txn: &ProjectionTransaction,
@@ -981,6 +984,7 @@ pub(crate) fn rolling_update_run(
         }
     }
     let mut receipt_persisted = false;
+    let mut clean_close = None;
     if let Some(mut receipt) = receipt.filter(|r| run_receipt_matches_invocation(r, profile, apply)) {
         let run_path = effective_receipt_dir.join("run.json");
         let projection = (|| -> Result<(), String> {
@@ -1015,6 +1019,7 @@ pub(crate) fn rolling_update_run(
             });
         } else {
             receipt_persisted = true;
+            clean_close = (apply && run_result.is_ok()).then_some(receipt);
         }
     } else {
         let error = "receipt-lifecycle-run-receipt-missing";
@@ -1024,6 +1029,8 @@ pub(crate) fn rolling_update_run(
     if receipt_persisted {
         if let Err(error) = finish_receipt_run_marker(receipt_dir, &effective_receipt_dir, &run_id, &profile.id) {
             receipt_warnings.push(format!("receipt-run-marker-finish-failed: {error}"));
+        } else if let Err(error) = update_backups::retire_after_close(&effective_receipt_dir, clean_close.as_ref()) {
+            receipt_warnings.push(format!("update-backup-retirement-deferred: {error}"));
         }
     }
     if !receipt_warnings.is_empty() {
