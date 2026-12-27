@@ -8,7 +8,7 @@
 @define-color bar_outline @bar_border;
 @define-color bar_accent #7BA3C9;
 @define-color bar_on_accent #11161D;
-@define-color bar_success #34D399;
+@define-color bar_success #A3BE8C;
 @define-color bar_warning #EAB308;
 @define-color bar_error #E11D48;
 @import url("theme-override.css");
@@ -53,17 +53,31 @@ window#waybar {
     border-radius: 10px;
 }
 
+#taskbar {
+    padding: 0 4px;
+}
+
+#taskbar.empty {
+    background-color: transparent;
+    border-color: transparent;
+    border-width: 0;
+    padding: 0;
+    margin: 0;
+}
+
 #taskbar button {
     padding: 0 6px;
     margin: 2px;
     border-radius: 8px;
     background: transparent;
+    border-top: 2px solid transparent;
     border-bottom: 2px solid transparent;
 }
 
 #taskbar button.active {
     background-color: alpha(@bar_accent, 0.18);
     color: @bar_text;
+    border-top: 2px solid transparent;
     border-bottom: 2px solid @bar_accent;
 }
 
@@ -170,4 +184,5 @@ window#waybar {
 #custom-settings {
     font-size: 18px;
     font-weight: 700;
+    padding: 0 13px 0 8px;
 }
