@@ -8,6 +8,8 @@ User=woodpecker
 Group=woodpecker
 WorkingDirectory=/var/lib/woodpecker
 Environment=HOME=/var/lib/woodpecker
+Environment="WOODPECKER_DATABASE_DATASOURCE=/var/lib/woodpecker/woodpecker.sqlite?_journal_mode=WAL&_synchronous=NORMAL&_busy_timeout=5000"
+Environment="WOODPECKER_KEEPALIVE_MIN_TIME=60s"
 EnvironmentFile=/etc/default/woodpecker-server
 ExecStart=/opt/woodpecker/woodpecker-server
 Restart=always
