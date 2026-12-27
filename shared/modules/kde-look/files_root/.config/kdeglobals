@@ -155,3 +155,6 @@ inactiveForeground=161,169,177
 
 [Icons]
 Theme=breeze-dark
+
+[PreviewSettings]
+MaximumRemoteSize=52428800
