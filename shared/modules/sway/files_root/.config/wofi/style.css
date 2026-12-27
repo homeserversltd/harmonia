@@ -1,8 +1,11 @@
-@define-color wofi_bg #111827;
-@define-color wofi_surface #1E293B;
-@define-color wofi_border #6B7280;
-@define-color wofi_text #E0E0E0;
-@define-color wofi_accent #A78BFA;
+@define-color wofi_bg #11161D;
+@define-color wofi_surface #222B38;
+@define-color wofi_border #4B5A70;
+@define-color wofi_text #E6EDF5;
+@define-color wofi_accent #7BA3C9;
+@define-color wofi_surface_base #181F29;
+@define-color wofi_text_muted #9AA8BC;
+@define-color wofi_on_accent #11161D;
 @import url("theme-override.css");
 
 /* Windows 11-ish Start menu styling for Wofi */

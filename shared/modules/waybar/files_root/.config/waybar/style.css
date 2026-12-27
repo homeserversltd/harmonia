@@ -1,11 +1,16 @@
-@define-color bar_bg #111827;
-@define-color bar_accent #A78BFA;
-@define-color bar_text #E0E0E0;
-@define-color bar_text_secondary #9CA3AF;
-@define-color bar_outline #6B7280;
-@define-color bar_success #10B981;
-@define-color bar_warning #FBBF24;
-@define-color bar_error #df0a3f;
+@define-color bar_bg #11161D;
+@define-color bar_surface #181F29;
+@define-color bar_surface_hover #222B38;
+@define-color bar_border #4B5A70;
+@define-color bar_text #E6EDF5;
+@define-color bar_text_muted #9AA8BC;
+@define-color bar_text_secondary @bar_text_muted;
+@define-color bar_outline @bar_border;
+@define-color bar_accent #7BA3C9;
+@define-color bar_on_accent #11161D;
+@define-color bar_success #34D399;
+@define-color bar_warning #EAB308;
+@define-color bar_error #E11D48;
 @import url("theme-override.css");
 @import url("badge-state.css");
 
@@ -41,7 +46,8 @@ window#waybar {
 #custom-drives,
 #custom-settings,
 #custom-notifications {
-    background-color: @bar_bg;
+    background-color: @bar_surface;
+    border: 1px solid alpha(@bar_border, 0.35);
     padding: 0 10px;
     margin: 3px 2px;
     border-radius: 10px;
@@ -52,12 +58,13 @@ window#waybar {
     margin: 2px;
     border-radius: 8px;
     background: transparent;
+    border-bottom: 2px solid transparent;
 }
 
-#taskbar button.active,
-#workspaces button.focused {
-    background-color: @bar_accent;
-    color: @bar_bg;
+#taskbar button.active {
+    background-color: alpha(@bar_accent, 0.18);
+    color: @bar_text;
+    border-bottom: 2px solid @bar_accent;
 }
 
 #workspaces button {
@@ -77,7 +84,8 @@ window#waybar {
 }
 
 #workspaces button.focused {
-    color: @bar_bg;
+    background-color: @bar_accent;
+    color: @bar_on_accent;
 }
 
 #custom-cpu,
@@ -88,13 +96,14 @@ window#waybar {
     min-width: 54px;
     letter-spacing: -0.5px;
     font-size: 12px;
+    color: @bar_text_muted;
 }
 
 #custom-cpu.low,
 #custom-gpu.low,
 #custom-memory.low,
 #custom-disk.low {
-    color: @bar_success;
+    color: @bar_text_muted;
 }
 
 #custom-cpu.medium,
@@ -147,7 +156,7 @@ window#waybar {
 }
 
 #custom-clipboard {
-    color: @bar_success;
+    color: @bar_text_muted;
 }
 
 #custom-clipboard.multiline {
