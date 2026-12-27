@@ -19,17 +19,5 @@ KillMode=mixed
 Restart=on-failure
 RestartSec=10s
 
-# Security settings
-ProtectSystem=full
-ProtectHome=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-NoNewPrivileges=true
-RestrictRealtime=true
-SystemCallArchitectures=native
-
 [Install]
 WantedBy=multi-user.target
