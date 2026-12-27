@@ -6,7 +6,7 @@
   "title": "Desktop",
   "summary": "Updates windows, menus, keyboard shortcuts and the desktop session.",
   "category": "interactable",
-  "version": "1.2.13",
+  "version": "1.2.14",
   "description": "One owner desktop job shared by TV and HomeSI; profile-pool fragments supply display and shortcut values while the hometv-named session units remain shared compatibility names.",
   "optional": false,
   "constants": {
