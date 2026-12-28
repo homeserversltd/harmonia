@@ -19,23 +19,6 @@
   },
   "ladder": [
     {
-      "step_id": "caduceus-owner-group",
-      "tool": "command",
-      "permutation": "act",
-      "args": {
-        "program": "/usr/bin/python3",
-        "args": ["${module_dir}/owner-group.py", "apply"],
-        "timeout_secs": 20,
-        "observation": {
-          "program": "/usr/bin/python3",
-          "args": ["${module_dir}/owner-group.py", "check"],
-          "expected_exit_code": 0,
-          "expected_stdout": "current"
-        }
-      },
-      "on_failure": "stop"
-    },
-    {
       "step_id": "caduceus-source-sync",
       "tool": "git-artifact",
       "permutation": "sync",

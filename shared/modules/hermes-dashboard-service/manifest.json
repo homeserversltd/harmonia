@@ -19,6 +19,8 @@
         "source_root": "files_root/service",
         "target_path": "/home/hermes/.config/systemd/user/hermes-dashboard.service",
         "mode": 420,
+        "owner": "hermes",
+        "group": "hermes",
         "backup_existing": true
       },
       "on_failure": "stop"

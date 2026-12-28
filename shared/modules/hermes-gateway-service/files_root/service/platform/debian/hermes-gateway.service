@@ -12,6 +12,8 @@ WorkingDirectory=/home/hermes/.hermes
 Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 Environment="HERMES_HOME=/home/hermes/.hermes"
+Environment="HOME=/home/hermes"
+Environment="HERMES_KANBAN_HOME=/var/lib/hermes-kanban"
 Environment="HERMES_SUPERVISED_CHILD=1"
 Restart=always
 RestartSec=5

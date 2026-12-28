@@ -6,7 +6,7 @@
   "category": "interactable",
   "hold_scope": "hermes-gateway",
   "version": "1.0.1",
-  "description": "Compile the Ubuntu-only foreground Hermes gateway unit with the Hermes home and private Wayland runtime; birth owns linger activation and credentials.",
+  "description": "Compile the Hermes gateway user unit for Debian and Ubuntu; birth owns linger activation and credentials.",
   "optional": false,
   "config_deploy": "interactable",
   "constants": {},
@@ -20,6 +20,8 @@
         "source_root": "files_root/service",
         "target_path": "/home/hermes/.config/systemd/user/hermes-gateway.service",
         "mode": 420,
+        "owner": "hermes",
+        "group": "hermes",
         "backup_existing": true
       },
       "on_failure": "stop"
