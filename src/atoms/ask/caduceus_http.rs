@@ -84,9 +84,10 @@ fn ask_for_hermes_stillness() -> Result<(), String> {
         return Err(ABSENT.into());
     }
     let reply: Value = serde_json::from_str(&body).map_err(|_| UNANSWERED)?;
-    if !staff_receipt_matches_path(&reply, &path) || !reply["ok"].is_boolean() {
+    if !staff_receipt_matches_path(&reply, &path) {
         return Err(UNANSWERED.into());
     }
+    let ok = reply["ok"].as_bool().ok_or(UNANSWERED)?;
     let present = reply["waiting_entry_present"].as_bool().ok_or(UNANSWERED)?;
     let state = reply.get("entry_state").ok_or(UNANSWERED)?;
     let signal = reply.get("firstMissingSignal").ok_or(UNANSWERED)?;
@@ -103,10 +104,14 @@ fn ask_for_hermes_stillness() -> Result<(), String> {
     if present != state_present {
         return Err(UNANSWERED.into());
     }
-    // Report whether an entry stands, not whether this ask changed the queue.
+    // A successful reply can report an entry that already stood in the queue.
     // Only a signal declared by the seat may leave the transient reply.
     if present {
-        Ok(())
+        if (200..300).contains(&status) && ok {
+            Ok(())
+        } else {
+            Err(UNANSWERED.into())
+        }
     } else {
         Err(signal.as_str().unwrap_or(UNANSWERED).into())
     }
