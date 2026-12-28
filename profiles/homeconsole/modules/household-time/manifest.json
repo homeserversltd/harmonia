@@ -16,7 +16,7 @@
       "tool": "household-time",
       "permutation": "watch-and-set",
       "args": {
-        "backend": "caduceus",
+        "backend": "staff",
         "state_url": "$constants.resolver_time_state_url",
         "timeout_secs": 10
       }

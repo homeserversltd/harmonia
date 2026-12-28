@@ -9,7 +9,7 @@ Keyman is the household's encrypted vault for keys and secrets.
 Ask the owner to add a key in the appliance's Keys UI:
 HomeSI: Noesis → Admin → System → Secrets & Access → Your Keys.
 HomeServer: Coronatio → Admin → Keys. HomeTV or desktop: GTK Settings → Keys.
-The owner can also generate, add, or replace (clobber) keys with `sudo /usr/local/sbin/agathodaimon/cli.py keyman secret` or `sudo /usr/local/sbin/agathodaimon/cli.py keyman newkey --replace`; pass secrets on stdin, never in arguments (see `how/keys.md`).
+To create or replace a key, the owner should use the appliance Keys UI or the Caduceus doors (see `how/keys.md`). For local administration, use `sudo /vault/keyman/keyman newkey --stdin --replace <service>`; pass secrets on stdin, never in arguments.
 Once the owner adds a key to the vault, the assistant can use it.
 
 List user-managed key names and notes via the Caduceus list door documented in the manual.

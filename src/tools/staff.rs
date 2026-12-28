@@ -34,7 +34,7 @@ fn socket_post_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
         json.into(), format!("http://localhost/api/v1/{intent}")]
 }
 
-const HOUSEHOLD_TRUST_INSTALL: &str = "/api/v1/network/house-ca/install-the-house-ca-trust-bundle-fetched-from-a-named-peer-by-its-server-for-the-local-engine";
+const HOUSEHOLD_TRUST_INSTALL: &str = "/api/v1/network/house-ca/install-the-house-ca-trust-bundle-fetched-from-a-named-peer-by-its-server";
 const HOUSEHOLD_TRUST_FETCH: &str = "/api/v1/cert/trust-fetch";
 
 fn authorized_raw_curl(
@@ -53,16 +53,17 @@ fn authorized_raw_curl(
 fn household_trust_post_authorized(
     authorization: &ActionAuthorization,
     invocation: InvocationKey,
-    base: &str,
+    socket: &str,
     path: &str,
     body: &str,
 ) -> Result<(u16, String), String> {
     let args = vec![
-        "-sS".into(), "--connect-timeout".into(), "2".into(),
+        "-q".into(), "-sS".into(), "--noproxy".into(), "*".into(),
+        "--unix-socket".into(), socket.into(), "--connect-timeout".into(), "2".into(),
         "--max-time".into(), "3".into(), "--write-out".into(),
         "\\n%{http_code}".into(), "-H".into(),
         "Content-Type: application/json".into(), "--data-raw".into(), body.into(),
-        format!("{}{path}", base.trim_end_matches('/')),
+        format!("http://localhost{path}"),
     ];
     let observed = authorized_raw_curl(
         authorization, invocation, &args, None, Duration::from_secs(4),
@@ -91,16 +92,15 @@ pub(crate) fn post_household_trust_fetch_authorized(
 ) -> Result<(u16, Value), String> {
     let mut body = serde_json::json!({"server": server, "platform": "linux"});
     if renew { body["renew"] = serde_json::json!(true); }
-    let base = crate::atoms::ask::caduceus_door::base_url()
-        .map_err(|signal| format!("household-trust-caduceus-base-unavailable: {signal}"))?;
+    let socket = door();
+    let socket = socket.to_string_lossy();
+    let body = serde_json::to_string(&body).map_err(|error| error.to_string())?;
     let (status, response) = household_trust_post_authorized(
-        authorization, invocation, base, HOUSEHOLD_TRUST_INSTALL,
-        &serde_json::to_string(&body).map_err(|error| error.to_string())?,
+        authorization, invocation, &socket, HOUSEHOLD_TRUST_INSTALL, &body,
     )?;
     if status == 404 || status == 405 {
         let (status, response) = household_trust_post_authorized(
-            authorization, invocation, base, HOUSEHOLD_TRUST_FETCH,
-            &serde_json::to_string(&body).map_err(|error| error.to_string())?,
+            authorization, invocation, &socket, HOUSEHOLD_TRUST_FETCH, &body,
         )?;
         let value = serde_json::from_str(response.trim_end())
             .map_err(|_| "household-trust-response-json-invalid".to_string())?;

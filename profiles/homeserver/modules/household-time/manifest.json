@@ -13,7 +13,7 @@
       "tool": "household-time",
       "permutation": "resolve",
       "args": {
-        "backend": "caduceus",
+        "backend": "staff",
         "timeout_secs": 15
       }
     },
