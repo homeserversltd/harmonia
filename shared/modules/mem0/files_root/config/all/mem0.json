@@ -9,7 +9,8 @@
         "model": "brain",
         "openai_base_url": "http://127.0.0.1:8100/v1",
         "api_key": "local-no-auth",
-        "is_reasoning_model": false
+        "is_reasoning_model": false,
+        "max_tokens": 4096
       }
     },
     "embedder": {
