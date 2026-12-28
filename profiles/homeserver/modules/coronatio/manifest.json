@@ -19,6 +19,7 @@
         "source_root": "files_root",
         "target_root": "/",
         "files": [
+          "var/lib/coronatio/portal-images/Agora.png",
           "var/lib/coronatio/portal-images/Calibre Web.png",
           "var/lib/coronatio/portal-images/FileBrowser.png",
           "var/lib/coronatio/portal-images/Forgejo.png",
