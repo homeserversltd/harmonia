@@ -41,20 +41,6 @@
       "on_failure": "stop"
     },
     {
-      "step_id": "sunshine-owner-unit",
-      "tool": "files",
-      "permutation": "compile-fragments",
-      "args": {
-        "source_root": "files_root/fragments/unit",
-        "target_path": "/home/owner/.config/systemd/user/sunshine.service",
-        "mode": 420,
-        "backup_existing": true,
-        "owner": "owner",
-        "group": "owner"
-      },
-      "on_failure": "stop"
-    },
-    {
       "step_id": "owner-desktop-streaming-services",
       "tool": "command",
       "permutation": "act",
