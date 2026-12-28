@@ -74,7 +74,7 @@ pub(crate) fn ruyi_announce_value(invocation: Option<&crate::Invocation>) -> Res
             )? {
                 RuyiPutStage::Terminal(value) => value,
                 RuyiPutStage::Pending(pending) => {
-                    let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.url, &pending.bytes);
+                    let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.target, &pending.bytes);
                     ruyi::finalize(pending, put)?
                 }
             }
@@ -94,11 +94,7 @@ pub(crate) fn ruyi_announce_value(invocation: Option<&crate::Invocation>) -> Res
 }
 
 pub(crate) fn beam_value(lock_path: Option<&Path>, door_url: Option<&str>) -> Result<(bands::beam::BeamCompareReceipt, Result<(), String>), String> {
-    let door_url = door_url.map(str::to_owned).or_else(|| crate::atoms::ask::beam::door_url().ok());
-    let receipt = match door_url.as_deref() {
-        Some(url) => bands::beam::beam_receipt(lock_path, url)?,
-        None => bands::beam::beam_bind_undeclared_receipt(),
-    };
+    let receipt = bands::beam::beam_receipt(lock_path, door_url)?;
     let result = match receipt.first_missing_signal {
         "beam-door-unreachable" | "beam-lock-absent" => Ok(()),
         "beam-lock-malformed" | "beam-door-malformed" => Err(receipt.first_missing_signal.to_string()),

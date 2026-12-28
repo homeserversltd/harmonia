@@ -288,7 +288,6 @@ const RUYI_POLICY: Policy = Policy {
     peer_hostname_absent: "ruyi-bump-hostname-absent",
     faces: &["arcadia", "coronatio", "noesis"],
     born_kind: is_ruyi_born_kind,
-    base_url: crate::atoms::ask::caduceus_door::base_url,
     bump_schema: crate::atoms::ask::mint_seats::RUYI_BUMP_RECEIPT,
     validate_bump: |receipt| {
         if let Ok(seat) = &crate::atoms::ask::mint_seats::interactables_at_start().ruyi_bump_receipt {

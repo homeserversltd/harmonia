@@ -58,9 +58,7 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
     let mut buffer = [0u8; 65536];
     loop { let n = file.read(&mut buffer).map_err(|_| "update-check-release-target-unavailable")?; if n == 0 { break; } hash.update(&buffer[..n]); }
     let installed = format!("{:x}", hash.finalize());
-    let schema_base = crate::atoms::ask::caduceus_door::base_url()
-        .map_err(|_| "update-check-release-schema-unavailable")?;
-    let seat = crate::atoms::ask::mint_seats::Seat::load(crate::atoms::ask::mint_seats::RELEASE_FLAG, schema_base)
+    let seat = crate::atoms::ask::mint_seats::Seat::load_optional(crate::atoms::ask::mint_seats::RELEASE_FLAG, None)
         .map_err(|_| "update-check-release-schema-unavailable")?;
     let mut flags: Vec<(String, String, String)> = Vec::new();
     let mut complete = false;
@@ -89,8 +87,7 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
     if newest.2 == installed { return Ok(false); }
     let matched = flags.iter().find(|flag| flag.2 == installed).map(|flag| flag.1.as_str());
     let door_sha = if matched.is_none() && component == "caduceus" {
-        crate::atoms::ask::beam::door_url().ok()
-            .and_then(|url| crate::atoms::ask::beam::fetch_door(&url).ok())
+        crate::atoms::ask::beam::fetch_door(None).ok()
             .map(|door| door.caduceus_sha)
     } else {
         None

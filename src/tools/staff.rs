@@ -1,3 +1,4 @@
+use crate::atoms::ask::caduceus_door::{staff_curl_args, staff_socket_path as door, StaffTarget};
 use crate::atoms::command::{authorized_capture, capture_with_options, CaptureOptions, DEFAULT_TIMEOUT_SECS};
 use crate::atoms::comparison::{self, ActionAuthorization, DiffDecision};
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
@@ -7,31 +8,22 @@ use crate::{CmdResult, OperationOutcome};
 use serde_json::{Map, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const SOCKET: &str = "/run/caduceus/staff.sock";
 const CURL: &str = "/usr/bin/curl";
 static SEND_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-fn door() -> PathBuf {
-    std::env::var_os("CADUCEUS_STAFF_SOCKET").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(SOCKET))
-}
-
 fn curl_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
-    let mut args = vec!["-sS".into(), "--fail-with-body".into()];
-    args.extend(socket_post_args(intent, json, timeout));
-    args
+    socket_post_args(intent, json, timeout, vec!["-sS".into(), "--fail-with-body".into()])
 }
 
-fn socket_post_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
-    vec!["--noproxy".into(), "*".into(),
-        "--unix-socket".into(), door().to_string_lossy().into_owned(),
+fn socket_post_args(intent: &str, json: &str, timeout: u64, mut args: Vec<String>) -> Vec<String> {
+    args.extend([
         "--connect-timeout".into(), "2".into(), "--max-time".into(), timeout.to_string(),
-        "-H".into(), "Content-Type: application/json".into(), "--data-raw".into(),
-        json.into(), format!("http://localhost/api/v1/{intent}")]
+        "-H".into(), "Content-Type: application/json".into(), "--data-raw".into(), json.into(),
+    ]);
+    staff_curl_args(&format!("/api/v1/{intent}"), args)
 }
 
 const HOUSEHOLD_TRUST_INSTALL: &str = "/api/v1/network/house-ca/install-the-house-ca-trust-bundle-fetched-from-a-named-peer-by-its-server";
@@ -53,18 +45,15 @@ fn authorized_raw_curl(
 fn household_trust_post_authorized(
     authorization: &ActionAuthorization,
     invocation: InvocationKey,
-    socket: &str,
     path: &str,
     body: &str,
 ) -> Result<(u16, String), String> {
-    let args = vec![
-        "-q".into(), "-sS".into(), "--noproxy".into(), "*".into(),
-        "--unix-socket".into(), socket.into(), "--connect-timeout".into(), "2".into(),
+    let args = staff_curl_args(path, vec![
+        "-sS".into(), "--connect-timeout".into(), "2".into(),
         "--max-time".into(), "3".into(), "--write-out".into(),
         "\\n%{http_code}".into(), "-H".into(),
         "Content-Type: application/json".into(), "--data-raw".into(), body.into(),
-        format!("http://localhost{path}"),
-    ];
+    ]);
     let observed = authorized_raw_curl(
         authorization, invocation, &args, None, Duration::from_secs(4),
         crate::atoms::ask::DOOR_REPLY_LIMIT,
@@ -92,15 +81,13 @@ pub(crate) fn post_household_trust_fetch_authorized(
 ) -> Result<(u16, Value), String> {
     let mut body = serde_json::json!({"server": server, "platform": "linux"});
     if renew { body["renew"] = serde_json::json!(true); }
-    let socket = door();
-    let socket = socket.to_string_lossy();
     let body = serde_json::to_string(&body).map_err(|error| error.to_string())?;
     let (status, response) = household_trust_post_authorized(
-        authorization, invocation, &socket, HOUSEHOLD_TRUST_INSTALL, &body,
+        authorization, invocation, HOUSEHOLD_TRUST_INSTALL, &body,
     )?;
     if status == 404 || status == 405 {
         let (status, response) = household_trust_post_authorized(
-            authorization, invocation, &socket, HOUSEHOLD_TRUST_FETCH, &body,
+            authorization, invocation, HOUSEHOLD_TRUST_FETCH, &body,
         )?;
         let value = serde_json::from_str(response.trim_end())
             .map_err(|_| "household-trust-response-json-invalid".to_string())?;
@@ -114,12 +101,12 @@ pub(crate) fn post_household_trust_fetch_authorized(
 pub(crate) fn delete_ruyi_seat_authorized(
     authorization: &ActionAuthorization,
     invocation: InvocationKey,
-    url: &str,
+    target: &StaffTarget,
 ) -> Result<(String, u16), String> {
-    let args = vec![
+    let args = target.curl_args(vec![
         "-sS".into(), "--max-time".into(), "3".into(), "-X".into(), "DELETE".into(),
-        "-w".into(), "\n%{http_code}".into(), url.into(),
-    ];
+        "-w".into(), "\n%{http_code}".into(),
+    ]);
     let output = authorized_raw_curl(
         authorization, invocation, &args, None, Duration::from_secs(4),
         crate::atoms::ask::DOOR_REPLY_LIMIT,
@@ -138,15 +125,15 @@ pub(crate) fn delete_ruyi_seat_authorized(
 pub(crate) fn put_ruyi_row_authorized(
     authorization: &ActionAuthorization,
     invocation: InvocationKey,
-    url: &str,
+    target: &StaffTarget,
     bytes: &[u8],
 ) -> Result<String, String> {
-    let args = vec![
+    let args = target.curl_args(vec![
         "-fsS".into(), "--max-time".into(), "3".into(), "-X".into(), "PUT".into(),
         "-H".into(), "content-type: application/json".into(),
         "--data-binary".into(), "@-".into(), "-w".into(),
-        "\n%{http_code}".into(), url.into(),
-    ];
+        "\n%{http_code}".into(),
+    ]);
     let output = authorized_raw_curl(
         authorization, invocation, &args, Some(bytes), Duration::from_secs(4),
         crate::atoms::ask::DOOR_REPLY_LIMIT,
@@ -208,13 +195,13 @@ pub(crate) fn fetch_household_trust_enveloped(
 
 pub(crate) fn put_ruyi_row_enveloped(
     invocation: Option<InvocationKey>,
-    url: &str,
+    target: &StaffTarget,
     bytes: &[u8],
 ) -> Result<String, String> {
     let key = invocation.as_ref()
         .ok_or_else(|| "ruyi-put-invocation-key-absent".to_string())?;
     let mut envelope = AtomEnvelope::for_active_press(
-        "ruyi-put-row", serde_json::json!({"url": url}), true,
+        "ruyi-put-row", serde_json::json!({"url": target.url()}), true,
     );
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
         "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
@@ -233,7 +220,7 @@ pub(crate) fn put_ruyi_row_enveloped(
         |_| Ok(Value::Null), |_, _| Ok(None),
         |authorization, invocation, _, _, _| {
             *result.borrow_mut() = Some(put_ruyi_row_authorized(
-                &authorization, *invocation, url, bytes,
+                &authorization, *invocation, target, bytes,
             )?);
             acted.set(true);
             Ok(Value::Null)
@@ -465,9 +452,8 @@ impl<'a> Proposal<'a> {
 fn proposal_curl_args(intent: &str, id: &str, payload: &Value, timeout: u64) -> Result<Vec<String>, String> {
     let json = envelope(intent, id, payload).ok_or("staff-propose-envelope-unavailable")?;
     // Ignore curlrc, and retain the status even for non-2xx HTTP replies.
-    let mut args = vec!["-q".into(), "-sS".into(), "--write-out".into(), "\\n%{http_code}".into()];
-    args.extend(socket_post_args(intent, &json, timeout));
-    Ok(args)
+    Ok(socket_post_args(intent, &json, timeout,
+        vec!["-sS".into(), "--write-out".into(), "\\n%{http_code}".into()]))
 }
 
 fn proposal_http_body(ok: bool, bytes: &[u8]) -> Result<CmdResult, String> {

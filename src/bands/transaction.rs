@@ -837,7 +837,7 @@ pub(crate) fn rolling_update_run(
                                 )? {
                                     RuyiPutStage::Terminal(value) => Ok(value),
                                     RuyiPutStage::Pending(pending) => {
-                                        let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.url, &pending.bytes);
+                                        let put = crate::tools::staff::put_ruyi_row_enveloped(key, &pending.target, &pending.bytes);
                                         ruyi::finalize(pending, put)
                                     }
                                 }

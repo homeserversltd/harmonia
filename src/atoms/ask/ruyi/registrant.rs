@@ -1,4 +1,5 @@
 //! Event-only Ruyi exchange. Raw envelopes retain additive peer evidence.
+use crate::atoms::ask::caduceus_door::StaffTarget;
 use super::*;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
@@ -138,14 +139,13 @@ pub(crate) fn caduceus_port() -> Option<u16> {
 }
 
 /// Read the local staff's current release view without making announce depend on it.
-pub(crate) fn fetch_local_release_identity(port: u16) -> Option<Value> {
+pub(crate) fn fetch_local_release_identity() -> Option<Value> {
     let path = "/api/v1/appliance/caduceus-carapace/read-installed-binary-release-identity-against-the-wukong-fire-seal";
-    let base = format!("http://127.0.0.1:{port}");
     let (status, body) = crate::atoms::ask::caduceus_http::caduceus_http_at(
-        &base,
+        None,
         path,
         Some("{}"),
-        &["-q", "--noproxy", "*"],
+        &[],
     )
     .ok()?;
     if status != 200 {
@@ -166,10 +166,9 @@ pub(crate) fn fetch_local_release_identity(port: u16) -> Option<Value> {
 pub(crate) fn at_start() -> &'static Seats {
     static SEATS: OnceLock<Seats> = OnceLock::new();
     SEATS.get_or_init(|| {
-        let base = crate::atoms::ask::caduceus_door::base_url().ok();
         Seats {
-            perspective: crate::atoms::ask::mint_seats::Seat::load_ruyi(PERSPECTIVE, base),
-            register: crate::atoms::ask::mint_seats::Seat::load_optional(REGISTER, base).map_err(|error| {
+            perspective: crate::atoms::ask::mint_seats::Seat::load_ruyi(PERSPECTIVE, None),
+            register: crate::atoms::ask::mint_seats::Seat::load_optional(REGISTER, None).map_err(|error| {
                 eprintln!("schema-seat-unreachable schema={REGISTER}: {error}");
                 if error.starts_with("schema-seat-unreachable") {
                     "ruyi-schema-seat-unreachable".to_string()
@@ -448,10 +447,7 @@ pub(crate) fn refresh_self_row_from_local_beam(
     profile: &crate::Profile,
     harmonia_sha: Option<&str>,
 ) -> Value {
-    let observation = crate::atoms::ask::beam::door_url()
-        .ok()
-        .map(|url| crate::atoms::ask::beam::fetch_door(&url))
-        .unwrap_or_else(|| Err("beam-door-unreachable".into()));
+    let observation = crate::atoms::ask::beam::fetch_door(None);
     refresh_self_row_from_beam_observation(row, profile, observation, harmonia_sha)
 }
 
@@ -590,11 +586,11 @@ pub(crate) fn roster_schema_matches(roster: &Value) -> bool {
         || crate::atoms::ask::beam::staff_receipt_matches_path(roster, ROSTER_PATH)
 }
 
-fn local_seat_is_local(port: u16, row: &Value) -> bool {
-    let url = format!("http://127.0.0.1:{port}{ROSTER_PATH}");
+fn local_seat_is_local(row: &Value) -> bool {
+    let target = StaffTarget::Local(ROSTER_PATH.into());
     // This is a decision-only observation: every door or answer failure
     // becomes false so registration can continue through its other arms.
-    let Ok(roster) = get_roster(&url) else {
+    let Ok(roster) = get_roster(&target) else {
         return false;
     };
     if !roster.is_object()
@@ -651,31 +647,31 @@ pub(crate) fn self_is_gateway(
     {
         return true;
     }
-    declared_port.declared_port().is_some_and(|port| local_seat_is_local(port, row))
+    // The old local probe dialed the declared gateway port, not the usual
+    // satellite bind. Keep that role discriminator before asking over UDS.
+    declared_port.declared_port()
+        .is_some_and(|seat_port| caduceus_port() == Some(seat_port) && local_seat_is_local(row))
 }
 
-pub(crate) fn routed_host(row: &Value) -> Result<Ipv4Addr, String> {
+/// None is gateway-self on the staff socket; Some is the remote gateway.
+pub(crate) fn routed_host(row: &Value) -> Result<Option<Ipv4Addr>, String> {
     let prior_self_seat = read_perspective()
         .ok()
         .is_some_and(|perspective| persisted_seat_is_local(&perspective, row));
     if prior_self_seat {
-        return Ok(Ipv4Addr::LOCALHOST);
+        return Ok(None);
     }
     let gateway = default_gateway()?;
-    Ok(if gateway_is_local(gateway, row) {
-        Ipv4Addr::LOCALHOST
-    } else {
-        gateway
-    })
+    Ok((!gateway_is_local(gateway, row)).then_some(gateway))
 }
 
 /// A roster carries every stave's row plus perspectives; three staves already
 /// exceed the ordinary 16 KiB command bound, which parsed as
 /// `ruyi-roster-malformed` on every announce (witnessed 2026-09-22).
-pub(crate) fn get_roster(url: &str) -> Result<Value, String> {
+pub(crate) fn get_roster(target: &StaffTarget) -> Result<Value, String> {
     let observed = crate::atoms::ask::read_only_command_with_timeout_and_limit(
         "/usr/bin/curl",
-        &["-fsS".into(), "--max-time".into(), "3".into(), url.into()],
+        &target.curl_args(vec!["-fsS".into(), "--max-time".into(), "3".into()]),
         Duration::from_secs(4),
         crate::atoms::ask::DOOR_REPLY_LIMIT,
     );
@@ -693,7 +689,7 @@ pub(crate) fn get_roster(url: &str) -> Result<Value, String> {
 const HOUSEHOLD_TRUST_STATUS: &str = "/api/v1/network/house-ca/status-the-house-ca-root-and-leaf-certificates-and-their-validity";
 
 fn caduceus_http_at(
-    base: &str,
+    base: Option<&str>,
     method: &str,
     path: &str,
     body: Option<&Value>,
@@ -720,9 +716,7 @@ fn local_caduceus_json(
     path: &str,
     body: Option<&Value>,
 ) -> Result<(u16, Value), String> {
-    let base = crate::atoms::ask::caduceus_door::base_url()
-        .map_err(|signal| format!("household-trust-caduceus-base-unavailable: {signal}"))?;
-    let (status, body) = caduceus_http_at(&base, method, path, body)?;
+    let (status, body) = caduceus_http_at(None, method, path, body)?;
     let value = serde_json::from_str(body.trim_end())
         .map_err(|_| "household-trust-response-json-invalid".to_string())?;
     Ok((status, value))
@@ -1012,7 +1006,7 @@ pub(crate) fn observe_household_trust(
         };
         let gateway_base = format!("http://{gateway_ip}:{gateway_port}");
         let (gateway_status_code, gateway_body) =
-            match caduceus_http_at(&gateway_base, "POST", HOUSEHOLD_TRUST_STATUS, Some(&json!({}))) {
+            match caduceus_http_at(Some(&gateway_base), "POST", HOUSEHOLD_TRUST_STATUS, Some(&json!({}))) {
                 Ok(response) => response,
                 Err(error) => {
                     let malformed = error.contains("http-status-absent")

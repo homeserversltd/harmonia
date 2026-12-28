@@ -1,6 +1,9 @@
 use serde_json::{json, Value};
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{self, Read, Write};
+use std::mem::{offset_of, zeroed};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::{ffi::OsStrExt, net::UnixStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -751,10 +754,8 @@ fn forward_serialized_payload(body: Vec<u8>, kind: &str) -> bool {
         return true;
     }
     let deadline = Instant::now() + REQUEST_TIMEOUT;
-    let result = match crate::atoms::ask::caduceus_door::base_url() {
-        Ok(base) => forward_receipt_inner(base, &body, deadline),
-        Err(_) => Err(std::io::Error::other("caduceus-bind-undeclared")),
-    };
+    let path = crate::atoms::ask::caduceus_door::staff_socket_path();
+    let result = forward_receipt_inner(&path, &body, deadline);
     if let Err(error) = result {
         let signal = if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) || Instant::now() >= deadline {
             "hyalos-door-timeout"
@@ -770,15 +771,10 @@ fn remaining(deadline: Instant) -> std::io::Result<Duration> {
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "hyalos-door-timeout"))
 }
 
-fn forward_receipt_inner(base: &str, body: &[u8], deadline: Instant) -> std::io::Result<()> {
-    let host = base.strip_prefix("http://").expect("resolved HTTP base");
-    let port = host.rsplit_once(':').and_then(|(_, port)| port.parse::<u16>().ok())
-        .filter(|port| *port != 0)
-        .ok_or_else(|| std::io::Error::other("caduceus-bind-undeclared"))?;
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&address, remaining(deadline)?)?;
+fn forward_receipt_inner(path: &Path, body: &[u8], deadline: Instant) -> io::Result<()> {
+    let mut stream = connect_hyalos_native(path, deadline)?;
     let header = format!(
-        "POST {HYALOS_PATH} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()
+        "POST {HYALOS_PATH} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()
     );
     for mut bytes in [header.as_bytes(), body] {
         while !bytes.is_empty() {
@@ -806,4 +802,39 @@ fn forward_receipt_inner(base: &str, body: &[u8], deadline: Instant) -> std::io:
         return Err(std::io::Error::other("hyalos-post-refused"));
     }
     Ok(())
+}
+
+/// Connect without waiting on a saturated local listen queue.
+fn connect_hyalos_native(path: &Path, deadline: Instant) -> io::Result<UnixStream> {
+    remaining(deadline)?;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: sockaddr_un is plain data; zeroing terminates the pathname.
+    let mut address: libc::sockaddr_un = unsafe { zeroed() };
+    if bytes.is_empty() || bytes.contains(&0) || bytes.len() >= address.sun_path.len() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "hyalos-socket-path-invalid"));
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, src) in address.sun_path.iter_mut().zip(bytes) {
+        *dst = *src as libc::c_char;
+    }
+    let len = (offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    // SAFETY: socket takes scalar arguments. The resulting fd is owned below.
+    let raw = unsafe {
+        libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0)
+    };
+    if raw == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful socket call returned a fresh descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    remaining(deadline)?;
+    // SAFETY: address covers len initialized bytes and fd is live. Linux
+    // AF_UNIX returns EAGAIN for a full queue; the caller reports timeout.
+    if unsafe { libc::connect(fd.as_raw_fd(), (&address as *const libc::sockaddr_un).cast(), len) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let stream = UnixStream::from(fd);
+    stream.set_nonblocking(false)?;
+    remaining(deadline)?;
+    Ok(stream)
 }

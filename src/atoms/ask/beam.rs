@@ -23,10 +23,6 @@ pub(crate) fn staff_receipt_matches_path(reply: &Value, requested_path: &str) ->
         && reply.pointer("/stop/verb").and_then(Value::as_str) == Some(verb)
 }
 
-pub(crate) fn door_url() -> Result<String, &'static str> {
-    super::caduceus_door::base_url().map(|base| format!("{base}/api/v1/beam"))
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub(crate) enum BeamLock {
@@ -124,7 +120,6 @@ pub(crate) struct BeamConvergenceAuthorization {
 pub(crate) struct PendingBeamFinalization {
     pub authorization: BeamConvergenceAuthorization,
     pub receipt_dir: PathBuf,
-    pub door_url: String,
 }
 impl BeamLock {
     pub(crate) fn caduceus_sha(&self) -> Option<&str> {
@@ -184,8 +179,14 @@ pub(crate) fn read_lock_path(path: &std::path::Path) -> Result<Option<BeamLock>,
         Err(_) => Err("beam-lock-malformed".to_string()),
     }
 }
-pub(crate) fn fetch_door(url: &str) -> Result<BeamDoor, String> {
-    let args = vec!["-fsS".into(), "--max-time".into(), "3".into(), url.into()];
+pub(crate) fn fetch_door(override_url: Option<&str>) -> Result<BeamDoor, String> {
+    use super::caduceus_door::StaffTarget;
+    let target = match override_url {
+        Some(url) => StaffTarget::Tcp(url.to_owned()),
+        None => StaffTarget::Local("/api/v1/beam".into()),
+    };
+    let args = target.curl_args(vec!["-fsS".into(), "--max-time".into(), "3".into()]);
+    let url = target.url();
     let result = crate::atoms::ask::read_only_command_with_timeout_and_limit(
         "/usr/bin/curl",
         &args,

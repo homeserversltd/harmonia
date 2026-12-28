@@ -1,4 +1,5 @@
 //! Startup-loaded public seats. This module is a reader, not a schema copy.
+use super::caduceus_door::StaffTarget;
 use serde_json::Value;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -16,17 +17,16 @@ pub(crate) struct Seat {
 
 /// Ask the named registry first. A malformed or refused reply leaves the old
 /// schema door to the caller; admission of the returned seat remains its own.
-fn named_declaration(id: &str, base: &str) -> Option<Value> {
+fn named_declaration(id: &str, base: Option<&str>) -> Option<Value> {
     let body = serde_json::json!({"id": id}).to_string();
     let observed = super::read_only_command_with_timeout_and_limit(
         "/usr/bin/curl",
-        &[
+        &schema_target(base, "/api/v1/appliance/caduceus-schema-registry/read-one-schema-seat-by-its-id").curl_args(vec![
             "-sS".into(), "--max-time".into(), "3".into(),
             "--header".into(), "Content-Type: application/json".into(),
             "--data".into(), body,
             "--write-out".into(), "\nharmonia-schema-http-status:%{http_code}".into(),
-            format!("{base}/api/v1/appliance/caduceus-schema-registry/read-one-schema-seat-by-its-id"),
-        ],
+        ]),
         Duration::from_secs(4),
         super::DOOR_REPLY_LIMIT,
     );
@@ -48,20 +48,26 @@ fn named_declaration(id: &str, base: &str) -> Option<Value> {
     Some(seat.clone())
 }
 
+fn schema_target(base: Option<&str>, path: &str) -> StaffTarget {
+    match base {
+        Some(base) => StaffTarget::Tcp(format!("{base}{path}")),
+        None => StaffTarget::Local(path.to_owned()),
+    }
+}
+
 impl Seat {
     /// Shared transport/JSON primitive; each reader owns its admission policy.
     fn load_declaration(id: &'static str, base: Option<&str>) -> Result<Value, String> {
         if let Some(raw) = crate::schema::seat(id) {
             return Ok(raw.clone());
         }
-        let base = base.ok_or_else(|| format!("schema-seat-unreachable {id}"))?;
         if let Some(raw) = named_declaration(id, base) {
             return Ok(raw);
         }
-        let url = format!("{base}/api/v1/schema/{id}");
+        let target = schema_target(base, &format!("/api/v1/schema/{id}"));
         let observed = super::read_only_command_with_timeout_and_limit(
             "/usr/bin/curl",
-            &["-fsS".into(), "--max-time".into(), "3".into(), url],
+            &target.curl_args(vec!["-fsS".into(), "--max-time".into(), "3".into()]),
             Duration::from_secs(4),
             super::DOOR_REPLY_LIMIT,
         );
@@ -88,7 +94,6 @@ impl Seat {
         if let Some(raw) = crate::schema::seat(id) {
             return Ok(Some(Self { id, raw: raw.clone() }));
         }
-        let Some(base) = base else { return Ok(None); };
         if let Some(raw) = named_declaration(id, base) {
             return match raw.get("schema").and_then(Value::as_str) {
                 Some(declared) if declared != id => Err(format!("schema-seat-desync {id}: foreign schema {declared}; reload through Make Modern")),
@@ -98,9 +103,9 @@ impl Seat {
         }
         let observed = super::read_only_command_with_timeout_and_limit(
             "/usr/bin/curl",
-            &["-sS".into(), "--max-time".into(), "3".into(),
-                "--write-out".into(), "\nharmonia-schema-http-status:%{http_code}".into(),
-                format!("{base}/api/v1/schema/{id}")],
+            &schema_target(base, &format!("/api/v1/schema/{id}")).curl_args(vec![
+                "-sS".into(), "--max-time".into(), "3".into(),
+                "--write-out".into(), "\nharmonia-schema-http-status:%{http_code}".into()]),
             Duration::from_secs(4),
             super::DOOR_REPLY_LIMIT,
         );
@@ -235,12 +240,8 @@ impl Seat {
 pub(crate) const INTERACTABLE_FEED: &str = "harmonia.config_proposals.feed.v1";
 pub(crate) fn feed_if_present() -> Result<&'static Option<Seat>, String> {
     static FEED: OnceLock<Result<Option<Seat>, String>> = OnceLock::new();
-    FEED.get_or_init(|| if crate::schema::seat(INTERACTABLE_FEED).is_some() {
-        Seat::load_if_present(INTERACTABLE_FEED, None)
-    } else { match super::caduceus_door::base_url() {
-        Ok(base) => Seat::load_if_present(INTERACTABLE_FEED, Some(base)),
-        Err(_) => Ok(None),
-    }}).as_ref().map_err(Clone::clone)
+    FEED.get_or_init(|| Seat::load_if_present(INTERACTABLE_FEED, None))
+        .as_ref().map_err(Clone::clone)
 }
 pub(crate) const RUYI_BUMP_RECEIPT: &str = "harmonia.interactables.ruyi_bump.receipt.v1";
 pub(crate) const DNS_RECORD_RECEIPT: &str = "harmonia.interactables.dns_record.receipt.v1";
@@ -273,11 +274,7 @@ static SOURCE_RESOLUTION_SEAT: OnceLock<Seat> = OnceLock::new();
 static XENIA_SEAT: OnceLock<Seat> = OnceLock::new();
 
 fn load_with_local_first(id: &'static str) -> Result<Seat, String> {
-    if let Some(raw) = crate::schema::seat(id) {
-        return Seat::from_declaration(id, raw.clone());
-    }
-    let base = super::caduceus_door::base_url()?;
-    Seat::load(id, base)
+    Seat::load_optional(id, None)
 }
 
 fn retryable_seat(cell: &'static OnceLock<Seat>, id: &'static str) -> Result<Seat, String> {

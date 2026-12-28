@@ -1,5 +1,5 @@
 //! Bounded HTTP asks to the body's Caduceus door.
-use super::{beam::staff_receipt_matches_path, caduceus_door::base_url};
+use super::{beam::staff_receipt_matches_path, caduceus_door::staff_curl_args};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ pub(super) enum HttpError {
 
 /// Capture one GET or JSON POST without interpreting the status or logging the reply.
 pub(super) fn caduceus_http_at(
-    base: &str,
+    base: Option<&str>,
     path: &str,
     body: Option<&str>,
     curl_options: &[&str],
@@ -35,7 +35,12 @@ pub(super) fn caduceus_http_at(
     if let Some(body) = body {
         args.extend(["-H", "Content-Type: application/json", "--data-raw", body].map(String::from));
     }
-    args.push(format!("{}{path}", base.trim_end_matches('/')));
+    let args = if let Some(base) = base {
+        args.push(format!("{}{path}", base.trim_end_matches('/')));
+        args
+    } else {
+        staff_curl_args(path, args)
+    };
     let observed = super::read_only_command_with_timeout_and_limit(
         "/usr/bin/curl",
         &args,
@@ -67,14 +72,13 @@ pub(crate) fn hermes_stillness_message() -> String {
 }
 
 fn ask_for_hermes_stillness() -> Result<(), String> {
-    let base = base_url().map_err(|_| ABSENT)?;
     let raw = crate::schema::intent_raw("hermes/update/await-stillness").ok_or(UNANSWERED)?;
     let seat: Value = serde_json::from_str(raw).map_err(|_| UNANSWERED)?;
     let intent = seat["intent"].as_str().ok_or(UNANSWERED)?;
     let path = format!("/api/v1/{intent}");
     // The seat declares no payload fields and no authority. Ignore curlrc and
     // proxies so this POST goes only once and only to the declared door.
-    let (status, body) = caduceus_http_at(base, &path, Some("{}"), &["-q", "--noproxy", "*"])
+    let (status, body) = caduceus_http_at(None, &path, Some("{}"), &[])
         .map_err(|_| UNANSWERED)?;
     if matches!(status, 404 | 405) {
         return Err(ABSENT.into());
@@ -122,14 +126,16 @@ pub(crate) fn xenia_get(url: &str, timeout: Duration) -> Result<(u16, Value), St
 }
 
 /// The named runtime census is a read-only POST; old Caduceus exposes a GET.
-pub(crate) fn xenia_status(base: &str, id: &str) -> Result<(u16, Value), String> {
+pub(crate) fn xenia_status(id: &str) -> Result<(u16, Value), String> {
     let path = "/api/v1/appliance/xenia-guest-register/status-one-guest-xenos-runtime-census-by-its-id";
     let body = serde_json::json!({"id": id}).to_string();
-    let (status, reply) = caduceus_http_at(base, path, Some(&body), &["-q", "--noproxy", "*"])
+    let (status, reply) = caduceus_http_at(None, path, Some(&body), &[])
         .map_err(|_| "xenia-observe-unreachable".to_string())?;
-    if matches!(status, 404 | 405) {
-        xenia_get(&format!("{base}/api/v1/xenia/status/{id}"), Duration::from_secs(3))
+    let (status, reply) = if matches!(status, 404 | 405) {
+        caduceus_http_at(None, &format!("/api/v1/xenia/status/{id}"), None, &[])
+            .map_err(|_| "xenia-observe-unreachable".to_string())?
     } else {
-        Ok((status, serde_json::from_str(&reply).unwrap_or(Value::Null)))
-    }
+        (status, reply)
+    };
+    Ok((status, serde_json::from_str(&reply).unwrap_or(Value::Null)))
 }

@@ -1,3 +1,4 @@
+use crate::atoms::ask::caduceus_door::StaffTarget;
 use crate::interactables::{ActionOutcome, DriftSummary, Interactable, InteractablesFeed, load_feed};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -39,7 +40,6 @@ pub(crate) struct Policy {
     pub(crate) peer_hostname_absent: &'static str,
     pub(crate) faces: &'static [&'static str],
     pub(crate) born_kind: fn(&str) -> bool,
-    pub(crate) base_url: fn() -> Result<&'static str, &'static str>,
     pub(crate) bump_schema: &'static str,
     pub(crate) validate_bump: fn(&Value) -> Result<(), String>,
     pub(crate) receipt_schema: &'static str,
@@ -48,7 +48,7 @@ pub(crate) struct Policy {
     pub(crate) package_lane: fn(&crate::Profile) -> Option<&'static str>,
     pub(crate) port: fn() -> Result<Option<u16>, String>,
     pub(crate) perspective: fn() -> Result<Value, String>,
-    pub(crate) routed_host: fn(&Value) -> Result<std::net::Ipv4Addr, String>,
+    pub(crate) routed_host: fn(&Value) -> Result<Option<std::net::Ipv4Addr>, String>,
     pub(crate) post: fn(
         &crate::atoms::comparison::ActionAuthorization,
         crate::atoms::r#do::InvocationKey,
@@ -58,7 +58,7 @@ pub(crate) struct Policy {
     pub(crate) delete: fn(
         &crate::atoms::comparison::ActionAuthorization,
         crate::atoms::r#do::InvocationKey,
-        &str,
+        &StaffTarget,
     ) -> Result<(String, u16), String>,
     pub(crate) script: fn(&str) -> String,
     pub(crate) peer_description: fn(&str, &str, &[Option<&str>; 4], &[Option<&str>; 4], &[&str; 4], &str, bool, bool, bool) -> String,
@@ -596,9 +596,8 @@ pub(crate) fn run_trust(
     let key = invocation
         .and_then(crate::Invocation::key)
         .ok_or_else(|| "household-trust-renew-invocation-key-absent".to_string())?;
-    let base = (p.base_url)().ok();
     let receipt_seat =
-        crate::atoms::ask::mint_seats::Seat::load_optional(p.receipt_schema, base).map_err(
+        crate::atoms::ask::mint_seats::Seat::load_optional(p.receipt_schema, None).map_err(
             |signal| format!("{}: {signal}", p.seat_unavailable),
         )?;
     let before_fingerprint = item
@@ -769,8 +768,12 @@ pub(crate) fn run_bump(
         .get("self")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
-    let host = (p.routed_host)(&self_row)?;
-    let url = format!("http://{host}:{port}{}{mac}", p.delete_route_prefix);
+    let route = format!("{}{mac}", p.delete_route_prefix);
+    let target = match (p.routed_host)(&self_row)? {
+        Some(host) => StaffTarget::Tcp(format!("http://{host}:{port}{route}")),
+        None => StaffTarget::Local(route),
+    };
+    let url = target.url();
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "ruyi-bump",
         serde_json::json!({"url": url}),
@@ -793,7 +796,7 @@ pub(crate) fn run_bump(
         |_| Ok(Value::Null),
         |_, _| Ok(None),
         |authorization, key, _, _, _| {
-            let result = (p.delete)(&authorization, *key, &url)?;
+            let result = (p.delete)(&authorization, *key, &target)?;
             let movement = serde_json::json!({"http_status": result.1});
             deletion = Some(result);
             Ok(movement)

@@ -17,26 +17,15 @@ fn health_url(endpoint: &str, route: &str) -> String {
     }
 }
 
-fn base_url(explicit: Option<&str>) -> Result<String, String> {
-    if let Some(value) = explicit {
-        Ok(format!("http://{}", value.trim_start_matches("http://")))
-    } else {
-        crate::atoms::ask::caduceus_door::base_url()
-            .map(str::to_owned)
-            .map_err(str::to_owned)
-    }
-}
-
 fn post_once(
-    base: &str, path: &str, payload: &Value,
+    path: &str, payload: &Value,
     invocation: &crate::atoms::r#do::InvocationKey, allow_fallback: bool,
     observed: &Value, wanted: &Value, fields: &[&str],
 ) -> Result<(u16, Value), String> {
     use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
-    let argv = vec!["-q".into(), "--noproxy".into(), "*".into(), "-sS".into(),
+    let argv = crate::atoms::ask::caduceus_door::staff_curl_args(path, vec!["-sS".into(),
         "--max-time".into(), "5".into(), "-H".into(), "Content-Type: application/json".into(),
-        "--data-raw".into(), payload.to_string(), "--write-out".into(), "\n%{http_code}".into(),
-        format!("{base}{path}")];
+        "--data-raw".into(), payload.to_string(), "--write-out".into(), "\n%{http_code}".into()]);
     let mut envelope = AtomEnvelope::for_active_press("xenia-observe-stamp", json!({"path":path}), true);
     envelope.set_stamp_template(crate::module_dispatch::execution_stamp(
         "", crate::deeds::active_module_id().as_deref().unwrap_or(""),
@@ -214,7 +203,6 @@ pub(crate) fn execute_routine_child(
                 .as_secs();
             installed["proved_at"] = json!(proved_at);
             discovered["at"] = json!(proved_at);
-            let base = crate::atoms::ask::caduceus_door::base_url().map_err(str::to_owned)?;
             let legacy_path = format!("/api/v1/xenia/{id}/observe");
             let named_path = "/api/v1/appliance/xenia-guest-register/set-one-guest-xenos-installed-or-discovered-snapshot-by-its-id";
             let post_observation = |name: &str, wanted: &Value, fields: &[&str]| -> Result<bool, String> {
@@ -223,9 +211,9 @@ pub(crate) fn execute_routine_child(
                 named_payload.as_object_mut().ok_or("xenia-observe-payload-invalid")?
                     .insert("id".into(), json!(id));
                 let observed = entry.get(name).unwrap_or(&Value::Null);
-                let response = post_once(base, named_path, &named_payload, invocation_key, true, observed, wanted, fields)?;
+                let response = post_once(named_path, &named_payload, invocation_key, true, observed, wanted, fields)?;
                 let (_, value) = if matches!(response.0, 404 | 405) {
-                    post_once(base, &legacy_path, &payload, invocation_key, false, observed, wanted, fields)?
+                    post_once(&legacy_path, &payload, invocation_key, false, observed, wanted, fields)?
                 } else { response };
                 Ok(value.get("changed").and_then(Value::as_bool).unwrap_or(false))
             };
@@ -311,16 +299,14 @@ pub(crate) fn execute_health_read(
     args: &BTreeMap<String, Value>,
 ) -> Result<(OperationOutcome, BTreeMap<String, Value>), String> {
     let id = args.get("id").and_then(Value::as_str).ok_or("xenia-id-missing")?;
-    let endpoint = base_url(None).ok().and_then(|base| {
-        xenia_status(&base, id)
+    let endpoint = xenia_status(id)
             .ok().filter(|(status, _)| *status == 200).and_then(|(_, value)| {
                 value.pointer("/runtime/listeners/0/endpoint").and_then(Value::as_str)
                     .filter(|endpoint| !endpoint.trim().is_empty())
                     .or_else(|| value.pointer("/entry/discovered/endpoint").and_then(Value::as_str)
                         .filter(|endpoint| !endpoint.trim().is_empty()))
                     .map(str::to_owned)
-            })
-    }).or_else(|| args.get("endpoint").and_then(Value::as_str)
+            }).or_else(|| args.get("endpoint").and_then(Value::as_str)
         .filter(|endpoint| !endpoint.trim().is_empty()).map(str::to_owned));
     let route = args.get("health_route").and_then(Value::as_str)
         .filter(|route| route.starts_with('/')).unwrap_or("/health");
@@ -344,14 +330,6 @@ pub(crate) fn execute_status_door(
             message: "xenia-restart-not-performed".into(), command: None,
         }, BTreeMap::new()));
     }
-    let base = base_url(None)?;
-    execute_status_door_at_base(args, &base)
-}
-
-fn execute_status_door_at_base(
-    args: &BTreeMap<String, Value>,
-    base: &str,
-) -> Result<(OperationOutcome, BTreeMap<String, Value>), String> {
     let id = args
         .get("id")
         .and_then(Value::as_str)
@@ -368,7 +346,7 @@ fn execute_status_door_at_base(
     let mut endpoint_seen = false;
     let mut last_health_error = None;
     for attempt in 0..retries {
-        if let Ok((200, value)) = xenia_status(base, id) {
+        if let Ok((200, value)) = xenia_status(id) {
             status_seen = true;
             if value.pointer("/runtime/state").and_then(Value::as_str) == Some("active") {
                 active_seen = true;

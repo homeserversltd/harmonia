@@ -50,7 +50,6 @@ impl ProfileProjection {
         &mut self,
         authorization: &crate::atoms::ask::beam::BeamConvergenceAuthorization,
         receipt_dir: &Path,
-        door_url: &str,
     ) -> Result<bool, &'static str> {
         let mut fetch_count = 0;
         let mut health_count = 0;
@@ -121,7 +120,6 @@ impl ProfileProjection {
         self.beam_finalization = Some(crate::atoms::ask::beam::PendingBeamFinalization {
             authorization: authorization.clone(),
             receipt_dir: receipt_dir.to_owned(),
-            door_url: door_url.to_owned(),
         });
         Ok(true)
     }

@@ -351,16 +351,11 @@ pub(crate) fn local_identity() -> Result<LocalIdentity, String> {
         return route_identity(&hostname, &route.stdout, &addresses.stdout);
     }
 
-    let base = crate::atoms::ask::caduceus_door::base_url()
-        .map_err(|_| "ruyi-local-caduceus-base-undeclared".to_string())?;
     let seat = crate::atoms::ask::read_only_command_with_timeout(
         "/usr/bin/curl",
-        &[
-            "-fsS".into(),
-            "--max-time".into(),
-            "3".into(),
-            format!("{}/api/v1/ruyi", base.trim_end_matches('/')),
-        ],
+        &crate::atoms::ask::caduceus_door::staff_curl_args("/api/v1/ruyi", vec![
+            "-fsS".into(), "--max-time".into(), "3".into(),
+        ]),
         Duration::from_secs(4),
     );
     if !seat.ok {

@@ -14,17 +14,13 @@ pub(crate) fn evaluate_global_beam_gate(
     outside_module_failure: &mut bool,
     first_missing_signal: &mut String,
 ) -> Result<(), String> {
-    let door_url = crate::atoms::ask::beam::door_url();
-    let mut beam = match door_url.as_deref() {
-        Ok(url) => beam_receipt(None, url)?,
-        Err(_) => beam_bind_undeclared_receipt(),
-    };
+    let mut beam = beam_receipt(None, None)?;
     // Developer mode is never inferred from engine configuration. Source
     // policy and locators come only from the profile certificate.
     let developer_mode = false;
     let beam_authorization = authorize_beam(&mut beam, mode_apply, developer_mode);
-    if let (Some(authorization), Ok(url)) = (beam_authorization.as_ref(), door_url.as_deref()) {
-        match projection.authorize_beam_convergence(authorization, receipt_dir, url) {
+    if let Some(authorization) = beam_authorization.as_ref() {
+        match projection.authorize_beam_convergence(authorization, receipt_dir) {
             Ok(true) => {
                 if let Some(carrier) = carrier {
                     let mut value = carrier.borrow_mut();
@@ -265,14 +261,13 @@ pub(crate) fn authorize_beam(
 pub(crate) fn finalize_beam_after_health(
     authorization: Option<&crate::atoms::ask::beam::BeamConvergenceAuthorization>,
     receipt_dir: &Path,
-    door_url: &str,
 ) -> Result<(), String> {
     let mut receipt = None;
     for attempt in 0..5 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
-        let observed = beam_receipt(None, door_url)?;
+        let observed = beam_receipt(None, None)?;
         let converged = observed.converged;
         receipt = Some(observed);
         if converged {
@@ -289,7 +284,7 @@ pub(crate) fn finalize_beam_after_health(
 }
 pub(super) fn beam_receipt_with_resolver(
     lock_path: Option<&Path>,
-    door_url: &str,
+    door_url: Option<&str>,
     resolve_slot: impl FnOnce(
         &crate::atoms::ask::beam::BeamLock,
     ) -> Result<
@@ -364,20 +359,9 @@ pub(super) fn beam_receipt_with_resolver(
     ))
 }
 
-/// Missing appliance configuration is an honest door absence. Do not resolve
-/// release flags or mint convergence authority for an undeclared door.
-pub(crate) fn beam_bind_undeclared_receipt() -> BeamCompareReceipt {
-    let mut receipt = compare_beam(
-        None,
-        Err(crate::atoms::ask::caduceus_door::UNDECLARED.into()),
-    );
-    receipt.first_missing_signal = crate::atoms::ask::caduceus_door::UNDECLARED;
-    receipt
-}
-
 pub(crate) fn beam_receipt(
     lock_path: Option<&Path>,
-    door_url: &str,
+    door_url: Option<&str>,
 ) -> Result<BeamCompareReceipt, String> {
     beam_receipt_with_resolver(lock_path, door_url, crate::atoms::ask::beam::resolve_slot)
 }

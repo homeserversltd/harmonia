@@ -342,10 +342,9 @@ struct LedgerSeats {
 fn seats() -> Result<&'static LedgerSeats, String> {
     static SEATS: OnceLock<Result<LedgerSeats, String>> = OnceLock::new();
     SEATS.get_or_init(|| {
-        let base = crate::atoms::ask::caduceus_door::base_url().ok();
         Ok(LedgerSeats {
-            entry: crate::atoms::ask::mint_seats::Seat::load_if_present(ENTRY, base)?,
-            page: crate::atoms::ask::mint_seats::Seat::load_if_present(PAGE, base)?,
+            entry: crate::atoms::ask::mint_seats::Seat::load_if_present(ENTRY, None)?,
+            page: crate::atoms::ask::mint_seats::Seat::load_if_present(PAGE, None)?,
         })
     }).as_ref().map_err(Clone::clone)
 }

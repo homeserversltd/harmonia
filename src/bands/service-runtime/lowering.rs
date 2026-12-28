@@ -42,7 +42,6 @@ pub(crate) fn finalize_installed_state_proof(
     crate::bands::beam::finalize_beam_after_health(
         Some(&pending.authorization),
         &pending.receipt_dir,
-        &pending.door_url,
     )
 }
 

@@ -1,9 +1,9 @@
 //! Attest custody for Ruyi state and event receipts.
+use crate::atoms::ask::caduceus_door::StaffTarget;
 use crate::atoms::ask::ruyi::*;
 use crate::atoms::ask::ruyi::registrant::*;
 use serde_json::{json, Value};
 use std::fs;
-use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 
@@ -128,11 +128,11 @@ pub(crate) struct PreparedRuyiRegistration {
     is_gateway: bool,
     signal: String,
     household_trust: HouseholdTrustObservation,
-    put_url: String,
+    put_target: StaffTarget,
 }
 
 pub(crate) struct PendingRuyiPut {
-    pub(crate) url: String,
+    pub(crate) target: StaffTarget,
     pub(crate) bytes: Vec<u8>,
     row: Value,
     staves: Vec<Value>,
@@ -162,9 +162,7 @@ pub(crate) fn prepare_register_promoted(
         profile.clone(),
         HARMONIA_BUILD_SHA,
         || {
-            crate::atoms::ask::beam::door_url()
-                .ok()
-                .and_then(|url| crate::atoms::ask::beam::fetch_door(&url).ok())
+            crate::atoms::ask::beam::fetch_door(None).ok()
         },
     ) {
         Ok(_) => {}
@@ -361,11 +359,11 @@ fn prepare_exchange(
         );
     };
     let is_gateway = self_is_gateway(&perspective, port, &row);
-    let host = if is_gateway {
-        Ipv4Addr::LOCALHOST
+    let target = if is_gateway {
+        StaffTarget::Local(ROSTER_PATH.into())
     } else {
         match default_gateway() {
-            Ok(gateway) => gateway,
+            Ok(gateway) => StaffTarget::Tcp(format!("http://{gateway}:{port}{ROSTER_PATH}")),
             Err(error) => {
                 return finish_exchange_terminal(
                     event,
@@ -377,12 +375,11 @@ fn prepare_exchange(
             }
         }
     };
-    let url = format!("http://{host}:{port}{ROSTER_PATH}");
     perspective["self"] = row.clone();
     perspective["written_at"] = json!(now()?);
     // Observe the roster before changing the feed: an unavailable gateway leaves
     // both the persisted perspective and the interactables feed untouched.
-    let roster = match get_roster(&url) {
+    let roster = match get_roster(&target) {
         Ok(roster) => roster,
         Err(error) => {
             let state = if error == "ruyi-gateway-unreachable" {
@@ -470,7 +467,7 @@ fn prepare_exchange(
         is_gateway,
         signal: signal.to_owned(),
         household_trust,
-        put_url: format!("{url}/{mac}"),
+        put_target: target.append(&format!("/{mac}")),
     }))
 }
 
@@ -495,7 +492,7 @@ pub(crate) fn stage_put(
         is_gateway,
         signal,
         household_trust,
-        put_url,
+        put_target,
     } = prepared;
     let mut household_trust = household_trust;
     household_trust.fetch_plan = fetch_plan;
@@ -549,7 +546,7 @@ pub(crate) fn stage_put(
     payload["perspective"] = perspective.clone();
     let bytes = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
     Ok(RuyiPutStage::Pending(PendingRuyiPut {
-        url: put_url,
+        target: put_target,
         bytes,
         row,
         staves,
@@ -685,9 +682,7 @@ pub(crate) fn prepare_announce(
             }
         } else if let Err(signal) =
             persist_seed_if_absent(identity, profile.clone(), HARMONIA_BUILD_SHA, || {
-                crate::atoms::ask::beam::door_url()
-                    .ok()
-                    .and_then(|url| crate::atoms::ask::beam::fetch_door(&url).ok())
+                crate::atoms::ask::beam::fetch_door(None).ok()
             })
         {
             let mut result = receipt("pre-declaration", Value::Null, Vec::new(), &signal);
@@ -711,7 +706,7 @@ pub(crate) fn prepare_announce(
         return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
     };
     let mut row = refresh_self_row_from_local_beam(row, &profile, HARMONIA_BUILD_SHA);
-    let release_identity = caduceus_port().and_then(fetch_local_release_identity);
+    let release_identity = fetch_local_release_identity();
     match release_identity {
         Some(identity) => row["release_identity"] = identity,
         None => {

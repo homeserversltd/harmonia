@@ -1,12 +1,56 @@
 //! One process-start observation of the appliance's Caduceus door.
 use std::net::{IpAddr, Ipv6Addr};
+use std::path::PathBuf;
 use std::sync::OnceLock;
+
+pub(crate) fn staff_socket_path() -> PathBuf {
+    std::env::var_os("CADUCEUS_STAFF_SOCKET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/caduceus/staff.sock"))
+}
+
+/// Curl's local transport is selected explicitly; localhost is only the HTTP authority.
+pub(crate) fn staff_curl_args(path: &str, args: Vec<String>) -> Vec<String> {
+    let mut local = vec!["-q".into(), "--noproxy".into(), "*".into(),
+        "--unix-socket".into(), staff_socket_path().to_string_lossy().into_owned()];
+    local.extend(args);
+    local.push(format!("http://localhost{path}"));
+    local
+}
+
+/// Keep the transport choice through observation and authorized movement.
+pub(crate) enum StaffTarget {
+    Local(String),
+    Tcp(String),
+}
+
+impl StaffTarget {
+    pub(crate) fn url(&self) -> String {
+        match self {
+            Self::Local(path) => format!("http://localhost{path}"),
+            Self::Tcp(url) => url.clone(),
+        }
+    }
+
+    pub(crate) fn curl_args(&self, mut args: Vec<String>) -> Vec<String> {
+        match self {
+            Self::Local(path) => staff_curl_args(path, args),
+            Self::Tcp(url) => { args.push(url.clone()); args }
+        }
+    }
+
+    pub(crate) fn append(self, suffix: &str) -> Self {
+        match self {
+            Self::Local(path) => Self::Local(path + suffix),
+            Self::Tcp(url) => Self::Tcp(url + suffix),
+        }
+    }
+}
 
 pub(crate) const UNDECLARED: &str = "caduceus-bind-undeclared";
 static BASE: OnceLock<Result<String, &'static str>> = OnceLock::new();
 
-/// Retain absence as well as success: receipt forwarding must not repeatedly
-/// read configuration, and no consumer may invent a replacement door.
+/// Retain the declared TCP address for bind consumers and listener readiness.
 pub(crate) fn base_url() -> Result<&'static str, &'static str> {
     BASE.get_or_init(|| {
         let bind = crate::atoms::ask::device_config::read_device_caduceus_bind()
