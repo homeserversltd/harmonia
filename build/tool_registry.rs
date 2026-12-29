@@ -149,6 +149,7 @@ fn validate_touches(touches: &Touches, args: &BTreeSet<&str>, context: &str) {
             "arg" => {
                 arg(rule, "arg", context);
                 assert!(rule.get("tree").is_none_or(Value::is_boolean), "{context}: tree must be a boolean");
+                assert!(rule.get("parent").is_none_or(Value::is_boolean), "{context}: parent must be a boolean");
             }
             "join" => {
                 let join = &rule["join"];

@@ -65,7 +65,7 @@
             {"name": "xenia_entry", "kind": "string", "required": false}
           ],
           "placement": "ServiceRuntime",
-          "touches": {"paths": [{"arg": "path", "tree": true}], "operations": [{"kind": "command", "fixed": "/usr/bin/git"}]}
+          "touches": {"paths": [{"arg": "path", "tree": true, "parent": true}], "operations": [{"kind": "command", "fixed": "/usr/bin/git"}]}
         }
       ]
     },
@@ -1227,7 +1227,7 @@
             }
           ],
           "placement": "ServiceRuntime",
-          "touches": {"paths": [{"arg": "path", "tree": true}], "operations": [{"kind": "command", "fixed": "/usr/bin/git"}]}
+          "touches": {"paths": [{"arg": "path", "tree": true, "parent": true}], "operations": [{"kind": "command", "fixed": "/usr/bin/git"}]}
         }
       ]
     },

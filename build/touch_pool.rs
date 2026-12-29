@@ -240,6 +240,18 @@ impl Pool<'_> {
                     if rule["tree"] == true {
                         paths.push(format!("{}/**", p.trim_end_matches('/')));
                     }
+                    if rule["parent"] == true {
+                        if let Some(parent) = Path::new(&p)
+                            .parent()
+                            .filter(|parent| !parent.as_os_str().is_empty() && *parent != Path::new("/"))
+                        {
+                            let parent = parent.display().to_string();
+                            if parent.contains('*') {
+                                return Err(format!("touch-parent-path-must-be-exact {parent}"));
+                            }
+                            paths.push(parent);
+                        }
+                    }
                     paths.push(p);
                 }
             } else if let Some(join) = rule.get("join") {
