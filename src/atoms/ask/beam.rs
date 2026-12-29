@@ -282,10 +282,13 @@ fn flag_request(
 ) -> Result<(u16, bool), String> {
     let mut command = Command::new("curl");
     command.args([
+        "--disable",
+        "--globoff",
+        "--proto",
+        "=https",
         "--fail",
         "--silent",
         "--show-error",
-        "--location",
         "--max-time",
         "3",
         "--output",
@@ -294,21 +297,23 @@ fn flag_request(
         .arg(destination)
         .args(["--write-out", "%{http_code}"]);
     if let Some(token) = token {
-        let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
+        if token.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err("beam-flag-unresolvable".into());
+        }
+        // Authenticated requests never follow redirects, including on the listing.
         command
-            .arg("--config")
-            .arg("-")
+            .args(["--header", "@-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let mut child = command
-            .arg(url)
+            .args(["--", url])
             .spawn()
             .map_err(|_| "beam-flag-unresolvable".to_string())?;
         child
             .stdin
             .take()
             .ok_or_else(|| "beam-flag-unresolvable".to_string())?
-            .write_all(format!("header = \"Authorization: token {escaped}\"\n").as_bytes())
+            .write_all(format!("Authorization: token {token}\n").as_bytes())
             .map_err(|_| "beam-flag-unresolvable".to_string())?;
         let output = child
             .wait_with_output()
@@ -320,7 +325,7 @@ fn flag_request(
         return Ok((status, output.status.success() || (status == 404 && output.status.code() == Some(22))));
     }
     let output = command
-        .arg(url)
+        .args(["--location", "--proto-redir", "=https", "--", url])
         .output()
         .map_err(|_| "beam-flag-unresolvable".to_string())?;
     let status = String::from_utf8_lossy(&output.stdout)
@@ -364,6 +369,16 @@ struct ForgejoRelease {
 struct ForgejoAsset {
     name: String,
     browser_download_url: String,
+}
+
+fn https_authority(url: &str) -> Option<&str> {
+    let authority = url.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+    // Compare literal host and port, excluding userinfo and encoded authority bytes.
+    (!authority.is_empty()
+        && authority.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':' | b'[' | b']')
+        }))
+    .then_some(authority)
 }
 
 pub(crate) fn resolve_slot(slot: &BeamLock) -> Result<ResolvedBeamLock, SlotResolutionError> {
@@ -413,6 +428,7 @@ fn resolve_slot_with_credential_source_and_target(
         .map_err(|_| SlotResolutionError::new("beam-flag-unresolvable", "absent"))?;
     let listing_path = dir.join("listing");
     let listing_url = format!("{api}?limit=50&page=1");
+    let listing_authority = https_authority(&listing_url);
     let credential = resolve_credential(&listing_url)
         .map_err(|signal| SlotResolutionError::new(signal, "absent"))?;
     let credential_state = if credential.is_some() {
@@ -492,6 +508,16 @@ fn resolve_slot_with_credential_source_and_target(
         else {
             continue;
         };
+        if https_authority(&asset.browser_download_url)
+            .is_none_or(|authority| token.is_some() && listing_authority != Some(authority))
+        {
+            let _ = crate::atoms::attest::scratch_remove_tree(&dir);
+            return Err(SlotResolutionError::with_malformed_flags(
+                "beam-flag-unresolvable",
+                credential_state,
+                malformed_flags,
+            ));
+        }
         let flag_path = dir.join("flag");
         let status =
             fetch_flag(&asset.browser_download_url, &flag_path, token).map_err(|signal| {
