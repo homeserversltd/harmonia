@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<NetworkConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <InternalHttpPort>8096</InternalHttpPort>
+  <EnableHttps>false</EnableHttps>
+  <EnableUPnP>false</EnableUPnP>
+  <LocalNetworkAddresses>
+    <string>127.0.0.1</string>
+  </LocalNetworkAddresses>
+  <KnownProxies>
+    <string>127.0.0.1</string>
+  </KnownProxies>
+</NetworkConfiguration>
