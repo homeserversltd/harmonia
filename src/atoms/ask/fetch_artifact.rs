@@ -2021,6 +2021,11 @@ fn verify_exact_pinned_module_release(
         .release_flag
         .as_deref()
         .ok_or_else(|| "fetch-artifact-release-flag-missing".to_string())?;
+    let flag: Value = serde_json::from_slice(flag_bytes)
+        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
+    if flag.get("sha256").and_then(Value::as_str).is_none() {
+        return Err("fetch-artifact-release-flag-digest-mismatch".into());
+    }
     let (flag_sha, _) = release_flag_source_revision(flag_bytes, component, release_schema_base)?;
     if flag_sha != source_sha || releases.iter().any(|release| {
         release.release_flag.as_deref() != Some(flag_bytes)
@@ -2038,11 +2043,9 @@ fn verify_exact_pinned_module_release(
         digests.push(digest);
     }
     let selected_digest = digests[selected_index].clone();
-    let flag: Value = serde_json::from_slice(flag_bytes)
-        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
     let expected_flag_digest =
         module_release_flag_digest(component, asset_set, &digests, selected_index)?;
-    if flag.get("sha256").is_some_and(|value| value.as_str() != Some(expected_flag_digest.as_str())) {
+    if flag.get("sha256").and_then(Value::as_str) != Some(expected_flag_digest.as_str()) {
         return Err("fetch-artifact-release-flag-digest-mismatch".into());
     }
     let env_sha = match flag.get("env_sha") {
@@ -2494,6 +2497,11 @@ fn verify_module_release_assets(
         .release_flag
         .as_deref()
         .ok_or_else(|| "fetch-artifact-release-flag-missing".to_string())?;
+    let flag: Value = serde_json::from_slice(flag_bytes)
+        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
+    if flag.get("sha256").and_then(Value::as_str).is_none() {
+        return Err("fetch-artifact-release-flag-digest-mismatch".into());
+    }
     let (source_sha, _) = release_source_revision(selected, component, release_schema_base)?;
     if expected_source_sha.is_some_and(|expected| expected != source_sha)
         || releases.iter().any(|release| {
@@ -2517,12 +2525,8 @@ fn verify_module_release_assets(
     let selected_digest = digests[selected_index].clone();
     let expected_flag_digest =
         module_release_flag_digest(component, asset_set, &digests, selected_index)?;
-    let flag: Value = serde_json::from_slice(flag_bytes)
-        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
-    if let Some(value) = flag.get("sha256") {
-        if value.as_str() != Some(expected_flag_digest.as_str()) {
-            return Err("fetch-artifact-release-flag-digest-mismatch".into());
-        }
+    if flag.get("sha256").and_then(Value::as_str) != Some(expected_flag_digest.as_str()) {
+        return Err("fetch-artifact-release-flag-digest-mismatch".into());
     }
     let env_sha = match flag.get("env_sha") {
         None | Some(Value::Null) => None,

@@ -718,9 +718,16 @@ pub(crate) fn safe_member_pin_blocker(
     observation: &crate::atoms::ask::collective_stamp::StampObservation,
     component: &str,
 ) -> String {
-    if observation.fire_seal.as_ref().is_some_and(|seal| seal.status == "VALID")
-        || observation.verdict.as_deref() == Some("VALID")
-    {
+    if let Some(seal) = observation.fire_seal.as_ref() {
+        let state = match seal.status.as_str() {
+            "VALID" => "term-absent",
+            "INVALID" => "invalid",
+            "UNAVAILABLE" => "unavailable",
+            _ => "unknown",
+        };
+        format!("wukong-fire-seal-{state} component={component} profile={} status={} signal={}",
+            seal.profile, seal.status, seal.signal)
+    } else if observation.verdict.as_deref() == Some("VALID") {
         format!("wukong-safe-member-term-absent component={component}")
     } else {
         format!(

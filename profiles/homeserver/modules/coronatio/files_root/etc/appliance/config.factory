@@ -11,6 +11,7 @@
           }
         ],
         "key_line_candidates": [
+          "MGLA-KEY1|key=1141623189b165d8|pub=zxFAzOGVHpkrV2k5hRWyrnBoTX--OXbvpnK5buOZZc8",
           "https://git.home.arpa/HOMESERVERSLTD/wukong-staff/raw/branch/main/keys/1141623189b165d8.txt",
           "https://raw.githubusercontent.com/homeserversltd/mgla/main/1141623189b165d8.txt"
         ]

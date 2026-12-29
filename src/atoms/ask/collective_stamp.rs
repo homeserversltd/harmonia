@@ -116,7 +116,11 @@ impl StampObservation {
     }
 
     pub(crate) fn target(&self, member: &str) -> Option<&str> {
-        self.seal_target(member).or_else(|| self.stamp_target(member))
+        if self.fire_seal.is_some() {
+            self.seal_target(member)
+        } else {
+            self.stamp_target(member)
+        }
     }
 
     pub(crate) fn seal_target(&self, member: &str) -> Option<&str> {
@@ -184,6 +188,23 @@ impl StampObservation {
         });
         if let Some(fire_seal) = self.fire_seal.as_ref() {
             value["wukong_fire_seal"] = fire_seal.as_json();
+            if fire_seal.status == "VALID" {
+                let mut members = std::collections::BTreeMap::new();
+                for member in self.declared_members.iter().filter(|member| *member != "hermes-agent") {
+                    let seal_sha = fire_seal.terms.get(member);
+                    let stamp_sha = self.terms.get(member);
+                    let behind = seal_sha.is_some() && stamp_sha.is_some() && seal_sha != stamp_sha;
+                    members.insert(member.clone(), json!({
+                        "seal_sha": seal_sha,
+                        "stamp_sha": stamp_sha,
+                        "seal_behind_stamp": behind,
+                    }));
+                }
+                let drifted_count = members.values()
+                    .filter(|member| member.get("seal_behind_stamp").and_then(Value::as_bool) == Some(true))
+                    .count();
+                value["seal_vs_stamp_drift"] = json!({"drifted_count": drifted_count, "members": members});
+            }
         }
         value
     }
@@ -301,6 +322,15 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
         .flat_map(candidate_strings)
         .take(MAX_KEY_CANDIDATES)
         .collect::<Vec<_>>();
+    // Find pins before the legacy candidate cap: remote entries must never
+    // crowd a declared inline trust anchor out of the authorization set.
+    let source_inline_keys = source
+        .get("key_line")
+        .into_iter()
+        .chain(source.get("key_line_candidates"))
+        .flat_map(inline_candidate_strings)
+        .take(MAX_KEY_CANDIDATES)
+        .collect::<Vec<_>>();
     let mut observation = StampObservation {
         declared: true,
         signal: if candidates.is_empty() {
@@ -346,14 +376,26 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
             "attempt": {"operation":"inspect-newest-verified-release-stamp"},
             "final_state": {"disposition":"unavailable"},
         });
-        let configured_key_candidates = candidate
-            .get("key_line")
-            .into_iter()
-            .chain(candidate.get("key_line_candidates"))
-            .flat_map(candidate_strings)
-            .chain(key_candidates.iter().cloned())
+        let inline_keys = source_inline_keys.iter().cloned()
+            .chain(candidate
+                .get("key_line")
+                .into_iter()
+                .chain(candidate.get("key_line_candidates"))
+                .flat_map(inline_candidate_strings))
             .take(MAX_KEY_CANDIDATES)
             .collect::<Vec<_>>();
+        let configured_key_candidates = if inline_keys.is_empty() {
+            candidate
+                .get("key_line")
+                .into_iter()
+                .chain(candidate.get("key_line_candidates"))
+                .flat_map(candidate_strings)
+                .chain(key_candidates.iter().cloned())
+                .take(MAX_KEY_CANDIDATES)
+                .collect::<Vec<_>>()
+        } else {
+            inline_keys
+        };
         let Some(locator) = locator else {
             let failure = CandidateFailure {
                 verdict: "UNKNOWN".into(),
@@ -568,15 +610,27 @@ fn safe_https_url(url: &str) -> Option<String> {
 }
 
 fn candidate_strings(value: &Value) -> Vec<String> {
-    fn collect(value: &Value, output: &mut Vec<String>) {
+    candidate_strings_matching(value, false)
+}
+
+fn inline_candidate_strings(value: &Value) -> Vec<String> {
+    candidate_strings_matching(value, true)
+}
+
+fn is_inline_key(candidate: &str) -> bool {
+    trim_extraction_padding(candidate.as_bytes()).is_some_and(|line| line.starts_with("MGLA-KEY1|"))
+}
+
+fn candidate_strings_matching(value: &Value, inline_only: bool) -> Vec<String> {
+    fn collect(value: &Value, output: &mut Vec<String>, inline_only: bool) {
         if output.len() >= MAX_KEY_CANDIDATES {
             return;
         }
         match value {
-            Value::String(text) => output.push(text.clone()),
+            Value::String(text) if !inline_only || is_inline_key(text) => output.push(text.clone()),
             Value::Array(values) => {
                 for value in values {
-                    collect(value, output);
+                    collect(value, output, inline_only);
                     if output.len() >= MAX_KEY_CANDIDATES {
                         break;
                     }
@@ -584,21 +638,23 @@ fn candidate_strings(value: &Value) -> Vec<String> {
             }
             Value::Object(object) if object.contains_key("candidates") => {
                 if let Some(candidates) = object.get("candidates") {
-                    collect(candidates, output);
+                    collect(candidates, output, inline_only);
                 }
             }
             Value::Object(object) => {
                 if let Some(line) = object.get("line").or_else(|| object.get("key_line")) {
-                    collect(line, output);
-                } else if let Some(locator) = key_candidate_locator(value) {
-                    output.push(locator);
+                    collect(line, output, inline_only);
+                } else if !inline_only {
+                    if let Some(locator) = key_candidate_locator(value) {
+                        output.push(locator);
+                    }
                 }
             }
             _ => {}
         }
     }
     let mut output = Vec::new();
-    collect(value, &mut output);
+    collect(value, &mut output, inline_only);
     output
 }
 
@@ -875,14 +931,16 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
         };
     }
 
-    let mut key_inputs = fetched
-        .key_candidates
-        .iter()
+    let pinned_inline = fetched.key_candidates.iter().any(|candidate| is_inline_key(candidate));
+    let mut key_inputs = fetched.key_candidates.iter()
+        .filter(|candidate| !pinned_inline || is_inline_key(candidate))
         .cloned()
         .map(|candidate| (candidate, "declared-key-line"))
         .collect::<Vec<_>>();
-    if let Some(mirror) = fetched.mirror_key_url(&parsed.key_id) {
-        key_inputs.push((mirror, "source-mirror-key"));
+    if !pinned_inline {
+        if let Some(mirror) = fetched.mirror_key_url(&parsed.key_id) {
+            key_inputs.push((mirror, "source-mirror-key"));
+        }
     }
     let mut seen = Vec::<String>::new();
     key_inputs.retain(|(candidate, _)| {
@@ -1350,17 +1408,20 @@ fn verify_parsed_stamp(
     mirror_base: &MirrorBase,
 ) -> Result<Vec<Value>, CandidateFailure> {
     let mut key_inputs = Vec::<(String, &'static str)>::new();
-    if let Some(asset_url) = release_key_asset {
-        key_inputs.push((asset_url.to_owned(), "release-key-asset"));
+    let pinned_inline = configured_key_candidates.iter().any(|candidate| is_inline_key(candidate));
+    if !pinned_inline {
+        if let Some(asset_url) = release_key_asset {
+            key_inputs.push((asset_url.to_owned(), "release-key-asset"));
+        }
     }
-    key_inputs.extend(
-        configured_key_candidates
-            .iter()
-            .cloned()
-            .map(|candidate| (candidate, "declared-key-line")),
-    );
-    if let Some(mirror_url) = mirror_base_key_url(mirror_base, &parsed.key_id) {
-        key_inputs.push((mirror_url, "source-mirror-key"));
+    key_inputs.extend(configured_key_candidates.iter()
+        .filter(|candidate| !pinned_inline || is_inline_key(candidate))
+        .cloned()
+        .map(|candidate| (candidate, "declared-key-line")));
+    if !pinned_inline {
+        if let Some(mirror_url) = mirror_base_key_url(mirror_base, &parsed.key_id) {
+            key_inputs.push((mirror_url, "source-mirror-key"));
+        }
     }
     let mut seen = Vec::new();
     key_inputs.retain(|(candidate, _)| {
