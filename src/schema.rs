@@ -47,6 +47,15 @@ pub fn cli_children(prefix: &[String]) -> Vec<String> {
     children_from_routes(prefix, commands::CLI_ROUTES)
 }
 
+/// Root discovery is canonical; nested branches retain compatibility routes.
+pub fn cli_canonical_children(prefix: &[String]) -> Vec<String> {
+    if prefix.is_empty() {
+        children_from_routes(prefix, commands::CANONICAL_ROUTES)
+    } else {
+        cli_children(prefix)
+    }
+}
+
 fn children_from_routes(prefix: &[String], routes: &[(&[&str], &str)]) -> Vec<String> {
     let mut children = std::collections::BTreeSet::new();
     for (tokens, _) in routes {
@@ -88,7 +97,7 @@ pub fn cli_route_tokens(route: &str) -> Vec<String> {
 
 pub fn cli_help(prefix: &[String], route: Option<&str>) -> String {
     if prefix.is_empty() {
-        let children = children_from_routes(prefix, commands::CANONICAL_ROUTES);
+        let children = cli_canonical_children(prefix);
         return format!("harmonia\nCommands: {}\nReceipts: minified JSON by default; use --pretty for indented JSON.\nRun: harmonia update --help", children.join(" "));
     }
     let walked = format!("harmonia {}", prefix.join(" "));

@@ -213,7 +213,7 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
             else { break; }
         }
         let token = clean.get(prefix.len()).map(String::as_str).unwrap_or("");
-        return Some(usage_refusal("", token, "unknown-command", crate::schema::cli_children(&prefix), &prefix, pretty));
+        return Some(usage_refusal("", token, "unknown-command", crate::schema::cli_canonical_children(&prefix), &prefix, pretty));
     };
     let parts = if let Some(error) = invalid_intent { Err(error) } else { cli_parts(route, &clean) };
     let (target, flags) = match parts {
