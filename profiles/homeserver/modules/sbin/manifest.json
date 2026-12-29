@@ -68,6 +68,16 @@
       "on_failure": "stop"
     },
     {
+      "step_id": "agathodaimon-crossing-daemon-restart",
+      "tool": "systemd",
+      "permutation": "try-restart",
+      "args": {
+        "service": "agathodaimon-crossing-daemon.service",
+        "timeout_secs": 30
+      },
+      "on_failure": "stop"
+    },
+    {
       "step_id": "linker-front-door-link",
       "tool": "files",
       "permutation": "symlink-converge",

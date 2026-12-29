@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 const HYALOS_PATH: &str = "/api/v1/appliance/hyalos-appliance-log/add-one-reflection-deed-to-the-appliance-log-by-offering-it";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const RETRY_DEADLINE: Duration = Duration::from_secs(3);
+const RETRY_BACKOFF: Duration = Duration::from_millis(150);
 pub(crate) const MAX_FORWARD_PAYLOAD_BYTES: usize = 1023;
 pub(crate) const MAX_FAILED_RUN_PROFILE_PAYLOAD_BYTES: usize = 4096;
 
@@ -749,21 +751,52 @@ pub(crate) fn forward_receipt(
     let _ = forward_serialized_payload(body, kind);
 }
 
+fn is_transient_socket_error(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::NotFound
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+    )
+}
+
 fn forward_serialized_payload(body: Vec<u8>, kind: &str) -> bool {
     if READ_ONLY.with(std::cell::Cell::get) {
         return true;
     }
-    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let deadline = Instant::now() + RETRY_DEADLINE;
     let path = crate::atoms::ask::caduceus_door::staff_socket_path();
-    let result = forward_receipt_inner(&path, &body, deadline);
-    if let Err(error) = result {
-        let signal = if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) || Instant::now() >= deadline {
-            "hyalos-door-timeout"
-        } else { "hyalos-door-unavailable" };
-        eprintln!("harmonia hyalos post=failed kind={:?} first_missing_signal={signal}", bounded_diagnostic(kind, 96));
-        return false;
+    loop {
+        let attempt_deadline = deadline.min(Instant::now() + REQUEST_TIMEOUT);
+        match forward_receipt_inner(&path, &body, attempt_deadline) {
+            Ok(()) => return true,
+            Err(error) => {
+                if is_transient_socket_error(error.kind()) {
+                    if let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                        if !left.is_zero() {
+                            std::thread::sleep(RETRY_BACKOFF.min(left));
+                            if Instant::now() < deadline {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let signal = if matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
+                    || Instant::now() >= deadline
+                {
+                    "hyalos-door-timeout"
+                } else {
+                    "hyalos-door-unavailable"
+                };
+                eprintln!(
+                    "harmonia hyalos post=failed kind={:?} first_missing_signal={signal}",
+                    bounded_diagnostic(kind, 96)
+                );
+                return false;
+            }
+        }
     }
-    true
 }
 
 fn remaining(deadline: Instant) -> std::io::Result<Duration> {
