@@ -554,13 +554,13 @@ fn prepare_config_act_continuation(
     let routines = crate::tools::routine::project_manifest_routines(&manifest, &steps)?;
     let mut after_target = Vec::new();
     for (index, step) in steps.into_iter().enumerate().skip(target_index) {
-        if let Some(children) = routines.get(&step.step_id) {
-            let children: Vec<_> = children.iter().map(|child| crate::tools::ladder::ValidatedStep {
+        if let Some(projected_children) = routines.get(&step.step_id) {
+            let children: Vec<_> = projected_children.iter().map(|child| crate::tools::ladder::ValidatedStep {
                 step_id: child.name.clone(), tool: child.tool.clone(),
                 permutation: child.permutation.clone(), args: child.args.clone(),
                 on_failure: child.on_failure,
             }).collect();
-            let start = if index == target_index {
+            let (start, owner_names) = if index == target_index {
                 let target = item.target_path.as_deref().ok_or("hard-stamp-target-missing")?;
                 let mut owners = Vec::new();
                 for (child_index, child) in children.iter().enumerate() {
@@ -569,14 +569,22 @@ fn prepare_config_act_continuation(
                     }
                 }
                 if owners.len() != 1 { return Err("config-act-target-owner-unresolved".into()); }
-                owners[0] + 1
-            } else { 0 };
-            after_target.extend(children.into_iter().skip(start));
+                let owner_index = owners[0];
+                let owner = &projected_children[owner_index];
+                // Service-runtime splits known-good placements into numbered children,
+                // while its systemd epilogue still names the managed-files producer.
+                let managed_place = owner.tool == "place-file" && owner.permutation == "place"
+                    && owner.name.starts_with("managed-place-");
+                (owner_index + 1, [Some(owner.name.as_str()), managed_place.then_some("managed-files")])
+            } else { (0, [None, None]) };
+            // Child names are local to their routine, not to the manifest.
+            after_target.extend(children.into_iter().skip(start).map(|step| (step, owner_names)));
         } else if index > target_index {
-            after_target.push(step);
+            after_target.push((step, [None, None]));
         }
     }
-    let continuation_steps: Vec<_> = after_target.into_iter().filter(|step| {
+    let mut continuation_steps = Vec::new();
+    for (mut step, owner_names) in after_target.into_iter().filter(|(step, _)| {
         (step.tool == "systemd" && matches!(step.permutation.as_str(),
             "daemon-reload" | "restart" | "reload" | "user-daemon-reload" | "user-restart" | "user-try-restart"))
         || (step.tool == "command"
@@ -585,9 +593,12 @@ fn prepare_config_act_continuation(
                 .and_then(|observation| observation.get("kind"))
                 .and_then(Value::as_str) == Some("module_changed_before_step"))
         || (step.tool == "staff" && step.permutation == "ask")
-    }).collect();
-    if continuation_steps.iter().any(|step| step.args.values().any(config_act_has_routine_reference)) {
-        return Err("config-act-routine-context-unavailable".into());
+    }) {
+        resolve_post_accept_routine_args(&mut step, &owner_names);
+        if step.args.values().any(config_act_has_routine_reference) {
+            return Err("config-act-routine-context-unavailable".into());
+        }
+        continuation_steps.push(step);
     }
     Ok(Some(ConfigActContinuation {
         manifest,
@@ -596,13 +607,55 @@ fn prepare_config_act_continuation(
     }))
 }
 
+fn resolve_post_accept_routine_args(
+    step: &mut crate::tools::ladder::ValidatedStep,
+    owner_names: &[Option<&str>],
+) {
+    if step.tool == "systemd" {
+        step.args.retain(|key, value| {
+            !matches!(key.as_str(), "source_dir" | "source_sha" | "source_reference" | "source_remote")
+                || config_act_routine_reference(value).is_none()
+        });
+    }
+    for value in step.args.values_mut() {
+        resolve_post_accept_routine_value(value, owner_names);
+    }
+}
+
+fn resolve_post_accept_routine_value(value: &mut Value, owner_names: &[Option<&str>]) {
+    if let Some((from, default)) = config_act_routine_reference(value) {
+        // An accepted file is the only material change witnessed by this continuation.
+        *value = match from.rsplit_once('.') {
+            Some((owner, "truthful_changed" | "changed")) if owner_names.contains(&Some(owner)) => {
+                Value::Bool(true)
+            }
+            Some(("pull-repo" | "build" | "binary-install", "changed")) => Value::Bool(false),
+            _ => match default {
+                Some(default) => default.clone(),
+                None => return,
+            },
+        };
+        return;
+    }
+    match value {
+        Value::Object(map) => map.values_mut().for_each(|item| resolve_post_accept_routine_value(item, owner_names)),
+        Value::Array(items) => items.iter_mut().for_each(|item| resolve_post_accept_routine_value(item, owner_names)),
+        _ => {}
+    }
+}
+
+fn config_act_routine_reference(value: &Value) -> Option<(&str, Option<&Value>)> {
+    let map = value.as_object()?;
+    if !map.keys().all(|key| key == "from" || key == "default") {
+        return None;
+    }
+    Some((map.get("from")?.as_str()?, map.get("default")))
+}
+
 fn config_act_has_routine_reference(value: &Value) -> bool {
     match value {
-        Value::Object(map) => {
-            (map.get("from").and_then(Value::as_str).is_some()
-                && map.keys().all(|key| key == "from" || key == "default"))
-                || map.values().any(config_act_has_routine_reference)
-        }
+        Value::Object(map) => config_act_routine_reference(value).is_some()
+            || map.values().any(config_act_has_routine_reference),
         Value::Array(items) => items.iter().any(config_act_has_routine_reference),
         _ => false,
     }
