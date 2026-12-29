@@ -13,5 +13,9 @@ Every custom tab built via Thyrsus MUST render exclusively through `xenia-kit` R
 Before touching code, inspect `/usr/share/homeserver/xenia-seed/vendor/xenia-kit/src/` for the available builders and follow `services/your-own-tab.md`.
 Use the documented household Git and CI/CD process to build or update tabs.
 Use the manual for current details and verify the result.
-Never admit or merge a change without an explicit same-turn “yes”.
+On the first Thyrsus proposal, or if no standing choice is saved, stop after `POST /api/v1/thyrsus/propose`, show `pr_url`, and ask the household to choose:
+- **Review each PR:** Show `pr_url` and wait. The household merges in Forgejo or explicitly approves that PR before you call `POST /api/v1/thyrsus/admit`.
+- **Standing full authority:** With the household's explicit grant, propose and call `POST /api/v1/thyrsus/admit` for custom tab changes without waiting for per-PR approval.
+Save the choice in household memory, honor it on later Thyrsus changes, and update it whenever the household asks to switch.
+If Household PIN mode is enabled, Exousia PIN authorization is still required for admission on every transport. Never ask for a PIN or token in chat.
 If the HomeServer is absent or unreachable, say so.
