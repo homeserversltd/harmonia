@@ -5,6 +5,7 @@ description: "Find and use the doors an appliance actually serves."
 
 # Appliance doors
 
+Read /opt/docs/docs/how/one-door.md first for this box's local address.
 Check what the appliance serves at /api/v1/carapace.
 Search the local manual with GET /api/v1/docs/search?q=<topic>.
 Follow `doors` and read a result using `read_url` or /opt/docs/docs.
