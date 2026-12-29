@@ -285,11 +285,18 @@ fn execute_with_module_provenance(
         let expected_digest = xenia_expected_digest.ok_or("xenia-release-digest-unproven")?;
         let api_root = args.get("api_root").and_then(Value::as_str)
             .unwrap_or("https://git.home.arpa/api/v1");
-        credential_state = crate::atoms::ask::fetch_artifact::credential_state_for_url(api_root)?;
+        let candidate_url = args.get("candidate_url").and_then(Value::as_str);
+        let (owner, _) = release_repo.split_once('/').ok_or("fetch-artifact-release-repo-invalid")?;
+        let own_forge = candidate_url.is_none() && !owner.eq_ignore_ascii_case("HOMESERVERSLTD");
+        credential_state = if candidate_url.is_some() {
+            "absent"
+        } else {
+            crate::atoms::ask::fetch_artifact::credential_state_for_url_with_route(api_root, own_forge)?
+        };
         let asset = release_asset_name.clone().unwrap_or_else(|| format!("{artifact_name}-x86_64"));
         let mut download = crate::atoms::ask::fetch_artifact::download_xenia_release(
             component, release_repo, release_tag, api_root, &asset, &selected_source_sha,
-            expected_digest, identity, args.get("candidate_url").and_then(Value::as_str),
+            expected_digest, identity, candidate_url,
         )?;
         if !crate::atoms::ask::fetch_artifact::validate_source_sha(&download.manifest.source_sha)
             || !same_source_sha(&download.manifest.source_sha, &selected_source_sha)

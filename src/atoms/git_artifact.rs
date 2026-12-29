@@ -23,6 +23,9 @@ impl ReleaseRequest {
         &'a self,
         url: &str,
     ) -> Option<&'a crate::atoms::forge_credential::Credential> {
+        if self.own_forge && !self.own_forge_for_url(url) {
+            return None;
+        }
         let host = crate::atoms::forge_credential::url_host(url)?;
         (self.credential_host.as_deref() == Some(host.as_str()))
             .then_some(self.credential.as_ref())
@@ -31,6 +34,14 @@ impl ReleaseRequest {
 
     pub(crate) fn own_forge_for_url(&self, url: &str) -> bool {
         self.own_forge && url.starts_with("https://git.home.arpa/")
+    }
+
+    pub(crate) fn checked_own_forge_for_url(&self, url: &str) -> Result<bool, String> {
+        let routed = self.own_forge_for_url(url);
+        if self.own_forge && !routed {
+            return Err("xenia-own-forge-url-not-loopback-routable".into());
+        }
+        Ok(routed)
     }
 }
 

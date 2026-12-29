@@ -28,7 +28,24 @@ pub enum Outcome {
 }
 
 pub(crate) fn resolve_for_url(url: &str) -> Outcome {
-    resolve_for_url_at(url, Path::new(ROOT_PLANE_FORGEJO_CREDENTIAL), ESTATE_FORGEJO_HOST)
+    resolve_for_url_with_route(url, false)
+}
+
+pub(crate) fn resolve_for_url_with_route(url: &str, own_forge: bool) -> Outcome {
+    if !own_forge {
+        return resolve_for_url_at(url, Path::new(ROOT_PLANE_FORGEJO_CREDENTIAL), ESTATE_FORGEJO_HOST);
+    }
+    if url_host(url).as_deref() != Some(ESTATE_FORGEJO_HOST) {
+        return Outcome::Absent;
+    }
+    match resolve_own_vault_credential() {
+        Ok(Some(credential)) => Outcome::Present {
+            username: credential.username,
+            token: credential.token,
+        },
+        Ok(None) => Outcome::Absent,
+        Err(()) => Outcome::Err("forgejo-vault-unavailable".into()),
+    }
 }
 
 pub(crate) fn resolve_for_url_at(url: &str, path: &Path, estate_host: &str) -> Outcome {
@@ -100,6 +117,17 @@ fn regular_file_present(path: &Path) -> Result<bool, ()> {
         _ => Err(()),
     }
 }
+
+#[cfg(unix)]
+fn resolve_own_vault_credential() -> Result<Option<Credential>, ()> {
+    for path in ["/vault/keyman/keyman", "/root/key/skeleton.key"] {
+        if !regular_file_present(Path::new(path))? { return Ok(None); }
+    }
+    read_vault_credential("forgejo_token")
+}
+
+#[cfg(not(unix))]
+fn resolve_own_vault_credential() -> Result<Option<Credential>, ()> { Ok(None) }
 
 #[cfg(unix)]
 fn resolve_vault_credential() -> Result<Option<Credential>, ()> {
@@ -282,7 +310,11 @@ fn token_from_contents(contents: &str) -> Option<String> {
 }
 
 pub(crate) fn credential_for_url(url: &str) -> Result<Option<Credential>, String> {
-    match resolve_for_url(url) {
+    credential_for_url_with_route(url, false)
+}
+
+pub(crate) fn credential_for_url_with_route(url: &str, own_forge: bool) -> Result<Option<Credential>, String> {
+    match resolve_for_url_with_route(url, own_forge) {
         Outcome::Present { username, token } => Ok(Some(Credential { username, token })),
         Outcome::Absent => Ok(None),
         Outcome::Err(reason) => Err(reason),

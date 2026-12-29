@@ -69,7 +69,7 @@ pub(crate) fn execute_routine_child_with_staging(
             let path = artifact.as_str().map(Path::new);
             let sha = path.and_then(|path| crate::known_good_ledger::sha256_file(path).ok());
             if let Some(expected) = args.get("expected_digest").and_then(Value::as_str) {
-                if !module_release_debt && sha.as_deref() != Some(expected) {
+                if !module_release_debt && (apply || !outcome.skipped) && sha.as_deref() != Some(expected) {
                     return Err("xenia-digest-drift".into());
                 }
             }

@@ -93,15 +93,49 @@ pub(crate) fn execute_routine_child(
                 && !crate::atoms::ask::nofollow_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
                 return Err(if guest_promotion { "xenia-guest-not-installed" } else { "fetch-artifact-birth-binary-missing" }.into());
             }
+            if let crate::atoms::files::TargetClass::Refused(reason) = &target_class {
+                return Err(reason.clone());
+            }
             if permutation.name == "binary-promotion" {
                 if let Some(expected) = args.get("expected_digest").and_then(Value::as_str) {
-                    if crate::atoms::file_sha256(&bytes) != expected {
+                    let observed = crate::atoms::file_sha256(&bytes);
+                    if observed != expected {
+                        if !apply && source.is_some_and(|source| Path::new(source) == path) {
+                            crate::write_json(
+                                &receipt_dir.join(format!("{name}.json")),
+                                &serde_json::json!({
+                                    "schema":"harmonia.routine_tool.receipt.v1",
+                                    "ok":true,
+                                    "changed":false,
+                                    "skipped":true,
+                                    "message":"binary-promotion-planned",
+                                    "prior_installed_sha256":observed,
+                                    "new_installed_sha256":observed,
+                                    "expected_digest":expected,
+                                    "movement":{"bytes":false,"mode":false,"owner":false,"created":false,"backed_up":null}
+                                }),
+                            )?;
+                            return Ok((
+                                OperationOutcome {
+                                    ok: true,
+                                    changed: false,
+                                    skipped: true,
+                                    message: "binary-promotion-planned".into(),
+                                    command: None,
+                                },
+                                [
+                                    ("path".into(), serde_json::json!(path)),
+                                    ("installed_path".into(), serde_json::json!(path)),
+                                    ("changed".into(), serde_json::json!(false)),
+                                    ("sha256".into(), serde_json::json!(observed)),
+                                    ("prior_installed_sha256".into(), serde_json::json!(observed)),
+                                    ("new_installed_sha256".into(), serde_json::json!(observed)),
+                                ].into_iter().collect(),
+                            ));
+                        }
                         return Err("xenia-digest-drift".into());
                     }
                 }
-            }
-            if let crate::atoms::files::TargetClass::Refused(reason) = &target_class {
-                return Err(reason.clone());
             }
             if step_id.starts_with("managed-place-")
                 && permutation.name == "place"

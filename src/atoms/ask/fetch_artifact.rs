@@ -409,7 +409,8 @@ fn lookup_release_metadata_with_tag_mode(
     let path = r
         .cache_dir
         .join(format!(".metadata-{}", unique_temp_suffix()));
-    let result = memo_curl(&url, &path, INSPECTION_MAX_BODY_BYTES, r.credential_for_url(&url), true, r.own_forge_for_url(&url))?;
+    let own_forge = r.checked_own_forge_for_url(&url)?;
+    let result = memo_curl(&url, &path, INSPECTION_MAX_BODY_BYTES, r.credential_for_url(&url), true, own_forge)?;
     if result.stdout.trim() == "404" {
         let _ = attest::scratch_remove(&path);
         return Ok(None);
@@ -513,10 +514,11 @@ fn download_release_asset_with_role(
     let p = r.cache_dir.join(format!(".asset-{}", unique_temp_suffix()));
     let metadata = !matches!(role, ReleaseBody::Artifact);
     let max_bytes = if metadata { INSPECTION_MAX_BODY_BYTES } else { ARTIFACT_MAX_BODY_BYTES };
+    let own_forge = r.checked_own_forge_for_url(url)?;
     let x = if matches!(role, ReleaseBody::Identity) && (name == "release.flag" || name.ends_with(".sha256")) {
-        memo_curl(url, &p, max_bytes, r.credential_for_url(url), true, r.own_forge_for_url(url))?
+        memo_curl(url, &p, max_bytes, r.credential_for_url(url), true, own_forge)?
     } else {
-        run_release_curl(url, &p.to_string_lossy(), max_bytes, r.credential_for_url(url), r.own_forge_for_url(url), false)?
+        run_release_curl(url, &p.to_string_lossy(), max_bytes, r.credential_for_url(url), own_forge, false)?
     };
     if inspection_bounds && metadata && x.code == 63 {
         let _ = attest::scratch_remove(&p);
@@ -1041,11 +1043,7 @@ fn run_release_curl(
         });
     }
     let token = credential.map(|credential| credential.token.as_str());
-    let mut response = run_curl(request, token)?;
-    if own_forge && matches!(response.code, 7 | 35 | 60) && response.status == Some(0) {
-        request.route = None;
-        response = run_curl(request, token)?;
-    }
+    let response = run_curl(request, token)?;
     Ok(crate::CmdResult {
         ok: response.ok,
         code: response.code,
@@ -1490,7 +1488,11 @@ fn curl_with_resolved_credential(
 }
 
 pub(crate) fn credential_state_for_url(url: &str) -> Result<&'static str, String> {
-    match crate::atoms::forge_credential::resolve_for_url(url) {
+    credential_state_for_url_with_route(url, false)
+}
+
+pub(crate) fn credential_state_for_url_with_route(url: &str, own_forge: bool) -> Result<&'static str, String> {
+    match crate::atoms::forge_credential::resolve_for_url_with_route(url, own_forge) {
         crate::atoms::forge_credential::Outcome::Present { .. } => Ok("present"),
         crate::atoms::forge_credential::Outcome::Absent => Ok("absent"),
         crate::atoms::forge_credential::Outcome::Err(reason) => Err(reason),
@@ -1684,9 +1686,10 @@ pub(crate) fn inspect_release(
 ) -> Result<Option<ReleaseInspection>, String> {
     let (owner, repo) = release_repo.split_once('/').ok_or("fetch-artifact-release-repo-invalid")?;
     if owner.is_empty() || repo.is_empty() || repo.contains('/') { return Err("fetch-artifact-release-repo-invalid".into()); }
-    let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
+    let own_forge = !owner.eq_ignore_ascii_case("HOMESERVERSLTD");
+    let credential = crate::atoms::forge_credential::credential_for_url_with_route(api_root, own_forge)?;
     let stage = FetchStage::release("harmonia-xenia-release-")?;
-    let request = ReleaseRequest { own_forge: !owner.eq_ignore_ascii_case("HOMESERVERSLTD"), kind: "forgejo-release".into(), base_url: api_root.into(),
+    let request = ReleaseRequest { own_forge, kind: "forgejo-release".into(), base_url: api_root.into(),
         owner: owner.into(), repo: repo.into(), credential_host: crate::atoms::forge_credential::url_host(api_root),
         credential_scope_found: credential.is_some(), credential,
         cache_dir: stage.0.clone() };
@@ -1755,14 +1758,15 @@ pub(crate) fn download_xenia_release(
 ) -> Result<Download, String> {
     let (owner, repo) = release_repo.split_once('/').ok_or("fetch-artifact-release-repo-invalid")?;
     if owner.is_empty() || repo.is_empty() || repo.contains('/') { return Err("fetch-artifact-release-repo-invalid".into()); }
+    let own_forge = candidate_url.is_none() && !owner.eq_ignore_ascii_case("HOMESERVERSLTD");
     let (kind, base, selected_owner, selected_repo, credential) = if let Some(url) = candidate_url {
         let (_, owner, repo) = external_release_candidate_shape("github-release", url, asset)?;
         ("github-release", "https://api.github.com", owner, repo, None)
     } else {
-        ("forgejo-release", api_root, owner, repo, crate::atoms::forge_credential::credential_for_url(api_root)?)
+        ("forgejo-release", api_root, owner, repo, crate::atoms::forge_credential::credential_for_url_with_route(api_root, own_forge)?)
     };
     let stage = FetchStage::release("harmonia-xenia-release-")?;
-    let request = ReleaseRequest { own_forge: candidate_url.is_none() && !owner.eq_ignore_ascii_case("HOMESERVERSLTD"), kind: kind.into(), base_url: base.into(),
+    let request = ReleaseRequest { own_forge, kind: kind.into(), base_url: base.into(),
         owner: selected_owner.into(), repo: selected_repo.into(), credential_host: crate::atoms::forge_credential::url_host(base),
         credential_scope_found: credential.is_some(), credential,
         cache_dir: stage.0.clone() };
@@ -2897,7 +2901,8 @@ fn lookup_published_releases(request: &ReleaseRequest) -> Result<Vec<PublishedRe
         let path = request
             .cache_dir
             .join(format!(".release-list-{}", unique_temp_suffix()));
-        let response = memo_curl(&page_url, &path, INSPECTION_MAX_BODY_BYTES, request.credential_for_url(&page_url), true, request.own_forge_for_url(&page_url))?;
+        let own_forge = request.checked_own_forge_for_url(&page_url)?;
+        let response = memo_curl(&page_url, &path, INSPECTION_MAX_BODY_BYTES, request.credential_for_url(&page_url), true, own_forge)?;
         if response.code == 63 {
             let _ = attest::scratch_remove(&path);
             return Err(INSPECTION_OVERSIZE_BLOCKER.into());
