@@ -4,16 +4,14 @@
   "title": "App defaults",
   "summary": "Updates which app opens each kind of file, plus app menus and file pickers.",
   "category": "interactable",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "TV KDE/application associations and portal configuration are maintained in the owner home, and a root menu lets KDE programs see installed apps.",
   "optional": false,
   "constants": {
     "target_dir": "/home/owner",
     "expected_files": [
-      ".config/kde-mimeapps.list",
       ".config/mimeapps.list",
       ".config/xdg-desktop-portal/sway-portals.conf",
-      ".local/share/applications/mimeapps.list",
       ".local/share/applications/org.kde.kate.desktop"
     ],
 
@@ -30,9 +28,7 @@
         "source_root": "files_root/kde-applications",
         "target_root": "$constants.target_dir",
         "files": [
-          ".config/kde-mimeapps.list",
           ".config/mimeapps.list",
-          ".local/share/applications/mimeapps.list",
           ".local/share/applications/org.kde.kate.desktop"
         ],
         "backup_existing": true,
