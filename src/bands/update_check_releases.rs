@@ -6,23 +6,47 @@ use std::io::{Read, Write};
 
 use std::process::{Command, Stdio};
 
-fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
-    if !url.starts_with("https://git.home.arpa/") {
+#[derive(Clone, Copy)]
+enum ReleaseProvider {
+    Forgejo,
+    GitHub,
+}
+
+fn allowed_url(url: &str, provider: ReleaseProvider) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false; };
+    let Some((host, _)) = rest.split_once('/') else { return false; };
+    if url.bytes().any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace() || byte == b'\\') {
+        return false;
+    }
+    match provider {
+        ReleaseProvider::Forgejo => host == "git.home.arpa",
+        ReleaseProvider::GitHub => matches!(host, "api.github.com" | "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"),
+    }
+}
+
+fn get(url: &str, limit: usize, provider: ReleaseProvider) -> Result<Vec<u8>, String> {
+    if !allowed_url(url, provider) {
         return Err("update-check-release-url-invalid".into());
     }
-    let token = match crate::atoms::forge_credential::resolve_for_url(url) {
-        crate::atoms::forge_credential::Outcome::Present { token, .. } => Some(token),
-        crate::atoms::forge_credential::Outcome::Absent => None,
-        crate::atoms::forge_credential::Outcome::Err(_) => return Err("update-check-release-credential-unavailable".into()),
+    let token = match provider {
+        ReleaseProvider::Forgejo => match crate::atoms::forge_credential::resolve_for_url(url) {
+            crate::atoms::forge_credential::Outcome::Present { token, .. } => Some(token),
+            crate::atoms::forge_credential::Outcome::Absent => None,
+            crate::atoms::forge_credential::Outcome::Err(_) => return Err("update-check-release-credential-unavailable".into()),
+        },
+        ReleaseProvider::GitHub => None,
     };
     let mut command = Command::new("/usr/bin/curl");
-    command.args(["--disable", "--silent", "--fail", "--connect-timeout", "5", "--max-time", "15", "--proto", "=https"])
+    command.args(["--disable", "--silent", "--fail", "--globoff", "--connect-timeout", "5", "--max-time", "15", "--proto", "=https", "--proto-redir", "=https", "--user-agent", "harmonia-update-check"])
         .stdout(Stdio::piped()).stderr(Stdio::null());
+    if matches!(provider, ReleaseProvider::GitHub) {
+        command.args(["--location", "--max-redirs", "5"]);
+    }
     if token.is_some() { command.args(["--config", "-"]).stdin(Stdio::piped()); }
     else { command.stdin(Stdio::null()); }
-    let mut child = command.arg(url).spawn().map_err(|_| "update-check-release-unreachable")?;
+    let mut child = command.arg("--").arg(url).spawn().map_err(|_| "update-check-release-unreachable")?;
     if let Some(token) = token {
-        if token.contains(['\r', '\n']) {
+        if token.bytes().any(|byte| byte.is_ascii_control()) {
             let _ = child.kill(); let _ = child.wait();
             return Err("update-check-release-credential-invalid".into());
         }
@@ -44,6 +68,76 @@ fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     Ok(body)
 }
 
+fn repository<'a>(kind: &str, locator: &'a str) -> Option<(ReleaseProvider, &'a str, &'a str)> {
+    if kind != "git" { return None; }
+    let (provider, path) = if let Some(path) = locator.strip_prefix("https://git.home.arpa/") {
+        (ReleaseProvider::Forgejo, path)
+    } else if let Some(path) = locator.strip_prefix("https://github.com/") {
+        (ReleaseProvider::GitHub, path)
+    } else {
+        return None;
+    };
+    let (owner, repo) = path.split_once('/')?;
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let valid = |part: &str| !part.is_empty() && part != "." && part != ".."
+        && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    (valid(owner) && valid(repo)).then_some((provider, owner, repo))
+}
+
+type Flag = (String, String, String);
+
+fn collect_release_flags(
+    release: &Value,
+    provider: ReleaseProvider,
+    component: &str,
+    seat: &crate::atoms::ask::mint_seats::Seat,
+    flags: &mut Vec<Flag>,
+) -> Result<(), String> {
+    if release.get("draft").and_then(Value::as_bool) == Some(true) { return Ok(()); }
+    let Some(target_sha) = release.get("target_commitish").and_then(Value::as_str).filter(|s| valid_hex(s, 40)) else { return Ok(()); };
+    let Some(assets) = release.get("assets").and_then(Value::as_array) else { return Ok(()); };
+    for asset in assets.iter().filter(|asset| asset.get("name").and_then(Value::as_str) == Some("release.flag")) {
+        let url = asset.get("browser_download_url").and_then(Value::as_str).ok_or("update-check-release-flag-invalid")?;
+        let bytes = get(url, 65536, provider)?;
+        let Ok(flag) = serde_json::from_slice::<Value>(&bytes) else { continue; };
+        if crate::atoms::ask::member_flag::validate(&flag, target_sha, component, seat).is_err() { continue; }
+        let Some(digest) = flag.get("sha256").and_then(Value::as_str).filter(|s| valid_hex(s, 64)) else { continue; };
+        let Some(time) = flag.get("flagged_at").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue; };
+        flags.push((time.to_owned(), target_sha.to_owned(), digest.to_owned()));
+    }
+    Ok(())
+}
+
+fn candidate_flags(
+    provider: ReleaseProvider,
+    owner: &str,
+    repo: &str,
+    component: &str,
+    seat: &crate::atoms::ask::mint_seats::Seat,
+) -> Result<Vec<Flag>, String> {
+    let mut flags = Vec::new();
+    match provider {
+        ReleaseProvider::Forgejo => {
+            let mut complete = false;
+            for page in 1..=5 {
+                let url = format!("https://git.home.arpa/api/v1/repos/{owner}/{repo}/releases?limit=50&page={page}");
+                let rows: Vec<Value> = serde_json::from_slice(&get(&url, 4 * 1024 * 1024, provider)?).map_err(|_| "update-check-release-list-invalid")?;
+                let count = rows.len();
+                for release in &rows { collect_release_flags(release, provider, component, seat, &mut flags)?; }
+                if count < 50 { complete = true; break; }
+            }
+            if !complete { return Err("update-check-release-list-incomplete".into()); }
+        }
+        ReleaseProvider::GitHub => {
+            let url = format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/latest");
+            let release: Value = serde_json::from_slice(&get(&url, 4 * 1024 * 1024, provider)?).map_err(|_| "update-check-release-list-invalid")?;
+            collect_release_flags(&release, provider, component, seat, &mut flags)?;
+        }
+    }
+    flags.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(flags)
+}
+
 fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -58,32 +152,43 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
     let mut buffer = [0u8; 65536];
     loop { let n = file.read(&mut buffer).map_err(|_| "update-check-release-target-unavailable")?; if n == 0 { break; } hash.update(&buffer[..n]); }
     let installed = format!("{:x}", hash.finalize());
+    let config_path = crate::atoms::ask::device_config::appliance_config_path();
+    let profile_path = crate::device_profile::device_profile_certificate_path();
+    let resolution = crate::bands::source_authority::resolve_source(
+        crate::bands::source_authority::SourceAuthority::ApplianceConfig {
+            config_path: &config_path,
+            profile_path: &profile_path,
+        },
+        component, "update-check", "release-check", None, None,
+    );
+    let Some(source_resolution) = resolution.resolution else {
+        return Err(resolution.blocker.unwrap_or_else(|| "update-check-source-unavailable".into()));
+    };
+    let stamp = crate::atoms::ask::collective_stamp::current_with_fire_seal();
+    let pinned_sha = if stamp.member_mode(component) == "safe" {
+        Some(stamp.target(component).ok_or_else(|| crate::bands::source_authority::safe_member_pin_blocker(&stamp, component))?)
+    } else {
+        None
+    };
     let seat = crate::atoms::ask::mint_seats::Seat::load_optional(crate::atoms::ask::mint_seats::RELEASE_FLAG, None)
         .map_err(|_| "update-check-release-schema-unavailable")?;
-    let mut flags: Vec<(String, String, String)> = Vec::new();
-    let mut complete = false;
-    for page in 1..=5 {
-        let url = format!("https://git.home.arpa/api/v1/repos/HOMESERVERSLTD/{component}/releases?limit=50&page={page}");
-        let rows: Vec<Value> = serde_json::from_slice(&get(&url, 4 * 1024 * 1024)?).map_err(|_| "update-check-release-list-invalid")?;
-        let count = rows.len();
-        for release in rows {
-            if release.get("draft").and_then(Value::as_bool) == Some(true) { continue; }
-            let Some(target_sha) = release.get("target_commitish").and_then(Value::as_str).filter(|s| valid_hex(s, 40)) else { continue; };
-            let Some(assets) = release.get("assets").and_then(Value::as_array) else { continue; };
-            for asset in assets.iter().filter(|a| a.get("name").and_then(Value::as_str) == Some("release.flag")) {
-                let url = asset.get("browser_download_url").and_then(Value::as_str).ok_or("update-check-release-flag-invalid")?;
-                let flag: Value = serde_json::from_slice(&get(url, 65536)?).map_err(|_| "update-check-release-flag-invalid")?;
-                if crate::atoms::ask::member_flag::validate(&flag, target_sha, component, &seat).is_err() { continue; }
-                let digest = flag.get("sha256").and_then(Value::as_str).filter(|s| valid_hex(s, 64)).ok_or("update-check-release-digest-unavailable")?;
-                let time = flag.get("flagged_at").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or("update-check-release-time-unavailable")?;
-                flags.push((time.to_owned(), target_sha.to_owned(), digest.to_owned()));
-            }
+    let mut last_error = "update-check-source-unavailable".to_owned();
+    let mut selected = None;
+    for candidate in &source_resolution.candidates {
+        let Some((provider, owner, repo)) = repository(&candidate.kind, &candidate.locator) else { continue; };
+        let flags = match candidate_flags(provider, owner, repo, component, &seat) {
+            Ok(flags) => flags,
+            Err(error) => { last_error = error; continue; }
+        };
+        let index = flags.iter().position(|flag| pinned_sha.is_none_or(|pin| flag.1 == pin));
+        if let Some(index) = index {
+            selected = Some((flags, index));
+            break;
         }
-        if count < 50 { complete = true; break; }
+        last_error = "update-check-release-flag-unavailable".into();
     }
-    if !complete { return Err("update-check-release-list-incomplete".into()); }
-    flags.sort_by(|a, b| b.0.cmp(&a.0));
-    let newest = flags.first().ok_or("update-check-release-flag-unavailable")?;
+    let (flags, index) = selected.ok_or(last_error)?;
+    let newest = &flags[index];
     if newest.2 == installed { return Ok(false); }
     let matched = flags.iter().find(|flag| flag.2 == installed).map(|flag| flag.1.as_str());
     let door_sha = if matched.is_none() && component == "caduceus" {
