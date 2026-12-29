@@ -268,6 +268,7 @@ pub(crate) fn prepare_register_promoted(
                 .remove(field);
         }
     }
+    refresh_release_identity(&mut row);
     prior["self"] = row.clone();
     prepare_exchange(
         profile,
@@ -599,6 +600,17 @@ pub(crate) fn finalize(
     pending.services.save_receipt(&pending.dir, result)
 }
 
+fn refresh_release_identity(row: &mut Value) {
+    match fetch_local_release_identity() {
+        Some(identity) => row["release_identity"] = identity,
+        None => {
+            row.as_object_mut()
+                .expect("Ruyi self row is an object")
+                .remove("release_identity");
+        }
+    }
+}
+
 /// StaffStart uses the existing self envelope; it never applies or moves a rung.
 pub(crate) fn prepare_announce(
     resolve_profile: impl FnOnce() -> Result<(crate::Profile, PathBuf), String>,
@@ -681,7 +693,7 @@ pub(crate) fn prepare_announce(
                 Ok(_) => {}
             }
         } else if let Err(signal) =
-            persist_seed_if_absent(identity, profile.clone(), HARMONIA_BUILD_SHA, || {
+            persist_seed_if_absent(identity.clone(), profile.clone(), HARMONIA_BUILD_SHA, || {
                 crate::atoms::ask::beam::fetch_door(None).ok()
             })
         {
@@ -706,15 +718,19 @@ pub(crate) fn prepare_announce(
         return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
     };
     let mut row = refresh_self_row_from_local_beam(row, &profile, HARMONIA_BUILD_SHA);
-    let release_identity = fetch_local_release_identity();
-    match release_identity {
-        Some(identity) => row["release_identity"] = identity,
+    merge_fields(&mut row, json!({
+        "mac": identity.mac, "hostname": identity.hostname, "ipv4": identity.ipv4,
+        "canonical_name": canonical_name(&identity.hostname), "profile": profile.id,
+    }));
+    match caduceus_port() {
+        Some(port) => row["caduceus_port"] = json!(port),
         None => {
             row.as_object_mut()
                 .expect("Ruyi self row is an object")
-                .remove("release_identity");
+                .remove("caduceus_port");
         }
     }
+    refresh_release_identity(&mut row);
     prior["self"] = row.clone();
     prepare_exchange(
         &profile,

@@ -131,7 +131,7 @@ pub(crate) fn reconcile(
         .filter(|item| (p.born_kind)(&item.kind))
         .map(|item| (item.id.clone(), item.extra.clone()))
         .collect::<std::collections::HashMap<_, _>>();
-    let remove_ids = feed
+    let mut remove_ids = feed
         .interactables
         .iter()
         .filter(|item| (p.born_kind)(&item.kind))
@@ -502,12 +502,16 @@ pub(crate) fn reconcile(
         });
     }
     feed.interactables.sort_by(|a, b| a.id.cmp(&b.id));
-    let entries = feed
+    let entries: Vec<_> = feed
         .interactables
         .iter()
         .filter(|item| (p.born_kind)(&item.kind))
         .cloned()
         .collect();
+    // Leave surviving rows in place for Upsert to carry their dispositions.
+    for entry in &entries {
+        remove_ids.remove(&entry.id);
+    }
     crate::bands::config_propose::persist_feed_with_intent(
         &path,
         crate::bands::config_propose::FeedPersistenceIntent::ReconcileRuyi {

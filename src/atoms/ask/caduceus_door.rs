@@ -32,10 +32,15 @@ impl StaffTarget {
         }
     }
 
-    pub(crate) fn curl_args(&self, mut args: Vec<String>) -> Vec<String> {
+    pub(crate) fn curl_args(&self, args: Vec<String>) -> Vec<String> {
         match self {
             Self::Local(path) => staff_curl_args(path, args),
-            Self::Tcp(url) => { args.push(url.clone()); args }
+            Self::Tcp(url) => {
+                let mut tcp = vec!["-q".into(), "--noproxy".into(), "*".into()];
+                tcp.extend(args);
+                tcp.push(url.clone());
+                tcp
+            }
         }
     }
 

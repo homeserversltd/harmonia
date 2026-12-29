@@ -1117,22 +1117,26 @@ pub(crate) fn accumulate(
         if let Some(reflection) = peer_perspective
             .and_then(|p| p.get("seen"))
             .and_then(|seen| seen.get(mac))
+            .and_then(Value::as_object)
         {
-            if reflection.is_object() {
-                let mut current_reflection = reflection.clone();
-                current_reflection.as_object_mut().unwrap().remove("lineage");
-                merge_fields(
-                    &mut perspective["their_view_of_me"][peer_mac],
-                    current_reflection,
-                );
-                merge_fields(
-                    &mut perspective["their_view_of_me"][peer_mac],
-                    json!({"syzygy_sha": reflection.get("syzygy_sha"),
-                        "stamp_sha": reflection.get("stamp_sha"),
-                        "beam_pair": reflection.get("beam_pair"),
-                        "at": reflection.get("last_checked_in_at")}),
-                );
-            }
+            let mut current_reflection = reflection.clone();
+            current_reflection.remove("lineage");
+            merge_fields(
+                &mut perspective["their_view_of_me"][peer_mac],
+                Value::Object(current_reflection),
+            );
+            merge_fields(
+                &mut perspective["their_view_of_me"][peer_mac],
+                json!({"syzygy_sha": reflection.get("syzygy_sha"),
+                    "stamp_sha": reflection.get("stamp_sha"),
+                    "beam_pair": reflection.get("beam_pair"),
+                    "at": reflection.get("last_checked_in_at")}),
+            );
+        } else {
+            perspective["their_view_of_me"]
+                .as_object_mut()
+                .expect("validated reflection map")
+                .remove(peer_mac);
         }
     }
     let roster_macs = staves
