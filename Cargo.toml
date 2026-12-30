@@ -17,9 +17,11 @@ libc = "0.2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
 sha2 = "0.10"
 similar = "2"
 threeway_merge = "0.1.20"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }

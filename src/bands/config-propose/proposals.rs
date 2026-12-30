@@ -1,3 +1,4 @@
+use super::catalog::{config_score, substantive_line_count, RECOGNITION_FLOOR};
 use crate::interactables::{self, DriftSummary, Interactable};
 use crate::tools::files::{FileConvergenceOutcome, FileConvergenceRequest};
 use crate::tools::ladder::{LadderManifest, ValidatedStep};
@@ -140,36 +141,96 @@ fn config_reference_changed_at(
     crate::atoms::ask::history_changed_at(&root, &relative)
 }
 
-fn resolve_config_ancestor(manifest: &LadderManifest, source: &Path, target: &Path, live: &[u8], reference: &[u8], prior: Option<&Interactable>, prior_head: Option<&str>) -> Result<ConfigAncestor, String> {
-    if let Some(oid) = prior.and_then(|item| item.extra.get("ancestor_sha")).and_then(Value::as_str) {
-        let oid = git_oid(oid.as_bytes()).ok_or("config-history-ancestor-id-invalid")?;
-        let root = crate::bands::renew_self::engine_source_root().canonicalize()
-            .map_err(|error| format!("config-history-root-unavailable: {error}"))?;
-        let bytes = history_git(&root, &["cat-file", "blob", &oid], None)?;
-        return Ok(ConfigAncestor::Named { oid, bytes });
-    }
+struct ConfigAssessment {
+    score: f64,
+    nearest_reference: String,
+    nearest_ref_sha: String,
+    upstream_oid: Option<String>,
+    ancestor: ConfigAncestor,
+}
+
+fn assess_config(
+    manifest: &LadderManifest, source: &Path, target: &Path,
+    live: &[u8], reference: &[u8], prior_head: Option<&str>, compiled: bool,
+) -> Result<ConfigAssessment, String> {
+    let reference_sha = format!("{:x}", Sha256::digest(reference));
     let source_is_tracked_candidate = source.starts_with(&manifest.base_dir)
         || manifest.files_root.as_ref().and_then(|root| target.strip_prefix("/").ok()
             .map(|relative| manifest.base_dir.join(root).join(relative)))
             .and_then(|path| crate::atoms::ask::bytes(&path).ok()).is_some_and(|bytes| bytes == reference);
-    let Some((root, path)) = config_history_path(manifest, source, target, reference) else {
-        return Ok(if source_is_tracked_candidate { ConfigAncestor::Unnamed } else { ConfigAncestor::Generated });
+    let mut decision = ConfigAssessment {
+        score: config_score(target, live, reference),
+        nearest_reference: format!("sha256:{reference_sha}"),
+        nearest_ref_sha: reference_sha,
+        upstream_oid: None,
+        ancestor: if compiled || !source_is_tracked_candidate { ConfigAncestor::Generated } else { ConfigAncestor::Unnamed },
     };
-    let live_oid = git_oid(&history_git(&root, &["hash-object", "--stdin"], Some(live))?)
-        .ok_or("config-history-live-id-invalid")?;
-    let found = crate::atoms::ask::history_find_blob(&root, &path, &live_oid, live)?;
-    if let Some((oid, bytes)) = found { return Ok(ConfigAncestor::Named { oid, bytes }); }
-    if let Some(head) = prior_head {
-        if let Some((oid, bytes)) = history_blob_at(&root, head, &path) {
-            if bytes != reference { return Ok(ConfigAncestor::Named { oid, bytes }); }
+    let history = config_history_path(manifest, source, target, reference).and_then(|(root, path)| {
+        // A source directory sitting inside some other repository is not a
+        // published Git history for this path.
+        if !root.join(".git").exists() { return None; }
+        let head = git_oid(&history_git(&root, &["rev-parse", "--verify", "HEAD"], None).ok()?)?;
+        let (oid, bytes) = history_blob_at(&root, &head, &path)?;
+        (bytes == reference).then_some((root, path, oid))
+    });
+    let Some((root, path, upstream_oid)) = history else { return Ok(decision); };
+    decision.upstream_oid = Some(upstream_oid.clone());
+    if live == reference { return Ok(decision); }
+    if !compiled { decision.ancestor = ConfigAncestor::Unnamed; }
+    let skip_stubs = substantive_line_count(reference) >= 10;
+    let comparable = |bytes: &[u8]| !skip_stubs || substantive_line_count(bytes) >= 3;
+    let floor = RECOGNITION_FLOOR;
+    let mut historical = crate::atoms::ask::history_known_good_blobs(&root, &path, &upstream_oid)?;
+    let recorded = crate::ledger::config_ancestor(target, &manifest.id)?
+        .and_then(|oid| git_oid(oid.as_bytes()));
+    // A recorded upstream remains usable when it has fallen out of the walk,
+    // or when a shallow body retained its Git object but lost the old commits.
+    if let Some(oid) = &recorded {
+        if !historical.iter().any(|(candidate, _)| candidate == oid) {
+            if let Ok(bytes) = history_git(&root, &["cat-file", "blob", oid], None) {
+                historical.push((oid.clone(), bytes));
+            }
         }
     }
-    Ok(ConfigAncestor::Unnamed)
-}
+    if let Some((oid, bytes)) = prior_head.and_then(|head| history_blob_at(&root, head, &path)) {
+        if oid != upstream_oid && !historical.iter().any(|(candidate, _)| candidate == &oid) {
+            historical.push((oid, bytes));
+        }
+    }
+    historical.retain(|(_, bytes)| comparable(bytes));
+    let candidates: Vec<_> = historical.iter().map(|(oid, bytes)| interactables::RecognitionCandidate {
+        reference_id: oid, bytes,
+    }).collect();
+    let nearest = interactables::recognize_against_known_goods(target, live, &candidates);
+    if decision.score < floor {
+        if let Some(nearest) = nearest.as_ref().filter(|best| best.score > decision.score) {
+            if let Some((oid, bytes)) = historical.iter().find(|(oid, _)| oid == &nearest.reference_id) {
+                decision.score = nearest.score;
+                decision.nearest_reference = format!("git:{oid}");
+                decision.nearest_ref_sha = format!("{:x}", Sha256::digest(bytes));
+            }
+        }
+    }
+    if decision.score < floor || compiled { return Ok(decision); }
 
-fn is_legacy_config(item: &Interactable) -> bool {
-    !item.extra.contains_key("ancestor_sha")
-        && item.extra.get("generated_config").and_then(Value::as_bool) != Some(true)
+    let live_oid = git_oid(&history_git(&root, &["hash-object", "--stdin"], Some(live))?)
+        .ok_or("config-history-live-id-invalid")?;
+    if comparable(live) {
+        if let Some((oid, bytes)) = crate::atoms::ask::history_find_blob(&root, &path, &live_oid, live)? {
+            decision.ancestor = ConfigAncestor::Named { oid, bytes };
+            return Ok(decision);
+        }
+    }
+    if let Some(nearest) = nearest.filter(|best| best.score >= floor) {
+        // Equal evidence must not move an already named base to another blob.
+        let selected = historical.iter().find(|(oid, bytes)| recorded.as_ref() == Some(oid)
+            && config_score(target, live, bytes) == nearest.score)
+            .map(|(oid, _)| oid.as_str()).unwrap_or(&nearest.reference_id);
+        if let Some((oid, bytes)) = historical.iter().find(|(oid, _)| oid == selected) {
+            decision.ancestor = ConfigAncestor::Named { oid: oid.clone(), bytes: bytes.clone() };
+        }
+    }
+    Ok(decision)
 }
 
 pub(crate) fn config_offer_eligible(manifest: &LadderManifest, source: &Path, target: &Path) -> Result<bool, String> {
@@ -179,14 +240,13 @@ pub(crate) fn config_offer_eligible(manifest: &LadderManifest, source: &Path, ta
 
 pub(crate) fn config_offer_eligible_bytes(manifest: &LadderManifest, source: &Path, target: &Path, reference: &[u8]) -> Result<bool, String> {
     let live = read_regular_file_no_follow(target, "config-check-target")?;
-    if live == reference || interactables::normalized_line_score(&String::from_utf8_lossy(&live), &String::from_utf8_lossy(reference)) < 0.33 { return Ok(false); }
-    let feed = interactables::load_feed(&crate::ledger::database_path())?;
-    let prior = feed.interactables.iter().find(|item| is_config_proposal_id(&item.id) && item.kind == "hard-stamp" && item.module_id == manifest.id && item.target_path.as_deref() == Some(target));
-
+    if live == reference { return Ok(false); }
     let prior_head = crate::bands::renew_self::content_prior_head();
-    match resolve_config_ancestor(manifest, source, target, &live, reference, prior, prior_head.as_deref())? {
+    let decision = assess_config(manifest, source, target, &live, reference, prior_head.as_deref(), false)?;
+    if decision.score < RECOGNITION_FLOOR { return Ok(false); }
+    match decision.ancestor {
         ConfigAncestor::Generated => Ok(true),
-        ConfigAncestor::Unnamed => Ok(prior.is_some_and(|item| item.extra.contains_key("ancestor_sha"))),
+        ConfigAncestor::Unnamed => Ok(false),
         ConfigAncestor::Named { bytes, .. } => {
             if bytes == reference { return Ok(false); }
             let (merged, _) = land_config_slice(&bytes, &live, reference)?;
@@ -293,6 +353,7 @@ pub(crate) enum FeedPersistenceIntent {
         remove_ids: BTreeSet<String>,
         observed: Vec<Interactable>,
         checks: Vec<(PathBuf, Option<String>)>,
+        custody: Vec<crate::ledger::ConfigCustodyUpdate>,
     },
     ReconcileRuyi {
         entries: Vec<Interactable>,
@@ -373,7 +434,7 @@ fn compose_feed(
             }
             feed
         }
-        FeedPersistenceIntent::ConfigUpsert { entries, remove_ids, observed, checks } => {
+        FeedPersistenceIntent::ConfigUpsert { entries, remove_ids, observed, checks, .. } => {
             let mut targets = checks.iter().map(|(target, _)| target.clone()).collect::<BTreeSet<_>>();
             targets.extend(observed.iter().filter(|item| remove_ids.contains(&item.id)).filter_map(|item| item.target_path.clone()));
             let projection = |items: &[Interactable]| -> Result<BTreeMap<String, Value>, String> {
@@ -521,6 +582,9 @@ pub(crate) fn persist_feed_with_config(
         let current = crate::ledger::load_proposals_on(connection)?;
         let feed = compose_feed(connection, current, &intent)?;
         crate::ledger::save_proposals_on(connection, &feed, config)?;
+        if let FeedPersistenceIntent::ConfigUpsert { custody, .. } = &intent {
+            for update in custody { crate::ledger::update_config_custody_on(connection, update)?; }
+        }
         if matches!(&intent, FeedPersistenceIntent::ReconcileRuyi { .. }) {
             crate::ledger::retire_unmatched_ruyi_on(connection)?;
         }
@@ -537,8 +601,17 @@ pub(crate) fn resolve_config_proposal_locked(
     changed: bool,
     receipts: &[Value],
 ) -> Result<bool, String> {
+    let accepted_upstream = if kind == "hard-stamp" && !matches!(disposition, crate::ledger::CompletionDisposition::Superseded) {
+        crate::ledger::load_proposal_on(connection, id)?.and_then(|item| {
+            let oid = git_oid(item.extra.get("upstream_oid")?.as_str()?.as_bytes())?;
+            Some((item.target_path?, item.module_id, oid))
+        })
+    } else { None };
     if !crate::ledger::complete_proposal_on(connection, id, kind, disposition, changed)? {
         return Ok(false);
+    }
+    if let Some((target, module, oid)) = accepted_upstream {
+        crate::ledger::put_config_ancestor_on(connection, &target, &module, &oid)?;
     }
     for receipt in receipts { crate::ledger::record_appearance_facts(connection, receipt)?; }
     crate::ledger::validate_proposals_on(connection)?;
@@ -692,9 +765,6 @@ fn prune_stale_interactables_with_observations(
     let snapshot = interactables::load_feed_raw(path)?.interactables.into_iter()
         .map(|item| Ok((item.id.clone(), serde_json::to_value(item).map_err(|error| error.to_string())?)))
         .collect::<Result<std::collections::BTreeMap<_,_>,String>>()?;
-    if observed_modules.is_empty() && snapshot.is_empty() && !crate::ledger::has_unmatched_proposals()? {
-        return Ok(Vec::new());
-    }
     // Classify against the same write-locked snapshot that is persisted: a
     // producer may have refreshed the row after an earlier observation.
     let retired = crate::ledger::with_proposal_transaction(|connection| {
@@ -744,6 +814,13 @@ fn prune_stale_interactables_with_observations(
         feed.interactables = retained;
         crate::ledger::save_proposals_on(connection, &feed, &[])?;
         crate::ledger::retire_unseen_documents_on(connection, &active, observed_modules, &recognized)?;
+        for (target, module) in crate::ledger::config_custody_surfaces_on(connection)? {
+            let left_profile = !active.contains(&module)
+                || (eligible_modules.contains(&module)
+                    && projection.and_then(|view| module_declares_target(view, &module, &target)) == Some(false));
+            let absent = matches!(crate::atoms::ask::nofollow_metadata(&target), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+            if left_profile || absent { crate::ledger::clear_config_custody_on(connection, &target, &module)?; }
+        }
         Ok(undeclared)
     })?;
     for (module, id) in &retired {
@@ -836,6 +913,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
     let mut remove_ids = BTreeSet::new();
     let mut upsert_ids = BTreeSet::new();
     let mut checks = Vec::new();
+    let mut custody = Vec::new();
     let now = stamp();
     let available_at = iso8601_now();
     for entry in &outcome.entries {
@@ -848,7 +926,13 @@ fn refresh_interactables_at_path_with_policy_and_step(
                 && item.module_id == manifest.id
                 && item.target_path.as_deref() == Some(entry.target.as_path())
         };
-        if !entry.target_exists_before {
+        let mut update = crate::ledger::ConfigCustodyUpdate {
+            module_id: manifest.id.clone(), target_path: entry.target.clone(),
+            ancestor_oid: None, notice: None, absent: !entry.target_exists_before,
+        };
+        if update.absent {
+            checks.push((entry.target.clone(), None));
+            custody.push(update);
             remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
             feed.interactables.retain(|item| !is_own_config(item));
             continue;
@@ -858,14 +942,9 @@ fn refresh_interactables_at_path_with_policy_and_step(
             mode: !entry.mode_equal_before,
             ownership: entry.ownership_changed,
         };
-        if !drift.content && !drift.mode && !drift.ownership {
-            remove_ids.extend(
-                feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()),
-            );
-            feed.interactables.retain(|item| !is_own_config(item));
-            continue;
+        if drift.content || drift.mode || drift.ownership {
+            crate::tools::files::validate_interactable_target(&entry.target)?;
         }
-        crate::tools::files::validate_interactable_target(&entry.target)?;
         let metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error| {
             format!("config-interactable-target-observe-failed {}: {error}", entry.target.display())
         })?;
@@ -897,9 +976,17 @@ fn refresh_interactables_at_path_with_policy_and_step(
         let live_sha = format!("{:x}", Sha256::digest(&live_bytes));
         let reference_sha = format!("{:x}", Sha256::digest(&reference_bytes));
         checks.push((entry.target.clone(), Some(live_sha.clone())));
+        let decision = assess_config(manifest, &entry.source, &entry.target, &live_bytes, &reference_bytes,
+            request.prior_head(), compiled_artifact_authoritative)?;
+        if current_equal {
+            update.ancestor_oid = decision.upstream_oid;
+            custody.push(update);
+            remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
+            feed.interactables.retain(|item| !is_own_config(item));
+            continue;
+        }
         let id = stable_id(&entry.target, &live_sha, &reference_sha);
         let reference_source = proposal_reference(&id)?;
-        let reference_source_id = reference_source.to_string_lossy().into_owned();
         let prior_for_target = feed.interactables.iter().find(|item| is_own_config(item)).cloned();
         let prior_silence = prior_for_target
             .as_ref()
@@ -914,71 +1001,48 @@ fn refresh_interactables_at_path_with_policy_and_step(
             .as_ref()
             .map(|item| item.created_at.clone())
             .unwrap_or_else(|| now.clone());
-        let interactables::RecognitionResult { score, reference_id } =
-            interactables::recognize_against_known_goods(
-                &live_bytes,
-                &[interactables::RecognitionCandidate {
-                    reference_id: &reference_source_id,
-                    bytes: &reference_bytes,
-                }],
-            )
-            .ok_or_else(|| "config-recognition-no-known-good".to_string())?;
-        let threshold = 0.33;
-        let state = if score >= threshold {
-            "interactable"
-        } else {
+        let ConfigAssessment { score, nearest_reference: reference_id, nearest_ref_sha, upstream_oid, ancestor: resolved } = decision;
+        let threshold = RECOGNITION_FLOOR;
+        let state = if score < threshold {
             "refused-unrecognized"
+        } else if matches!(resolved, ConfigAncestor::Unnamed) {
+            "ancestor-unnamed"
+        } else {
+            "interactable"
         };
         let config_state = serde_json::json!({
-                "schema": "harmonia.config_state.v1", "config_state": state, "id": id.clone(),
-                "target": entry.target.clone(), "reference": reference_source.clone(), "score": score,
-                "live_sha": live_sha, "compiled_target_absent": false,
-                "reference_sha": reference_sha.clone(), "threshold": threshold,
-                "reference_id": reference_source.clone()
+            "schema": "harmonia.config_state.v1", "config_state": state, "id": id,
+            "target": entry.target, "reference": reference_source, "score": score,
+            "live_sha": live_sha, "compiled_target_absent": false,
+            "reference_sha": reference_sha, "threshold": threshold, "reference_id": reference_id,
+            "nearest_reference": reference_id, "nearest_ref_sha": nearest_ref_sha,
+        });
+        let recognition = |state: &str, interactable_id| ConfigRecognition {
+            config_state: state.to_string(), score,
+            reference_id: Some(reference_id.clone()), nearest_reference: Some(reference_id.clone()),
+            target: entry.target.clone(), live_sha: Some(live_sha.clone()), target_absent: false,
+            reference_sha: reference_sha.clone(), interactable_id,
+        };
+        if state != "interactable" {
+            update.notice = Some(crate::ledger::ConfigNotice {
+                target_path: entry.target.clone(), live_sha: live_sha.clone(),
+                nearest_ref_sha, nearest_reference: reference_id.clone(), score, threshold,
+                reason: state.into(),
             });
-        if score < threshold {
-            // A refusal is an observation, not a proposal row.
-            crate::receipts::with_config_state_recognitions(|state| {
-                state.insert(id.clone(), config_state.clone());
-            });
-            remove_ids.extend(
-                feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()),
-            );
+            custody.push(update);
+            crate::receipts::with_config_state_recognitions(|rows| rows.insert(id.clone(), config_state));
+            remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
             feed.interactables.retain(|item| !is_own_config(item));
-            recognitions.push(ConfigRecognition {
-                config_state: state.to_string(), score,
-                reference_id: Some(reference_id.clone()),
-                nearest_reference: Some(reference_source.clone()), target: entry.target.clone(),
-                live_sha: Some(live_sha.clone()), target_absent: false, reference_sha: reference_sha.clone(),
-                interactable_id: None,
-            });
+            recognitions.push(recognition(state, None));
             continue;
         }
-        let owner_kept = || ConfigRecognition {
-            config_state: "owner-kept".to_string(), score,
-            reference_id: Some(reference_id.clone()),
-            nearest_reference: Some(reference_source.clone()), target: entry.target.clone(),
-            live_sha: Some(live_sha.clone()), target_absent: false, reference_sha: reference_sha.clone(),
-            interactable_id: None,
-        };
-        let resolved = if compiled_artifact_authoritative {
-            ConfigAncestor::Generated
-        } else {
-            resolve_config_ancestor(manifest, &entry.source, &entry.target, &live_bytes, &reference_bytes, prior_for_target.as_ref(), request.prior_head())?
-        };
-        if matches!(resolved, ConfigAncestor::Unnamed) {
-            if prior_for_target.as_ref().is_some_and(is_legacy_config) {
-                remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
-                feed.interactables.retain(|item| !is_own_config(item));
-            }
-            recognitions.push(owner_kept());
-            continue;
-        }
+        if let ConfigAncestor::Named { oid, .. } = &resolved { update.ancestor_oid = Some(oid.clone()); }
+        custody.push(update);
         if let ConfigAncestor::Named { bytes, .. } = &resolved {
             if bytes == &reference_bytes {
                 remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
                 feed.interactables.retain(|item| !is_own_config(item));
-                recognitions.push(owner_kept());
+                recognitions.push(recognition("owner-kept", None));
                 continue;
             }
         }
@@ -998,7 +1062,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         if proposal_bytes == live_bytes {
             remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
             feed.interactables.retain(|item| !is_own_config(item));
-            recognitions.push(owner_kept());
+            recognitions.push(recognition("owner-kept", None));
             continue;
         }
         let proposal_diff_text = proposal_diff(&entry.target, &live_bytes, &proposal_bytes);
@@ -1049,6 +1113,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             refreshed.extra.insert("reference_changed_at".into(), Value::String(date));
         }
         refreshed.extra.remove("ancestor_sha");
+        refreshed.extra.insert("upstream_oid".into(), upstream_oid.map_or(Value::Null, Value::String));
         refreshed.extra.remove("slice");
         refreshed.extra.remove("generated_config");
         if generated_config {
@@ -1100,17 +1165,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             feed.interactables.push(refreshed);
             upsert_ids.insert(interactable_id.clone());
         }
-        recognitions.push(ConfigRecognition {
-            config_state: state.to_string(),
-            score,
-            reference_id: Some(reference_id),
-            nearest_reference: Some(reference_source),
-            target: entry.target.clone(),
-            live_sha: Some(live_sha),
-            target_absent: false,
-            reference_sha,
-            interactable_id: Some(interactable_id),
-        });
+        recognitions.push(recognition(state, Some(interactable_id)));
     }
     feed.interactables.sort_by(|a, b| a.id.cmp(&b.id));
     let published = persist_feed_with_config(
@@ -1125,6 +1180,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             remove_ids,
             observed,
             checks,
+            custody,
         },
         &config,
     )?.is_some();
@@ -1383,7 +1439,7 @@ pub(crate) struct ConfigRecognition {
     pub(crate) config_state: String,
     pub(crate) score: f64,
     pub(crate) reference_id: Option<String>,
-    pub(crate) nearest_reference: Option<PathBuf>,
+    pub(crate) nearest_reference: Option<String>,
     pub(crate) target: PathBuf,
     pub(crate) live_sha: Option<String>,
     pub(crate) target_absent: bool,

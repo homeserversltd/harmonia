@@ -134,7 +134,7 @@ pub(crate) fn operator_hand() -> OperatorHand {
     OperatorHand(())
 }
 
-pub(crate) use crate::bands::config_propose::catalog::{ActionOutcome, RecognitionCandidate, RecognitionResult, normalized_line_score, recognize_against_known_goods, load_feed, load_feed_raw, ruyi_born_proposals, pending_config_proposal_count, list_value, silence_value, inspect_value, run_value};
+pub(crate) use crate::bands::config_propose::catalog::{ActionOutcome, RecognitionCandidate, recognize_against_known_goods, load_feed, load_feed_raw, ruyi_born_proposals, pending_config_proposal_count, list_payload, silence_value, inspect_value, run_value};
 
 pub(crate) const CATALOG_POLICY: crate::bands::config_propose::catalog::CatalogPolicy = crate::bands::config_propose::catalog::CatalogPolicy {
     silence_schema: "harmonia.interactables.silence.receipt.v1",

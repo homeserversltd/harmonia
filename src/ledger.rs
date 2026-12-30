@@ -35,6 +35,25 @@ pub(crate) struct ConfigProposal {
     pub(crate) source: Vec<u8>,
 }
 
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct ConfigNotice {
+    pub(crate) target_path: PathBuf,
+    pub(crate) live_sha: String,
+    pub(crate) nearest_ref_sha: String,
+    pub(crate) nearest_reference: String,
+    pub(crate) score: f64,
+    pub(crate) threshold: f64,
+    pub(crate) reason: String,
+}
+
+pub(crate) struct ConfigCustodyUpdate {
+    pub(crate) module_id: String,
+    pub(crate) target_path: PathBuf,
+    pub(crate) ancestor_oid: Option<String>,
+    pub(crate) notice: Option<ConfigNotice>,
+    pub(crate) absent: bool,
+}
+
 pub(crate) struct RollbackPress {
     pub(crate) run_id: String,
     pub(crate) pid: u32,
@@ -62,6 +81,12 @@ pub(crate) struct RollbackPointerRow {
 
 pub(crate) use crate::atoms::attest::ledger_store::{
     database_path,
+    config_ancestor,
+    put_config_ancestor_on,
+    load_config_notices_on,
+    config_custody_surfaces_on,
+    clear_config_custody_on,
+    update_config_custody_on,
     reader,
     writer,
     record_appearance_facts,
@@ -80,7 +105,6 @@ pub(crate) use crate::atoms::attest::ledger_store::{
     validate_proposals_on,
     has_proposal_kind,
     load_proposals,
-    has_unmatched_proposals,
     rollback_begin,
     rollback_append_roots,
     rollback_hold_appended_roots,

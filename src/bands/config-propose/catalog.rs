@@ -1,5 +1,6 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -14,54 +15,120 @@ pub(crate) struct CatalogPolicy {
     pub(crate) touch_receipt_dir: &'static str,
 }
 
+pub(crate) const RECOGNITION_FLOOR: f64 = 0.33;
+
 fn nonempty_lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|line| !line.is_empty())
+}
+
+fn valid_key(key: &str) -> bool {
+    let mut chars = key.bytes();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 
 fn substantive(line: &str) -> bool {
     let section = line.strip_prefix('[').and_then(|name| name.strip_suffix(']'))
         .is_some_and(|name| name.chars().any(char::is_alphabetic)
             && !name.contains(['[', ']', ',', '"', '\'']));
-    !section && !line.starts_with(['#', ';']) && !line.starts_with("//")
+    !section && !line.strip_suffix(':').is_some_and(valid_key)
+        && !line.starts_with(['#', ';']) && !line.starts_with("//")
         && !line.chars().all(|c| c.is_whitespace() || c.is_ascii_punctuation())
 }
 
 fn config_key(line: &str) -> Option<&str> {
     let end = line.find(|c: char| c == '=' || c == ':' || c.is_whitespace())?;
     let (key, rest) = line.split_at(end);
-    let mut chars = key.bytes();
-    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'));
+    let key = ['"', '\''].into_iter().find_map(|quote| {
+        key.strip_prefix(quote)?.strip_suffix(quote)
+    }).unwrap_or(key);
     let rest = rest.trim_start();
-    let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim_start();
-    (valid && !value.is_empty()).then_some(key)
+    // Keep '=' itself as evidence of an assignment, even for an empty value.
+    let value = rest.strip_prefix(':').unwrap_or(rest).trim_start();
+    (valid_key(key) && !value.is_empty()).then_some(key)
 }
 
-/// Score overlap against substantive known-good lines, with key matching as a
-/// second signal when the reference has no more than five substantive lines.
-pub(crate) fn normalized_line_score(live: &str, reference: &str) -> f64 {
-    use std::collections::BTreeSet;
-    let mut reference_lines: Vec<_> = nonempty_lines(reference)
-        .filter(|line| substantive(line)).collect();
+pub(crate) fn substantive_line_count(bytes: &[u8]) -> usize {
+    nonempty_lines(&String::from_utf8_lossy(bytes)).filter(|line| substantive(line)).count()
+}
+
+/// Preserve the line metric and the short-file key-overlap fallback.
+fn normalized_line_score(live: &str, reference: &str) -> f64 {
+    let reference_lines: Vec<_> = nonempty_lines(reference).filter(|line| substantive(line)).collect();
     let substantive_count = reference_lines.len();
-    if substantive_count == 0 {
-        // A structural-only reference can still be compared by exact lines.
-        reference_lines.extend(nonempty_lines(reference));
-    }
     let reference: BTreeSet<_> = reference_lines.into_iter().collect();
     if reference.is_empty() { return 0.0; }
-
-    let live: BTreeSet<_> = nonempty_lines(live)
-        .filter(|line| substantive_count == 0 || substantive(line)).collect();
+    let live: BTreeSet<_> = nonempty_lines(live).filter(|line| substantive(line)).collect();
     let denominator = reference.len() as f64;
     let exact = live.intersection(&reference).count() as f64 / denominator;
-    if !(1..=5).contains(&substantive_count) { return exact; }
-
+    if substantive_count > 5 { return exact; }
     let live_keys: BTreeSet<_> = live.into_iter().filter_map(config_key).collect();
     let reference_keys: BTreeSet<_> = reference.into_iter().filter_map(config_key).collect();
-    // Keep unkeyed substantive lines in the denominator so one valid key
-    // cannot stand in for an otherwise unmatched reference.
     exact.max(live_keys.intersection(&reference_keys).count() as f64 / denominator)
+}
+
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+enum PathSegment { Key(String), Index(usize) }
+
+type Leaves = BTreeMap<Vec<PathSegment>, String>;
+
+macro_rules! flatten_leaves {
+    ($name:ident, $value:ty, $map:path, $array:path, $scalar:expr) => {
+        fn $name(value: &$value, path: &mut Vec<PathSegment>, leaves: &mut Leaves) {
+            match value {
+                $map(entries) if !entries.is_empty() => {
+                    for (key, child) in entries {
+                        path.push(PathSegment::Key(key.clone()));
+                        $name(child, path, leaves);
+                        path.pop();
+                    }
+                }
+                $array(items) if !items.is_empty() => {
+                    for (index, child) in items.iter().enumerate() {
+                        path.push(PathSegment::Index(index));
+                        $name(child, path, leaves);
+                        path.pop();
+                    }
+                }
+                _ => { leaves.insert(path.clone(), $scalar(value)); }
+            }
+        }
+    };
+}
+
+flatten_leaves!(json_leaves, Value, Value::Object, Value::Array, Value::to_string);
+// Keep TOML's scalar types distinct, including dates vs ordinary strings.
+flatten_leaves!(toml_leaves, toml::Value, toml::Value::Table, toml::Value::Array, |value| format!("{value:?}"));
+
+fn structured_leaves(ext: &str, bytes: &[u8]) -> Option<Leaves> {
+    let mut leaves = Leaves::new();
+    match ext {
+        "json" => json_leaves(&serde_json::from_slice(bytes).ok()?, &mut Vec::new(), &mut leaves),
+        "yaml" | "yml" => json_leaves(&serde_saphyr::from_str(std::str::from_utf8(bytes).ok()?).ok()?, &mut Vec::new(), &mut leaves),
+        "toml" => toml_leaves(&toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?, &mut Vec::new(), &mut leaves),
+        _ => return None,
+    }
+    Some(leaves)
+}
+
+pub(crate) fn config_score(target: &Path, live: &[u8], reference: &[u8]) -> f64 {
+    if live == reference { return 1.0; }
+    if let Some(ext) = target.extension().and_then(|ext| ext.to_str()) {
+        let ext = ext.to_ascii_lowercase();
+        if let (Some(live), Some(reference)) = (structured_leaves(&ext, live), structured_leaves(&ext, reference)) {
+            let (mut exact, mut keys) = (0, 0);
+            for (key, value) in &live {
+                if let Some(other) = reference.get(key) {
+                    if other == value { exact += 1; } else { keys += 1; }
+                }
+            }
+            // The union is of (path,value) pairs. A changed value creates two
+            // pairs in the union and half a match in the numerator.
+            let union = live.len() + reference.len() - exact;
+            return (exact as f64 + 0.5 * keys as f64) / union as f64;
+        }
+    }
+    normalized_line_score(&String::from_utf8_lossy(live), &String::from_utf8_lossy(reference))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,16 +142,14 @@ pub(crate) struct RecognitionResult {
     pub(crate) reference_id: String,
 }
 pub(crate) fn recognize_against_known_goods(
+    target: &Path,
     live: &[u8],
     candidates: &[RecognitionCandidate<'_>],
 ) -> Option<RecognitionResult> {
     candidates
         .iter()
         .map(|c| RecognitionResult {
-            score: normalized_line_score(
-                &String::from_utf8_lossy(live),
-                &String::from_utf8_lossy(c.bytes),
-            ),
+            score: config_score(target, live, c.bytes),
             reference_id: c.reference_id.to_string(),
         })
         .max_by(|a, b| {
@@ -258,6 +323,25 @@ pub(crate) fn list_value(silenced: Option<bool>) -> Result<InteractablesFeed, St
         silenced.map_or(true, |wanted| item.silenced == wanted) && is_currently_listable(&path, item)
     });
     Ok(feed)
+}
+
+/// Project both lanes from the same SQLite read snapshot. No notice is a
+/// proposal document or participates in Yes, silence, or proposal counts.
+pub(crate) fn list_payload(silenced: Option<bool>) -> Result<Value, String> {
+    let path = crate::ledger::database_path();
+    let (mut feed, mut notices) = match crate::ledger::reader()? {
+        Some(connection) => {
+            let snapshot = connection.unchecked_transaction().map_err(|error| error.to_string())?;
+            (crate::ledger::load_proposals_on(&snapshot)?, crate::ledger::load_config_notices_on(&snapshot)?)
+        }
+        None => (make_feed(Vec::new()), Vec::new()),
+    };
+    feed.interactables.retain(|item| item.kind != "engine-replacement"
+        && silenced.is_none_or(|wanted| item.silenced == wanted) && is_currently_listable(&path, item));
+    notices.retain(|notice| matches_file_sha(Some(&notice.target_path), Some(&notice.live_sha)));
+    let mut payload = serde_json::to_value(feed).map_err(|error| error.to_string())?;
+    payload["config_notices"] = serde_json::to_value(notices).map_err(|error| error.to_string())?;
+    Ok(payload)
 }
 
 pub(crate) fn silence_value(id: &str, silenced: bool) -> Result<Value, String> {

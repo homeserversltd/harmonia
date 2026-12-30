@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use super::proposal_feed::{FEED_SCHEMA, Interactable, InteractablesFeed, LEGACY_FEED_SCHEMA, make_feed};
-use crate::ledger::{CompletionDeed, CompletionDisposition, ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
+use crate::ledger::{CompletionDeed, CompletionDisposition, ConfigCustodyUpdate, ConfigNotice, ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
 const ENTRY: &str = "harmonia.ledger.entry.v1";
 const PAGE: &str = "caduceus.receipts.ledger.v1";
 const PROPOSAL_IDENTITY_MIGRATION: &str = "proposal-product-identity-v1";
@@ -162,6 +162,19 @@ fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(),
     ).map_err(database_error)?;
     transaction.execute_batch(PROPOSALS_TABLE).map_err(database_error)?;
     transaction.execute_batch(CONFIG_PROPOSALS_TABLE).map_err(database_error)?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS config_ancestors (
+            target_path BLOB PRIMARY KEY NOT NULL, module_id TEXT NOT NULL, blob_oid TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS config_notices (
+            target_path BLOB NOT NULL UNIQUE, module_id TEXT NOT NULL,
+            live_sha TEXT NOT NULL CHECK(length(live_sha)=64),
+            nearest_ref_sha TEXT NOT NULL CHECK(length(nearest_ref_sha)=64),
+            nearest_reference TEXT NOT NULL, score REAL NOT NULL, threshold REAL NOT NULL,
+            reason TEXT NOT NULL CHECK(reason IN ('refused-unrecognized','ancestor-unnamed')),
+            PRIMARY KEY(target_path,live_sha,nearest_ref_sha)
+         );"
+    ).map_err(database_error)?;
     let migrated = migrate_proposal_identity(&transaction)?;
     migrate_proposal_documents(&transaction, database)?;
     initialize_rollback_schema(&transaction)?;
@@ -776,25 +789,93 @@ pub(crate) fn has_proposal_kind(kind: &str) -> Result<bool, String> {
         params![PROPOSAL_FEED,kind], |row| row.get(0)).map_err(database_error)
 }
 
+fn config_table_exists(connection: &Connection, table: &str) -> Result<bool, String> {
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [table], |row| row.get(0)).map_err(database_error)
+}
+
+pub(crate) fn config_ancestor(target: &Path, module: &str) -> Result<Option<String>, String> {
+    let Some(connection) = reader()? else { return Ok(None); };
+    if !config_table_exists(&connection, "config_ancestors")? { return Ok(None); }
+    connection.query_row(
+        "SELECT blob_oid FROM config_ancestors WHERE target_path=?1 AND module_id=?2",
+        params![target.as_os_str().as_bytes(), module], |row| row.get(0),
+    ).optional().map_err(database_error)
+}
+
+pub(crate) fn put_config_ancestor_on(connection: &Connection, target: &Path, module: &str, oid: &str) -> Result<(), String> {
+    connection.execute(
+        "INSERT INTO config_ancestors(target_path,module_id,blob_oid) VALUES(?1,?2,?3)
+         ON CONFLICT(target_path) DO UPDATE SET module_id=excluded.module_id,blob_oid=excluded.blob_oid
+         WHERE module_id IS NOT excluded.module_id OR blob_oid IS NOT excluded.blob_oid",
+        params![target.as_os_str().as_bytes(), module, oid],
+    ).map_err(database_error)?;
+    Ok(())
+}
+
+pub(crate) fn clear_config_custody_on(connection: &Connection, target: &Path, module: &str) -> Result<(), String> {
+    let key = params![target.as_os_str().as_bytes(), module];
+    connection.execute("DELETE FROM config_ancestors WHERE target_path=?1 AND module_id=?2", key).map_err(database_error)?;
+    connection.execute("DELETE FROM config_notices WHERE target_path=?1 AND module_id=?2", key).map_err(database_error)?;
+    Ok(())
+}
+
+pub(crate) fn update_config_custody_on(connection: &Connection, update: &ConfigCustodyUpdate) -> Result<(), String> {
+    let target = &update.target_path;
+    let module = &update.module_id;
+    if update.absent { return clear_config_custody_on(connection, target, module); }
+    if let Some(oid) = &update.ancestor_oid { put_config_ancestor_on(connection, target, module, oid)?; }
+    let key = target.as_os_str().as_bytes();
+    if let Some(notice) = &update.notice {
+        connection.execute(
+            "INSERT INTO config_notices(target_path,module_id,live_sha,nearest_ref_sha,nearest_reference,score,threshold,reason)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(target_path) DO UPDATE SET module_id=excluded.module_id,live_sha=excluded.live_sha,
+                nearest_ref_sha=excluded.nearest_ref_sha,nearest_reference=excluded.nearest_reference,
+                score=excluded.score,threshold=excluded.threshold,reason=excluded.reason
+             WHERE module_id IS NOT excluded.module_id OR live_sha IS NOT excluded.live_sha
+                OR nearest_ref_sha IS NOT excluded.nearest_ref_sha OR nearest_reference IS NOT excluded.nearest_reference
+                OR score IS NOT excluded.score OR threshold IS NOT excluded.threshold OR reason IS NOT excluded.reason",
+            params![key,module,notice.live_sha,notice.nearest_ref_sha,notice.nearest_reference,notice.score,notice.threshold,notice.reason],
+        ).map_err(database_error)?;
+    } else {
+        connection.execute("DELETE FROM config_notices WHERE target_path=?1 AND module_id=?2", params![key,module])
+            .map_err(database_error)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn config_custody_surfaces_on(connection: &Connection) -> Result<Vec<(PathBuf, String)>, String> {
+    let mut query = connection.prepare("SELECT target_path,module_id FROM config_ancestors
+        UNION SELECT target_path,module_id FROM config_notices").map_err(database_error)?;
+    let rows = query.query_map([], |row| {
+        let path: Vec<u8> = row.get(0)?;
+        Ok((PathBuf::from(std::ffi::OsString::from_vec(path)), row.get(1)?))
+    }).map_err(database_error)?;
+    rows.collect::<Result<_,_>>().map_err(database_error)
+}
+
+pub(crate) fn load_config_notices_on(connection: &Connection) -> Result<Vec<ConfigNotice>, String> {
+    // Before the first new writer, read the old database without migrating it.
+    if !config_table_exists(connection, "config_notices")? { return Ok(Vec::new()); }
+    let mut query = connection.prepare("SELECT target_path,live_sha,nearest_ref_sha,nearest_reference,score,threshold,reason
+        FROM config_notices ORDER BY target_path").map_err(database_error)?;
+    let rows = query.query_map([], |row| {
+        let path: Vec<u8> = row.get(0)?;
+        Ok(ConfigNotice {
+            target_path: PathBuf::from(std::ffi::OsString::from_vec(path)),
+            live_sha: row.get(1)?, nearest_ref_sha: row.get(2)?, nearest_reference: row.get(3)?,
+            score: row.get(4)?, threshold: row.get(5)?, reason: row.get(6)?,
+        })
+    }).map_err(database_error)?;
+    rows.collect::<Result<_,_>>().map_err(database_error)
+}
+
 pub(crate) fn load_proposals() -> Result<InteractablesFeed, String> {
     match reader()? {
         Some(connection) => load_proposals_on(&connection),
         None => Ok(make_feed(Vec::new())),
     }
-}
-
-pub(crate) fn has_unmatched_proposals() -> Result<bool, String> {
-    let Some(connection) = reader()? else { return Ok(false); };
-    let has_document: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proposals') WHERE name='document')",
-        [], |row| row.get(0),
-    ).map_err(database_error)?;
-    let sql = if has_document {
-        "SELECT EXISTS(SELECT 1 FROM proposals WHERE document IS NULL)"
-    } else {
-        "SELECT EXISTS(SELECT 1 FROM proposals)"
-    };
-    connection.query_row(sql, [], |row| row.get(0)).map_err(database_error)
 }
 
 fn rollback_table_exists(connection: &Connection, table: &str) -> Result<bool, String> {

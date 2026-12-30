@@ -439,8 +439,7 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>, pretty: bool) ->
             if silenced && all {
                 Err("interactable-list-conflicting-flags: --silenced and --all are mutually exclusive".into())
             } else {
-                crate::interactables::list_value((!all).then_some(silenced))
-                    .and_then(|feed| serde_json::to_value(feed).map_err(|e| e.to_string()))
+                crate::interactables::list_payload((!all).then_some(silenced))
             }
         },
         "interactable/inspect" => target_id(&envelope).and_then(crate::interactables::inspect_value)

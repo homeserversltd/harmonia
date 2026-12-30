@@ -587,6 +587,8 @@ pub(crate) fn files_converge_step(
             "refused-unrecognized"
         } else if config_recognitions.iter().any(|r| r.config_state == "interactable") {
             "interactable"
+        } else if config_recognitions.iter().any(|r| r.config_state == "ancestor-unnamed") {
+            "ancestor-unnamed"
         } else if config_recognitions.iter().any(|r| r.config_state == "owner-kept") {
             "owner-kept"
         } else {

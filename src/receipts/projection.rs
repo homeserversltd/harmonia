@@ -66,8 +66,8 @@ fn collect_config_surfaces(_receipt_dir: &Path) -> Vec<serde_json::Value> {
     let mut legacy = crate::bands::config_propose::take_config_state_recognitions()
         .into_iter()
         .filter_map(|(id, current)| {
-            // Look up only this invocation's recognized keys. A refusal or a
-            // reporting-store failure has reply-local evidence but no live row.
+            // Look up only this invocation's recognized keys. Custody notices
+            // are not proposal rows; their receipt evidence stays reply-local.
             let value = crate::ledger::config_state(&state_path, &id).ok().flatten()
                 .filter(is_current_run_receipt).unwrap_or(current);
             if value.get("schema").and_then(serde_json::Value::as_str)

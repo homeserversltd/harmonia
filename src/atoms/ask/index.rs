@@ -185,6 +185,7 @@ fn history_command(root: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command.arg("--no-optional-locks").arg("-c").arg(format!("safe.directory={}", root.display())).arg("-C").arg(root)
         .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_OBJECT_DIRECTORY").env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
     command
@@ -253,6 +254,38 @@ pub(crate) fn history_find_blob(root: &Path, path: &Path, live_oid: &str, live: 
     }
     if Instant::now() >= deadline { return Err("config-history-log-timed-out".into()); }
     Ok(None)
+}
+
+/// Read only recent revisions of this declared path. The window excludes the
+/// current blob, is unique by object identity, and shares one time/byte budget.
+pub(crate) fn history_known_good_blobs(
+    root: &Path, path: &Path, current_oid: &str,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    const MAX_BLOBS: usize = 16;
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    let path_text = path.to_str().ok_or("config-history-path-not-utf8")?;
+    let deadline = Instant::now() + HISTORY_TIMEOUT;
+    let log = history_git_until(root, &["log", "--max-count=32", "--format=%H", "--", path_text], None, deadline, "log")?;
+    let log = std::str::from_utf8(&log).map_err(|error| format!("config-history-log-read: {error}"))?;
+    let mut seen = std::collections::BTreeSet::from([current_oid.to_owned()]);
+    let mut blobs = Vec::new();
+    let mut remaining = MAX_BYTES;
+    for commit in log.lines() {
+        if blobs.len() == MAX_BLOBS || remaining == 0 { break; }
+        if Instant::now() >= deadline { return Err("config-history-window-timed-out".into()); }
+        let spec = format!("{commit}:{path_text}");
+        let Ok(raw) = history_git_until(root, &["rev-parse", "--verify", &spec], None, deadline, "resolve") else { continue; };
+        let Some(oid) = git_oid(&raw) else { continue; };
+        if !seen.insert(oid.clone()) { continue; }
+        let Ok(raw_size) = history_git_until(root, &["cat-file", "-s", &oid], None, deadline, "size") else { continue; };
+        let Some(size) = std::str::from_utf8(&raw_size).ok().and_then(|size| size.trim().parse::<usize>().ok()) else { continue; };
+        if size > remaining { continue; }
+        let Ok(bytes) = history_git_until(root, &["cat-file", "blob", &oid], None, deadline, "blob") else { continue; };
+        if bytes.len() != size { continue; }
+        remaining -= size;
+        blobs.push((oid, bytes));
+    }
+    Ok(blobs)
 }
 
 pub(crate) fn is_hex_sha(s: &str) -> bool {
