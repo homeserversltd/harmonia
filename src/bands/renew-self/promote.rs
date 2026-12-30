@@ -2,10 +2,6 @@ use super::*;
 use crate::atoms::r#do::replace_process::ReplaceProcessFailure;
 use std::os::unix::fs::MetadataExt;
 
-pub(super) fn stage_signal(stage: &str) -> String {
-    format!("engine-{stage}-failed")
-}
-
 pub(super) fn profile_index_from(module_root: Option<&Path>) -> PathBuf {
     module_root
         .and_then(Path::parent)
@@ -66,6 +62,23 @@ pub(super) struct PreflightEvidence<'a> {
     rollback_failed: bool,
 }
 
+fn promotion_backup_path(receipt_dir: &Path, install_bin: &Path) -> Result<PathBuf, String> {
+    let legacy = receipt_dir.join("backups/prior-binary");
+    if let (Ok(backup), Ok(installed)) = (
+        crate::atoms::ask::nofollow_metadata(&legacy),
+        crate::atoms::ask::nofollow_metadata(install_bin),
+    ) {
+        if backup.is_file() && installed.is_file()
+            && (backup.dev(), backup.ino()) != (installed.dev(), installed.ino())
+            && crate::ledger::rollback_read()?.is_none()
+        {
+            let sha = sha256_file(install_bin)?;
+            return Ok(receipt_dir.join(format!("backups/prior-binary.{}", &sha[..12])));
+        }
+    }
+    Ok(legacy)
+}
+
 fn promote_staged_binary_with_identity(
     staged: &Path,
     install_bin: &Path,
@@ -83,8 +96,9 @@ fn promote_staged_binary_with_identity(
             stderr: format!("staged-binary-missing {}", staged.display()),
         }));
     }
+    let backup = promotion_backup_path(receipt_dir, install_bin)?;
     let placed = crate::place_file::place_engine_binary(
-        staged, install_bin, &receipt_dir.join("backups/prior-binary"), expected_sha,
+        staged, install_bin, &backup, expected_sha,
         invocation, promoted_identity, rollback,
     )?;
     if !placed.receipt.ok || placed.movement.changed() {
@@ -640,6 +654,7 @@ pub(super) fn post_stage_preflight(
                                         proof_battery_observed,
                                         &promote.command,
                                         promote.observed(),
+                                        rollback_plan.rollback.as_ref(),
                                     ) {
                                         Ok(path) => path,
                                         Err(error) => {

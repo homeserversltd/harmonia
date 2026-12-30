@@ -120,15 +120,6 @@ pub(crate) fn should_self_update_reexec(
     )
 }
 
-pub(super) fn promotion_changed(
-    apply: bool,
-    promote_ok: bool,
-    install_before: Option<&str>,
-    installed_after: Option<&str>,
-) -> bool {
-    apply && promote_ok && installed_after.is_some() && install_before != installed_after
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct SelfUpdateReexec {
     pub(super) from_sha: String,
@@ -167,7 +158,16 @@ pub(super) struct SelfUpdateReexecHandoff {
 pub(super) struct SelfUpdateBackupEvidence {
     pub(super) backed_up: bool,
     pub(super) path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prior_sha256: Option<String>,
     pub(super) promotion_stdout: String,
+}
+
+fn backup_path_matches(preflight_dir: &Path, path: &Path, prior_sha256: Option<&str>) -> bool {
+    let backups = preflight_dir.join("backups");
+    path.as_os_str() == backups.join("prior-binary").as_os_str() || prior_sha256
+        .filter(|sha| is_lower_hex_sha256(sha))
+        .is_some_and(|sha| path.as_os_str() == backups.join(format!("prior-binary.{}", &sha[..12])).as_os_str())
 }
 
 #[derive(Deserialize)]
@@ -183,6 +183,7 @@ pub(super) fn write_self_update_reexec_handoff(
     proof_battery_passed: bool,
     promote: &CmdResult,
     placement: Option<PromotionPlacement>,
+    prior: Option<&crate::place_file::BinaryPreimage>,
 ) -> Result<PathBuf, String> {
     let placement = placement.ok_or("engine-reexec-promotion-receipt-unproven")?;
     let run_path = preflight_dir.join("run.json");
@@ -205,7 +206,13 @@ pub(super) fn write_self_update_reexec_handoff(
         .and_then(Value::as_str)
         .ok_or_else(|| "engine-reexec-handoff-pre-sync-source-build-unobserved".to_string())?;
     let promotion_stdout = promote.stdout.clone();
-    let backup_path = preflight_dir.join("backups/prior-binary");
+    let backup_path = prior.map_or_else(|| preflight_dir.join("backups/prior-binary"), |prior| prior.path.clone());
+    let prior_sha256 = prior.map(|prior| prior.sha256.clone());
+    if placement.backed_up != prior.is_some()
+        || !backup_path_matches(preflight_dir, &backup_path, prior_sha256.as_deref())
+    {
+        return Err("engine-reexec-promotion-backup-unproven".into());
+    }
     let handoff = SelfUpdateReexecHandoff {
         schema: HANDOFF_V1.into(),
         closure_proven: false,
@@ -221,6 +228,7 @@ pub(super) fn write_self_update_reexec_handoff(
         backup: SelfUpdateBackupEvidence {
             backed_up: placement.backed_up,
             path: backup_path.display().to_string(),
+            prior_sha256,
             promotion_stdout,
         },
     };
@@ -386,7 +394,7 @@ pub(super) fn read_self_update_reexec_handoff(
         || (handoff.backup.backed_up && !handoff.old_engine_preserved)
         || handoff.bootstrap_order.is_empty()
         || handoff.pre_sync_source_build.is_empty()
-        || handoff.backup.path != preflight_dir.join("backups/prior-binary").display().to_string()
+        || !backup_path_matches(&preflight_dir, Path::new(&handoff.backup.path), handoff.backup.prior_sha256.as_deref())
     {
         return Err("engine-reexec-handoff-fields-invalid".into());
     }
@@ -451,8 +459,8 @@ pub(super) fn read_self_update_reexec_handoff(
 }
 
 /// Called after the rolling press and its receipt marker close, under the press locks.
-/// Keep closure evidence with the handoff itself: an ordinary later press overwrites
-/// preflight/run.json and cannot use that receipt to clear an abandoned handoff.
+/// A later clean press can close an interrupted handoff only when the running
+/// and installed binaries independently identify its promoted successor.
 pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path) -> Result<bool, String> {
     use crate::atoms::attest::convergence_receipts::read_regular_json;
 
@@ -462,15 +470,29 @@ pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path) -> Resul
         if env::var_os(SELF_UPDATE_REEXEC_ENV).is_some()
             || env::var_os(SELF_UPDATE_REEXEC_RECORD_ENV).is_some()
             || env::var_os(SELF_UPDATE_ROLLBACK_ENV).is_some()
+            || env::var_os(PRESS_CONTINUATION_ENV).is_some()
         {
             return Ok(false);
         }
-        return match record {
-            Some(record) => Ok(record["schema"].as_str() == Some("harmonia.engine.self_update_reexec_handoff.v1")
-                && record["generation"].as_u64() == Some(SELF_UPDATE_REEXEC_GENERATION)
-                && record["whole_press_closed"].as_bool() == Some(true)),
-            None => Ok(read_regular_json(&preflight_dir.join("replace-process.json"))?.is_none()),
+        let Some(mut record) = record else {
+            return Ok(read_regular_json(&preflight_dir.join("replace-process.json"))?.is_none());
         };
+        let to_sha = record["to_sha"].as_str().filter(|sha| is_lower_hex_sha256(sha));
+        if record["schema"].as_str() != Some(HANDOFF_V1)
+            || record["generation"].as_u64() != Some(SELF_UPDATE_REEXEC_GENERATION)
+            || to_sha.is_none()
+            || install_bin_fingerprint(&engine_install_bin()).as_deref() != to_sha
+            || running_binary_fingerprint().as_deref() != to_sha
+        {
+            return Ok(false);
+        }
+        // retire_after_close already proved the current run converged and has
+        // no unresolved rollback while holding the press locks.
+        if record["whole_press_closed"].as_bool() != Some(true) {
+            record["whole_press_closed"] = json!(true);
+            crate::atoms::attest::write_json_atomic(&path, &record)?;
+        }
+        return Ok(true);
     }
 
     let Some(mut record) = record else { return Ok(false); };
@@ -600,6 +622,8 @@ struct RollbackWitness {
     promoted_identity: Option<(u64, u64)>,
     prior_sha256: Option<String>,
     prior_mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prior_path: Option<PathBuf>,
     #[serde(default)]
     continuation_sha256: Option<String>,
 }
@@ -614,6 +638,7 @@ fn rollback_witness(plan: &crate::atoms::r#do::replace_process::Plan, handoff_pa
         promoted_identity: plan.promoted_identity,
         prior_sha256: plan.rollback.as_ref().map(|prior| prior.sha256.clone()),
         prior_mode: plan.rollback.as_ref().map(|prior| prior.mode),
+        prior_path: plan.rollback.as_ref().map(|prior| prior.path.clone()),
         continuation_sha256: Some(digest),
     })
 }
@@ -642,10 +667,19 @@ fn legacy_rollback_witness(preflight_dir: &Path, installed: &Path) -> Result<Rol
     {
         return Err("engine-reexec-rollback-witness-foreign".into());
     }
+    let prior_sha256 = handoff.backup.prior_sha256.unwrap_or(handoff.from_sha);
+    let prior_path = if handoff.backup.path.is_empty() {
+        first.join("backups/prior-binary")
+    } else {
+        PathBuf::from(handoff.backup.path)
+    };
+    if !backup_path_matches(&first, &prior_path, Some(&prior_sha256)) {
+        return Err("engine-reexec-rollback-witness-foreign".into());
+    }
     Ok(RollbackWitness {
         pid: std::process::id(), preflight_dir: first, installed: installed.to_owned(),
         promoted_identity: Some((replace.successor_dev, replace.successor_ino)),
-        prior_sha256: Some(handoff.from_sha), prior_mode: None, continuation_sha256: None,
+        prior_sha256: Some(prior_sha256), prior_mode: None, prior_path: Some(prior_path), continuation_sha256: None,
     })
 }
 
@@ -672,7 +706,10 @@ fn restore_generation_one(
     if !crate::atoms::ask::nofollow_metadata(&backups).is_ok_and(|metadata| metadata.is_dir()) {
         return Err("engine-reexec-prior-binary-backups-directory-invalid".into());
     }
-    let backup = backups.join("prior-binary");
+    let backup = witness.prior_path.unwrap_or_else(|| backups.join("prior-binary"));
+    if !backup_path_matches(&first, &backup, Some(prior_sha)) {
+        return Err("engine-reexec-rollback-witness-foreign".into());
+    }
     let metadata = crate::atoms::ask::nofollow_metadata(&backup)
         .map_err(|error| format!("engine-reexec-prior-binary-stat-failed: {error}"))?;
     if !metadata.is_file() {

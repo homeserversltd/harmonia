@@ -79,10 +79,19 @@ fn retire_in(parent: &File, path: &Path) -> io::Result<()> {
     let name = OsStr::new("backups");
     let Some(backups) = child_dir(parent, name)? else { return Ok(()); };
     let backup_path = path.join(name);
-    for name in ["prior-binary", "prior-staged-binary"] {
-        match fs::symlink_metadata(fd_path(&backups).join(name)) {
+    let held_path = fd_path(&backups);
+    for entry in fs::read_dir(&held_path)? {
+        let leaf = entry?.file_name();
+        let bytes = leaf.as_bytes();
+        let digest_suffix = bytes.strip_prefix(b"prior-binary.").is_some_and(|suffix| {
+            suffix.len() == 12 && suffix.iter().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        });
+        if bytes != b"prior-binary" && bytes != b"prior-staged-binary" && !digest_suffix {
+            continue;
+        }
+        match fs::symlink_metadata(held_path.join(&leaf)) {
             Ok(metadata) if metadata.is_file() => {
-                engine_at_unlink(&backups, OsStr::new(name), false, Some(&backup_path.join(name)))?;
+                engine_at_unlink(&backups, &leaf, false, Some(&backup_path.join(&leaf)))?;
             }
             Ok(_) => (),
             Err(error) if error.kind() == ErrorKind::NotFound => (),
