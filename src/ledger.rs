@@ -94,6 +94,7 @@ pub(crate) use crate::atoms::attest::ledger_store::{
     ledger_value,
     config_state,
     proposal_source,
+    proposal_backing_on,
     has_proposal_source_on,
     load_proposals_on,
     load_proposal_on,

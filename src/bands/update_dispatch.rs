@@ -219,7 +219,11 @@ pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool, req
     }
     let _proposal_observation = crate::receipts::ProposalObservationGuard::enter();
     match policy {
-        Some(policy) => { reconcile(&profile); run_profile_update_with_policy(&profile, &module_root, receipt_dir, mode, &policy) }
+        Some(policy) => {
+            let _engine_lock = super::transaction::ensure_press_engine_lock(mode.is_software_apply())?;
+            if mode.is_software_apply() { reconcile(&profile); }
+            run_profile_update_with_policy(&profile, &module_root, receipt_dir, mode, &policy)
+        }
         None => run_profile_engine(&profile, &module_root, receipt_dir, mode),
     }
 }
@@ -229,7 +233,8 @@ pub(crate) fn asserted_update_typed(path: &str, receipt_dir: &Path, apply: bool,
     let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
     let module_root = default_module_root(Path::new(path));
     let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
-    reconcile(&profile);
+    let _engine_lock = super::transaction::ensure_press_engine_lock(mode.is_software_apply())?;
+    if mode.is_software_apply() { reconcile(&profile); }
     run_profile_update_with_policy(&profile, &module_root, receipt_dir, mode, policy)
 }
 
@@ -403,7 +408,7 @@ pub(crate) fn update_from_certificate_typed(
     let (profile, profile_path) = match resolve_certificate_profile() {
         Ok(resolved) => resolved,
         Err(reason) => {
-            unavailable();
+            if mode.is_software_apply() { unavailable(); }
             write_early_refusal(
                 json!({
                     "schema": "harmonia.run_profile.v1",
@@ -422,7 +427,7 @@ pub(crate) fn update_from_certificate_typed(
             return Err(reason);
         }
     };
-    before(&profile);
+    if mode.is_software_apply() { before(&profile); }
     if let Err(reason) = crate::bands::source_authority::validate_declared_sources(&certificate_path) {
         write_early_refusal(
             json!({
@@ -446,13 +451,14 @@ pub(crate) fn update_from_certificate_typed(
     let module_root = default_module_root(&profile_path);
     let policy = policy_for(&profile);
     let lock_path = (policy.lock_path)();
+    let apply = mode.is_software_apply();
     let result = enforce_update_suite(&profile, &module_root).and_then(|suite_debt| {
         super::transaction::rolling_update_run(
             &profile, &module_root, &receipt_dir, mode, context, suite_debt,
             lock_path, policy.materialize_receipt, policy.acquire_lock,
         )
     });
-    after(&profile);
+    if apply { after(&profile); }
     result
 }
 

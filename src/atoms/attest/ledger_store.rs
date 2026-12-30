@@ -2,7 +2,7 @@
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata, OpenOptions};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -16,6 +16,8 @@ const ENTRY: &str = "harmonia.ledger.entry.v1";
 const PAGE: &str = "caduceus.receipts.ledger.v1";
 const PROPOSAL_IDENTITY_MIGRATION: &str = "proposal-product-identity-v1";
 const PROPOSAL_DOCUMENT_MIGRATION: &str = "proposal-documents-v1";
+const PROPOSAL_SCRUB_PENDING: &str = "proposal-identity-scrub-pending-v1";
+const SCHEMA_VERSION: i64 = 1;
 const PROPOSAL_FEED: &str = "harmonia";
 const PROPOSALS_TABLE: &str = "CREATE TABLE IF NOT EXISTS proposals (
     feed_id TEXT NOT NULL, id TEXT NOT NULL, module_id TEXT NOT NULL,
@@ -28,6 +30,12 @@ const CONFIG_PROPOSALS_TABLE: &str = "CREATE TABLE IF NOT EXISTS proposal_config
 
 fn database_error(error: rusqlite::Error) -> String {
     format!("harmonia-state-database-failed: {error}")
+}
+
+fn missing_schema(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::SqliteFailure(code, Some(message))
+        if code.extended_code == rusqlite::ffi::SQLITE_ERROR
+            && (message.starts_with("no such table: ") || message.starts_with("no such column: ")))
 }
 
 pub(crate) fn database_path() -> PathBuf {
@@ -54,7 +62,11 @@ pub(crate) fn reader() -> Result<Option<Connection>, String> {
         "SELECT feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run FROM proposals LIMIT 0",
         "SELECT id FROM migrations LIMIT 0",
     ] {
-        if connection.prepare(query).is_err() { return Ok(None); }
+        match connection.prepare(query) {
+            Ok(_) => (),
+            Err(error) if missing_schema(&error) => return Ok(None),
+            Err(error) => return Err(database_error(error)),
+        }
     }
     Ok(Some(connection))
 }
@@ -113,9 +125,9 @@ pub(crate) fn writer() -> Result<Connection, String> {
     let mut connection = Connection::open_with_flags(
         &database, OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     ).map_err(database_error)?;
+    connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
     connection.pragma_update(None, "secure_delete", "ON").map_err(database_error)?;
     public_mode(&database, 0o644)?;
-    connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
     let identity = database_identity(&database)?.ok_or("harmonia-state-missing-after-open")?;
     if before.is_some_and(|before| before != identity) {
         return Err("harmonia-state-replaced-during-open".into());
@@ -136,9 +148,36 @@ pub(crate) fn writer() -> Result<Connection, String> {
     Ok(connection)
 }
 
+fn migration_recorded(connection: &Connection, id: &str) -> Result<bool, String> {
+    match connection.query_row("SELECT EXISTS(SELECT 1 FROM migrations WHERE id=?1)", [id], |row| row.get(0)) {
+        Err(error) if missing_schema(&error) => Ok(false),
+        result => result.map_err(database_error),
+    }
+}
+
+fn schema_current(connection: &Connection) -> Result<bool, String> {
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(database_error)?;
+    if version > SCHEMA_VERSION { return Err(format!("harmonia-state-schema-newer version={version}")); }
+    Ok(version == SCHEMA_VERSION
+        && migration_recorded(connection, PROPOSAL_IDENTITY_MIGRATION)?
+        && migration_recorded(connection, PROPOSAL_DOCUMENT_MIGRATION)?)
+}
+
 fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(), String> {
+    if schema_current(connection)? { return scrub_if_pending(connection); }
+    // Read and parse the legacy snapshot before acquiring a SQLite write lock.
+    let legacy = if migration_recorded(connection, PROPOSAL_DOCUMENT_MIGRATION)? {
+        Ok((None, None))
+    } else {
+        load_legacy_feed(database)
+    };
     // The entire schema becomes visible in one transaction.
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database_error)?;
+    if schema_current(&transaction)? {
+        drop(transaction);
+        return scrub_if_pending(connection);
+    }
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS ledger (
             ledger_sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -175,29 +214,89 @@ fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(),
             PRIMARY KEY(target_path,live_sha,nearest_ref_sha)
          );"
     ).map_err(database_error)?;
-    let migrated = migrate_proposal_identity(&transaction)?;
-    migrate_proposal_documents(&transaction, database)?;
-    initialize_rollback_schema(&transaction)?;
-    transaction.commit().map_err(database_error)?;
-    if migrated {
-        // Erase bytes freed before secure deletion was enabled too. Record the
-        // migration only after scrubbing succeeds, so interruption is retryable.
-        connection.execute_batch("VACUUM").map_err(database_error)?;
-        let busy: i64 = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
-            .map_err(database_error)?;
-        if busy != 0 { return Err("harmonia-state-checkpoint-busy".into()); }
-        connection.execute("INSERT OR IGNORE INTO migrations(id) VALUES(?1)", [PROPOSAL_IDENTITY_MIGRATION])
-            .map_err(database_error)?;
+    let migrate_documents = !migration_recorded(&transaction, PROPOSAL_DOCUMENT_MIGRATION)?;
+    let (legacy, quarantine_reason) = if migrate_documents { legacy? } else { (None, None) };
+    let collisions = if migrate_documents { quarantine_colliding_rows(&transaction)? } else { BTreeSet::new() };
+    if migrate_proposal_identity(&transaction)? {
+        transaction.execute("INSERT INTO migrations(id) VALUES(?1), (?2)",
+            [PROPOSAL_IDENTITY_MIGRATION, PROPOSAL_SCRUB_PENDING]).map_err(database_error)?;
     }
+    let duplicates = if migrate_documents {
+        migrate_proposal_documents(&transaction, legacy, &collisions)?
+    } else { 0 };
+    initialize_rollback_schema(&transaction)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(database_error)?;
+    transaction.commit().map_err(database_error)?;
+    // The stamped migration never attempts to use the quarantined document again.
+    if let Some(reason) = quarantine_reason {
+        eprintln!("harmonia-state-legacy-feed-quarantined reason={reason}");
+    }
+    if !collisions.is_empty() || duplicates != 0 {
+        eprintln!("harmonia-state-legacy-proposals-quarantined row_ids={} duplicate_ids={duplicates}", collisions.len());
+    }
+    scrub_if_pending(connection)
+}
+
+fn scrub_if_pending(connection: &Connection) -> Result<(), String> {
+    if !migration_recorded(connection, PROPOSAL_SCRUB_PENDING)? { return Ok(()); }
+    // Old free pages can predate secure_delete. Keep a retry marker, but do
+    // not hold schema completion or a writer behind offline maintenance.
+    connection.busy_timeout(Duration::ZERO).map_err(database_error)?;
+    let scrub = (|| {
+        connection.execute_batch("VACUUM").map_err(database_error)?;
+        let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .map_err(database_error)?;
+        if mode.eq_ignore_ascii_case("wal") {
+            let busy: i64 = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                .map_err(database_error)?;
+            if busy != 0 { return Err("harmonia-state-checkpoint-busy".into()); }
+        }
+        connection.execute("DELETE FROM migrations WHERE id=?1", [PROPOSAL_SCRUB_PENDING])
+            .map_err(database_error)?;
+        Ok::<_, String>(())
+    })();
+    connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
+    if let Err(error) = scrub { eprintln!("harmonia-state-scrub-deferred: {error}"); }
     Ok(())
 }
 
-fn migrate_proposal_documents(connection: &Connection, database: &Path) -> Result<(), String> {
-    let complete: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM migrations WHERE id=?1)",
-        [PROPOSAL_DOCUMENT_MIGRATION], |row| row.get(0),
+fn load_legacy_feed(database: &Path) -> Result<(Option<InteractablesFeed>, Option<&'static str>), String> {
+    let legacy = database.parent().unwrap_or_else(|| Path::new(".")).join("interactables.json");
+    let Some(bytes) = crate::atoms::ask::read_regular_nofollow_optional(&legacy)? else {
+        return Ok((None, None));
+    };
+    let feed: InteractablesFeed = match serde_json::from_slice(&bytes) {
+        Ok(feed) => feed,
+        Err(_) => return Ok((None, Some("malformed-document"))),
+    };
+    if feed.schema != FEED_SCHEMA && feed.schema != LEGACY_FEED_SCHEMA {
+        return Ok((None, Some("unsupported-schema")));
+    }
+    if let Some(seat) = crate::atoms::ask::mint_seats::feed_if_present()? {
+        let visible = make_feed(feed.interactables.clone());
+        if seat.validate_ruyi(&serde_json::to_value(visible).map_err(|error| error.to_string())?).is_err() {
+            return Ok((None, Some("malformed-feed-shape")));
+        }
+    }
+    Ok((Some(feed), None))
+}
+
+fn quarantine_colliding_rows(connection: &Connection) -> Result<BTreeSet<String>, String> {
+    // Never pair a proposal from one legacy feed with the source of another.
+    let mut query = connection.prepare(
+        "SELECT id FROM (SELECT feed_id,id FROM proposals UNION SELECT feed_id,id FROM proposal_config)
+         GROUP BY id HAVING COUNT(*)>1",
     ).map_err(database_error)?;
-    if complete { return Ok(()); }
+    let collisions: BTreeSet<String> = query.query_map([], |row| row.get(0)).map_err(database_error)?
+        .collect::<Result<_, _>>().map_err(database_error)?;
+    for id in &collisions {
+        connection.execute("DELETE FROM proposal_config WHERE id=?1", [id]).map_err(database_error)?;
+        connection.execute("DELETE FROM proposals WHERE id=?1", [id]).map_err(database_error)?;
+    }
+    Ok(collisions)
+}
+
+fn migrate_proposal_documents(connection: &Connection, imported: Option<InteractablesFeed>, collisions: &BTreeSet<String>) -> Result<usize, String> {
     let has_document: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proposals') WHERE name='document')",
         [], |row| row.get(0),
@@ -218,41 +317,18 @@ fn migrate_proposal_documents(connection: &Connection, database: &Path) -> Resul
          CREATE TABLE IF NOT EXISTS appearance_completion (
              module_id TEXT PRIMARY KEY, id TEXT NOT NULL, ok INTEGER NOT NULL);"
     ).map_err(database_error)?;
-    // Different legacy feeds may hold different state for the same id. Never
-    // silently pick a winner when collapsing their keys into the single feed.
-    for (table, sql) in [
-        ("proposals", "SELECT id FROM proposals GROUP BY id HAVING COUNT(*)>1 LIMIT 1"),
-        ("proposal_config", "SELECT id FROM proposal_config GROUP BY id HAVING COUNT(*)>1 LIMIT 1"),
-    ] {
-        let conflict: Option<String> = connection.query_row(sql, [], |row| row.get(0))
-            .optional().map_err(database_error)?;
-        if let Some(id) = conflict {
-            return Err(format!("legacy-proposal-feed-id-collision table={table} id={id}"));
-        }
-    }
     connection.execute("UPDATE proposals SET feed_id=?1 WHERE feed_id<>?1", [PROPOSAL_FEED]).map_err(database_error)?;
     connection.execute("UPDATE proposal_config SET feed_id=?1 WHERE feed_id<>?1", [PROPOSAL_FEED]).map_err(database_error)?;
-    // Only this migration reads the old projection; an absent or malformed file
-    // leaves old indexed rows without documents until observation re-mints them.
-    const LEGACY_FILE: &str = "interactables.json";
-    let legacy = database.parent().unwrap_or_else(|| Path::new(".")).join(LEGACY_FILE);
-    let imported = match crate::atoms::ask::read_regular_nofollow_optional(&legacy)? {
-        None => None,
-        Some(bytes) => match serde_json::from_slice::<InteractablesFeed>(&bytes) {
-            Err(_) => None, // An unparseable feed imports nothing, never a refusal.
-            Ok(feed) if feed.schema == FEED_SCHEMA
-                || feed.schema == LEGACY_FEED_SCHEMA => Some(feed),
-            Ok(feed) => return Err(format!("legacy-feed-schema-unsupported {}", feed.schema)),
-        },
-    };
+    let mut duplicates = BTreeSet::new();
     if let Some(feed) = imported {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for item in &feed.interactables {
             if !seen.insert(&item.id) {
-                return Err(format!("legacy-feed-document-id-collision id={}", item.id));
+                duplicates.insert(item.id.clone());
             }
         }
         for (position, mut item) in feed.interactables.into_iter().enumerate() {
+            if duplicates.contains(&item.id) || collisions.contains(&item.id) { continue; }
             let flags: Option<(bool, bool)> = connection.query_row(
                 "SELECT silenced,has_run FROM proposals WHERE feed_id=?1 AND id=?2",
                 params![PROPOSAL_FEED,item.id], |row| Ok((row.get(0)?,row.get(1)?)),
@@ -267,13 +343,9 @@ fn migrate_proposal_documents(connection: &Connection, database: &Path) -> Resul
         for receipt in &feed.receipts {
             record_appearance_facts(connection, receipt)?;
         }
-        if let Some(seat) = crate::atoms::ask::mint_seats::feed_if_present()? {
-            let visible = load_proposals_on(connection)?;
-            seat.validate_ruyi(&serde_json::to_value(&visible).map_err(|error| error.to_string())?)?;
-        }
     }
     connection.execute("INSERT INTO migrations(id) VALUES(?1)", [PROPOSAL_DOCUMENT_MIGRATION]).map_err(database_error)?;
-    Ok(())
+    Ok(duplicates.len())
 }
 
 pub(crate) fn record_appearance_facts(connection: &Connection, receipt: &Value) -> Result<(), String> {
@@ -582,6 +654,13 @@ pub(crate) fn proposal_source(path: &Path, id: &str) -> Result<Option<Vec<u8>>, 
     connection.query_row(
         "SELECT source FROM proposal_config WHERE (feed_id=?1 OR feed_id=?3) AND id=?2 ORDER BY feed_id=?1 DESC LIMIT 1",
         params![PROPOSAL_FEED.to_owned(),id,path.to_string_lossy()], |row| row.get(0),
+    ).optional().map_err(database_error)
+}
+
+pub(crate) fn proposal_backing_on(connection: &Connection, path: &Path, id: &str) -> Result<Option<(String, Vec<u8>)>, String> {
+    connection.query_row(
+        "SELECT config_state,source FROM proposal_config WHERE (feed_id=?1 OR feed_id=?3) AND id=?2 ORDER BY feed_id=?1 DESC LIMIT 1",
+        params![PROPOSAL_FEED,id,path.to_string_lossy()], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional().map_err(database_error)
 }
 

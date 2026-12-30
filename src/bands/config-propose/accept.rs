@@ -406,17 +406,18 @@ pub(crate) fn run_file_config_proposal(
     proposal_id: &str,
     invocation: Option<&crate::Invocation>,
 ) -> Result<ActionOutcome, String> {
-    let accepted = crate::ledger::with_proposal_transaction(|connection| {
-        let Some(item) = crate::ledger::load_proposal_on(connection, proposal_id)? else {
-            if let Some(deed) = crate::ledger::load_completion_deed_on(connection, proposal_id)? {
-                return Ok(Err(super::catalog::replay_completion(deed)?));
-            }
+    // The catalog already holds engine-run.lock. Load a coherent, read-only
+    // snapshot of the pending item and its backing row before touching files.
+    let (item, backing) = {
+        let connection = crate::ledger::reader()?.ok_or("config-acceptance-ledger-absent")?;
+        let snapshot = connection.unchecked_transaction().map_err(|error| error.to_string())?;
+        let Some(item) = crate::ledger::load_proposal_on(&snapshot, proposal_id)? else {
+            let deed = crate::ledger::load_completion_deed_on(&snapshot, proposal_id)?;
+            drop(snapshot);
+            if let Some(deed) = deed { return super::catalog::replay_completion(deed); }
             let feed = make_feed(Vec::new());
-            if crate::bands::config_propose::hermes_appearance::has_current_successful_completion(
-                &feed,
-                proposal_id,
-            )? {
-                return Ok(Err(ActionOutcome::no_output()));
+            if crate::bands::config_propose::hermes_appearance::has_current_successful_completion(&feed, proposal_id)? {
+                return Ok(ActionOutcome::no_output());
             }
             return Err(format!("interactable-unknown-id {proposal_id}"));
         };
@@ -429,23 +430,16 @@ pub(crate) fn run_file_config_proposal(
         {
             return Err("json-key-owner-acceptance-required".into());
         }
-        let continuation = prepare_config_act_continuation(&item)?;
-        if continuation
-            .as_ref()
-            .is_some_and(|continuation| !continuation.steps.is_empty())
-            && invocation.and_then(crate::Invocation::key).is_none()
-        {
-            return Err("config-acceptance-owner-invocation-required".into());
-        }
-        let (receipt, rollback) = accept_config_file_locked(path, &item, invocation.and_then(crate::Invocation::key))?;
-        Ok(Ok((item, receipt, rollback, continuation)))
-    })?;
-    let (item, mut receipt, rollback, continuation) = match accepted {
-        Ok(accepted) => accepted,
-        Err(replay) => return Ok(replay),
+        let backing = crate::ledger::proposal_backing_on(&snapshot, path, &item.id)?;
+        (item, backing)
     };
     let key = invocation.and_then(crate::Invocation::key);
-    let continuation = continuation.filter(|continuation| !continuation.steps.is_empty());
+    let continuation = prepare_config_act_continuation(&item)?
+        .filter(|continuation| !continuation.steps.is_empty());
+    if continuation.is_some() && key.is_none() {
+        return Err("config-acceptance-owner-invocation-required".into());
+    }
+    let (mut receipt, rollback) = accept_config_file_locked(path, &item, backing.as_ref(), key)?;
     let (acts, failed_step) = continuation.as_ref()
         .map(|continuation| run_config_act_continuation(continuation, key)).unwrap_or_default();
     if continuation.is_some() {
@@ -466,6 +460,7 @@ pub(crate) fn run_file_config_proposal(
             expected.silenced_at = None;
             if serde_json::to_value(&pending).map_err(|error| error.to_string())?
                 != serde_json::to_value(&expected).map_err(|error| error.to_string())?
+                || crate::ledger::proposal_backing_on(connection, path, proposal_id)? != backing
             {
                 return Err("interactable-acceptance-proposal-changed".into());
             }
@@ -936,10 +931,13 @@ fn run_config_act_continuation(
 fn accept_config_file_locked(
     path: &Path,
     item: &Interactable,
+    backing: Option<&(String, Vec<u8>)>,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<(Value, Option<ConfigFileRollback>), String> {
     if item.extra.contains_key("json_key_proposal") {
-        return json_key::accept_locked(path, item, invocation);
+        let state = backing.map(|(state, _)| state.as_str())
+            .ok_or("json-key-proposal-preimage-absent")?;
+        return json_key::accept_locked(path, item, state, invocation);
     }
     let path = path.to_path_buf();
     let backup_root = path
@@ -961,10 +959,10 @@ fn accept_config_file_locked(
         .and_then(Value::as_bool)
         == Some(true);
     // Snapshot bytes are state in the keyed source row, never a side file.
-    let desired_bytes = crate::ledger::proposal_source(&path, &item.id)?
+    let desired_bytes = backing.map(|(_, source)| source.as_slice())
         .ok_or_else(|| format!("interactable-reference-source-row-absent {}", item.id))?;
     let reference_mode = 0o644;
-    let reference_sha256 = format!("{:x}", Sha256::digest(&desired_bytes));
+    let reference_sha256 = format!("{:x}", Sha256::digest(desired_bytes));
     let (mut receipt, rollback) = if compiled_target_absent {
         if item.live_sha.is_some()
             || item
@@ -1046,7 +1044,7 @@ fn accept_config_file_locked(
             invocation,
             crate::tools::files::AbsentProjectionRequest {
                 target: target_path,
-                desired_bytes: &desired_bytes,
+                desired_bytes,
                 mode: desired_mode,
                 uid: desired_uid,
                 gid: desired_gid,
@@ -1110,7 +1108,7 @@ fn accept_config_file_locked(
         }
         let projectio_receipt = crate::tools::files::internal_project_if_current(invocation, crate::tools::files::ProjectionRequest {
             target: target_path,
-            desired_bytes: &desired_bytes,
+            desired_bytes,
             mode: desired_mode,
             uid: desired_uid,
             gid: desired_gid,

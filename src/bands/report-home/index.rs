@@ -877,7 +877,7 @@ pub(crate) fn settle(
         state.first_missing_signal.clone()
     };
     let mut ledger_entries = Vec::new();
-    for module_id in &profile.modules {
+    for module_id in profile.modules.iter().filter(|_| state.apply) {
         if let Some(step) = state.module_states.get(module_id) {
             let loaded = projection.modules.get(module_id).map(|module| &module.loaded);
             ledger_entries.push(ProfileLedgerEntry {
@@ -975,7 +975,7 @@ pub(crate) fn settle(
         engine_debt.as_ref(),
         Some(&module_artifact_debt),
         &stamps,
-        Some(&ledger_report),
+        state.apply.then_some(&ledger_report),
     )?;
     if let Some(carrier) = carrier {
         carrier.borrow_mut().pending_run_receipt = Some(receipt);

@@ -515,10 +515,18 @@ pub(crate) fn prepare_pointer_move(
     let rung_bytes = serde_json::to_vec_pretty(&rung).map_err(|e| e.to_string())?;
     let rung_file = rung_path(&dir, &identity);
     if let Err(e) = crate::atoms::attest::create_engine_file_exclusive(&rung_file, &rung_bytes, 0o644) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists && crate::atoms::ask::bytes(&rung_file).is_ok_and(|actual| actual == rung_bytes) {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            let existing = crate::atoms::ask::read_regular_nofollow_optional(&rung_file)?;
+            if existing.as_deref() != Some(rung_bytes.as_slice()) {
+                return Err(format!("known-good-rung-conflict {}", rung_file.display()));
+            }
+            // The prior writer may have stopped before syncing the directory.
+            crate::atoms::attest::sync_engine_dir(&dir.join("rungs")).map_err(|e| e.to_string())?;
+        } else if crate::atoms::ask::bytes(&rung_file).is_ok_and(|actual| actual == rung_bytes) {
             return Err(format!("known-good-rung-written {}: {e}", rung_file.display()));
+        } else {
+            return Err(e.to_string());
         }
-        return Err(e.to_string());
     }
     Ok(PreparedPointer::Move { dir, rung, proof, from: current.map(|rung| rung.identity) })
 }

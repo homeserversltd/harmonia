@@ -467,11 +467,11 @@ pub(crate) fn propose(
     Ok(outcome)
 }
 
-/// The shared Config acceptance path holds its proposal transaction for this act.
-/// Return evidence to that path so it can run the owning module continuation.
+/// Act under engine-run.lock using the preloaded proposal preimage, not SQLite.
 pub(super) fn accept_locked(
     path: &Path,
     item: &Interactable,
+    pending: &str,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
 ) -> Result<(Value, Option<super::accept::ConfigFileRollback>), String> {
     let marker: Marker = serde_json::from_value(
@@ -488,7 +488,8 @@ pub(super) fn accept_locked(
     if item.kind != "hard-stamp" || item.id != proposal_id(target, &marker.key) {
         return Err("json-key-proposal-id-binding-invalid".into());
     }
-    let pending = pending_state(path, &item.id)?;
+    let pending: PendingState = serde_json::from_str(pending)
+        .map_err(|_| "json-key-proposal-preimage-invalid")?;
     let source_path = item
         .reference_source_path
         .as_deref()

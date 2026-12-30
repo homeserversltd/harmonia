@@ -91,9 +91,12 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
     /// Walk selected intent placements without changing declaration order.
     pub(crate) fn execute_intent(&mut self, stage_filter: Option<&[Band]>, managed_actions: bool) -> Result<(), String> {
         let module_ids = self.profile.modules.clone();
+        let observe_full_profile = stage_filter.is_none() && !self.mode.is_software_apply();
         let selected = |band: Band| {
             CANONICAL_INTENT_BANDS.contains(&band)
                 && stage_filter.is_none_or(|filter| filter.contains(&band))
+                // The full observe walk never mints or retires proposals.
+                && (!observe_full_profile || band != Band::ConfigPropose)
         };
         let first_selected = CANONICAL_INTENT_BANDS
             .iter()

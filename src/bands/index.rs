@@ -260,9 +260,8 @@ pub(crate) fn run_profile_engine(
     read_device_module_policy()?;
     if mode.is_software_apply() {
         crate::atoms::r#do::ritual::guard_unarmed_act(mode.invocation(), &profile.id)?;
+        crate::interactables::reconcile_for_profile_run(profile);
     }
-    // Reconciliation can write proposal rows, so it follows the generic apply guard.
-    crate::interactables::reconcile_for_profile_run(profile);
     let run_id = run_id_from_stamp();
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&run_id);
     let receipt_dir = if receipt_dir.is_absolute() { receipt_dir.to_path_buf() }
@@ -657,15 +656,17 @@ pub(crate) fn walk_breath(
                 state.first_missing_signal = named;
             }
             state.band_failures.push(serde_json::json!({"band":"ManagedFiles", "status":"failed", "failure":error}));
-            let _ = config_propose::run_stale_interactables_epilogue(
-                &active_profile,
-                &active_projection,
-                &device_module_policy.disabled_modules,
-                &mut state.module_states,
-                &halted_modules,
-                &halted_steps,
-                Err(error),
-            );
+            if apply {
+                let _ = config_propose::run_stale_interactables_epilogue(
+                    &active_profile,
+                    &active_projection,
+                    &device_module_policy.disabled_modules,
+                    &mut state.module_states,
+                    &halted_modules,
+                    &halted_steps,
+                    Err(error),
+                );
+            }
             state.module_count = active_profile.modules.len();
         } else {
             let mut walk_propose_result = Ok(());
@@ -696,13 +697,13 @@ pub(crate) fn walk_breath(
                 }
             }
             state.module_count = active_profile.modules.len();
-            let walk_failed = walk_propose_result.is_err();
-            let epilogue_result = config_propose::run_stale_interactables_epilogue(
-                &active_profile, &active_projection, &device_module_policy.disabled_modules,
-                &mut state.module_states, &halted_modules, &halted_steps, walk_propose_result,
-            );
-            if !walk_failed {
-                epilogue_result?;
+            if apply {
+                let walk_failed = walk_propose_result.is_err();
+                let epilogue_result = config_propose::run_stale_interactables_epilogue(
+                    &active_profile, &active_projection, &device_module_policy.disabled_modules,
+                    &mut state.module_states, &halted_modules, &halted_steps, walk_propose_result,
+                );
+                if !walk_failed { epilogue_result?; }
             }
         }
         Ok(())
