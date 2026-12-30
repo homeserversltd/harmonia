@@ -131,9 +131,9 @@ enum SlotSelection {
 #[cfg(unix)]
 static SLOT_SELECTION: OnceLock<SlotSelection> = OnceLock::new();
 #[cfg(unix)]
-static SELECTION_LOCK: Mutex<()> = Mutex::new(());
+static SELECTION_ATTEMPTS: Mutex<u8> = Mutex::new(0);
 #[cfg(unix)]
-static SELECTION_ATTEMPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const MAX_SELECTION_ATTEMPTS: u8 = 2;
 
 #[cfg(unix)]
 fn regular_file_present(path: &Path) -> Result<bool, VaultError> {
@@ -173,17 +173,24 @@ fn resolve_vault_credential() -> Result<Option<Credential>, VaultError> {
     }
 
     // Serialize selection so concurrent callers cannot repeat the probe sequence.
-    let _guard = SELECTION_LOCK.lock().map_err(|_| VaultError::Unavailable)?;
+    let mut attempts = SELECTION_ATTEMPTS.lock().map_err(|_| VaultError::Unavailable)?;
     match SLOT_SELECTION.get() {
         Some(SlotSelection::Selected(slot)) => read_vault_credential(slot),
         Some(SlotSelection::AllRejected) => Ok(None),
         Some(SlotSelection::FallbackFirst) => first_readable(&present),
         None => {
-            // A failed attempt remains fail-closed: retrying could repeat earlier probes.
-            if SELECTION_ATTEMPTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if *attempts >= MAX_SELECTION_ATTEMPTS {
                 return Err(VaultError::Unavailable);
             }
-            let (selection, selected_credential) = select_slot(&present)?;
+            *attempts += 1;
+            let (selection, selected_credential) = match select_slot(&present) {
+                Ok(selection) => selection,
+                Err(SelectionError::Transient) => return Err(VaultError::Unavailable),
+                Err(SelectionError::Permanent(error)) => {
+                    *attempts = MAX_SELECTION_ATTEMPTS;
+                    return Err(error);
+                }
+            };
             SLOT_SELECTION.set(selection).map_err(|_| VaultError::Unavailable)?;
             match selection {
                 SlotSelection::Selected(_) => Ok(selected_credential),
@@ -208,12 +215,31 @@ fn first_readable(present: &[&'static str]) -> Result<Option<Credential>, VaultE
 }
 
 #[cfg(unix)]
-fn select_slot(present: &[&'static str]) -> Result<(SlotSelection, Option<Credential>), VaultError> {
+enum SelectionError { Transient, Permanent(VaultError) }
+
+#[cfg(unix)]
+impl From<VaultError> for SelectionError {
+    fn from(error: VaultError) -> Self { Self::Permanent(error) }
+}
+
+#[cfg(unix)]
+impl From<std::io::Error> for SelectionError {
+    fn from(error: std::io::Error) -> Self {
+        use std::io::ErrorKind::*;
+        match error.kind() {
+            BrokenPipe | Interrupted | TimedOut | WouldBlock => Self::Transient,
+            _ => Self::Permanent(error.into()),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn select_slot(present: &[&'static str]) -> Result<(SlotSelection, Option<Credential>), SelectionError> {
     for &slot in present {
         let credential = read_vault_credential(slot)?.ok_or(VaultError::Unavailable)?;
         // The probe's temporary token and curl configuration are zeroized on drop.
         let mut token = SecretBytes(credential.token.into_bytes());
-        match probe_forge(&token.0).map_err(|_| VaultError::Unavailable)? {
+        match probe_forge(&token.0)? {
             Probe::Accepted => {
                 let token = String::from_utf8(std::mem::take(&mut token.0)).map_err(|_| VaultError::Unavailable)?;
                 return Ok((SlotSelection::Selected(slot), Some(Credential {
@@ -231,8 +257,10 @@ fn select_slot(present: &[&'static str]) -> Result<(SlotSelection, Option<Creden
 enum Probe { Accepted, Rejected, Offline }
 
 #[cfg(unix)]
-fn probe_forge(token: &[u8]) -> Result<Probe, ()> {
-    if token.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 0)) { return Err(()); }
+fn probe_forge(token: &[u8]) -> Result<Probe, SelectionError> {
+    if token.iter().any(|byte| matches!(byte, b'\r' | b'\n' | 0)) {
+        return Err(VaultError::Unavailable.into());
+    }
     let mut config = SecretBytes(Vec::with_capacity(token.len().saturating_mul(2) + 40));
     config.0.extend_from_slice(b"header = \"Authorization: token ");
     for &byte in token {
@@ -240,26 +268,28 @@ fn probe_forge(token: &[u8]) -> Result<Probe, ()> {
         config.0.push(byte);
     }
     config.0.extend_from_slice(b"\"\n");
-    let mut child = match Command::new("/usr/bin/curl")
+    let mut child = Command::new("/usr/bin/curl")
         .args(["--disable", "--silent", "--proto", "=https", "--proto-redir", "=https",
             "--connect-timeout", "3", "--max-time", "5", "--cacert",
             "/etc/ssl/certs/ca-certificates.crt", "--output", "/dev/null",
             "--write-out", "%{http_code}", "--config", "-", "--url",
             "https://git.home.arpa/api/v1/user"])
         .env_remove("CURL_CA_BUNDLE").env_remove("SSL_CERT_FILE").env_remove("SSL_CERT_DIR")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
-        Ok(child) => child,
-        Err(_) => return Ok(Probe::Offline),
-    };
-    let written = child.stdin.take().ok_or(())?.write_all(&config.0);
-    let output = child.wait_with_output().map_err(|_| ())?;
-    if written.is_err() || !output.status.success() || output.stdout == b"000" {
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let written = child.stdin.take().ok_or(VaultError::Unavailable)?.write_all(&config.0);
+    let output = child.wait_with_output()?;
+    if output.stdout == b"000" {
+        // A closed stdin pipe can be a side effect of an already completed
+        // transport failure; keep the established Offline selection in that case.
         return Ok(Probe::Offline);
     }
+    written?;
+    if !output.status.success() { return Err(VaultError::Unavailable.into()); }
     match output.stdout.as_slice() {
         b"200" | b"403" => Ok(Probe::Accepted),
         b"401" => Ok(Probe::Rejected),
-        _ => Err(()),
+        b"502" | b"503" => Err(SelectionError::Transient),
+        _ => Err(VaultError::Unavailable.into()),
     }
 }
 

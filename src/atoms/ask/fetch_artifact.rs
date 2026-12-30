@@ -1,5 +1,5 @@
 //! Observation and bounded acquisition for Forgejo generic artifacts.
-use crate::atoms::git_artifact::{ReleaseAssets, ReleaseRequest};
+use crate::atoms::git_artifact::ReleaseRequest;
 use crate::atoms::attest;
 use serde::Deserialize;
 use serde_json::Value;
@@ -611,6 +611,7 @@ fn download_release_asset_with_role(
 }
 
 fn release_flag_refusal(provider: &str, reason: &str) -> String {
+    if reason.starts_with("fetch-artifact-rate-limited ") { return reason.to_owned(); }
     let lower = reason.to_ascii_lowercase();
     if lower.contains("forgejo-credential-missing") || lower.contains("credential-missing") {
         format!("release-flag-forgejo-credential-missing provider={provider}")
@@ -908,23 +909,17 @@ pub(crate) fn read_member_release_flags(
 }
 
 /// Fetch one release's ordered artifact set from a single metadata observation.
-/// The profile-aware Caduceus flag covers every published profile, so callers
-/// must verify all binaries and sidecars before trusting its aggregate digest.
-pub(crate) fn fetch_release_asset_set_for_inspection(
+fn fetch_release_asset_set_for_inspection(
     request: &ReleaseRequest,
     tag: &str,
     selected_tag: &str,
-    asset_names: &[(&str, &str)],
+    selection: &ModuleReleaseSelection<'_>,
     observation: Option<&ReleaseObservation>,
-) -> Result<Option<(Vec<ReleaseAssets>, Option<String>)>, String> {
-    if asset_names.is_empty()
-        || !matches!(request.kind.as_str(), "forgejo-release" | "github-release")
+) -> Result<Option<FetchedModuleRelease>, String> {
+    if !matches!(request.kind.as_str(), "forgejo-release" | "github-release")
         || !safe_release_segment(tag)
         || !safe_release_segment(&request.owner)
         || !safe_release_segment(&request.repo)
-        || asset_names
-            .iter()
-            .any(|(asset, sidecar)| !safe_asset_name(asset) || !safe_asset_name(sidecar))
     {
         return Err("release-declaration-incomplete".into());
     }
@@ -943,45 +938,121 @@ pub(crate) fn fetch_release_asset_set_for_inspection(
     {
         return Err("fetch-artifact-pinned-release-tag-mismatch".into());
     }
-    fetch_release_asset_set_from_metadata(request, tag, &metadata, asset_names, observation).map(Some)
+    fetch_release_asset_set_from_metadata(request, tag, &metadata, selection, observation, None).map(Some)
+}
+
+struct ModuleReleaseSelection<'a> {
+    component: &'a str,
+    asset: &'a str,
+    pairs: &'a [(String, String)],
+}
+
+struct FetchedModuleRelease {
+    flag: Value,
+    source_sha: String,
+    digest: String,
+    bytes: Vec<u8>,
+    created_at: Option<String>,
+    metadata_url: String,
+    content_release: Option<ContentRelease>,
 }
 
 fn fetch_release_asset_set_from_metadata(
     request: &ReleaseRequest,
     tag: &str,
     metadata: &ReleaseMetadata,
-    asset_names: &[(&str, &str)],
+    selection: &ModuleReleaseSelection<'_>,
     observation: Option<&ReleaseObservation>,
-) -> Result<(Vec<ReleaseAssets>, Option<String>), String> {
-    if source_sha_from_release_tag(tag)
-        .is_some_and(|source_sha| metadata.target_commitish != source_sha)
-    {
+    pinned_sha: Option<&str>,
+) -> Result<FetchedModuleRelease, String> {
+    if source_sha_from_release_tag(tag).is_some_and(|sha| metadata.target_commitish != sha) {
         return Err("fetch-artifact-release-commit-mismatch".into());
     }
-    let created_at = metadata.created_at.clone();
-    let flag_url = optional_release_asset_url(&metadata, "release.flag")
-        .ok_or_else(|| "release-asset-missing tag=release.flag asset=release.flag".to_string())?;
-    let release_flag = if let Some(seen) = observation { seen.flag.clone() } else {
+    let selected_index = selection.pairs.iter().position(|(asset, _)| asset == selection.asset)
+        .ok_or("fetch-artifact-release-selected-asset-missing")?;
+    let artifact_url = optional_release_asset_url(metadata, selection.asset)
+        .ok_or("fetch-artifact-release-assets-incomplete")?;
+    let flag_url = optional_release_asset_url(metadata, "release.flag")
+        .ok_or("fetch-artifact-release-flag-missing")?;
+    let flag_bytes = if let Some(seen) = observation { seen.flag.clone() } else {
         download_release_identity(request, &flag_url, "release.flag", true)?
     };
-    let content_release = serde_json::from_slice::<Value>(&release_flag).ok()
-        .and_then(|flag| ContentRelease::from_metadata(request, metadata, &flag));
-    let mut releases = Vec::with_capacity(asset_names.len());
-    for (asset_name, sidecar_name) in asset_names {
-        let artifact_url = release_asset_url(&metadata, tag, asset_name)?;
-        let sidecar_url = release_asset_url(&metadata, tag, sidecar_name)?;
-        releases.push(ReleaseAssets {
-            artifact: download_release_asset(request, &artifact_url, asset_name, true)?,
-            sidecar: if let Some(seen) = observation.filter(|seen| seen.sidecar_name == *sidecar_name) {
-                seen.sidecar.clone()
-            } else { download_release_identity(request, &sidecar_url, sidecar_name, true)? },
-            release_flag: Some(release_flag.clone()),
-            metadata_url: metadata.url.clone(),
-            target_commitish: metadata.target_commitish.clone(),
-            content_release: content_release.clone(),
-        });
+    let flag: Value = serde_json::from_slice(&flag_bytes)
+        .map_err(|_| "fetch-artifact-release-flag-malformed")?;
+    let flag_digest = flag.get("sha256").and_then(Value::as_str)
+        .ok_or("fetch-artifact-release-flag-digest-mismatch")?;
+    if pinned_sha.is_some_and(|pin| flag.get("source_sha").and_then(Value::as_str) != Some(pin)) {
+        return Err("fetch-artifact-release-source-mismatch".into());
     }
-    Ok((releases, created_at))
+    let (source_sha, _) = validate_release_flag_revision(&flag, selection.component)?;
+    if metadata.target_commitish != source_sha {
+        return Err("fetch-artifact-release-commit-mismatch".into());
+    }
+    let (digest, _) = verify_module_sidecars(request, metadata, selection, observation, selected_index, flag_digest)?;
+    let bytes = download_verified_module_binary(request, &artifact_url, &digest)?;
+    let content_release = ContentRelease::from_metadata(request, metadata, &flag);
+    Ok(FetchedModuleRelease {
+        flag, source_sha, digest, bytes, created_at: metadata.created_at.clone(),
+        metadata_url: metadata.url.clone(), content_release,
+    })
+}
+
+// Also used by the identity-only observation so a Caduceus release reaches
+// the currentness check only after all five sidecars bind to its flag.
+fn verify_module_sidecars(
+    request: &ReleaseRequest,
+    metadata: &ReleaseMetadata,
+    selection: &ModuleReleaseSelection<'_>,
+    observation: Option<&ReleaseObservation>,
+    selected_index: usize,
+    flag_digest: &str,
+) -> Result<(String, Vec<u8>), String> {
+    let mut selected_bytes = Vec::new();
+    let mut digests = Vec::with_capacity(selection.pairs.len());
+    for (index, (asset, sidecar)) in selection.pairs.iter().enumerate() {
+        if !safe_asset_name(asset) || !safe_asset_name(sidecar) {
+            return Err("release-declaration-incomplete".into());
+        }
+        let url = optional_release_asset_url(metadata, sidecar)
+            .ok_or("fetch-artifact-release-assets-incomplete")?;
+        let bytes = if let Some(seen) = observation.filter(|seen| seen.sidecar_name == *sidecar) {
+            seen.sidecar.clone()
+        } else { download_release_identity(request, &url, sidecar, true)? };
+        let text = std::str::from_utf8(&bytes).map_err(|_| "fetch-artifact-release-sidecar-malformed")?;
+        let (digest, name) = text.split_once("  ").ok_or("fetch-artifact-release-sidecar-malformed")?;
+        if !is_hex(digest, 64) || digest.bytes().any(|byte| byte.is_ascii_uppercase())
+            || name.strip_suffix('\n') != Some(asset.as_str())
+        {
+            return Err("fetch-artifact-release-sidecar-malformed".into());
+        }
+        digests.push(digest.to_owned());
+        if index == selected_index { selected_bytes = bytes; }
+    }
+    let expected_flag_digest = module_release_flag_digest(selection.component, selection.pairs, &digests, selected_index)?;
+    if flag_digest != expected_flag_digest {
+        return Err("fetch-artifact-release-flag-digest-mismatch".into());
+    }
+    Ok((digests.swap_remove(selected_index), selected_bytes))
+}
+
+fn download_verified_module_binary(request: &ReleaseRequest, url: &str, digest: &str) -> Result<Vec<u8>, String> {
+    let own_forge = request.checked_own_forge_for_url(url)?;
+    let credential = request.credential_for_url(url);
+    let path = request.cache_dir.join(format!(".asset-{}", unique_temp_suffix()));
+    let result = (|| {
+        let result = run_release_curl(url, &path.to_string_lossy(), ARTIFACT_MAX_BODY_BYTES, credential, own_forge, false)?;
+        if !result.ok {
+            let error = format!("release-asset-fetch-failed: {}", result.stderr);
+            return Err(normalize_auth_required_error(&error, url).filter(|_| credential.is_none()).unwrap_or(error));
+        }
+        let actual = super::sha256_regular_file(&path)
+            .map_err(|error| format!("release-asset-read-failed: {error}"))?;
+        if actual != digest { return Err("fetch-artifact-release-sidecar-mismatch".into()); }
+        // Download consumers own a Vec: load only the verified binary once.
+        fs::read(&path).map_err(|error| format!("release-asset-read-failed: {error}"))
+    })();
+    let _ = attest::scratch_remove(&path);
+    result
 }
 
 fn release_metadata_url_for_request(api: &str, owner: &str, repo: &str, tag: &str) -> String {
@@ -1065,26 +1136,29 @@ fn run_release_curl(
     report_status: bool,
 ) -> Result<crate::CmdResult, String> {
     let mut request = http::Request::download(url, destination, max_bytes, RELEASE_CURL_SECONDS);
-    let cert = std::env::var_os("CADUCEUS_CERT_DIR")
-        .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/lib/caduceus/certs"))
-        .join("ca.pem");
+    let cert = http::own_forge_ca_path();
     if own_forge {
-        request.route = Some(http::Route {
-            resolve: "git.home.arpa:443:127.0.0.1",
-            no_proxy: "git.home.arpa",
-            ca_cert: fs::File::open(&cert).is_ok().then_some(cert.as_path()),
-        });
+        request.route = Some(http::Route::own_forge(&cert));
     }
     let token = credential.map(|credential| credential.token.as_str());
     let response = run_curl(request, token)?;
+    if let Some(limited) = response.rate_limited { return Err(limited.signal(url)); }
+    let ok = response.ok && response.status.is_some_and(|status| (200..300).contains(&status));
+    let mut stderr = response.stderr;
+    // Preserve the completed HTTP-failure signal used by exact-tag absence
+    // and the release memo. A partial/failed transfer cannot become absence.
+    let code = if response.ok && !ok && response.status.is_some_and(|status| status >= 300) {
+        if stderr.is_empty() { stderr = format!("HTTP status {}", response.status.unwrap_or(0)); }
+        22
+    } else { response.code };
     Ok(crate::CmdResult {
-        ok: response.ok,
-        code: response.code,
+        ok,
+        code,
         stdout: match response.status.filter(|_| report_status) {
             Some(status) => format!("{status:03}"),
             None => String::new(),
         },
-        stderr: response.stderr,
+        stderr,
     })
 }
 
@@ -1474,6 +1548,7 @@ fn curl_to_file(
         http::Error::InsecureUrl => "fetch-artifact-url-must-be-https".into(),
         http::Error::Capture(error) => format!("fetch-artifact-registry-unreachable: {error}"),
     })?;
+    if let Some(limited) = output.rate_limited { return Err(limited.signal(url)); }
     let status = output.status.unwrap_or(0);
     if token.is_none() && (status == 401 || status == 403) {
         return Err(format!("fetch-artifact-auth-required url={url}"));
@@ -1577,31 +1652,21 @@ fn download_with_credential_source(
         .map_err(|e| format!("fetch-artifact-download-read-failed: {e}"))?;
     Ok(Download { manifest, bytes, identity: "liveness-marker".into(), content_release: None })
 }
-fn release_source_revision(
-    release: &ReleaseAssets,
-    component: &str,
-) -> Result<(String, Option<Value>), String> {
-    let Some(flag_bytes) = release.release_flag.as_deref() else {
-        return Err("fetch-artifact-release-flag-missing".into());
-    };
-    let (source_sha, version) = release_flag_source_revision(flag_bytes, component)?;
-    if release.target_commitish != source_sha {
-        return Err("fetch-artifact-release-commit-mismatch".into());
-    }
-    Ok((source_sha, version))
-}
-
 fn release_flag_source_revision(
     flag_bytes: &[u8],
     component: &str,
 ) -> Result<(String, Option<Value>), String> {
     let flag: Value = serde_json::from_slice(flag_bytes)
         .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
+    validate_release_flag_revision(&flag, component)
+}
+
+fn validate_release_flag_revision(flag: &Value, component: &str) -> Result<(String, Option<Value>), String> {
     let seat = crate::atoms::ask::mint_seats::at_start()
         .release_flag
         .as_ref()
         .map_err(Clone::clone)?;
-    seat.validate(&flag)?;
+    seat.validate(flag)?;
     if flag.get("component").and_then(Value::as_str) != Some(component) {
         return Err("fetch-artifact-release-flag-component-mismatch".into());
     }
@@ -1816,14 +1881,13 @@ const CADUCEUS_RELEASE_PROFILES: [&str; 5] = ["homeserver", "homeconsole", "home
 fn fetch_exact_pinned_asset_set(
     request: &ReleaseRequest,
     source_sha: &str,
-    asset_set: &[(String, String)],
+    selection: &ModuleReleaseSelection<'_>,
     observation: Option<&ReleaseObservation>,
     attempted_target: Option<&mut Option<String>>,
-) -> Result<Option<(Vec<ReleaseAssets>, Option<String>)>, String> {
+) -> Result<Option<FetchedModuleRelease>, String> {
     let github = request.kind == "github-release";
     let safe_tag = github || safe_release_segment(&format!("sha-{source_sha}"));
-    if asset_set.is_empty()
-        || !matches!(request.kind.as_str(), "forgejo-release" | "github-release")
+    if !matches!(request.kind.as_str(), "forgejo-release" | "github-release")
         || !safe_tag
     {
         return Err("release-declaration-incomplete".into());
@@ -1849,125 +1913,32 @@ fn fetch_exact_pinned_asset_set(
     if metadata.target_commitish != source_sha {
         return Err("fetch-artifact-release-commit-mismatch".into());
     }
-    if asset_set.iter().any(|(asset_name, sidecar_name)| {
-        optional_release_asset_url(&metadata, asset_name).is_none()
-            || optional_release_asset_url(&metadata, sidecar_name).is_none()
-    }) {
-        return Err("fetch-artifact-release-assets-incomplete".into());
-    }
-    let flag_url = optional_release_asset_url(&metadata, "release.flag")
-        .ok_or_else(|| "fetch-artifact-release-flag-missing".to_string())?;
-    let flag = if let Some(seen) = observation { seen.flag.clone() } else {
-        download_release_identity(request, &flag_url, "release.flag", true)?
-    };
-    let flag_value: Value = serde_json::from_slice(&flag)
-        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
-    if flag_value.get("source_sha").and_then(Value::as_str) != Some(source_sha) {
-        return Err("fetch-artifact-release-source-mismatch".into());
-    }
-    let mut assets = Vec::with_capacity(asset_set.len());
-    for (asset_name, sidecar_name) in asset_set {
-        if !safe_asset_name(asset_name) || !safe_asset_name(sidecar_name) {
-            return Err("release-declaration-incomplete".into());
-        }
-        let artifact_url = release_asset_url(&metadata, &tag, asset_name)?;
-        let sidecar_url = release_asset_url(&metadata, &tag, sidecar_name)?;
-        assets.push(ReleaseAssets {
-            artifact: download_release_asset(request, &artifact_url, asset_name, true)?,
-            sidecar: if let Some(seen) = observation.filter(|seen| seen.sidecar_name == *sidecar_name) {
-                seen.sidecar.clone()
-            } else { download_release_identity(request, &sidecar_url, sidecar_name, true)? },
-            release_flag: Some(flag.clone()),
-            metadata_url: metadata.url.clone(),
-            target_commitish: metadata.target_commitish.clone(),
-            content_release: ContentRelease::from_metadata(request, &metadata, &flag_value),
-        });
-    }
-    Ok(Some((assets, metadata.created_at)))
+    fetch_release_asset_set_from_metadata(request, &tag, &metadata, selection, observation, Some(source_sha)).map(Some)
 }
 
-fn verify_exact_pinned_module_release(
-    component: &str,
-    selected_asset: &str,
-    asset_set: &[(String, String)],
-    releases: &[ReleaseAssets],
-    source_sha: &str,
-    created_at: Option<&str>,
-    strict_engine_flag: bool,
-    identity: &str,
-) -> Result<(Download, Value), String> {
-    if !validate_source_sha(source_sha) || releases.len() != asset_set.len() || releases.is_empty() {
-        return Err("fetch-artifact-release-assets-incomplete".into());
+impl FetchedModuleRelease {
+    fn into_download(
+        self, component: &str, created_at: Option<&str>, strict_engine_flag: bool, identity: &str,
+    ) -> Result<(Download, Value), String> {
+        let env_sha = match self.flag.get("env_sha") {
+            None | Some(Value::Null) if !strict_engine_flag => None,
+            Some(Value::String(value)) if is_hex(value, 64) => Some(value.clone()),
+            _ => return Err("fetch-artifact-release-flag-env-sha-invalid".into()),
+        };
+        let pipeline_url = self.flag.get("pipeline_url").and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("fetch-artifact-release-flag-pipeline-url-missing")?;
+        let built_at = created_at.or(self.created_at.as_deref()).unwrap_or(&self.source_sha).to_owned();
+        let download = Download {
+            manifest: Manifest {
+                schema: MANIFEST_SCHEMA.into(), component: component.into(), source_sha: self.source_sha,
+                target: BUILD_TARGET.into(), sha256: self.digest, built_at, pipeline_url: pipeline_url.to_owned(),
+                env_sha, rustc_version: self.flag.get("rustc_version").and_then(Value::as_str).map(str::to_owned),
+            },
+            bytes: self.bytes, identity: identity.into(), content_release: self.content_release,
+        };
+        Ok((download, self.flag))
     }
-    let selected_index = asset_set
-        .iter()
-        .position(|(asset, _)| asset == selected_asset)
-        .ok_or_else(|| "fetch-artifact-release-selected-asset-missing".to_string())?;
-    let flag_bytes = releases[selected_index]
-        .release_flag
-        .as_deref()
-        .ok_or_else(|| "fetch-artifact-release-flag-missing".to_string())?;
-    let flag: Value = serde_json::from_slice(flag_bytes)
-        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
-    if flag.get("sha256").and_then(Value::as_str).is_none() {
-        return Err("fetch-artifact-release-flag-digest-mismatch".into());
-    }
-    let (flag_sha, _) = release_flag_source_revision(flag_bytes, component)?;
-    if flag_sha != source_sha
-        || releases.iter().any(|release| {
-            release.target_commitish != source_sha
-                || release.release_flag.as_deref() != Some(flag_bytes)
-        })
-    {
-        return Err("fetch-artifact-release-source-mismatch".into());
-    }
-    let mut digests = Vec::with_capacity(releases.len());
-    for (release, (asset, _)) in releases.iter().zip(asset_set) {
-        let digest = crate::atoms::file_sha256(&release.artifact);
-        let sidecar = String::from_utf8(release.sidecar.clone())
-            .map_err(|_| "fetch-artifact-release-sidecar-malformed".to_string())?;
-        if !is_hex(&digest, 64) || sidecar != format!("{digest}  {asset}\n") {
-            return Err("fetch-artifact-release-sidecar-mismatch".into());
-        }
-        digests.push(digest);
-    }
-    let selected_digest = digests[selected_index].clone();
-    let expected_flag_digest =
-        module_release_flag_digest(component, asset_set, &digests, selected_index)?;
-    if flag.get("sha256").and_then(Value::as_str) != Some(expected_flag_digest.as_str()) {
-        return Err("fetch-artifact-release-flag-digest-mismatch".into());
-    }
-    let env_sha = match flag.get("env_sha") {
-        None | Some(Value::Null) if !strict_engine_flag => None,
-        None | Some(Value::Null) => return Err("fetch-artifact-release-flag-env-sha-invalid".into()),
-        Some(Value::String(value)) if is_hex(value, 64) => Some(value.clone()),
-        Some(_) => return Err("fetch-artifact-release-flag-env-sha-invalid".into()),
-    };
-    let pipeline_url = flag
-        .get("pipeline_url")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "fetch-artifact-release-flag-pipeline-url-missing".to_string())?;
-    let download = Download {
-        manifest: Manifest {
-            schema: MANIFEST_SCHEMA.into(),
-            component: component.into(),
-            source_sha: flag_sha,
-            target: BUILD_TARGET.into(),
-            sha256: selected_digest,
-            built_at: created_at.unwrap_or(source_sha).to_owned(),
-            pipeline_url: pipeline_url.to_owned(),
-            env_sha,
-            rustc_version: flag
-                .get("rustc_version")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        },
-        bytes: releases[selected_index].artifact.clone(),
-        identity: identity.into(),
-        content_release: releases[selected_index].content_release.clone(),
-    };
-    Ok((download, flag))
 }
 
 pub(crate) fn download_pinned_engine_release_for_provider(
@@ -2005,25 +1976,12 @@ pub(crate) fn download_pinned_engine_release_for_provider(
         cache_dir: stage.0.clone(),
     };
     let asset_set = vec![("harmonia-x86_64".to_owned(), "harmonia-x86_64.sha256".to_owned())];
-    let result = (|| {
-        let Some((assets, created_at)) =
-            fetch_exact_pinned_asset_set(&request, source_sha, &asset_set, observation, attempted_target)?
-        else {
-            return Ok(None);
-        };
-        let (download, _) = verify_exact_pinned_module_release(
-            component,
-            "harmonia-x86_64",
-            &asset_set,
-            &assets,
-            source_sha,
-            created_at.as_deref(),
-            true,
-            "engine-release",
-        )?;
-        Ok(Some(download))
-    })();
-    result
+    let selection = ModuleReleaseSelection { component, asset: "harmonia-x86_64", pairs: &asset_set };
+    let Some(release) = fetch_exact_pinned_asset_set(&request, source_sha, &selection, observation, attempted_target)? else {
+        return Ok(None);
+    };
+    let (download, _) = release.into_download(component, None, true, "engine-release")?;
+    Ok(Some(download))
 }
 
 /// Observe the same first eligible module release without acquiring its binaries.
@@ -2115,19 +2073,26 @@ pub(crate) fn observe_module_release_identity(
                 && !flag_value.get("env_sha").and_then(Value::as_str).is_some_and(|s| is_hex(s, 64))) {
             return Err("release-flag-invalid".into());
         }
-        let url = release_asset_url(&metadata, tag, sidecar_name)?;
-        let sidecar = download_release_identity(&request, &url, sidecar_name, true)?;
-        let text = std::str::from_utf8(&sidecar).map_err(|_| "release-flag-sidecar-mismatch")?;
-        let (digest, name) = text.strip_suffix('\n').and_then(|line| line.split_once("  "))
-            .ok_or("release-flag-sidecar-mismatch")?;
-        if !is_hex(digest, 64)
-            || name != asset_name
-            || text != format!("{digest}  {asset_name}\n")
-            || (component != "caduceus" && flag_digest != digest)
-        {
-            return Err("release-flag-sidecar-mismatch".into());
-        }
-        let digest = digest.to_owned();
+        let (digest, sidecar) = if component == "caduceus" {
+            let selection = ModuleReleaseSelection { component, asset: asset_name, pairs: &asset_set };
+            let selected_index = asset_set.iter().position(|(name, _)| name == asset_name)
+                .ok_or("fetch-artifact-release-selected-asset-missing")?;
+            verify_module_sidecars(&request, &metadata, &selection, None, selected_index, flag_digest)?
+        } else {
+            let url = release_asset_url(&metadata, tag, sidecar_name)?;
+            let sidecar = download_release_identity(&request, &url, sidecar_name, true)?;
+            let text = std::str::from_utf8(&sidecar).map_err(|_| "release-flag-sidecar-mismatch")?;
+            let (digest, name) = text.strip_suffix('\n').and_then(|line| line.split_once("  "))
+                .ok_or("release-flag-sidecar-mismatch")?;
+            if !is_hex(digest, 64)
+                || name != asset_name
+                || text != format!("{digest}  {asset_name}\n")
+                || flag_digest != digest
+            {
+                return Err("release-flag-sidecar-mismatch".into());
+            }
+            (digest.to_owned(), sidecar)
+        };
         let tag = tag.to_owned();
         let content_release = ContentRelease::from_metadata(&request, &metadata, &flag_value);
         Ok(Some(ReleaseObservation { source_sha, digest, content_release, tag, metadata, flag,
@@ -2163,6 +2128,7 @@ pub(crate) fn download_latest_engine_release_for_assets(
     validate_segment(asset_name, "asset-name")?;
     validate_segment(sidecar_name, "sidecar-name")?;
     let asset_set = module_release_asset_set(component, asset_name, sidecar_name, profile);
+    let selection = ModuleReleaseSelection { component, asset: asset_name, pairs: &asset_set };
     let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
     let credential_scope_found = credential.is_some();
     let stage = FetchStage::release("harmonia-module-release-")?;
@@ -2178,21 +2144,10 @@ pub(crate) fn download_latest_engine_release_for_assets(
     };
     let result = (|| {
         if let Some(source_sha) = pinned_release_sha {
-            let Some((assets, created_at)) =
-                fetch_exact_pinned_asset_set(&request, source_sha, &asset_set, observation, None)?
-            else {
+            let Some(release) = fetch_exact_pinned_asset_set(&request, source_sha, &selection, observation, None)? else {
                 return Err("fetch-artifact-pinned-release-missing".into());
             };
-            let (download, _) = verify_exact_pinned_module_release(
-                component,
-                asset_name,
-                &asset_set,
-                &assets,
-                source_sha,
-                created_at.as_deref(),
-                false,
-                component,
-            )?;
+            let (download, _) = release.into_download(component, None, false, component)?;
             return Ok(Some(download));
         }
         let mut releases = if let Some(releases) = observation.and_then(|seen| seen.releases.as_ref()) {
@@ -2207,45 +2162,20 @@ pub(crate) fn download_latest_engine_release_for_assets(
         for candidate in releases {
             if candidate.draft
                 || !candidate.has_asset("release.flag")
-                || asset_set.iter().any(|(asset, sidecar)| {
-                    !candidate.has_asset(asset) || !candidate.has_asset(sidecar)
-                })
+                || !candidate.has_asset(asset_name)
+                || asset_set.iter().any(|(_, sidecar)| !candidate.has_asset(sidecar))
             {
                 continue;
             }
-            let Some(expected_source_sha) = source_sha_from_release_tag(&candidate.tag_name) else {
-                continue;
-            };
-            let refs = asset_set
-                .iter()
-                .map(|(asset, sidecar)| (asset.as_str(), sidecar.as_str()))
-                .collect::<Vec<_>>();
-            let fetched = fetch_release_asset_set_for_inspection(
-                &request,
-                &candidate.tag_name,
-                &candidate.tag_name,
-                &refs,
-                observation,
-            );
-            let (assets, _created_at) = match fetched {
-                Ok(Some(value)) => value,
+            if source_sha_from_release_tag(&candidate.tag_name).is_none() { continue; }
+            let release = match fetch_release_asset_set_for_inspection(&request, &candidate.tag_name, &candidate.tag_name, &selection, observation) {
+                Ok(Some(release)) => release,
                 Ok(None) => continue,
-                Err(error) if ineligible_release_error(&error) => continue,
+                Err(error) if module_release_candidate_refusal(&error) => continue,
                 Err(error) => return Err(error),
             };
-            if assets.iter().any(|asset| asset.target_commitish != expected_source_sha) {
-                continue;
-            }
-            match verify_module_release_assets(
-                component,
-                asset_name,
-                &asset_set,
-                &assets,
-                Some(expected_source_sha),
-                Some(candidate.created_at.as_str()),
-                profile,
-            ) {
-                Ok(download) => return Ok(Some(download)),
+            match release.into_download(component, Some(candidate.created_at.as_str()), false, "engine-release") {
+                Ok((download, _)) => return Ok(Some(download)),
                 Err(error) if module_release_candidate_refusal(&error) => continue,
                 Err(error) => return Err(error),
             }
@@ -2292,6 +2222,7 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
         return Err("fetch-artifact-pinned-release-sha-invalid".into());
     }
     let asset_set = module_release_asset_set(component, asset_name, sidecar_name, profile);
+    let selection = ModuleReleaseSelection { component, asset: asset_name, pairs: &asset_set };
     let stage = FetchStage::release("harmonia-github-module-release-")?;
     let request = ReleaseRequest { own_forge: false,
         kind: "github-release".into(),
@@ -2303,52 +2234,23 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
         credential_scope_found: false,
         cache_dir: stage.0.clone(),
     };
-    let result = (|| {
-        if let Some(source_sha) = pinned_release_sha {
-            let Some((assets, created_at)) =
-                fetch_exact_pinned_asset_set(&request, source_sha, &asset_set, observation, attempted_target)?
-            else {
-                return Err("fetch-artifact-pinned-release-missing".into());
-            };
-            let (download, _) = verify_exact_pinned_module_release(
-                component,
-                asset_name,
-                &asset_set,
-                &assets,
-                source_sha,
-                created_at.as_deref(),
-                false,
-                component,
-            )?;
-            return Ok(Some(download));
-        }
-        let refs = asset_set
-            .iter()
-            .map(|(asset, sidecar)| (asset.as_str(), sidecar.as_str()))
-            .collect::<Vec<_>>();
-        // The observation resolved the rolling alias once for this press. Keep
-        // that concrete selection distinct from the alias used by the fallback.
-        let selected_tag = observation.map(|seen| seen.tag.as_str()).unwrap_or("latest");
-        let Some((assets, created_at)) =
-            fetch_release_asset_set_for_inspection(&request, "latest", selected_tag, &refs, observation)?
-        else {
-            return Ok(None);
+    if let Some(source_sha) = pinned_release_sha {
+        let Some(release) = fetch_exact_pinned_asset_set(&request, source_sha, &selection, observation, attempted_target)? else {
+            return Err("fetch-artifact-pinned-release-missing".into());
         };
-        let created_at = created_at
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "fetch-artifact-github-release-created-at-missing".to_string())?;
-        verify_module_release_assets(
-            component,
-            asset_name,
-            &asset_set,
-            &assets,
-            None,
-            Some(&created_at),
-            profile,
-        )
-        .map(Some)
-    })();
-    result
+        let (download, _) = release.into_download(component, None, false, component)?;
+        return Ok(Some(download));
+    }
+    // Retain the concrete release observation behind the rolling alias.
+    let selected_tag = observation.map(|seen| seen.tag.as_str()).unwrap_or("latest");
+    let Some(release) = fetch_release_asset_set_for_inspection(&request, "latest", selected_tag, &selection, observation)? else {
+        return Ok(None);
+    };
+    if release.created_at.as_deref().is_none_or(|time| time.trim().is_empty()) {
+        return Err("fetch-artifact-github-release-created-at-missing".into());
+    }
+    let (download, _) = release.into_download(component, None, false, "engine-release")?;
+    Ok(Some(download))
 }
 
 pub(crate) fn module_release_asset_set(
@@ -2368,121 +2270,6 @@ pub(crate) fn module_release_asset_set(
     } else {
         vec![(asset_name.to_owned(), sidecar_name.to_owned())]
     }
-}
-
-fn verify_module_release_assets(
-    component: &str,
-    selected_asset: &str,
-    asset_set: &[(String, String)],
-    releases: &[ReleaseAssets],
-    expected_source_sha: Option<&str>,
-    created_at: Option<&str>,
-    _profile: Option<&str>,
-) -> Result<Download, String> {
-    if releases.len() != asset_set.len() || releases.is_empty() {
-        return Err("fetch-artifact-release-assets-incomplete".into());
-    }
-    let selected_index = asset_set
-        .iter()
-        .position(|(asset, _)| asset == selected_asset)
-        .ok_or_else(|| "fetch-artifact-release-selected-asset-missing".to_string())?;
-    let selected = &releases[selected_index];
-    let flag_bytes = selected
-        .release_flag
-        .as_deref()
-        .ok_or_else(|| "fetch-artifact-release-flag-missing".to_string())?;
-    let flag: Value = serde_json::from_slice(flag_bytes)
-        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
-    if flag.get("sha256").and_then(Value::as_str).is_none() {
-        return Err("fetch-artifact-release-flag-digest-mismatch".into());
-    }
-    let (source_sha, _) = release_source_revision(selected, component)?;
-    if expected_source_sha.is_some_and(|expected| expected != source_sha)
-        || releases.iter().any(|release| {
-            release.target_commitish != selected.target_commitish
-                || release.release_flag.as_deref() != Some(flag_bytes)
-        })
-    {
-        return Err("fetch-artifact-release-source-mismatch".into());
-    }
-    let mut digests = Vec::with_capacity(releases.len());
-    for (index, release) in releases.iter().enumerate() {
-        let digest = crate::atoms::file_sha256(&release.artifact);
-        let sidecar = String::from_utf8(release.sidecar.clone())
-            .map_err(|_| "fetch-artifact-release-sidecar-malformed".to_string())?;
-        let expected = format!("{digest}  {}\n", asset_set[index].0);
-        if !is_hex(&digest, 64) || sidecar != expected {
-            return Err("fetch-artifact-release-sidecar-mismatch".into());
-        }
-        digests.push(digest);
-    }
-    let selected_digest = digests[selected_index].clone();
-    let expected_flag_digest =
-        module_release_flag_digest(component, asset_set, &digests, selected_index)?;
-    if flag.get("sha256").and_then(Value::as_str) != Some(expected_flag_digest.as_str()) {
-        return Err("fetch-artifact-release-flag-digest-mismatch".into());
-    }
-    let env_sha = match flag.get("env_sha") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(value)) if is_hex(value, 64) => Some(value.clone()),
-        Some(_) => return Err("fetch-artifact-release-flag-env-sha-invalid".into()),
-    };
-    let pipeline_url = flag
-        .get("pipeline_url")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "fetch-artifact-release-flag-pipeline-url-missing".to_string())?;
-    let _ = pipeline_url;
-    Ok(Download {
-        manifest: Manifest {
-            schema: MANIFEST_SCHEMA.into(),
-            component: component.into(),
-            source_sha,
-            target: BUILD_TARGET.into(),
-            sha256: selected_digest,
-            built_at: created_at.unwrap_or(&selected.target_commitish).to_owned(),
-            pipeline_url: pipeline_url.to_owned(),
-            env_sha,
-            rustc_version: flag
-                .get("rustc_version")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        },
-        bytes: selected.artifact.clone(),
-        identity: "engine-release".into(),
-        content_release: selected.content_release.clone(),
-    })
-}
-
-fn verify_module_release_assets_with_flag(
-    component: &str,
-    selected_asset: &str,
-    asset_set: &[(String, String)],
-    releases: &[ReleaseAssets],
-    expected_source_sha: &str,
-    created_at: Option<&str>,
-) -> Result<(Download, Value), String> {
-    let download = verify_module_release_assets(
-        component,
-        selected_asset,
-        asset_set,
-        releases,
-        Some(expected_source_sha),
-        created_at,
-        None,
-    )?;
-    let selected_index = asset_set
-        .iter()
-        .position(|(asset, _)| asset == selected_asset)
-        .ok_or_else(|| "fetch-artifact-release-selected-asset-missing".to_string())?;
-    let flag_bytes = releases
-        .get(selected_index)
-        .and_then(|release| release.release_flag.as_deref())
-        .ok_or_else(|| "fetch-artifact-release-flag-missing".to_string())?;
-    let flag: Value = serde_json::from_slice(flag_bytes)
-        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
-    verify_required_member_flag_digest(component, selected_asset, asset_set, releases, &flag)?;
-    Ok((download, flag))
 }
 
 /// Acquire an asset and its release.flag from the same exact metadata response.
@@ -2552,34 +2339,16 @@ pub(crate) fn download_member_release_binary(
                     || (provider == "github" && expected_tag == "latest"))) {
             let sidecar_name = format!("{asset_name}.sha256");
             let asset_set = module_release_asset_set(component, asset_name, &sidecar_name, None);
-            let Some((assets, created_at)) =
-                fetch_exact_pinned_asset_set(&request, expected_source_sha, &asset_set, None, Some(&mut lookup_url))?
-            else {
+            let selection = ModuleReleaseSelection { component, asset: asset_name, pairs: &asset_set };
+            let Some(release) = fetch_exact_pinned_asset_set(&request, expected_source_sha, &selection, None, Some(&mut lookup_url))? else {
                 return Ok(None);
             };
-            let (download, fetched_flag) = verify_exact_pinned_module_release(
-                component,
-                asset_name,
-                &asset_set,
-                &assets,
-                expected_source_sha,
-                created_at.as_deref(),
-                false,
-                "engine-release",
-            )?;
-            if component == "caduceus" {
-                verify_required_member_flag_digest(
-                    component,
-                    asset_name,
-                    &asset_set,
-                    &assets,
-                    &fetched_flag,
-                )?;
-            }
+            let metadata_url = release.metadata_url.clone();
+            let (download, fetched_flag) = release.into_download(component, None, false, "engine-release")?;
             if &fetched_flag != expected_flag {
                 return Err(format!(
                     "release-flag-selected-release-changed provider={provider} tag={expected_tag} url={}",
-                    assets.first().map(|release| release.metadata_url.as_str()).unwrap_or_default()
+                    metadata_url
                 ));
             }
             return Ok(Some(download));
@@ -2613,20 +2382,9 @@ pub(crate) fn download_member_release_binary(
         }
         let sidecar = format!("{asset_name}.sha256");
         let asset_set = module_release_asset_set(component, asset_name, &sidecar, None);
-        let refs = asset_set
-            .iter()
-            .map(|(asset, sidecar)| (asset.as_str(), sidecar.as_str()))
-            .collect::<Vec<_>>();
-        let (assets, created_at) =
-            fetch_release_asset_set_from_metadata(&request, metadata_tag, &metadata, &refs, None)?;
-        let (download, fetched_flag) = verify_module_release_assets_with_flag(
-            component,
-            asset_name,
-            &asset_set,
-            &assets,
-            source_sha,
-            created_at.as_deref(),
-        )?;
+        let selection = ModuleReleaseSelection { component, asset: asset_name, pairs: &asset_set };
+        let release = fetch_release_asset_set_from_metadata(&request, metadata_tag, &metadata, &selection, None, Some(source_sha))?;
+        let (download, fetched_flag) = release.into_download(component, None, false, "engine-release")?;
         if &fetched_flag != expected_flag {
             return Err(format!(
                 "release-flag-selected-release-changed provider={provider} tag={expected_tag} url={}",
@@ -2692,29 +2450,6 @@ fn module_release_flag_digest(
             .cloned()
             .ok_or_else(|| "fetch-artifact-release-selected-asset-missing".to_string())
     }
-}
-
-fn verify_required_member_flag_digest(
-    component: &str,
-    selected_asset: &str,
-    asset_set: &[(String, String)],
-    releases: &[ReleaseAssets],
-    flag: &Value,
-) -> Result<(), String> {
-    let selected_index = asset_set
-        .iter()
-        .position(|(asset, _)| asset == selected_asset)
-        .ok_or_else(|| "fetch-artifact-release-selected-asset-missing".to_string())?;
-    let digests = releases
-        .iter()
-        .map(|release| crate::atoms::file_sha256(&release.artifact))
-        .collect::<Vec<_>>();
-    let expected_digest =
-        module_release_flag_digest(component, asset_set, &digests, selected_index)?;
-    if flag.get("sha256").and_then(Value::as_str) != Some(expected_digest.as_str()) {
-        return Err("fetch-artifact-release-flag-digest-required-or-mismatched".into());
-    }
-    Ok(())
 }
 
 fn module_release_candidate_refusal(error: &str) -> bool {

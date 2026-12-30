@@ -13,7 +13,7 @@ pub(crate) mod backfill_file;
 pub(crate) mod build_crate;
 #[path = "fetch_artifact.rs"]
 pub(crate) mod fetch_artifact;
-mod http;
+pub(crate) mod http;
 #[path = "build_venv.rs"]
 pub(crate) mod build_venv;
 

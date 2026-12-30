@@ -1,15 +1,14 @@
 //! Release and source observations for the trace-free update check.
-use crate::atoms::ask::rfc3339;
+use crate::atoms::ask::{http, rfc3339};
+use crate::atoms::forge_credential::{resolve_for_url_with_route, Outcome};
 use crate::tools::ladder::{LadderManifest, ValidatedStep};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
-
-use std::process::{Command, Stdio};
+use std::io::Read;
 
 #[derive(Clone, Copy)]
 enum ReleaseProvider {
-    Forgejo,
+    Forgejo { own_forge: bool },
     GitHub,
 }
 
@@ -20,7 +19,7 @@ fn allowed_url(url: &str, provider: ReleaseProvider) -> bool {
         return false;
     }
     match provider {
-        ReleaseProvider::Forgejo => host == "git.home.arpa",
+        ReleaseProvider::Forgejo { .. } => host == "git.home.arpa",
         ReleaseProvider::GitHub => matches!(host, "api.github.com" | "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"),
     }
 }
@@ -29,68 +28,54 @@ fn get(url: &str, limit: usize, provider: ReleaseProvider) -> Result<Vec<u8>, St
     get_optional(url, limit, provider)?.ok_or_else(|| "update-check-release-unreachable".into())
 }
 
-// Curl appends exactly three status digits to the bounded in-memory response.
-// Only a completed HTTP 404 is absence; a network or body failure is not.
 fn get_optional(url: &str, limit: usize, provider: ReleaseProvider) -> Result<Option<Vec<u8>>, String> {
     if !allowed_url(url, provider) {
         return Err("update-check-release-url-invalid".into());
     }
-    let token = match provider {
-        ReleaseProvider::Forgejo => match crate::atoms::forge_credential::resolve_for_url(url) {
-            crate::atoms::forge_credential::Outcome::Present { token, .. } => Some(token),
-            crate::atoms::forge_credential::Outcome::Absent => None,
-            crate::atoms::forge_credential::Outcome::Err(_) => return Err("update-check-release-credential-unavailable".into()),
-        },
-        ReleaseProvider::GitHub => None,
-    };
-    let mut command = Command::new("/usr/bin/curl");
-    command.args(["--disable", "--silent", "--fail", "--globoff", "--connect-timeout", "5", "--max-time", "15", "--proto", "=https", "--proto-redir", "=https", "--user-agent", "harmonia-update-check", "--write-out", "%{http_code}"])
-        .stdout(Stdio::piped()).stderr(Stdio::null());
-    if matches!(provider, ReleaseProvider::GitHub) {
-        command.args(["--location", "--max-redirs", "5"]);
-    }
-    if token.is_some() { command.args(["--config", "-"]).stdin(Stdio::piped()); }
-    else { command.stdin(Stdio::null()); }
-    let mut child = command.arg("--").arg(url).spawn().map_err(|_| "update-check-release-unreachable")?;
-    if let Some(token) = token {
-        if token.bytes().any(|byte| byte.is_ascii_control()) {
-            let _ = child.kill(); let _ = child.wait();
-            return Err("update-check-release-credential-invalid".into());
+    let mut request = http::Request::read(url, limit);
+    let cert = http::own_forge_ca_path();
+    let token = if let ReleaseProvider::Forgejo { own_forge } = provider {
+        request.follow_redirects = false;
+        if own_forge { request.route = Some(http::Route::own_forge(&cert)); }
+        match resolve_for_url_with_route(url, own_forge) {
+            Outcome::Present { token, .. } => Some(token),
+            Outcome::Absent => None,
+            Outcome::Err(_) => return Err("update-check-release-credential-unavailable".into()),
         }
-        let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
-        let sent = child.stdin.take().ok_or("update-check-release-unreachable")?
-            .write_all(format!("header = \"Authorization: token {escaped}\"\n").as_bytes());
-        if sent.is_err() { let _ = child.kill(); let _ = child.wait(); return Err("update-check-release-unreachable".into()); }
-    }
-    let mut body = Vec::new();
-    let read = child.stdout.take().ok_or("update-check-release-unreachable")?
-        .take((limit + 4) as u64).read_to_end(&mut body);
-    if read.is_err() || body.len() > limit + 3 {
-        let _ = child.kill(); let _ = child.wait();
-        return Err("update-check-release-output-unavailable".into());
-    }
-    let exit = child.wait().map_err(|_| "update-check-release-unreachable")?;
-    if exit.code() == Some(22) && body == b"404" {
+    } else { None };
+    let response = http::get(request, token.as_deref()).map_err(|error| match error {
+        http::Error::InvalidToken => "update-check-release-credential-invalid",
+        http::Error::InsecureUrl => "update-check-release-url-invalid",
+        http::Error::Capture(_) => "update-check-release-unreachable",
+    })?;
+    if let Some(limited) = response.rate_limited { return Err(limited.signal(url)); }
+    if response.ok && response.status == Some(404) {
         return Ok(None);
     }
-    let payload_len = body.len().checked_sub(3).ok_or("update-check-release-unreachable")?;
-    if !exit.success() || body[payload_len] != b'2' {
+    if response.code == 63 || response.body_truncated {
+        return Err("update-check-release-output-unavailable".into());
+    }
+    if !response.ok || !response.status.is_some_and(|status| (200..300).contains(&status)) {
         return Err("update-check-release-unreachable".into());
     }
-    body.truncate(payload_len);
-    Ok(Some(body))
+    Ok(Some(response.body))
 }
 
 fn repository<'a>(kind: &str, locator: &'a str) -> Option<(ReleaseProvider, &'a str, &'a str)> {
     if kind != "git" { return None; }
-    let (provider, path) = if let Some(path) = locator.strip_prefix("https://git.home.arpa/") {
-        (ReleaseProvider::Forgejo, path)
+    let (forgejo, path) = if let Some(path) = locator.strip_prefix("https://git.home.arpa/") {
+        (true, path)
     } else if let Some(path) = locator.strip_prefix("https://github.com/") {
-        (ReleaseProvider::GitHub, path)
+        (false, path)
     } else {
         return None;
     };
     let (owner, repo) = path.split_once('/')?;
+    // Follow the release reader's own-forge convention: household namespaces
+    // address the local forge; the upstream estate organisation does not.
+    let provider = if forgejo {
+        ReleaseProvider::Forgejo { own_forge: !owner.eq_ignore_ascii_case("HOMESERVERSLTD") }
+    } else { ReleaseProvider::GitHub };
     let repo = repo.strip_suffix(".git").unwrap_or(repo);
     let valid = |part: &str| !part.is_empty() && part != "." && part != ".."
         && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
@@ -131,12 +116,13 @@ fn candidate_flags(
 ) -> Result<Vec<Flag>, String> {
     let mut flags = Vec::new();
     match provider {
-        ReleaseProvider::Forgejo => {
+        ReleaseProvider::Forgejo { .. } => {
             let mut complete = false;
             for page in 1..=5 {
                 let url = format!("https://git.home.arpa/api/v1/repos/{owner}/{repo}/releases?limit=50&page={page}");
                 let rows: Vec<Value> = serde_json::from_slice(&get(&url, 4 * 1024 * 1024, provider)?).map_err(|_| "update-check-release-list-invalid")?;
                 let count = rows.len();
+                if count > 50 { return Err("update-check-release-list-invalid".into()); }
                 for release in &rows { collect_release_flags(release, provider, component, seat, &mut flags)?; }
                 if count < 50 { complete = true; break; }
             }

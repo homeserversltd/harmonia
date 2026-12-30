@@ -45,16 +45,6 @@ impl ReleaseRequest {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct ReleaseAssets {
-    pub artifact: Vec<u8>,
-    pub sidecar: Vec<u8>,
-    pub release_flag: Option<Vec<u8>>,
-    pub metadata_url: String,
-    pub target_commitish: String,
-    pub content_release: Option<crate::atoms::ask::fetch_artifact::ContentRelease>,
-}
-
 const DEFAULT_BEARER: &str = "owner";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
