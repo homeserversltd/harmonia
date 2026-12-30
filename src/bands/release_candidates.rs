@@ -280,11 +280,15 @@ fn member_release_candidate_target(
 ) -> String {
     let root = source.api_root.trim_end_matches('/');
     if let Some(sha) = pinned_release_sha {
-        return format!("{root}/repos/{}/releases/tags/sha-{sha}", source.repository);
+        let tag = match source.provider {
+            EngineReleaseProvider::GitHub => crate::atoms::ask::fetch_artifact::pinned_github_release_tag(),
+            EngineReleaseProvider::Forgejo => format!("sha-{sha}"),
+        };
+        return format!("{root}/repos/{}/releases/tags/{tag}", source.repository);
     }
     match source.provider {
         EngineReleaseProvider::GitHub => {
-            format!("{root}/repos/{}/releases/latest", source.repository)
+            format!("{root}/repos/{}/releases/tags/latest", source.repository)
         }
         EngineReleaseProvider::Forgejo => {
             format!("{root}/repos/{}/releases", source.repository)
@@ -337,6 +341,7 @@ fn attempt_member_release_candidate(
     asset: Option<&str>,
     pinned_release_sha: Option<&str>,
     seat: &crate::atoms::ask::mint_seats::Seat,
+    attempted_target: &mut Option<String>,
 ) -> MemberReleaseCandidateAttempt {
     use crate::atoms::ask::fetch_artifact::{
         download_member_release_binary, read_member_release_flags,
@@ -383,6 +388,7 @@ fn attempt_member_release_candidate(
             &source.repository,
             &source.api_root,
             pinned,
+            attempted_target,
         )
     } else {
         read_member_release_flags(
@@ -392,6 +398,7 @@ fn attempt_member_release_candidate(
             &source.api_root,
         )
     };
+    let target_url = attempted_target.clone().unwrap_or(target_url);
     let mut candidates = match candidates_result {
         Ok(candidates) => candidates,
         Err(error) => {
@@ -536,7 +543,7 @@ fn attempt_member_release_candidate(
             } else {
                 &release.tag_name
             };
-            match download_member_release_binary(
+            let fetched = download_member_release_binary(
                 provider,
                 component,
                 &source.repository,
@@ -545,7 +552,15 @@ fn attempt_member_release_candidate(
                 &release.tag_name,
                 &flag,
                 asset,
-            ) {
+                pinned_release_sha,
+                attempted_target,
+            );
+            let url = if source.provider == EngineReleaseProvider::GitHub && pinned_release_sha.is_some() {
+                attempted_target.as_deref().unwrap_or(&release.metadata_url)
+            } else {
+                &release.metadata_url
+            };
+            match fetched {
                 Ok(Some(download)) => {
                     let digest = download.manifest.sha256.clone();
                     return MemberReleaseCandidateAttempt {
@@ -564,8 +579,8 @@ fn attempt_member_release_candidate(
                 }
                 Ok(None) => {
                     let signal = format!(
-                        "release-binary-release-absent provider={provider} tag={} url={}",
-                        release.tag_name, release.metadata_url
+                        "release-binary-release-absent provider={provider} tag={} url={url}",
+                        release.tag_name
                     );
                     last_blocker = Some(signal.clone());
                     had_unresolvable_refusal = true;
@@ -573,7 +588,7 @@ fn attempt_member_release_candidate(
                         candidate_locator,
                         provider,
                         Some(&release.tag_name),
-                        &release.metadata_url,
+                        url,
                         &signal,
                         Some(&flag),
                         credential,
@@ -588,7 +603,7 @@ fn attempt_member_release_candidate(
                         candidate_locator,
                         provider,
                         Some(&release.tag_name),
-                        &release.metadata_url,
+                        url,
                         &signal,
                         Some(&flag),
                         credential,
@@ -870,6 +885,7 @@ pub(super) fn probe_engine_release_candidates(
                                     },
                                     effective_pinned_sha,
                                     seat,
+                                    &mut target,
                                 );
                                 malformed_flags += attempt.malformed_flags;
                                 had_unresolvable_refusal |= attempt.had_unresolvable_refusal;
@@ -918,6 +934,7 @@ pub(super) fn probe_engine_release_candidates(
                                 &source,
                                 effective_pinned_sha,
                                 observation,
+                                &mut target,
                             ),
                             ReleaseCandidateReceiptMode::Module => match source.provider {
                                 EngineReleaseProvider::Forgejo => {
@@ -944,6 +961,7 @@ pub(super) fn probe_engine_release_candidates(
                                         effective_pinned_sha,
                                         release_schema_base,
                                         observation,
+                                        Some(&mut target),
                                     )
                                 }
                                 _ => unreachable!("release provider enum is exhaustive"),
@@ -1203,6 +1221,7 @@ fn download_engine_release_for_preflight(
     source: &EngineReleaseSource,
     pinned_release_sha: Option<&str>,
     observation: Option<&crate::atoms::ask::fetch_artifact::ReleaseObservation>,
+    attempted_target: &mut Option<String>,
 ) -> Result<Option<crate::atoms::ask::fetch_artifact::Download>, String> {
     if let Some(source_sha) = pinned_release_sha {
         let download = crate::atoms::ask::fetch_artifact::download_pinned_engine_release_for_provider(
@@ -1213,6 +1232,7 @@ fn download_engine_release_for_preflight(
             source_sha,
             None,
             observation,
+            (source.provider == EngineReleaseProvider::GitHub).then_some(attempted_target),
         )?;
         return download
             .map(Some)
