@@ -75,12 +75,22 @@ fn execute_for_release_staging_inner(
         return Err(format!("fetch-artifact-source-policy-invalid policy={source_policy}"));
     }
     let xenia_artifact = source_policy == "artifact" && guest_artifact;
+    let stamp = (!xenia_artifact).then(crate::atoms::ask::collective_stamp::current_with_fire_seal);
+    if let Some(cause) = stamp.as_ref().and_then(|stamp| stamp.malformed_safe_modules()) {
+        return Err(cause.into());
+    }
+    let safe_pinned = stamp.as_ref().is_some_and(|stamp| stamp.member_mode(component) == "safe");
+    let artifact_acquisition = source_policy == "artifact" || safe_pinned;
+    let stamped_release_sha = stamp.as_ref().and_then(|stamp| stamp.target(component));
+    if let Some(stamp) = stamp.as_ref().filter(|_| safe_pinned && stamped_release_sha.is_none()) {
+        return Err(crate::bands::source_authority::safe_member_pin_blocker(stamp, component));
+    }
     let source_sha = args
         .get("source_build_sha")
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .unwrap_or("");
-    if source_policy != "artifact" && source_sha.is_empty() {
+    if !artifact_acquisition && source_sha.is_empty() {
         return Err("fetch-artifact-missing-source_build_sha".into());
     }
     let beam_refetch = args
@@ -94,14 +104,9 @@ fn execute_for_release_staging_inner(
     let destination = Path::new(required("destination")?);
     let installed_binary = Path::new(required("installed_binary")?);
 
-    if source_policy != "artifact" && !crate::atoms::ask::fetch_artifact::validate_source_sha(source_sha) {
+    if !artifact_acquisition && !crate::atoms::ask::fetch_artifact::validate_source_sha(source_sha) {
         return Err("fetch-artifact-source-sha-invalid".into());
     }
-    let stamped_release_sha = if source_policy == "artifact" && !xenia_artifact {
-        crate::atoms::ask::collective_stamp::target_sha(component)
-    } else {
-        None
-    };
     let explicit_pinned_release_sha = if source_policy == "artifact"
         && stamped_release_sha.is_none()
     {
@@ -118,7 +123,6 @@ fn execute_for_release_staging_inner(
         None
     };
     let pinned_release_sha = stamped_release_sha
-        .as_deref()
         .or(explicit_pinned_release_sha.as_deref())
         .map(str::to_owned);
 
@@ -222,10 +226,11 @@ fn execute_for_release_staging_inner(
             },
             source_sha: source_identity,
             artifact_path: installed_binary.to_path_buf(),
+            artifact_acquisition,
             module_artifact_exhaustion: None,
         });
     }
-    if source_policy == "developer" {
+    if source_policy == "developer" && !safe_pinned {
         let source_reference = args
             .get("source_reference")
             .and_then(Value::as_str)
@@ -234,7 +239,7 @@ fn execute_for_release_staging_inner(
             return Err("fetch-artifact-developer-source-not-main".into());
         }
     }
-    let mut release_fallback: Option<(String, String)> = (source_policy == "developer")
+    let mut release_fallback: Option<(String, String)> = (!artifact_acquisition)
         .then(|| ("developer-main".into(), "source://main".into()));
     let mut credential_state = "absent";
     let mut release_digest = None;
@@ -288,7 +293,7 @@ fn execute_for_release_staging_inner(
         release_digest = Some(download.manifest.sha256.clone());
         download.identity = identity.to_owned();
         native_download = Some(download);
-    } else if source_policy == "artifact" {
+    } else if artifact_acquisition {
         let config_path = crate::bands::source_authority::appliance_config_path();
         let certificate_path = crate::device_profile::device_profile_certificate_path();
         let source_receipt = crate::bands::source_authority::resolve_source(
@@ -315,7 +320,7 @@ fn execute_for_release_staging_inner(
             .resolution
             .as_ref()
             .ok_or("fetch-artifact-source-resolution-missing")?;
-        if resolution.source_policy != "artifact" {
+        if resolution.source_policy != "artifact" && !safe_pinned {
             return Err(format!(
                 "fetch-artifact-source-policy-mismatch component={component} configured={}",
                 resolution.source_policy
@@ -348,7 +353,7 @@ fn execute_for_release_staging_inner(
                 pinned_release_sha.as_deref(),
                 None,
                 installed_digest.as_deref(),
-            );
+            )?;
         if let Some((source_sha, desired)) = current_identity {
             let observed = installed_digest.as_deref().expect("current requires installed digest");
             crate::atoms::attest::fetch_artifact::attest(
@@ -363,7 +368,8 @@ fn execute_for_release_staging_inner(
                 },
                 source_sha,
                 artifact_path: installed_binary.to_path_buf(),
-            module_artifact_exhaustion: None,
+                artifact_acquisition,
+                module_artifact_exhaustion: None,
             });
         }
         crate::atoms::attest::ensure_engine_dir(receipt_dir)
@@ -469,6 +475,7 @@ fn execute_for_release_staging_inner(
                 },
                 source_sha: String::new(),
                 artifact_path: installed_binary.to_path_buf(),
+                artifact_acquisition,
                 module_artifact_exhaustion: Some(ModuleArtifactExhaustion {
                     receipt: validated_debt,
                 }),
@@ -476,7 +483,7 @@ fn execute_for_release_staging_inner(
         }
     }
     let release_known = release_digest.is_some();
-    let road = if source_policy == "artifact" {
+    let road = if artifact_acquisition {
         "artifact"
     } else {
         "clone"
@@ -506,7 +513,7 @@ fn execute_for_release_staging_inner(
     } else {
         "marker-mismatch-or-absent".into()
     };
-    if current && !beam_refetch && source_policy != "developer" {
+    if current && !beam_refetch && artifact_acquisition {
         let supplier = if release_digest.is_some() {
             "release"
         } else {
@@ -533,6 +540,7 @@ fn execute_for_release_staging_inner(
             },
             source_sha: effective_source_sha,
             artifact_path: installed_binary.to_path_buf(),
+            artifact_acquisition,
             module_artifact_exhaustion: None,
         });
     }
@@ -563,6 +571,7 @@ fn execute_for_release_staging_inner(
             },
             source_sha: effective_source_sha,
             artifact_path: installed_binary.to_path_buf(),
+            artifact_acquisition,
             module_artifact_exhaustion: None,
         });
     }
@@ -586,7 +595,7 @@ fn execute_for_release_staging_inner(
                 if let Some(artifact_url) =
                     crate::atoms::ask::fetch_artifact::auth_required_url(&error, &manifest_url)
                 {
-                    if source_policy == "artifact" {
+                    if artifact_acquisition {
                         return Err(error);
                     }
                     release_fallback = Some(("auth-required".into(), artifact_url));
@@ -687,7 +696,7 @@ fn execute_for_release_staging_inner(
         registry_download.ok_or("fetch-artifact-registry-download-missing")?
     };
     let invocation = invocation.ok_or("fetch-artifact-invocation-key-missing")?;
-    let checkout_free = source_policy == "artifact" && !xenia_artifact
+    let checkout_free = artifact_acquisition && !xenia_artifact
         && release_staging.is_some_and(|staging| staging.source_missing());
     if checkout_free && !crate::atoms::ask::nofollow_metadata(installed_binary)
         .is_ok_and(|metadata| metadata.is_file())
@@ -723,13 +732,14 @@ fn execute_for_release_staging_inner(
                 },
                 source_sha: effective_source_sha,
                 artifact_path: destination.to_path_buf(),
+                artifact_acquisition,
                 module_artifact_exhaustion: None,
             })
         }
         CompareOutcome::Different => {
             let supplier = if release_known {
                 "release"
-            } else if source_policy == "developer" {
+            } else if !artifact_acquisition {
                 "build"
             } else {
                 "artifact"
@@ -757,6 +767,7 @@ fn execute_for_release_staging_inner(
                 },
                 source_sha: effective_source_sha,
                 artifact_path: destination.to_path_buf(),
+                artifact_acquisition,
                 module_artifact_exhaustion: None,
             })
         }

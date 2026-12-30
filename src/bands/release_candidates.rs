@@ -426,10 +426,16 @@ fn attempt_member_release_candidate(
             };
         }
     };
-    if let Some(pinned) = pinned_release_sha {
-        candidates.retain(|candidate| {
-            candidate.tag_name == format!("sha-{pinned}")
-        });
+    let pinned_tag = pinned_release_sha.map(|pinned| match source.provider {
+        EngineReleaseProvider::Forgejo => format!("sha-{pinned}"),
+        EngineReleaseProvider::GitHub => crate::atoms::ask::fetch_artifact::pinned_github_release_tag(),
+    });
+    let pinned_tag_matches = |tag: &str| {
+        pinned_tag.as_deref() == Some(tag)
+            || (source.provider == EngineReleaseProvider::GitHub && tag == "latest")
+    };
+    if pinned_tag.is_some() {
+        candidates.retain(|candidate| pinned_tag_matches(&candidate.tag_name));
     }
     if candidates.is_empty() {
         let blocker = format!("release-flag-no-published-candidates provider={provider} url={target_url}");
@@ -476,7 +482,7 @@ fn attempt_member_release_candidate(
         };
         let target_sha = pinned_release_sha.unwrap_or(release.target_commitish.as_str());
         let tag_binding_valid = if let Some(pinned) = pinned_release_sha {
-            release.tag_name == format!("sha-{pinned}")
+            pinned_tag_matches(&release.tag_name)
                 && release.target_commitish == pinned
                 && flag.get("source_sha").and_then(Value::as_str) == Some(pinned)
                 && validate_source_sha(pinned)
@@ -702,8 +708,11 @@ pub(super) fn probe_engine_release_candidates(
     );
     let stamp = crate::atoms::ask::collective_stamp::current();
     let stamp_target = stamp.target(component).map(str::to_owned);
-    if stamp.member_mode(component) == "safe" && stamp_target.is_none() {
-        let signal = crate::bands::source_authority::safe_member_pin_blocker(&stamp, component);
+    let policy_blocker = stamp.malformed_safe_modules().map(str::to_owned).or_else(|| {
+        (stamp.member_mode(component) == "safe" && stamp_target.is_none())
+            .then(|| crate::bands::source_authority::safe_member_pin_blocker(&stamp, component))
+    });
+    if let Some(signal) = policy_blocker {
         return ReleaseCandidateProbe {
             download: None,
             selected_flag: None,
@@ -1170,11 +1179,15 @@ pub(crate) fn download_module_release_candidates(
     pinned_release_sha: Option<&str>,
     release_schema_base: Option<&str>,
     installed_digest: Option<&str>,
-) -> (
+) -> Result<(
     Option<crate::atoms::ask::fetch_artifact::Download>,
     Vec<Value>,
     Option<(String, String)>,
-) {
+), String> {
+    let stamp = crate::atoms::ask::collective_stamp::current();
+    if let Some(cause) = stamp.malformed_safe_modules() {
+        return Err(cause.into());
+    }
     let source_plan = crate::bands::source_authority::bridge_acquisition_plan(
         resolution,
         engine_source_root(),
@@ -1185,7 +1198,6 @@ pub(crate) fn download_module_release_candidates(
     let mut observation = None;
     if let (Some(installed), Some(candidate)) = (installed_digest, source_plan.candidates.first()) {
         if let Ok(source) = engine_release_source_for_candidate(candidate) {
-            let stamp = crate::atoms::ask::collective_stamp::current();
             let stamp_target = stamp.target(component);
             if stamp.member_mode(component) != "safe" || stamp_target.is_some() {
                 let pin = stamp_target.or(pinned_release_sha);
@@ -1194,7 +1206,7 @@ pub(crate) fn download_module_release_candidates(
                     asset_name, sidecar_name, profile, pin, release_schema_base,
                 ) {
                     if installed == seen.digest {
-                        return (None, Vec::new(), Some((seen.source_sha, seen.digest)));
+                        return Ok((None, Vec::new(), Some((seen.source_sha, seen.digest))));
                     }
                     observation = Some(seen);
                 }
@@ -1213,7 +1225,7 @@ pub(crate) fn download_module_release_candidates(
         None,
         observation.as_ref(),
     );
-    (probe.download, probe.receipts, None)
+    Ok((probe.download, probe.receipts, None))
 }
 
 fn download_engine_release_for_preflight(

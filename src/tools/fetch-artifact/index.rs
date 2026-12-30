@@ -47,6 +47,7 @@ pub(crate) struct FetchArtifactExecution {
     pub outcome: crate::OperationOutcome,
     pub source_sha: String,
     pub artifact_path: std::path::PathBuf,
+    pub artifact_acquisition: bool,
     pub module_artifact_exhaustion: Option<ModuleArtifactExhaustion>,
 }
 

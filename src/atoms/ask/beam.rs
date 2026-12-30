@@ -371,6 +371,9 @@ fn https_authority(url: &str) -> Option<&str> {
 
 pub(crate) fn resolve_slot(slot: &BeamLock) -> Result<ResolvedBeamLock, SlotResolutionError> {
     let stamp = crate::atoms::ask::collective_stamp::current();
+    if let Some(cause) = stamp.malformed_safe_modules() {
+        return Err(SlotResolutionError::new(cause, "absent"));
+    }
     let target = stamp.target("caduceus");
     if stamp.member_mode("caduceus") == "safe" && target.is_none() {
         return Err(SlotResolutionError::new(

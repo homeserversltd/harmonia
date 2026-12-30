@@ -643,7 +643,7 @@ pub(crate) fn read_pinned_member_release_flag(
             }
         };
         Ok(vec![ReleaseFlagCandidate {
-            tag_name: format!("sha-{pinned_source_sha}"),
+            tag_name: selected_tag,
             target_commitish: metadata.target_commitish,
             metadata_url,
             flag,

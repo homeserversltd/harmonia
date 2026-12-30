@@ -89,6 +89,12 @@ impl StampObservation {
         self.list_unreadable
     }
 
+    pub(crate) fn malformed_safe_modules(&self) -> Option<&'static str> {
+        self.list_unreadable().filter(|cause| {
+            matches!(*cause, "safe-modules-not-a-list" | "appliance-config-malformed")
+        })
+    }
+
     pub(crate) fn has_safe_member(&self) -> bool {
         self.declared_members.iter().any(|member| self.member_mode(member) == "safe")
     }
@@ -779,8 +785,13 @@ fn request(url: &str, max_bytes: usize) -> Result<HttpResponse, String> {
     let credential = match crate::atoms::forge_credential::resolve_for_url(&url) {
         crate::atoms::forge_credential::Outcome::Present { token, .. } => Some(token),
         crate::atoms::forge_credential::Outcome::Absent => None,
-        crate::atoms::forge_credential::Outcome::Err(_) => {
-            return Err("wukong-staff-forge-credential-unavailable".into())
+        crate::atoms::forge_credential::Outcome::Err(reason) => {
+            let signal = if reason == "forgejo-vault-permission-denied" {
+                "wukong-staff-forge-credential-permission-denied"
+            } else {
+                "wukong-staff-forge-credential-unavailable"
+            };
+            return Err(signal.into());
         }
     };
     let response = http::get(http::Request::read(&url, max_bytes), credential.as_deref())

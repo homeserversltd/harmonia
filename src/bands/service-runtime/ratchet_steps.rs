@@ -66,12 +66,14 @@ pub(crate) fn execute_routine_child_with_staging(
                 .get("source_policy")
                 .and_then(Value::as_str)
                 .unwrap_or("artifact");
-            let road = if source_policy == "artifact" {
+            let road = if execution.artifact_acquisition {
                 "artifact"
             } else {
                 "clone"
             };
-            let digest_supplier = if source_policy == "developer" || receipt_dir.join("fallback.json").is_file() {
+            let digest_supplier = if source_policy == "developer" && execution.artifact_acquisition {
+                "release"
+            } else if source_policy == "developer" || receipt_dir.join("fallback.json").is_file() {
                 "build"
             } else if source_policy == "artifact"
                 && (receipt_dir.join("module-release-candidates.json").is_file()

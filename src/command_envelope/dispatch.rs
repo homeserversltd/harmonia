@@ -23,8 +23,18 @@ fn toolbelt_payload() -> Result<Value, String> {
 }
 
 fn explain_payload() -> Result<Value, String> {
-    let cadence = crate::bands::stage_profile::read_device_update_cadence()?;
+    const ROOT_HINT: &str = "run as root (e.g. sudo harmonia explain)";
     let stamp = crate::atoms::ask::collective_stamp::current_with_fire_seal();
+    if let Some(cause) = stamp.malformed_safe_modules() {
+        return Err(format!("wukong-safe-modules-list-unreadable {cause}"));
+    }
+    let cadence = crate::bands::stage_profile::read_device_update_cadence().map_err(|error| {
+        if error.starts_with("appliance-config-read-failed ") && error.contains("Permission denied") {
+            format!("appliance-config-read-failed: Permission denied; {ROOT_HINT}")
+        } else {
+            error
+        }
+    })?;
     let mut data = json!({
         "schema": "harmonia.explain.v1", "ok": true, "name": "harmonia",
         "version": crate::VERSION, "compiled_component": crate::COMPILED_COMPONENT,
@@ -40,6 +50,18 @@ fn explain_payload() -> Result<Value, String> {
         "profiles": "homeserver,homesi,hometv", "homeconsole_identity": "homeconsole"
     });
     let object = data.as_object_mut().expect("object literal");
+    if stamp.signal == "wukong-staff-forge-credential-permission-denied" {
+        object.insert("privilege_hint".into(), json!(ROOT_HINT));
+    }
+    if let Some(cause) = stamp.list_unreadable() {
+        object.insert("wukong_safe_modules_list_unreadable".into(), json!(cause));
+    }
+    let unrecognized: Vec<_> = stamp.safe_modules.iter().filter(|member| {
+        member.as_str() == "hermes-agent" || !stamp.declared_members.contains(member)
+    }).collect();
+    if !unrecognized.is_empty() {
+        object.insert("wukong_safe_modules_unrecognized".into(), json!(unrecognized));
+    }
     for member in &stamp.declared_members {
         object.insert(format!("mode_{member}"), json!(stamp.member_mode(member)));
     }
@@ -48,6 +70,8 @@ fn explain_payload() -> Result<Value, String> {
         object.insert("wukong_fire_seal_status".into(), json!(seal.status));
         object.insert("wukong_fire_seal_band".into(), json!(seal.band.as_deref().unwrap_or("none")));
         object.insert("wukong_fire_seal_signal".into(), json!(seal.signal));
+        object.insert("wukong_fire_seal_source".into(), json!(seal.source.as_deref().unwrap_or("none")));
+        object.insert("wukong_fire_seal_issued".into(), json!(seal.issued.as_deref().unwrap_or("none")));
         let mut targets = stamp.declared_members.iter().filter_map(|member|
             stamp.target(member).map(|target| (member.clone(), target.to_owned())))
             .collect::<std::collections::BTreeMap<_, _>>();

@@ -27,6 +27,31 @@ pub enum Outcome {
     Err(String),
 }
 
+#[derive(Clone, Copy)]
+enum VaultError {
+    PermissionDenied,
+    Unavailable,
+}
+
+impl From<std::io::Error> for VaultError {
+    fn from(error: std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+impl VaultError {
+    fn outcome(self) -> Outcome {
+        let signal = match self {
+            Self::PermissionDenied => "forgejo-vault-permission-denied",
+            Self::Unavailable => "forgejo-vault-unavailable",
+        };
+        Outcome::Err(signal.into())
+    }
+}
+
 pub(crate) fn resolve_for_url(url: &str) -> Outcome {
     resolve_for_url_with_route(url, false)
 }
@@ -44,7 +69,7 @@ pub(crate) fn resolve_for_url_with_route(url: &str, own_forge: bool) -> Outcome 
             token: credential.token,
         },
         Ok(None) => Outcome::Absent,
-        Err(()) => Outcome::Err("forgejo-vault-unavailable".into()),
+        Err(error) => error.outcome(),
     }
 }
 
@@ -62,7 +87,7 @@ pub(crate) fn resolve_for_url_at(url: &str, path: &Path, estate_host: &str) -> O
                 token: credential.token,
             },
             Ok(None) => {},
-            Err(()) => return Outcome::Err("forgejo-vault-unavailable".into()),
+            Err(error) => return error.outcome(),
         }
     }
     resolve_path(path)
@@ -82,9 +107,10 @@ impl Drop for SecretBytes {
 }
 
 #[cfg(unix)]
-fn quiet_command(program: &str, args: &[&str]) -> bool {
-    Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null())
-        .stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+fn quiet_command(program: &str, args: &[&str]) -> Result<(), VaultError> {
+    let status = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null())
+        .stderr(Stdio::null()).status()?;
+    if status.success() { Ok(()) } else { Err(VaultError::Unavailable) }
 }
 
 #[cfg(unix)]
@@ -110,16 +136,17 @@ static SELECTION_LOCK: Mutex<()> = Mutex::new(());
 static SELECTION_ATTEMPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(unix)]
-fn regular_file_present(path: &Path) -> Result<bool, ()> {
+fn regular_file_present(path: &Path) -> Result<bool, VaultError> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Ok(meta) if meta.is_file() => Ok(true),
-        _ => Err(()),
+        Ok(_) => Err(VaultError::Unavailable),
+        Err(error) => Err(error.into()),
     }
 }
 
 #[cfg(unix)]
-fn resolve_own_vault_credential() -> Result<Option<Credential>, ()> {
+fn resolve_own_vault_credential() -> Result<Option<Credential>, VaultError> {
     for path in ["/vault/keyman/keyman", "/root/key/skeleton.key"] {
         if !regular_file_present(Path::new(path))? { return Ok(None); }
     }
@@ -127,10 +154,10 @@ fn resolve_own_vault_credential() -> Result<Option<Credential>, ()> {
 }
 
 #[cfg(not(unix))]
-fn resolve_own_vault_credential() -> Result<Option<Credential>, ()> { Ok(None) }
+fn resolve_own_vault_credential() -> Result<Option<Credential>, VaultError> { Ok(None) }
 
 #[cfg(unix)]
-fn resolve_vault_credential() -> Result<Option<Credential>, ()> {
+fn resolve_vault_credential() -> Result<Option<Credential>, VaultError> {
     for path in ["/vault/keyman/keyman", "/root/key/skeleton.key"] {
         if !regular_file_present(Path::new(path))? { return Ok(None); }
     }
@@ -146,7 +173,7 @@ fn resolve_vault_credential() -> Result<Option<Credential>, ()> {
     }
 
     // Serialize selection so concurrent callers cannot repeat the probe sequence.
-    let _guard = SELECTION_LOCK.lock().map_err(|_| ())?;
+    let _guard = SELECTION_LOCK.lock().map_err(|_| VaultError::Unavailable)?;
     match SLOT_SELECTION.get() {
         Some(SlotSelection::Selected(slot)) => read_vault_credential(slot),
         Some(SlotSelection::AllRejected) => Ok(None),
@@ -154,10 +181,10 @@ fn resolve_vault_credential() -> Result<Option<Credential>, ()> {
         None => {
             // A failed attempt remains fail-closed: retrying could repeat earlier probes.
             if SELECTION_ATTEMPTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                return Err(());
+                return Err(VaultError::Unavailable);
             }
             let (selection, selected_credential) = select_slot(&present)?;
-            SLOT_SELECTION.set(selection).map_err(|_| ())?;
+            SLOT_SELECTION.set(selection).map_err(|_| VaultError::Unavailable)?;
             match selection {
                 SlotSelection::Selected(_) => Ok(selected_credential),
                 SlotSelection::AllRejected => Ok(None),
@@ -168,27 +195,27 @@ fn resolve_vault_credential() -> Result<Option<Credential>, ()> {
 }
 
 #[cfg(unix)]
-fn first_readable(present: &[&'static str]) -> Result<Option<Credential>, ()> {
+fn first_readable(present: &[&'static str]) -> Result<Option<Credential>, VaultError> {
+    let mut failure = VaultError::Unavailable;
     for slot in present {
-        if let Ok(Some(credential)) = read_vault_credential(slot) {
-            return Ok(Some(credential));
+        match read_vault_credential(slot) {
+            Ok(Some(credential)) => return Ok(Some(credential)),
+            Err(VaultError::PermissionDenied) => failure = VaultError::PermissionDenied,
+            _ => {},
         }
     }
-    Err(())
+    Err(failure)
 }
 
 #[cfg(unix)]
-fn select_slot(present: &[&'static str]) -> Result<(SlotSelection, Option<Credential>), ()> {
+fn select_slot(present: &[&'static str]) -> Result<(SlotSelection, Option<Credential>), VaultError> {
     for &slot in present {
-        let credential = match read_vault_credential(slot) {
-            Ok(Some(credential)) => credential,
-            _ => return Err(()),
-        };
+        let credential = read_vault_credential(slot)?.ok_or(VaultError::Unavailable)?;
         // The probe's temporary token and curl configuration are zeroized on drop.
         let mut token = SecretBytes(credential.token.into_bytes());
-        match probe_forge(&token.0)? {
+        match probe_forge(&token.0).map_err(|_| VaultError::Unavailable)? {
             Probe::Accepted => {
-                let token = String::from_utf8(std::mem::take(&mut token.0)).map_err(|_| ())?;
+                let token = String::from_utf8(std::mem::take(&mut token.0)).map_err(|_| VaultError::Unavailable)?;
                 return Ok((SlotSelection::Selected(slot), Some(Credential {
                     username: credential.username, token,
                 })));
@@ -237,22 +264,22 @@ fn probe_forge(token: &[u8]) -> Result<Probe, ()> {
 }
 
 #[cfg(not(unix))]
-fn resolve_vault_credential() -> Result<Option<Credential>, ()> { Ok(None) }
+fn resolve_vault_credential() -> Result<Option<Credential>, VaultError> { Ok(None) }
 
 #[cfg(unix)]
-fn read_vault_credential(service: &str) -> Result<Option<Credential>, ()> {
-    if !FORGEJO_SLOTS.contains(&service) { return Err(()); }
+fn read_vault_credential(service: &str) -> Result<Option<Credential>, VaultError> {
+    if !FORGEJO_SLOTS.contains(&service) { return Err(VaultError::Unavailable); }
     let key_path = Path::new("/vault/.keys").join(format!("{service}.key"));
     if !regular_file_present(&key_path)? { return Ok(None); }
-    if !quiet_command("/vault/keyman/keyman", &["export", service]) { return Err(()); }
+    quiet_command("/vault/keyman/keyman", &["export", service])?;
     let exchange_path = Path::new("/mnt/keyexchange").join(service);
     let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(exchange_path).map_err(|_| ())?;
-    if !file.metadata().map_err(|_| ())?.is_file() { return Err(()); }
+        .open(exchange_path)?;
+    if !file.metadata()?.is_file() { return Err(VaultError::Unavailable); }
     let mut bytes = SecretBytes(Vec::with_capacity(1_048_577));
-    file.take(1_048_577).read_to_end(&mut bytes.0).map_err(|_| ())?;
-    if bytes.0.len() > 1_048_576 { return Err(()); }
-    let contents = std::str::from_utf8(&bytes.0).map_err(|_| ())?;
+    file.take(1_048_577).read_to_end(&mut bytes.0)?;
+    if bytes.0.len() > 1_048_576 { return Err(VaultError::Unavailable); }
+    let contents = std::str::from_utf8(&bytes.0).map_err(|_| VaultError::Unavailable)?;
     let field = |name: &str| contents.lines().find_map(|line| {
         let value = line.trim().strip_prefix(name)?.trim();
         let value = if value.starts_with('"') && value.ends_with('"') && value.len() >= 2 {
@@ -260,7 +287,7 @@ fn read_vault_credential(service: &str) -> Result<Option<Credential>, ()> {
         } else if value.starts_with('"') || value.ends_with('"') { return None; } else { value };
         (!value.is_empty()).then_some(value)
     });
-    let token = field("password=").ok_or(())?.to_owned();
+    let token = field("password=").ok_or(VaultError::Unavailable)?.to_owned();
     let username = field("username=").unwrap_or(DEFAULT_FORGEJO_USERNAME).to_owned();
     Ok(Some(Credential { username, token }))
 }
