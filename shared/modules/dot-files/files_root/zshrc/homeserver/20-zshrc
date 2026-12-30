@@ -173,6 +173,9 @@ zstyle '*' single-ignored show
 if [[ -x "$(command -v zoxide)" ]]; then
     eval "$(zoxide init zsh)"
 fi
+if [[ -f "$HOME/.atuin/bin/env" ]]; then
+    . "$HOME/.atuin/bin/env"
+fi
 if command -v atuin >/dev/null 2>&1; then
     eval "$(atuin init zsh)"
 fi
@@ -196,11 +199,6 @@ if [[ "$STARTUP_TIMER" == "true" ]]; then
     else
         echo "Shell startup time: ${STARTUP_TIME_S} seconds and ${STARTUP_TIME_MS} milliseconds"
     fi
-fi
-
-# Only source atuin env if it exists
-if [[ -f "$HOME/.atuin/bin/env" ]]; then
-    . "$HOME/.atuin/bin/env"
 fi
 
 if [ -f ~/.profile ]; then

@@ -2,9 +2,12 @@
 #editor
 alias nano='nano --smarthome --multibuffer --const --autoindent'
 
-alias fastfetch='fastfetch -c neofetch.jsonc'
-alias neofetch='fastfetch'
-alias fetch='fastfetch'
+if command -v fastfetch >/dev/null 2>&1; then
+    alias fastfetch='fastfetch -c neofetch.jsonc'
+    alias neofetch='fastfetch'
+    alias fetch='fastfetch'
+    alias clear='clear; fastfetch'
+fi
 
 # Edit this .rc file
 alias editrc='edit ~/.zshrc'
@@ -12,7 +15,6 @@ alias refresh='source ~/.zshrc'
 alias rr='refresh'
 
 #msc
-alias clear='clear; fastfetch'
 alias cls='clear'
 alias c='clear'
 #installation tech
