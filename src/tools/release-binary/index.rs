@@ -338,6 +338,11 @@ fn write_exhaustion_receipt(receipt_dir: &Path, value: &Value) -> Result<(), Str
 
 type ResolveBinary = fn(&str, &str) -> Result<(crate::atoms::ask::member_flag::Observation, Value), String>;
 
+struct ReleaseBinaryExecution {
+    outcome: crate::OperationOutcome,
+    module_artifact_exhaustion: Option<crate::tools::fetch_artifact::ModuleArtifactExhaustion>,
+}
+
 pub(crate) fn execute(
     args: &BTreeMap<String, Value>,
     receipt_dir: &Path,
@@ -348,7 +353,7 @@ pub(crate) fn execute(
     step_id: &str,
     resolve_binary: ResolveBinary,
 ) -> Result<crate::OperationOutcome, String> {
-    let (outcome, outputs) = execute_with_outputs(
+    let crate::bands::routine::RoutineChildExecution { outcome, outputs, .. } = execute_with_outputs(
         args, receipt_dir, apply, invocation, module_id, routine_id, step_id, resolve_binary,
     )?;
     let verified_current = outputs.get("verified_current").and_then(Value::as_bool) == Some(true);
@@ -378,10 +383,13 @@ pub(crate) fn execute_with_outputs(
     routine_id: Option<&str>,
     step_id: &str,
     resolve_binary: ResolveBinary,
-) -> Result<(crate::OperationOutcome, BTreeMap<String, Value>), String> {
+) -> Result<crate::bands::routine::RoutineChildExecution, String> {
     let mut receipt = None;
-    let outcome = execute_inner(args, receipt_dir, apply, invocation, module_id, routine_id, step_id, &mut receipt, resolve_binary)?;
-    project_outputs(args, outcome, receipt)
+    let execution = execute_inner(args, receipt_dir, apply, invocation, module_id, routine_id, step_id, &mut receipt, resolve_binary)?;
+    let (outcome, outputs) = project_outputs(args, execution.outcome, receipt)?;
+    Ok(crate::bands::routine::RoutineChildExecution {
+        outcome, outputs, module_artifact_exhaustion: execution.module_artifact_exhaustion,
+    })
 }
 
 pub(crate) fn project_outputs(
@@ -496,9 +504,12 @@ fn execute_inner(
     step_id: &str,
     receipt: &mut Option<Value>,
     resolve_binary: ResolveBinary,
-) -> Result<crate::OperationOutcome, String> {
+) -> Result<ReleaseBinaryExecution, String> {
     let (component, asset, path, mode, observed) = match prepare_target(args, receipt_dir, module_id, routine_id, step_id, receipt)? {
-        PreparedTarget::Skipped(outcome) => return Ok(outcome),
+        PreparedTarget::Skipped(outcome) => return Ok(ReleaseBinaryExecution {
+            outcome,
+            module_artifact_exhaustion: None,
+        }),
         PreparedTarget::Ready { component, asset, path, mode, observed } => (component, asset, path, mode, observed),
     };
     match args.get("service_user") {
@@ -537,6 +548,7 @@ fn execute_inner(
                 "release_evidence": release_evidence.clone(),
             });
             write_exhaustion_receipt(receipt_dir, &debt)?;
+            let validated_debt = crate::bands::module_artifact_debt::read_exhaustion_receipt(receipt_dir)?;
             capture_receipt(
                 receipt_dir,
                 receipt,
@@ -562,12 +574,17 @@ fn execute_inner(
                     "effect": null,
                 }),
             )?;
-            return Ok(crate::OperationOutcome {
-                ok: true,
-                changed: false,
-                skipped: true,
-                message: first_missing_signal,
-                command: None,
+            return Ok(ReleaseBinaryExecution {
+                outcome: crate::OperationOutcome {
+                    ok: true,
+                    changed: false,
+                    skipped: true,
+                    message: first_missing_signal,
+                    command: None,
+                },
+                module_artifact_exhaustion: Some(crate::tools::fetch_artifact::ModuleArtifactExhaustion {
+                    receipt: validated_debt,
+                }),
             });
         }
         return Err(format!(
@@ -644,12 +661,15 @@ fn execute_inner(
                 "effect": null,
             }),
         )?;
-        return Ok(crate::OperationOutcome {
-            ok: true,
-            changed: false,
-            skipped: true,
-            message: "release-binary-current".into(),
-            command: None,
+        return Ok(ReleaseBinaryExecution {
+            outcome: crate::OperationOutcome {
+                ok: true,
+                changed: false,
+                skipped: true,
+                message: "release-binary-current".into(),
+                command: None,
+            },
+            module_artifact_exhaustion: None,
         });
     }
 
@@ -682,12 +702,15 @@ fn execute_inner(
                 "effect": null,
             }),
         )?;
-        return Ok(crate::OperationOutcome {
-            ok: true,
-            changed: false,
-            skipped: true,
-            message: "release-binary-planned".into(),
-            command: None,
+        return Ok(ReleaseBinaryExecution {
+            outcome: crate::OperationOutcome {
+                ok: true,
+                changed: false,
+                skipped: true,
+                message: "release-binary-planned".into(),
+                command: None,
+            },
+            module_artifact_exhaustion: None,
         });
     }
 
@@ -746,15 +769,18 @@ fn execute_inner(
             "effect": placed.receipt,
         }),
     )?;
-    Ok(crate::OperationOutcome {
-        ok: true,
-        changed,
-        skipped: !changed,
-        message: if changed {
-            "release-binary-installed".into()
-        } else {
-            "release-binary-current".into()
+    Ok(ReleaseBinaryExecution {
+        outcome: crate::OperationOutcome {
+            ok: true,
+            changed,
+            skipped: !changed,
+            message: if changed {
+                "release-binary-installed".into()
+            } else {
+                "release-binary-current".into()
+            },
+            command: None,
         },
-        command: None,
+        module_artifact_exhaustion: None,
     })
 }

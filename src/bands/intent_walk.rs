@@ -351,8 +351,8 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                         let result = self.execute_routine_segment(
                             module_id, manifest, step, &prefix, &segment, band, &module_dir, &mut execution,
                         );
-                        let outcome = match result {
-                            Ok(outcome) => outcome,
+                        let routine_execution = match result {
+                            Ok(routine_execution) => routine_execution,
                             Err(error) => {
                                 if self.stop_on_stage_error {
                                     return Err(error);
@@ -366,7 +366,25 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                                 continue;
                             }
                         };
-                        if !outcome.ok {
+                        let exhaustion_debt = routine_execution.module_artifact_exhaustion;
+                        let outcome = routine_execution.outcome;
+                        if let Some(debt) = exhaustion_debt.as_ref() {
+                            let signal = debt
+                                .receipt
+                                .get("first_missing_signal")
+                                .and_then(Value::as_str)
+                                .unwrap_or("module-artifact-candidates-exhausted")
+                                .to_owned();
+                            execution.ok = false;
+                            execution.first_missing_signal.get_or_insert_with(|| signal.clone());
+                            execution.record_failure(
+                                ModuleExecution::failure_summary_for_signal(&signal),
+                                format!("signal={signal}"),
+                            );
+                            self.halted_modules.insert(module_id.clone());
+                            self.halt_origins.entry(module_id.clone()).or_insert_with(|| format!("{band:?}"));
+                            if self.state.first_missing_signal == "none" { self.state.first_missing_signal = signal; }
+                        } else if !outcome.ok {
                             let defer_module_halt = !per_step_isolation
                                 && step.on_failure == crate::tools::ladder::OnFailure::ContinueOptional;
                             let signal = format!("step_id={} defect={}", step.step_id, outcome.message);
@@ -387,25 +405,12 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                             }
                         }
                         if self.mode.is_software_apply() {
-                            if let Some(signal) = self.module_artifact_debt_signal(module_id) {
-                                execution.ok = false;
-                                execution.first_missing_signal.get_or_insert_with(|| signal.clone());
-                                execution.record_failure(
-                                    ModuleExecution::failure_summary_for_signal(&signal),
-                                    format!("signal={signal}"),
-                                );
-                                self.halted_modules.insert(module_id.clone());
-                                self.halt_origins.entry(module_id.clone()).or_insert_with(|| format!("{band:?}"));
-                                if self.state.first_missing_signal == "none" { self.state.first_missing_signal = signal; }
-                            }
                             let routine = self.routine_states.get(module_id).and_then(|states| states.get(&step.step_id))
                                 .ok_or_else(|| "routine-state-missing".to_string())?;
-                            let exhaustion_debt = routine.children.iter().find(|child|
-                                child.get("module_artifact_exhaustion_debt").and_then(Value::as_bool) == Some(true));
                             let binary_install_in_segment = segment.iter().any(|child| child.name == "binary-install");
-                            let known_good = if let Some(debt) = exhaustion_debt {
+                            let known_good = if let Some(debt) = exhaustion_debt.as_ref() {
                                 Some(serde_json::json!({"ok":false,"converged":false,"skipped":true,
-                                    "reason":"module-artifact-release-exhaustion","module_artifact_debt":debt.get("debt")}))
+                                    "reason":"module-artifact-release-exhaustion","module_artifact_debt":debt.receipt.clone()}))
                             } else if binary_install_in_segment {
                                 Some(band_boundary_ledger_gate_inner(
                                     &manifest.id, &module_dir.join(&step.step_id), routine, children,
@@ -734,21 +739,12 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
             })
     }
 
-    fn module_artifact_debt_signal(&self, module_id: &str) -> Option<String> {
-        self.routine_states.get(module_id).and_then(|routines| {
-            routines.values().flat_map(|routine| routine.children.iter()).find(|child|
-                child.get("module_artifact_exhaustion_debt").and_then(Value::as_bool) == Some(true))
-                .and_then(|child| child.pointer("/debt/first_missing_signal").and_then(Value::as_str))
-                .map(str::to_owned)
-        })
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn execute_routine_segment(
         &mut self, module_id: &str, manifest: &LadderManifest, step: &ValidatedStep,
         prefix: &[ProjectedRoutineChild], segment: &[ProjectedRoutineChild], band: Band,
         module_dir: &Path, execution: &mut ModuleExecution,
-    ) -> Result<OperationOutcome, String> {
+    ) -> Result<crate::bands::routine::RoutineExecution, String> {
         let state_map = self.routine_states.entry(module_id.to_owned()).or_default();
         let prior_stamps = state_map.get(&step.step_id).map_or(0, |routine| routine.stamps.len());
         execution.operation_count += 1;
@@ -756,14 +752,15 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
         let _config_lane = (band == Band::ConfigPropose).then(|| ConfigActiveLaneGuard::enter(
             self.active_lane.or_else(|| self.context.map(|context| context.face.as_str())),
         ));
-        let outcome = crate::bands::routine::execute_routine(
+        let routine_execution = crate::bands::routine::execute_routine(
             step, manifest, module_dir, self.mode.software_authorization(), self.profile.package_authority.as_ref(),
             self.mode.is_software_apply(), self.mode.invocation(), Some(state_map), band, prefix,
         )?;
+        let outcome = &routine_execution.outcome;
         let routine = self.routine_states.get(module_id).and_then(|states| states.get(&step.step_id))
             .ok_or_else(|| "routine-state-missing".to_string())?;
         execution.stamps.extend(routine.stamps.iter().skip(prior_stamps).cloned());
-        if !outcome.ok && execution.failure_summary.is_none() {
+        if !outcome.ok && routine_execution.module_artifact_exhaustion.is_none() && execution.failure_summary.is_none() {
             let failed = routine.children.iter().find(|receipt| {
                 receipt.get("ok").and_then(Value::as_bool) == Some(false)
                     && receipt.get("state").and_then(Value::as_str) != Some("blocked")
@@ -808,7 +805,7 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
             execution.record_placement(placement);
         }
         execution.changed |= outcome.changed;
-        Ok(outcome)
+        Ok(routine_execution)
     }
 }
 

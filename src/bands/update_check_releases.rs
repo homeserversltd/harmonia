@@ -1,4 +1,5 @@
 //! Release and source observations for the trace-free update check.
+use crate::atoms::ask::rfc3339;
 use crate::tools::ladder::{LadderManifest, ValidatedStep};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -25,6 +26,12 @@ fn allowed_url(url: &str, provider: ReleaseProvider) -> bool {
 }
 
 fn get(url: &str, limit: usize, provider: ReleaseProvider) -> Result<Vec<u8>, String> {
+    get_optional(url, limit, provider)?.ok_or_else(|| "update-check-release-unreachable".into())
+}
+
+// Curl appends exactly three status digits to the bounded in-memory response.
+// Only a completed HTTP 404 is absence; a network or body failure is not.
+fn get_optional(url: &str, limit: usize, provider: ReleaseProvider) -> Result<Option<Vec<u8>>, String> {
     if !allowed_url(url, provider) {
         return Err("update-check-release-url-invalid".into());
     }
@@ -37,7 +44,7 @@ fn get(url: &str, limit: usize, provider: ReleaseProvider) -> Result<Vec<u8>, St
         ReleaseProvider::GitHub => None,
     };
     let mut command = Command::new("/usr/bin/curl");
-    command.args(["--disable", "--silent", "--fail", "--globoff", "--connect-timeout", "5", "--max-time", "15", "--proto", "=https", "--proto-redir", "=https", "--user-agent", "harmonia-update-check"])
+    command.args(["--disable", "--silent", "--fail", "--globoff", "--connect-timeout", "5", "--max-time", "15", "--proto", "=https", "--proto-redir", "=https", "--user-agent", "harmonia-update-check", "--write-out", "%{http_code}"])
         .stdout(Stdio::piped()).stderr(Stdio::null());
     if matches!(provider, ReleaseProvider::GitHub) {
         command.args(["--location", "--max-redirs", "5"]);
@@ -57,15 +64,21 @@ fn get(url: &str, limit: usize, provider: ReleaseProvider) -> Result<Vec<u8>, St
     }
     let mut body = Vec::new();
     let read = child.stdout.take().ok_or("update-check-release-unreachable")?
-        .take((limit + 1) as u64).read_to_end(&mut body);
-    if read.is_err() || body.len() > limit {
+        .take((limit + 4) as u64).read_to_end(&mut body);
+    if read.is_err() || body.len() > limit + 3 {
         let _ = child.kill(); let _ = child.wait();
         return Err("update-check-release-output-unavailable".into());
     }
-    if !child.wait().map_err(|_| "update-check-release-unreachable")?.success() {
+    let exit = child.wait().map_err(|_| "update-check-release-unreachable")?;
+    if exit.code() == Some(22) && body == b"404" {
+        return Ok(None);
+    }
+    let payload_len = body.len().checked_sub(3).ok_or("update-check-release-unreachable")?;
+    if !exit.success() || body[payload_len] != b'2' {
         return Err("update-check-release-unreachable".into());
     }
-    Ok(body)
+    body.truncate(payload_len);
+    Ok(Some(body))
 }
 
 fn repository<'a>(kind: &str, locator: &'a str) -> Option<(ReleaseProvider, &'a str, &'a str)> {
@@ -102,7 +115,7 @@ fn collect_release_flags(
         let Ok(flag) = serde_json::from_slice::<Value>(&bytes) else { continue; };
         if crate::atoms::ask::member_flag::validate(&flag, target_sha, component, seat).is_err() { continue; }
         let Some(digest) = flag.get("sha256").and_then(Value::as_str).filter(|s| valid_hex(s, 64)) else { continue; };
-        let Some(time) = flag.get("flagged_at").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue; };
+        let Some(time) = flag.get("flagged_at").and_then(Value::as_str).filter(|s| rfc3339::order_key(s).is_some()) else { continue; };
         flags.push((time.to_owned(), target_sha.to_owned(), digest.to_owned()));
     }
     Ok(())
@@ -114,6 +127,7 @@ fn candidate_flags(
     repo: &str,
     component: &str,
     seat: &crate::atoms::ask::mint_seats::Seat,
+    sold_pin_profile: Option<&str>,
 ) -> Result<Vec<Flag>, String> {
     let mut flags = Vec::new();
     match provider {
@@ -130,11 +144,20 @@ fn candidate_flags(
         }
         ReleaseProvider::GitHub => {
             let url = format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/latest");
-            let release: Value = serde_json::from_slice(&get(&url, 4 * 1024 * 1024, provider)?).map_err(|_| "update-check-release-list-invalid")?;
+            let sku_release = if let Some(profile) = sold_pin_profile {
+                get_optional(&format!("{url}-{profile}"), 4 * 1024 * 1024, provider)?
+            } else {
+                None
+            };
+            let bytes = match sku_release {
+                Some(bytes) => bytes,
+                None => get(&url, 4 * 1024 * 1024, provider)?,
+            };
+            let release: Value = serde_json::from_slice(&bytes).map_err(|_| "update-check-release-list-invalid")?;
             collect_release_flags(&release, provider, component, seat, &mut flags)?;
         }
     }
-    flags.sort_by(|a, b| b.0.cmp(&a.0));
+    flags.sort_by(|a, b| rfc3339::order_key(&b.0).cmp(&rfc3339::order_key(&a.0)));
     Ok(flags)
 }
 
@@ -172,11 +195,12 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
     };
     let seat = crate::atoms::ask::mint_seats::Seat::load_optional(crate::atoms::ask::mint_seats::RELEASE_FLAG, None)
         .map_err(|_| "update-check-release-schema-unavailable")?;
+    let sold_pin_profile = pinned_sha.and_then(|_| crate::device_profile::own_sold_profile());
     let mut last_error = "update-check-source-unavailable".to_owned();
     let mut selected = None;
     for candidate in &source_resolution.candidates {
         let Some((provider, owner, repo)) = repository(&candidate.kind, &candidate.locator) else { continue; };
-        let flags = match candidate_flags(provider, owner, repo, component, &seat) {
+        let flags = match candidate_flags(provider, owner, repo, component, &seat, sold_pin_profile.as_deref()) {
             Ok(flags) => flags,
             Err(error) => { last_error = error; continue; }
         };

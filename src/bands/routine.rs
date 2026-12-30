@@ -6,6 +6,27 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub(crate) struct RoutineChildExecution {
+    pub(crate) outcome: OperationOutcome,
+    pub(crate) outputs: std::collections::BTreeMap<String, Value>,
+    pub(crate) module_artifact_exhaustion: Option<crate::tools::fetch_artifact::ModuleArtifactExhaustion>,
+}
+
+pub(crate) struct RoutineExecution {
+    pub(crate) outcome: OperationOutcome,
+    pub(crate) module_artifact_exhaustion: Option<crate::tools::fetch_artifact::ModuleArtifactExhaustion>,
+}
+
+fn routine_child_result(
+    result: Result<(OperationOutcome, std::collections::BTreeMap<String, Value>), String>,
+) -> Result<RoutineChildExecution, String> {
+    result.map(|(outcome, outputs)| RoutineChildExecution {
+        outcome,
+        outputs,
+        module_artifact_exhaustion: None,
+    })
+}
+
 pub(crate) fn execute_command_precondition(step: &ValidatedStep, precondition: &crate::tools::ladder::CommandPrecondition, manifest: &LadderManifest, module_dir: &Path) -> Result<OperationOutcome, String> {
     let argv: Vec<&str> = precondition.args.iter().map(String::as_str).collect();
     let result = crate::tools::command::capture_with_options(&precondition.program, &argv, crate::tools::command::CaptureOptions::new().cwd(precondition.cwd.as_deref()).timeout_secs(precondition.timeout_secs.unwrap_or(crate::tools::command::DEFAULT_TIMEOUT_SECS)));
@@ -25,13 +46,7 @@ fn execute_routine_tool(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     routine_id: Option<&str>,
     release_staging: Option<&crate::tools::fetch_artifact::ReleaseStagingRoot>,
-) -> Result<
-    (
-        OperationOutcome,
-        std::collections::BTreeMap<String, serde_json::Value>,
-    ),
-    String,
-> {
+) -> Result<RoutineChildExecution, String> {
     if tool == "files" && requested_permutation == Some("managed-files") {
         let step = ValidatedStep {
             step_id: "managed-files".into(),
@@ -54,7 +69,11 @@ fn execute_routine_tool(
             "truthful_changed".to_string(),
             Value::Bool(execution.truthful_changed),
         )]);
-        return Ok((outcome, outputs));
+        return Ok(RoutineChildExecution {
+            outcome,
+            outputs,
+            module_artifact_exhaustion: None,
+        });
     }
     if tool == "files" && requested_permutation == Some("compile-fragments") {
         let step = ValidatedStep {
@@ -66,7 +85,11 @@ fn execute_routine_tool(
         };
         let outcome =
             crate::bands::managed_files::compile_fragments_step(&step, manifest, receipt_dir, apply, invocation)?;
-        return Ok((outcome, BTreeMap::new()));
+        return Ok(RoutineChildExecution {
+            outcome,
+            outputs: BTreeMap::new(),
+            module_artifact_exhaustion: None,
+        });
     }
     match tool {
         "hermes-maintenance" if requested_permutation == Some("converge") => {
@@ -84,10 +107,14 @@ fn execute_routine_tool(
                 software_authorization.filter(|_| authorized_apply),
                 invocation.filter(|_| authorized_apply),
             )?;
-            Ok((outcome, outputs))
+            Ok(RoutineChildExecution {
+                outcome,
+                outputs,
+                module_artifact_exhaustion: None,
+            })
         }
 
-        "pull-repo" => crate::bands::service_runtime::source_steps::execute_routine_child(
+        "pull-repo" => routine_child_result(crate::bands::service_runtime::source_steps::execute_routine_child(
             "pull-repo",
             requested_permutation,
             args,
@@ -96,7 +123,7 @@ fn execute_routine_tool(
             apply,
             invocation,
             release_staging,
-        ),
+        )),
         "fetch-artifact" => crate::bands::service_runtime::ratchet_steps::execute_routine_child_with_staging(
             "fetch-artifact",
             requested_permutation,
@@ -128,7 +155,7 @@ fn execute_routine_tool(
             apply,
             invocation,
         ),
-        "place-file" | "backfill-file" => crate::bands::managed_files::routine_child::execute_routine_child(
+        "place-file" | "backfill-file" => routine_child_result(crate::bands::managed_files::routine_child::execute_routine_child(
             step_id,
             tool,
             requested_permutation,
@@ -138,7 +165,7 @@ fn execute_routine_tool(
             apply,
             invocation.filter(|_| apply),
             release_staging.is_some(),
-        ),
+        )),
         "check-health" | "systemd" => {
             let mut dispatch_args = args.clone();
             if tool == "systemd" && requested_permutation.is_some_and(|name| name.starts_with("user-")) {
@@ -146,7 +173,7 @@ fn execute_routine_tool(
                     dispatch_args.insert("target_user".into(), Value::String(user.into()));
                 }
             }
-            crate::bands::service_runtime::service_steps::execute_routine_child(
+            routine_child_result(crate::bands::service_runtime::service_steps::execute_routine_child(
                 tool,
                 requested_permutation,
                 &dispatch_args,
@@ -154,14 +181,14 @@ fn execute_routine_tool(
                 receipt_dir,
                 apply,
                 invocation,
-            )
+            ))
         }
-        "xenia-runtime" => crate::bands::service_runtime::xenia::execute_routine_child(
+        "xenia-runtime" => routine_child_result(crate::bands::service_runtime::xenia::execute_routine_child(
             requested_permutation.unwrap_or(""),
             args,
             apply,
             invocation,
-        ),
+        )),
         "service-runtime" => Err("service-runtime-execution-removed".into()),
         _ => Err(format!("routine-tool-not-summonable-{tool}")),
     }
@@ -562,7 +589,7 @@ pub(crate) fn execute_routine(
     mut states: Option<&mut BTreeMap<String, crate::ModuleWalkState>>,
     band: crate::bands::Band,
     projected_children: &[ProjectedRoutineChild],
-) -> Result<OperationOutcome, String> {
+) -> Result<RoutineExecution, String> {
     let source = manifest
         .ladder
         .iter()
@@ -618,6 +645,7 @@ pub(crate) fn execute_routine(
             .entry("managed-files.truthful_changed".into())
             .or_insert(Value::Bool(false));
     }
+    let mut module_artifact_exhaustion = None;
     for child in projected_children {
         if !local && child.band != band {
             continue;
@@ -759,42 +787,23 @@ pub(crate) fn execute_routine(
                     |error| Err(error),
                 )
             }) {
-                Ok((outcome, outputs)) => {
-                    let advertised_exhaustion = matches!(child.tool.as_str(), "fetch-artifact" | "release-binary")
-                        && outcome
-                            .message
-                            .starts_with("module-artifact-candidates-exhausted");
-                    let exhaustion = if advertised_exhaustion {
-                        crate::bands::module_artifact_debt::read_exhaustion_receipt(&child_dir).ok()
-                    } else {
-                        None
-                    };
-                    if advertised_exhaustion && exhaustion.is_none() {
-                        let signal = routine_failure_signal(
-                            manifest,
-                            source,
-                            child,
-                            "module-artifact-exhaustion-receipt-invalid",
-                        );
-                        state.ok = false;
-                        state.first_missing_signal.get_or_insert(signal.clone());
-                        state.blocked_by = Some(child.name.clone());
-                        (
-                            "failed",
-                            false,
-                            false,
-                            BTreeMap::new(),
-                            json!({"message":signal}),
-                        )
-                    } else if let Some(debt) = exhaustion {
+                Ok(RoutineChildExecution {
+                    outcome,
+                    outputs,
+                    module_artifact_exhaustion: exhaustion,
+                }) => {
+                    if let Some(debt) = exhaustion {
                         let signal = debt
+                            .receipt
                             .get("first_missing_signal")
                             .and_then(Value::as_str)
                             .unwrap_or("module-artifact-candidates-exhausted")
                             .to_owned();
+                        state.ok = false;
                         state.blocked_by = Some(child.name.clone());
                         state.first_missing_signal.get_or_insert(signal.clone());
                         state.changed |= outcome.changed;
+                        module_artifact_exhaustion = Some(debt.clone());
                         (
                             "debt",
                             false,
@@ -805,7 +814,7 @@ pub(crate) fn execute_routine(
                                 "message": outcome.message,
                                 "module_artifact_exhaustion_debt": true,
                                 "first_missing_signal": signal,
-                                "debt": debt,
+                                "debt": debt.receipt,
                             }),
                         )
                     } else if child.tool == "hermes-maintenance"
@@ -1075,14 +1084,17 @@ pub(crate) fn execute_routine(
         &module_dir.join(format!("{}.routine.json", source.step_id)),
         &aggregate,
     )?;
-    Ok(OperationOutcome {
-        ok: state.ok,
-        changed: state.changed,
-        skipped: !apply,
-        message: state
-            .first_missing_signal
-            .clone()
-            .unwrap_or_else(|| "routine-complete".into()),
-        command: None,
+    Ok(RoutineExecution {
+        outcome: OperationOutcome {
+            ok: state.ok,
+            changed: state.changed,
+            skipped: !apply,
+            message: state
+                .first_missing_signal
+                .clone()
+                .unwrap_or_else(|| "routine-complete".into()),
+            command: None,
+        },
+        module_artifact_exhaustion,
     })
 }

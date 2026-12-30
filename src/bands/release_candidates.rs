@@ -470,6 +470,7 @@ fn attempt_member_release_candidate(
         let target_sha = pinned_release_sha.unwrap_or(release.target_commitish.as_str());
         let tag_binding_valid = if let Some(pinned) = pinned_release_sha {
             release.tag_name == format!("sha-{pinned}")
+                && release.target_commitish == pinned
                 && flag.get("source_sha").and_then(Value::as_str) == Some(pinned)
                 && validate_source_sha(pinned)
         } else if source.provider == EngineReleaseProvider::Forgejo {
@@ -508,12 +509,12 @@ fn attempt_member_release_candidate(
         right_flag
             .get("flagged_at")
             .and_then(Value::as_str)
-            .unwrap_or("")
+            .and_then(crate::atoms::ask::rfc3339::order_key)
             .cmp(
-                left_flag
+                &left_flag
                     .get("flagged_at")
                     .and_then(Value::as_str)
-                    .unwrap_or(""),
+                    .and_then(crate::atoms::ask::rfc3339::order_key),
             )
             .then_with(|| right_release.tag_name.cmp(&left_release.tag_name))
     });

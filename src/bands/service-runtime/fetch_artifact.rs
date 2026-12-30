@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crate::atoms::envelope::CompareOutcome;
 use crate::tools::fetch_artifact::{
-    place_verified_download, stamp_observe_only, FetchArtifactExecution, ReleaseStagingRoot,
-    TransientReleaseStage,
+    place_verified_download, stamp_observe_only, FetchArtifactExecution, ModuleArtifactExhaustion,
+    ReleaseStagingRoot, TransientReleaseStage,
 };
 
 fn valid_sha256(value: &str) -> bool {
@@ -18,34 +18,6 @@ fn same_source_sha(left: &str, right: &str) -> bool {
         .eq_ignore_ascii_case(right.strip_prefix("sha-").unwrap_or(right))
 }
 
-pub(crate) fn execute(
-    args: &BTreeMap<String, Value>,
-    receipt_dir: &Path,
-    apply: bool,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<crate::OperationOutcome, String> {
-    execute_with_provenance(args, receipt_dir, apply, invocation).map(|result| result.outcome)
-}
-
-pub(crate) fn execute_with_provenance(
-    args: &BTreeMap<String, Value>,
-    receipt_dir: &Path,
-    apply: bool,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<FetchArtifactExecution, String> {
-    execute_with_module_provenance(args, receipt_dir, apply, invocation, None, None, false)
-}
-
-pub(crate) fn execute_with_provenance_for_module(
-    args: &BTreeMap<String, Value>,
-    receipt_dir: &Path,
-    apply: bool,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    module_id: &str,
-) -> Result<FetchArtifactExecution, String> {
-    execute_with_module_provenance(args, receipt_dir, apply, invocation, Some(module_id), None, false)
-}
-
 pub(crate) fn execute_for_release_staging(
     args: &BTreeMap<String, Value>,
     receipt_dir: &Path,
@@ -55,15 +27,15 @@ pub(crate) fn execute_for_release_staging(
     staging: Option<&ReleaseStagingRoot>,
     guest_artifact: bool,
 ) -> Result<FetchArtifactExecution, String> {
-    execute_with_module_provenance(args, receipt_dir, apply, invocation, Some(module_id), staging, guest_artifact)
+    execute_for_release_staging_inner(args, receipt_dir, apply, invocation, module_id, staging, guest_artifact)
 }
 
-fn execute_with_module_provenance(
+fn execute_for_release_staging_inner(
     args: &BTreeMap<String, Value>,
     receipt_dir: &Path,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    module_id: Option<&str>,
+    module_id: &str,
     release_staging: Option<&ReleaseStagingRoot>,
     guest_artifact: bool,
 ) -> Result<FetchArtifactExecution, String> {
@@ -92,11 +64,14 @@ fn execute_with_module_provenance(
                 "native-release-auto"
             }
         });
-    let source_policy = args
-        .get("source_policy")
-        .and_then(Value::as_str)
-        .unwrap_or("artifact");
-    if !matches!(source_policy, "artifact" | "developer" | "source") {
+    let source_policy = match args.get("source_policy") {
+        None | Some(Value::Null) => "artifact",
+        Some(Value::String(policy)) => policy.as_str(),
+        Some(_) => {
+            return Err("fetch-artifact-source-policy-invalid policy=non-string".into());
+        }
+    };
+    if !matches!(source_policy, "artifact" | "developer") {
         return Err(format!("fetch-artifact-source-policy-invalid policy={source_policy}"));
     }
     let xenia_artifact = source_policy == "artifact" && guest_artifact;
@@ -247,6 +222,7 @@ fn execute_with_module_provenance(
             },
             source_sha: source_identity,
             artifact_path: installed_binary.to_path_buf(),
+            module_artifact_exhaustion: None,
         });
     }
     if source_policy == "developer" {
@@ -321,7 +297,7 @@ fn execute_with_module_provenance(
                 profile_path: &certificate_path,
             },
             component,
-            module_id.unwrap_or(component),
+            module_id,
             "module-release-artifact",
             None,
             None,
@@ -387,6 +363,7 @@ fn execute_with_module_provenance(
                 },
                 source_sha,
                 artifact_path: installed_binary.to_path_buf(),
+            module_artifact_exhaustion: None,
             });
         }
         crate::atoms::attest::ensure_engine_dir(receipt_dir)
@@ -395,7 +372,7 @@ fn execute_with_module_provenance(
             &receipt_dir.join("module-release-candidates.json"),
             &serde_json::json!({
                 "schema": "harmonia.module_release_candidates.v1",
-                "module_id": module_id.unwrap_or(component),
+                "module_id": module_id,
                 "component": component,
                 "candidate_count": candidate_receipts.len(),
                 "candidates": candidate_receipts,
@@ -425,13 +402,13 @@ fn execute_with_module_provenance(
                 .map_or(0, Vec::len);
             let exhaustion_signal = format!(
                 "module-artifact-candidates-exhausted module={} component={} candidate_count={candidate_count}",
-                module_id.unwrap_or(component),
+                module_id,
                 component
             );
             if candidate_count == 0 {
                 return Err(format!(
                     "module-artifact-release-candidates-absent module={} component={}",
-                    module_id.unwrap_or(component),
+                    module_id,
                     component
                 ));
             }
@@ -456,7 +433,7 @@ fn execute_with_module_provenance(
             let debt = serde_json::json!({
                 "schema": "harmonia.module_artifact_exhaustion.v1",
                 "ok": false,
-                "module_id": module_id.unwrap_or(component),
+                "module_id": module_id,
                 "component": component,
                 "routine_id": routine_id,
                 "step_id": "fetch-artifact",
@@ -472,6 +449,7 @@ fn execute_with_module_provenance(
                 &debt,
             )
             .map_err(|error| format!("fetch-artifact-exhaustion-receipt-write: {error}"))?;
+            let validated_debt = crate::bands::module_artifact_debt::read_exhaustion_receipt(receipt_dir)?;
             crate::atoms::attest::fetch_artifact::attest(
                 &receipt_dir.join("harmonia-atoms.log"),
                 true,
@@ -491,62 +469,10 @@ fn execute_with_module_provenance(
                 },
                 source_sha: String::new(),
                 artifact_path: installed_binary.to_path_buf(),
+                module_artifact_exhaustion: Some(ModuleArtifactExhaustion {
+                    receipt: validated_debt,
+                }),
             });
-        }
-    } else if source_policy == "source" && native_release {
-        let tag = args
-            .get("release_tag")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| source_sha.to_owned());
-        let api_root = args
-            .get("api_root")
-            .and_then(Value::as_str)
-            .unwrap_or("https://git.home.arpa/api/v1");
-        credential_state = crate::atoms::ask::fetch_artifact::credential_state_for_url(api_root)?;
-        match crate::atoms::ask::fetch_artifact::probe_release_digest(
-            artifact_name,
-            release_repo,
-            &tag,
-            api_root,
-            release_asset_name.as_deref(),
-            release_sidecar_name.as_deref(),
-            source_sha,
-        ) {
-            Ok(digest) => release_digest = digest,
-            Err(error) if crate::atoms::ask::fetch_artifact::is_http_status(&error, "404") => {
-                release_fallback = Some((
-                    "release-miss".into(),
-                    crate::atoms::ask::fetch_artifact::release_metadata_url(
-                        api_root,
-                        release_repo,
-                        &tag,
-                    ),
-                ));
-            }
-            Err(error)
-                if crate::atoms::ask::fetch_artifact::auth_required_url(
-                    &error,
-                    &crate::atoms::ask::fetch_artifact::release_metadata_url(
-                        api_root,
-                        release_repo,
-                        &tag,
-                    ),
-                )
-                .is_some() =>
-            {
-                let url = crate::atoms::ask::fetch_artifact::release_metadata_url(
-                    api_root,
-                    release_repo,
-                    &tag,
-                );
-                release_fallback = Some((
-                    "auth-required".into(),
-                    crate::atoms::ask::fetch_artifact::auth_required_url(&error, &url)
-                        .unwrap_or(url),
-                ));
-            }
-            Err(error) => return Err(error),
         }
     }
     let release_known = release_digest.is_some();
@@ -607,6 +533,7 @@ fn execute_with_module_provenance(
             },
             source_sha: effective_source_sha,
             artifact_path: installed_binary.to_path_buf(),
+            module_artifact_exhaustion: None,
         });
     }
     if current && beam_refetch && apply {
@@ -636,24 +563,8 @@ fn execute_with_module_provenance(
             },
             source_sha: effective_source_sha,
             artifact_path: installed_binary.to_path_buf(),
+            module_artifact_exhaustion: None,
         });
-    }
-    if source_policy == "source" && native_release && release_fallback.is_none() {
-        let tag = args.get("release_tag").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| source_sha.to_owned());
-        let api_root = args.get("api_root").and_then(Value::as_str).unwrap_or("https://git.home.arpa/api/v1");
-        native_download = crate::atoms::ask::fetch_artifact::download_release(
-            component, artifact_name, source_dir.unwrap_or(Path::new("")), release_repo,
-            (!tag.is_empty()).then_some(tag.as_str()), api_root, release_asset_name.as_deref(),
-            release_sidecar_name.as_deref(), identity, source_sha,
-        )?;
-        if let (Some(expected), Some(download)) = (release_digest.as_deref(), native_download.as_ref()) {
-            if download.manifest.sha256 != expected {
-                return Err("fetch-artifact-release-digest-changed-after-observation".into());
-            }
-        }
-        if native_download.is_none() {
-            release_fallback = Some(("release-miss".into(), crate::atoms::ask::fetch_artifact::release_metadata_url(api_root, release_repo, &tag)));
-        }
     }
     let registry_download = if native_download.is_none() && release_fallback.is_none() {
         let registry_artifact_name = release_asset_name.as_deref().unwrap_or(artifact_name);
@@ -707,9 +618,6 @@ fn execute_with_module_provenance(
             &effective_source_sha,
         )?;
         let mut environment = environment;
-        if source_policy == "source" {
-            environment.push(("CARTRIDGE_SOURCE_SHA".into(), effective_source_sha.clone()));
-        }
         let mut fallback_receipt = serde_json::json!({
             "schema": "harmonia.fetch-artifact.fallback.v1",
             "fallback_reason": fallback_reason,
@@ -815,12 +723,13 @@ fn execute_with_module_provenance(
                 },
                 source_sha: effective_source_sha,
                 artifact_path: destination.to_path_buf(),
+                module_artifact_exhaustion: None,
             })
         }
         CompareOutcome::Different => {
             let supplier = if release_known {
                 "release"
-            } else if matches!(source_policy, "source" | "developer") {
+            } else if source_policy == "developer" {
                 "build"
             } else {
                 "artifact"
@@ -848,6 +757,7 @@ fn execute_with_module_provenance(
                 },
                 source_sha: effective_source_sha,
                 artifact_path: destination.to_path_buf(),
+                module_artifact_exhaustion: None,
             })
         }
         other => Err(format!("fetch-artifact-envelope-unexpected-outcome: {other:?}")),

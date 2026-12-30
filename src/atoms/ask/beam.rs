@@ -73,20 +73,6 @@ impl SlotResolutionError {
         }
     }
 }
-#[derive(Debug, Clone, Deserialize)]
-struct ReleaseFlag {
-    schema: String,
-    component: String,
-    source_sha: String,
-    env_sha: String,
-    sha256: String,
-    flagged_at: String,
-    pipeline_url: String,
-    #[serde(default)]
-    // Wire compatibility: release.flag may carry this additional field.
-    #[allow(dead_code)]
-    rustc_version: Option<String>,
-}
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct MintedFrom {
     pub harmonia_sha: String,
@@ -357,6 +343,7 @@ fn fetch_flag(
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 struct ForgejoRelease {
+    id: u64,
     tag_name: String,
     #[serde(default)]
     target_commitish: Option<String>,
@@ -454,7 +441,7 @@ fn resolve_slot_with_credential_source_and_target(
                 SlotResolutionError::new("beam-flag-unresolvable", credential_state)
             })?)
             .map_err(|_| SlotResolutionError::new("beam-flag-unresolvable", credential_state))?;
-            if release.tag_name == tag {
+            if release.tag_name == tag && release.target_commitish.as_deref() == Some(source_sha) {
                 releases.push(release);
             }
         }
@@ -494,11 +481,12 @@ fn resolve_slot_with_credential_source_and_target(
             }
         }
     }
-    releases.sort_by(|left, right| right.created_at.cmp(&left.created_at));
-    if let Some(source_sha) = pinned_release_sha {
-        releases.retain(|release| release.tag_name == format!("sha-{source_sha}"));
-    }
-    let mut selected = None;
+    releases.sort_by(|left, right| {
+        super::rfc3339::order_key(&right.created_at)
+            .cmp(&super::rfc3339::order_key(&left.created_at))
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    let mut selected: Option<(String, String, String)> = None;
     let mut malformed_flags = 0;
     for release in releases.into_iter().take(20) {
         let Some(asset) = release
@@ -534,39 +522,42 @@ fn resolve_slot_with_credential_source_and_target(
                 malformed_flags,
             ));
         }
-        let flag: ReleaseFlag =
-            serde_json::from_slice(&std::fs::read(&flag_path).map_err(|_| {
-                SlotResolutionError::with_malformed_flags(
-                    "beam-flag-unresolvable",
-                    credential_state,
-                    malformed_flags,
-                )
-            })?)
-            .map_err(|_| {
-                SlotResolutionError::with_malformed_flags(
-                    "beam-flag-unresolvable",
-                    credential_state,
-                    malformed_flags,
-                )
-            })?;
-        let source_sha = crate::tools::git_artifact::source_sha_from_release_tag(&release.tag_name)
-            .expect("release tags were filtered above");
-        if flag.schema != "estate.release-flag.v1"
-            || flag.component != component.as_str()
-            || flag.source_sha != source_sha
-            || !hex_len(&flag.env_sha, 64)
-            || !hex_len(&flag.sha256, 64)
-            || flag.flagged_at.trim().is_empty()
-            || flag.pipeline_url.trim().is_empty()
+        let bytes = std::fs::read(&flag_path).map_err(|_| {
+            let _ = crate::atoms::attest::scratch_remove_tree(&dir);
+            SlotResolutionError::with_malformed_flags(
+                "beam-flag-unresolvable", credential_state, malformed_flags,
+            )
+        })?;
+        let Ok(flag) = serde_json::from_slice::<Value>(&bytes) else {
+            malformed_flags += 1;
+            continue;
+        };
+        let seat = super::mint_seats::at_start().release_flag.as_ref().map_err(|_| {
+            let _ = crate::atoms::attest::scratch_remove_tree(&dir);
+            SlotResolutionError::with_malformed_flags(
+                "beam-flag-unresolvable", credential_state, malformed_flags,
+            )
+        })?;
+        let Some(source_sha) = release.target_commitish.as_deref() else {
+            continue;
+        };
+        if super::member_flag::validate(&flag, source_sha, component, seat).is_err()
+            || !flag.get("sha256").and_then(Value::as_str).is_some_and(|sha| lower_hex_len(sha, 64))
+            || !flag.get("pipeline_url").and_then(Value::as_str).is_some_and(|url| !url.trim().is_empty())
         {
             malformed_flags += 1;
             continue;
         }
-        if selected
-            .as_ref()
-            .is_none_or(|(_, at, _)| flag.flagged_at > *at)
-        {
-            selected = Some((source_sha.to_owned(), flag.flagged_at, flag.env_sha));
+        let Some((flagged_at, env_sha)) = flag.get("flagged_at").and_then(Value::as_str)
+            .zip(flag.get("env_sha").and_then(Value::as_str).filter(|sha| lower_hex_len(sha, 64)))
+        else {
+            malformed_flags += 1;
+            continue;
+        };
+        if selected.as_ref().is_none_or(|(_, at, _)| {
+            super::rfc3339::order_key(flagged_at) > super::rfc3339::order_key(at)
+        }) {
+            selected = Some((source_sha.to_owned(), flagged_at.to_owned(), env_sha.to_owned()));
         }
     }
     let _ = crate::atoms::attest::scratch_remove_tree(&dir);

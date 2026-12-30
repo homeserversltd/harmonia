@@ -29,6 +29,7 @@ pub(crate) mod beam;
 pub(crate) mod member_flag;
 #[path = "collective_stamp.rs"]
 pub(crate) mod collective_stamp;
+pub(crate) mod rfc3339;
 #[path = "caduceus_door.rs"]
 pub(crate) mod caduceus_door;
 pub(crate) mod caduceus_http;

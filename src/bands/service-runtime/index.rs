@@ -275,7 +275,7 @@ pub(crate) fn execute_release_binary(
             super::member_flag::resolve_binary_component,
         );
     }
-    let (outcome, outputs) = execute_release_binary_with_outputs(args, receipt_dir, apply, invocation, module_id, routine_id, step_id)?;
+    let crate::bands::routine::RoutineChildExecution { outcome, outputs, .. } = execute_release_binary_with_outputs(args, receipt_dir, apply, invocation, module_id, routine_id, step_id)?;
     let verified_current = outputs.get("verified_current").and_then(Value::as_bool) == Some(true);
     let committed = apply && outcome.ok && (!outcome.skipped || verified_current);
     let value = json!({
@@ -294,7 +294,7 @@ pub(crate) fn execute_release_binary_with_outputs(
     args: &BTreeMap<String, Value>, receipt_dir: &Path, apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>, module_id: &str,
     routine_id: Option<&str>, step_id: &str,
-) -> Result<(crate::OperationOutcome, BTreeMap<String, Value>), String> {
+) -> Result<crate::bands::routine::RoutineChildExecution, String> {
     if !is_external_archive(args) {
         return crate::tools::release_binary::execute_with_outputs(
             args, receipt_dir, apply, invocation, module_id, routine_id, step_id,
@@ -327,5 +327,6 @@ pub(crate) fn execute_release_binary_with_outputs(
             }
         }
     };
-    crate::tools::release_binary::project_outputs(args, outcome, receipt)
+    let (outcome, outputs) = crate::tools::release_binary::project_outputs(args, outcome, receipt)?;
+    Ok(crate::bands::routine::RoutineChildExecution { outcome, outputs, module_artifact_exhaustion: None })
 }

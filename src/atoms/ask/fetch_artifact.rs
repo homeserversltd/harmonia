@@ -365,12 +365,6 @@ fn release_api(r: &ReleaseRequest) -> String {
         b.to_string()
     }
 }
-fn lookup_release_metadata(
-    r: &ReleaseRequest,
-    tag: &str,
-) -> Result<Option<ReleaseMetadata>, String> {
-    lookup_release_metadata_inner(r, tag, false)
-}
 fn lookup_release_metadata_inner(
     r: &ReleaseRequest,
     tag: &str,
@@ -611,29 +605,29 @@ pub(crate) fn read_pinned_member_release_flag(
         &tag,
     );
     let result = (|| {
-        let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, &tag, true, true)? else {
+        let Some((metadata, selected_tag)) =
+            lookup_pinned_release_metadata(&request, pinned_source_sha, true)?
+        else {
             return Ok(Vec::new());
         };
-        if metadata.tag_name.as_deref() != Some(tag.as_str()) {
+        if metadata.tag_name.as_deref() != Some(selected_tag.as_str()) {
             return Err(format!(
-                "release-flag-selected-release-changed provider={provider} tag={tag}"
+                "release-flag-selected-release-changed provider={provider} tag={selected_tag}"
             ));
         }
         let metadata_url = metadata.url.clone();
         let flag = if metadata.draft {
-            Err(format!("release-flag-release-draft provider={provider} tag={tag}"))
-        } else if provider == "github" && metadata.target_commitish != pinned_source_sha {
+            Err(format!("release-flag-release-draft provider={provider} tag={selected_tag}"))
+        } else if metadata.target_commitish != pinned_source_sha {
             Err(format!(
-                "release-flag-target-commit-mismatch provider={provider} tag={tag} url={metadata_url}"
+                "release-flag-target-commit-mismatch provider={provider} tag={selected_tag} url={metadata_url}"
             ))
         } else {
             match optional_release_asset_url(&metadata, "release.flag") {
                 Some(url) => download_release_identity(&request, &url, "release.flag", true)
-                    .and_then(|bytes| decode_release_flag(bytes, provider, &tag))
+                    .and_then(|bytes| decode_release_flag(bytes, provider, &selected_tag))
                     .and_then(|flag| {
-                        if provider == "github"
-                            && flag.get("source_sha").and_then(Value::as_str) != Some(pinned_source_sha)
-                        {
+                        if flag.get("source_sha").and_then(Value::as_str) != Some(pinned_source_sha) {
                             return Err("release-flag-source-sha-mismatch".into());
                         }
                         Ok(flag)
@@ -644,7 +638,7 @@ pub(crate) fn read_pinned_member_release_flag(
                             release_flag_refusal(provider, &reason)
                         )
                     }),
-                None => Err(format!("release-flag-asset-missing provider={provider} tag={tag}")),
+                None => Err(format!("release-flag-asset-missing provider={provider} tag={selected_tag}")),
             }
         };
         Ok(vec![ReleaseFlagCandidate {
@@ -667,7 +661,7 @@ pub(crate) fn read_pinned_member_release_flag(
 }
 
 /// Read only release.flag assets for one configured repository candidate.
-/// GitHub uses its exact anonymous `/releases/latest` resource; Forgejo is
+/// GitHub uses its exact anonymous `/releases/tags/latest` resource; Forgejo is
 /// bounded to its SHA-tagged releases and retains the complete raw flag.
 pub(crate) fn read_member_release_flags(
     provider: &str,
@@ -708,12 +702,12 @@ pub(crate) fn read_member_release_flags(
     };
     let result: Result<Vec<ReleaseFlagCandidate>, String> = (|| {
         if provider == "github" {
-            let Some(metadata) = lookup_release_metadata_single(&request, "latest", true)? else {
-                let metadata_url = format!(
-                    "{}/repos/{}/{}/releases/latest",
-                    release_api(&request),
-                    request.owner,
-                    request.repo
+            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, "latest", true, true)? else {
+                let metadata_url = release_metadata_url_for_request(
+                    &release_api(&request),
+                    &request.owner,
+                    &request.repo,
+                    "latest",
                 );
                 return Ok(vec![ReleaseFlagCandidate {
                     tag_name: "latest".into(),
@@ -724,7 +718,10 @@ pub(crate) fn read_member_release_flags(
                     )),
                 }]);
             };
-            let tag = metadata.tag_name.clone().unwrap_or_else(|| "latest".into());
+            if metadata.tag_name.as_deref() != Some("latest") {
+                return Err(format!("release-flag-selected-release-changed provider={provider} tag=latest"));
+            }
+            let tag = "latest".to_owned();
             let metadata_url = metadata.url.clone();
             let flag = match optional_release_asset_url(&metadata, "release.flag") {
                 Some(url) => download_release_identity(&request, &url, "release.flag", true)
@@ -831,15 +828,6 @@ pub(crate) fn read_member_release_flags(
     })
 }
 
-pub(crate) fn fetch_release_assets(
-    r: &ReleaseRequest,
-    tag: &str,
-    asset_name: &str,
-    sidecar_name: &str,
-) -> Result<Option<ReleaseAssets>, String> {
-    fetch_release_assets_inner(r, tag, asset_name, sidecar_name, false, true, false)
-}
-
 /// Fetch one release's ordered artifact set from a single metadata observation.
 /// The profile-aware Caduceus flag covers every published profile, so callers
 /// must verify all binaries and sidecars before trusting its aggregate digest.
@@ -863,9 +851,19 @@ pub(crate) fn fetch_release_asset_set_for_inspection(
     }
     let observation = observation.filter(|seen| selected_tag == seen.tag);
     let metadata = if let Some(seen) = observation { seen.metadata.clone() } else {
-        let Some(metadata) = lookup_release_metadata_inner(request, tag, true)? else { return Ok(None); };
+        let metadata = if request.kind == "github-release" && tag == "latest" {
+            lookup_release_metadata_with_tag_mode(request, tag, true, true)?
+        } else {
+            lookup_release_metadata_inner(request, tag, true)?
+        };
+        let Some(metadata) = metadata else { return Ok(None); };
         metadata
     };
+    if request.kind == "github-release" && tag == "latest"
+        && metadata.tag_name.as_deref() != Some("latest")
+    {
+        return Err("fetch-artifact-pinned-release-tag-mismatch".into());
+    }
     fetch_release_asset_set_from_metadata(request, tag, &metadata, asset_names, observation).map(Some)
 }
 
@@ -904,83 +902,6 @@ fn fetch_release_asset_set_from_metadata(
     Ok((releases, created_at))
 }
 
-fn fetch_release_assets_inner(
-    r: &ReleaseRequest,
-    tag: &str,
-    asset_name: &str,
-    sidecar_name: &str,
-    inspect_release_flag: bool,
-    require_tag_commitish_match: bool,
-    pin_to_target_commitish: bool,
-) -> Result<Option<ReleaseAssets>, String> {
-    Ok(fetch_release_assets_inner_with_created_at(
-        r,
-        tag,
-        asset_name,
-        sidecar_name,
-        inspect_release_flag,
-        require_tag_commitish_match,
-        pin_to_target_commitish,
-    )?
-    .map(|(assets, _created_at)| assets))
-}
-
-fn fetch_release_assets_inner_with_created_at(
-    r: &ReleaseRequest,
-    tag: &str,
-    asset_name: &str,
-    sidecar_name: &str,
-    inspect_release_flag: bool,
-    require_tag_commitish_match: bool,
-    pin_to_target_commitish: bool,
-) -> Result<Option<(ReleaseAssets, Option<String>)>, String> {
-    if !matches!(r.kind.as_str(), "forgejo-release" | "github-release")
-        || !safe_release_segment(tag)
-        || !safe_release_segment(&r.owner)
-        || !safe_release_segment(&r.repo)
-        || !safe_asset_name(asset_name)
-        || !safe_asset_name(sidecar_name)
-    {
-        return Err("release-declaration-incomplete".into());
-    }
-    // Pinned discovery uses the listed tag only as an exact metadata locator.
-    let metadata = if pin_to_target_commitish {
-        lookup_release_metadata_single(r, tag, inspect_release_flag)?
-    } else {
-        lookup_release_metadata_inner(r, tag, inspect_release_flag)?
-    };
-    let Some(m) = metadata else {
-        return Ok(None);
-    };
-    let created_at = m.created_at.clone();
-    let expected_commit = source_sha_from_release_tag(tag);
-    if !pin_to_target_commitish
-        && (expected_commit.is_some_and(|source_sha| m.target_commitish != source_sha)
-            || (require_tag_commitish_match
-                && expected_commit.is_none()
-                && m.target_commitish != tag))
-    {
-        return Err("fetch-artifact-release-commit-mismatch".into());
-    }
-    let au = release_asset_url(&m, tag, asset_name)?;
-    let su = release_asset_url(&m, tag, sidecar_name)?;
-    let release_flag = inspect_release_flag
-        .then(|| optional_release_asset_url(&m, "release.flag"))
-        .flatten()
-        .map(|url| download_release_identity(r, &url, "release.flag", inspect_release_flag))
-        .transpose()?;
-    Ok(Some((
-        ReleaseAssets {
-            artifact: download_release_asset(r, &au, asset_name, inspect_release_flag)?,
-            sidecar: download_release_identity(r, &su, sidecar_name, inspect_release_flag)?,
-            release_flag,
-            metadata_url: m.url,
-            target_commitish: m.target_commitish,
-        },
-        created_at,
-    )))
-}
-
 fn release_metadata_url_for_request(api: &str, owner: &str, repo: &str, tag: &str) -> String {
     format!("{api}/repos/{owner}/{repo}/releases/tags/{tag}")
 }
@@ -991,6 +912,40 @@ fn pinned_release_lookup_tag(request: &ReleaseRequest, source_sha: &str) -> Stri
     } else {
         format!("sha-{source_sha}")
     }
+}
+
+fn lookup_pinned_release_metadata(
+    request: &ReleaseRequest,
+    source_sha: &str,
+    inspection_bounds: bool,
+) -> Result<Option<(ReleaseMetadata, String)>, String> {
+    if request.kind != "github-release" {
+        let tag = pinned_release_lookup_tag(request, source_sha);
+        return lookup_release_metadata_with_tag_mode(request, &tag, inspection_bounds, true)
+            .map(|metadata| metadata.map(|metadata| (metadata, tag)));
+    }
+
+    let lookup_tag = |tag: &str| {
+        let url = release_metadata_url_for_request(
+            &release_api(request),
+            &request.owner,
+            &request.repo,
+            tag,
+        );
+        lookup_release_metadata_with_tag_mode(request, tag, inspection_bounds, true)
+            .map_err(|error| format!("{error} url={url}"))
+    };
+    if let Some(profile) = crate::device_profile::own_sold_profile()
+        .filter(|profile| safe_release_segment(profile))
+    {
+        let profile_tag = format!("latest-{profile}");
+        if let Some(metadata) = lookup_tag(&profile_tag)? {
+            return Ok(Some((metadata, profile_tag)));
+        }
+    }
+
+    let tag = "latest".to_owned();
+    lookup_tag(&tag).map(|metadata| metadata.map(|metadata| (metadata, tag)))
 }
 
 pub(crate) fn release_tag_for_source_sha(source_sha: &str) -> Option<String> {
@@ -1084,17 +1039,6 @@ fn release_api_root(api_root: &str) -> String {
     } else {
         format!("{base}/api/v1")
     }
-}
-
-pub(crate) fn release_metadata_url(api_root: &str, release_repo: &str, tag: &str) -> String {
-    let (owner, repo) = release_repo.split_once('/').unwrap_or((release_repo, ""));
-    let tag = crate::atoms::ask::fetch_artifact::source_sha_from_release_tag(tag)
-        .and_then(crate::atoms::ask::fetch_artifact::release_tag_for_source_sha)
-        .unwrap_or_else(|| tag.to_owned());
-    format!(
-        "{}/repos/{owner}/{repo}/releases/tags/{tag}",
-        release_api_root(api_root)
-    )
 }
 
 pub(crate) fn is_http_status(error: &str, status: &str) -> bool {
@@ -1560,7 +1504,7 @@ fn release_source_revision(
     schema_base: Option<&str>,
 ) -> Result<(String, Option<Value>), String> {
     let Some(flag_bytes) = release.release_flag.as_deref() else {
-        return Ok((release.target_commitish.clone(), None));
+        return Err("fetch-artifact-release-flag-missing".into());
     };
     let (source_sha, version) = release_flag_source_revision(flag_bytes, component, schema_base)?;
     if release.target_commitish != source_sha {
@@ -1798,137 +1742,6 @@ pub(crate) fn download_xenia_release(
 }
 
 
-/// Observe a release's digest without acquiring the artifact bytes. The release
-/// metadata and checksum sidecar are the bounded currentness witness; binary
-/// acquisition remains unreachable until the caller compares this digest.
-pub(crate) fn probe_release_digest(
-    binary_name: &str,
-    release_repo: &str,
-    tag: &str,
-    api_root: &str,
-    asset_name: Option<&str>,
-    sidecar_name: Option<&str>,
-    source_build_sha: &str,
-) -> Result<Option<String>, String> {
-    let (owner, repo) = release_repo
-        .split_once('/')
-        .ok_or_else(|| "fetch-artifact-release-repo-invalid".to_string())?;
-    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
-        return Err("fetch-artifact-release-repo-invalid".into());
-    }
-    let asset = asset_name.map(str::to_owned).unwrap_or_else(|| format!("{binary_name}-x86_64"));
-    let sidecar = sidecar_name.map(str::to_owned).unwrap_or_else(|| format!("{asset}.sha256"));
-    let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
-    let stage = FetchStage::release("harmonia-release-probe-")?;
-    let request = ReleaseRequest { own_forge: false,
-        kind: "forgejo-release".into(), base_url: api_root.into(), owner: owner.into(), repo: repo.into(),
-        credential_host: crate::atoms::forge_credential::url_host(api_root),
-        credential_scope_found: credential.is_some(), credential,
-        cache_dir: stage.0.clone(),
-    };
-    let result = (|| {
-        let Some(metadata) = lookup_release_metadata(&request, tag)? else { return Ok(None); };
-        let expected_commit = source_sha_from_release_tag(tag).unwrap_or(source_build_sha);
-        if metadata.target_commitish != expected_commit {
-            return Err("fetch-artifact-release-commit-mismatch".into());
-        }
-        let url = release_asset_url(&metadata, tag, &sidecar)?;
-        let bytes = download_release_identity(&request, &url, &sidecar, true)?;
-        let text = String::from_utf8(bytes).map_err(|_| "fetch-artifact-release-sidecar-malformed".to_string())?;
-        let line = text.trim_end_matches(['\r', '\n']);
-        if line.contains('\n') || line.contains('\r') {
-            return Err("fetch-artifact-release-sidecar-malformed".into());
-        }
-        let (digest, named_asset) = line.split_once("  ").ok_or_else(|| "fetch-artifact-release-sidecar-malformed".to_string())?;
-        if !is_hex(digest, 64) || named_asset != asset {
-            return Err("fetch-artifact-release-sidecar-malformed".into());
-        }
-        Ok(Some(digest.to_owned()))
-    })();
-    result
-}
-
-pub(crate) fn download_release(
-    component: &str,
-    binary_name: &str,
-    _source_dir: &Path,
-    release_repo: &str,
-    tag: Option<&str>,
-    api_root: &str,
-    asset_name: Option<&str>,
-    sidecar_name: Option<&str>,
-    identity: &str,
-    source_build_sha: &str,
-) -> Result<Option<Download>, String> {
-    let (owner, repo) = release_repo
-        .split_once('/')
-        .ok_or_else(|| "fetch-artifact-release-repo-invalid".to_string())?;
-    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
-        return Err("fetch-artifact-release-repo-invalid".into());
-    }
-    let tag = match tag.filter(|value| !value.trim().is_empty()) {
-        Some(value) => value.to_owned(),
-        None => source_build_sha.to_owned(),
-    };
-    let asset = asset_name
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{binary_name}-x86_64"));
-    let sidecar = sidecar_name
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{asset}.sha256"));
-    let credential = crate::atoms::forge_credential::credential_for_url(api_root)?;
-    let credential_scope_found = credential.is_some();
-    let credential_host = crate::atoms::forge_credential::url_host(api_root);
-    let stage = FetchStage::release("harmonia-release-")?;
-    let request = ReleaseRequest { own_forge: false,
-        kind: "forgejo-release".into(),
-        base_url: api_root.into(),
-        owner: owner.into(),
-        repo: repo.into(),
-        credential,
-        credential_host,
-        credential_scope_found,
-        cache_dir: stage.0.clone(),
-    };
-    let result: Result<Option<Download>, String> = (|| {
-        let Some(release) = fetch_release_assets(&request, &tag, &asset, &sidecar)? else {
-            return Ok(None);
-        };
-        let digest = crate::atoms::file_sha256(&release.artifact);
-        let (resolved_revision, _version) = release_source_revision(&release, repo, None)?;
-        let sidecar_text = String::from_utf8(release.sidecar)
-            .map_err(|_| "fetch-artifact-release-sidecar-malformed".to_string())?;
-        let expected = format!("{digest}  {asset}");
-        if !is_hex(&digest, 64) || sidecar_text.trim_end_matches(['\r', '\n']) != expected {
-            return Err("fetch-artifact-release-sidecar-mismatch".into());
-        }
-        let manifest = Manifest {
-            schema: MANIFEST_SCHEMA.into(),
-            component: component.into(),
-            source_sha: resolved_revision,
-            target: std::env::consts::ARCH.into(),
-            sha256: digest,
-            built_at: crate::atoms::ask::fetch_artifact::source_sha_from_release_tag(&tag)
-                .unwrap_or(&tag)
-                .to_owned(),
-            pipeline_url: release.metadata_url,
-            env_sha: None,
-            rustc_version: None,
-        };
-        Ok(Some(Download {
-            manifest,
-            bytes: release.artifact,
-            identity: identity.into(),
-        }))
-    })();
-    match result {
-        Err(error) if !credential_scope_found => {
-            let metadata_url = release_metadata_url(api_root, release_repo, &tag);
-            Err(normalize_auth_required_error(&error, &metadata_url).unwrap_or(error))
-        }
-        other => other,
-    }
-}
 const CADUCEUS_RELEASE_PROFILES: [&str; 5] = ["homeserver", "homeconsole", "hometv", "homesi", "specula"];
 
 fn fetch_exact_pinned_asset_set(
@@ -1937,32 +1750,29 @@ fn fetch_exact_pinned_asset_set(
     asset_set: &[(String, String)],
     observation: Option<&ReleaseObservation>,
 ) -> Result<Option<(Vec<ReleaseAssets>, Option<String>)>, String> {
-    let tag = pinned_release_lookup_tag(request, source_sha);
-    let tag = tag.as_str();
+    let default_tag = pinned_release_lookup_tag(request, source_sha);
     if asset_set.is_empty()
         || !matches!(request.kind.as_str(), "forgejo-release" | "github-release")
-        || !safe_release_segment(tag)
+        || !safe_release_segment(&default_tag)
     {
         return Err("release-declaration-incomplete".into());
     }
-    let observation = observation.filter(|seen| seen.tag == tag);
-    let metadata = if let Some(seen) = observation {
-        seen.metadata.clone()
+    let metadata_and_tag = if let Some(seen) = observation.filter(|seen| seen.source_sha == source_sha) {
+        Some((seen.metadata.clone(), seen.tag.clone()))
     } else {
-        let Some(metadata) = lookup_release_metadata_with_tag_mode(request, tag, true, true)? else {
-            return Ok(None);
-        };
-        metadata
+        lookup_pinned_release_metadata(request, source_sha, true)?
     };
-    if metadata.tag_name.as_deref() != Some(tag) {
+    let Some((metadata, tag)) = metadata_and_tag else {
+        return Ok(None);
+    };
+    let observation = observation.filter(|seen| seen.tag == tag && seen.source_sha == source_sha);
+    if metadata.tag_name.as_deref() != Some(tag.as_str()) {
         return Err("fetch-artifact-pinned-release-tag-mismatch".into());
     }
     if metadata.draft {
         return Err("fetch-artifact-release-draft".into());
     }
-    // Unlike Forgejo's immutable SHA tag, GitHub's locator alone binds no SHA.
-    // The caller still verifies the flag's source and the downloaded digests.
-    if request.kind == "github-release" && metadata.target_commitish != source_sha {
+    if metadata.target_commitish != source_sha {
         return Err("fetch-artifact-release-commit-mismatch".into());
     }
     if asset_set.iter().any(|(asset_name, sidecar_name)| {
@@ -1976,20 +1786,18 @@ fn fetch_exact_pinned_asset_set(
     let flag = if let Some(seen) = observation { seen.flag.clone() } else {
         download_release_identity(request, &flag_url, "release.flag", true)?
     };
-    if request.kind == "github-release" {
-        let flag: Value = serde_json::from_slice(&flag)
-            .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
-        if flag.get("source_sha").and_then(Value::as_str) != Some(source_sha) {
-            return Err("fetch-artifact-release-source-mismatch".into());
-        }
+    let flag_value: Value = serde_json::from_slice(&flag)
+        .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
+    if flag_value.get("source_sha").and_then(Value::as_str) != Some(source_sha) {
+        return Err("fetch-artifact-release-source-mismatch".into());
     }
     let mut assets = Vec::with_capacity(asset_set.len());
     for (asset_name, sidecar_name) in asset_set {
         if !safe_asset_name(asset_name) || !safe_asset_name(sidecar_name) {
             return Err("release-declaration-incomplete".into());
         }
-        let artifact_url = release_asset_url(&metadata, tag, asset_name)?;
-        let sidecar_url = release_asset_url(&metadata, tag, sidecar_name)?;
+        let artifact_url = release_asset_url(&metadata, &tag, asset_name)?;
+        let sidecar_url = release_asset_url(&metadata, &tag, sidecar_name)?;
         assets.push(ReleaseAssets {
             artifact: download_release_asset(request, &artifact_url, asset_name, true)?,
             sidecar: if let Some(seen) = observation.filter(|seen| seen.sidecar_name == *sidecar_name) {
@@ -2031,9 +1839,12 @@ fn verify_exact_pinned_module_release(
         return Err("fetch-artifact-release-flag-digest-mismatch".into());
     }
     let (flag_sha, _) = release_flag_source_revision(flag_bytes, component, release_schema_base)?;
-    if flag_sha != source_sha || releases.iter().any(|release| {
-        release.release_flag.as_deref() != Some(flag_bytes)
-    }) {
+    if flag_sha != source_sha
+        || releases.iter().any(|release| {
+            release.target_commitish != source_sha
+                || release.release_flag.as_deref() != Some(flag_bytes)
+        })
+    {
         return Err("fetch-artifact-release-source-mismatch".into());
     }
     let mut digests = Vec::with_capacity(releases.len());
@@ -2177,18 +1988,22 @@ pub(crate) fn observe_module_release_identity(
     let result = (|| {
         let asset_set = module_release_asset_set(component, asset_name, sidecar_name, profile);
         let mut observed_releases = None;
-        let metadata = if let Some(sha) = pin {
-            let tag = pinned_release_lookup_tag(&request, sha);
-            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, &tag, true, true)? else {
+        let (metadata, selected_tag) = if let Some(sha) = pin {
+            let Some((metadata, tag)) = lookup_pinned_release_metadata(&request, sha, true)? else {
                 return Ok(None);
             };
             if metadata.tag_name.as_deref() != Some(tag.as_str()) {
                 return Err("release-tag-mismatch".into());
             }
-            metadata
+            (metadata, tag)
         } else if provider == "github" {
-            let Some(metadata) = lookup_release_metadata_single(&request, "latest", true)? else { return Ok(None); };
-            metadata
+            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, "latest", true, true)? else {
+                return Ok(None);
+            };
+            if metadata.tag_name.as_deref() != Some("latest") {
+                return Err("release-tag-mismatch".into());
+            }
+            (metadata, "latest".to_owned())
         } else {
             let mut releases = lookup_published_releases(&request)?;
             releases.sort_by(|a, b| b.created_at_order.cmp(&a.created_at_order).then_with(|| b.id.cmp(&a.id)));
@@ -2198,14 +2013,18 @@ pub(crate) fn observe_module_release_identity(
                     && asset_set.iter().all(|(asset, sidecar)| candidate.has_asset(asset) && candidate.has_asset(sidecar))
             }) else { return Ok(None); };
             let Some(metadata) = lookup_release_metadata_inner(&request, &candidate.tag_name, true)? else { return Ok(None); };
+            let tag = candidate.tag_name.clone();
             observed_releases = Some(releases);
-            metadata
+            (metadata, tag)
         };
         if metadata.draft || asset_set.iter().any(|(asset, sidecar)|
             optional_release_asset_url(&metadata, asset).is_none() || optional_release_asset_url(&metadata, sidecar).is_none()) {
             return Err("release-assets-incomplete".into());
         }
-        let tag = metadata.tag_name.as_deref().ok_or("release-tag-missing")?;
+        let tag = selected_tag.as_str();
+        if metadata.tag_name.as_deref() != Some(tag) {
+            return Err("release-tag-mismatch".into());
+        }
         let flag_url = release_asset_url(&metadata, tag, "release.flag")?;
         let flag = download_release_identity(&request, &flag_url, "release.flag", true)?;
         let (source_sha, _) = release_flag_source_revision(&flag, component, schema_base)?;
@@ -2214,6 +2033,9 @@ pub(crate) fn observe_module_release_identity(
             return Err("release-source-mismatch".into());
         }
         let flag_value: Value = serde_json::from_slice(&flag).map_err(|_| "release-flag-malformed")?;
+        let flag_digest = flag_value.get("sha256").and_then(Value::as_str)
+            .filter(|value| is_hex(value, 64))
+            .ok_or("release-flag-sidecar-mismatch")?;
         if !flag_value.get("pipeline_url").and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty())
             || flag_value.get("env_sha").is_some_and(|v| !v.is_null() && !v.as_str().is_some_and(|s| is_hex(s, 64)))
             || (matches!(component, "harmonia" | "harmonia-monad")
@@ -2222,13 +2044,13 @@ pub(crate) fn observe_module_release_identity(
         }
         let url = release_asset_url(&metadata, tag, sidecar_name)?;
         let sidecar = download_release_identity(&request, &url, sidecar_name, true)?;
-        let text = std::str::from_utf8(&sidecar).map_err(|_| "release-sidecar-malformed")?;
-        let (digest, name) = text.strip_suffix('\n').and_then(|line| line.split_once("  ")).ok_or("release-sidecar-malformed")?;
-        if !is_hex(digest, 64) || name != asset_name { return Err("release-sidecar-malformed".into()); }
-        // Engine flags bind the single selected engine asset. A flag that
-        // disagrees with its sidecar cannot establish a complete identity.
-        if matches!(component, "harmonia" | "harmonia-monad")
-            && flag_value.get("sha256").is_some_and(|value| value.as_str() != Some(digest))
+        let text = std::str::from_utf8(&sidecar).map_err(|_| "release-flag-sidecar-mismatch")?;
+        let (digest, name) = text.strip_suffix('\n').and_then(|line| line.split_once("  "))
+            .ok_or("release-flag-sidecar-mismatch")?;
+        if !is_hex(digest, 64)
+            || name != asset_name
+            || text != format!("{digest}  {asset_name}\n")
+            || (component != "caduceus" && flag_digest != digest)
         {
             return Err("release-flag-sidecar-mismatch".into());
         }
@@ -2689,7 +2511,12 @@ pub(crate) fn download_member_release_binary(
             return Ok(Some(download));
         }
         let metadata_tag = if provider == "github" { "latest" } else { release_tag };
-        let Some(metadata) = lookup_release_metadata_single(&request, metadata_tag, true)? else {
+        let metadata = if provider == "github" {
+            lookup_release_metadata_with_tag_mode(&request, metadata_tag, true, true)?
+        } else {
+            lookup_release_metadata_single(&request, metadata_tag, true)?
+        };
+        let Some(metadata) = metadata else {
             return Ok(None);
         };
         if metadata.tag_name.as_deref() != Some(expected_tag) {
@@ -2864,7 +2691,7 @@ pub(crate) fn download_github_latest_engine_release(
 struct PublishedRelease {
     id: u64,
     created_at: String,
-    created_at_order: i128,
+    created_at_order: (i64, i64, String),
     tag_name: String,
     target_commitish: Option<String>,
     draft: bool,
@@ -2938,8 +2765,9 @@ fn lookup_published_releases(request: &ReleaseRequest) -> Result<Vec<PublishedRe
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty())
                 .ok_or("release-list-created-at-missing")?;
-            let created_at_order = rfc3339_order_key(created_at)
+            let (utc_minutes, second, fraction) = crate::atoms::ask::rfc3339::order_key(created_at)
                 .ok_or("release-list-created-at-invalid")?;
+            let created_at_order = (utc_minutes, second, fraction.to_owned());
             let tag_name = release
                 .get("tag_name")
                 .and_then(Value::as_str)
@@ -2969,76 +2797,6 @@ fn lookup_published_releases(request: &ReleaseRequest) -> Result<Vec<PublishedRe
         }
     }
     Err("release-list-page-limit-exceeded".into())
-}
-
-fn rfc3339_order_key(value: &str) -> Option<i128> {
-    let bytes = value.as_bytes();
-    if bytes.len() < 20
-        || bytes.get(4) != Some(&b'-')
-        || bytes.get(7) != Some(&b'-')
-        || bytes.get(10) != Some(&b'T')
-        || bytes.get(13) != Some(&b':')
-        || bytes.get(16) != Some(&b':')
-    {
-        return None;
-    }
-    let parse = |start: usize, end: usize| -> Option<i64> {
-        value.get(start..end)?.parse::<i64>().ok()
-    };
-    let year = parse(0, 4)?;
-    let month = parse(5, 7)?;
-    let day = parse(8, 10)?;
-    let hour = parse(11, 13)?;
-    let minute = parse(14, 16)?;
-    let second = parse(17, 19)?;
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 60
-    {
-        return None;
-    }
-    let mut index = 19;
-    let mut nanos = 0_i64;
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        let fraction_start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        if index == fraction_start {
-            return None;
-        }
-        let fraction = value.get(fraction_start..index)?;
-        let first_nine = &fraction[..fraction.len().min(9)];
-        nanos = first_nine.parse::<i64>().ok()?;
-        for _ in first_nine.len()..9 {
-            nanos *= 10;
-        }
-    }
-    let offset_seconds = match bytes.get(index).copied()? {
-        b'Z' if index + 1 == bytes.len() => 0_i64,
-        sign @ (b'+' | b'-') if index + 6 == bytes.len() && bytes.get(index + 3) == Some(&b':') => {
-            let hours = value.get(index + 1..index + 3)?.parse::<i64>().ok()?;
-            let minutes = value.get(index + 4..index + 6)?.parse::<i64>().ok()?;
-            if hours > 23 || minutes > 59 {
-                return None;
-            }
-            let offset = hours * 3600 + minutes * 60;
-            if sign == b'+' { offset } else { -offset }
-        }
-        _ => return None,
-    };
-    let adjusted_year = year - i64::from(month <= 2);
-    let era = adjusted_year.div_euclid(400);
-    let year_of_era = adjusted_year - era * 400;
-    let adjusted_month = month + if month > 2 { -3 } else { 9 };
-    let day_of_year = (153 * adjusted_month + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_seconds;
-    Some(i128::from(seconds) * 1_000_000_000 + i128::from(nanos))
 }
 
 fn ineligible_release_error(error: &str) -> bool {

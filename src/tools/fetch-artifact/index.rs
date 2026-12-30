@@ -38,10 +38,16 @@ fn verify_download(download: &crate::atoms::ask::fetch_artifact::Download) -> Re
     Ok(())
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ModuleArtifactExhaustion {
+    pub(crate) receipt: Value,
+}
+
 pub(crate) struct FetchArtifactExecution {
     pub outcome: crate::OperationOutcome,
     pub source_sha: String,
     pub artifact_path: std::path::PathBuf,
+    pub module_artifact_exhaustion: Option<ModuleArtifactExhaustion>,
 }
 
 pub(crate) struct TransientReleaseStage {

@@ -33,13 +33,15 @@ pub(crate) fn validate(
     if !hex(tag, 40) || flag.get("source_sha").and_then(Value::as_str) != Some(tag) {
         return Err(format!("syzygy-flag-source-sha-invalid {component}"));
     }
-    for name in ["flagged_at", "pipeline_url"] {
-        if flag
-            .get(name)
-            .is_some_and(|value| value.as_str().is_none_or(|s| s.trim().is_empty()))
-        {
-            return Err(format!("syzygy-flag-{name}-invalid {component}"));
-        }
+    if flag.get("flagged_at").is_some_and(|value| {
+        value.as_str().and_then(super::rfc3339::order_key).is_none()
+    }) {
+        return Err(format!("syzygy-flag-flagged_at-invalid {component}"));
+    }
+    if flag.get("pipeline_url").is_some_and(|value| {
+        value.as_str().is_none_or(|s| s.trim().is_empty())
+    }) {
+        return Err(format!("syzygy-flag-pipeline_url-invalid {component}"));
     }
     for name in ["env_sha", "sha256"] {
         if !matches!(flag.get(name), None | Some(Value::Null))

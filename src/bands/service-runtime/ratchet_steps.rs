@@ -10,10 +10,7 @@ pub(crate) fn execute_routine_child(
     receipt_dir: &std::path::Path,
     apply: bool,
     invocation: Option<&crate::tools::files::InvocationKey>,
-) -> Result<
-    (crate::OperationOutcome, std::collections::BTreeMap<String, serde_json::Value>),
-    String,
-> {
+) -> Result<crate::bands::routine::RoutineChildExecution, String> {
     execute_routine_child_with_staging(tool, requested_permutation, args, manifest, receipt_dir, apply, invocation, None)
 }
 
@@ -26,13 +23,7 @@ pub(crate) fn execute_routine_child_with_staging(
     apply: bool,
     invocation: Option<&crate::tools::files::InvocationKey>,
     staging: Option<&crate::tools::fetch_artifact::ReleaseStagingRoot>,
-) -> Result<
-    (
-        crate::OperationOutcome,
-        std::collections::BTreeMap<String, serde_json::Value>,
-    ),
-    String,
-> {
+) -> Result<crate::bands::routine::RoutineChildExecution, String> {
     let contract =
         crate::tools::get(tool).ok_or_else(|| format!("routine-tool-not-found-{tool}"))?;
     let _permutation = requested_permutation
@@ -58,11 +49,9 @@ pub(crate) fn execute_routine_child_with_staging(
                 staging,
                 args.get("guest_runtime").and_then(Value::as_bool) == Some(true),
             )?;
+            let module_artifact_exhaustion = execution.module_artifact_exhaustion;
             let outcome = execution.outcome;
-            let module_release_debt = outcome
-                .message
-                .starts_with("module-artifact-candidates-exhausted")
-                && receipt_dir.join("module-artifact-exhaustion.json").is_file();
+            let module_release_debt = module_artifact_exhaustion.is_some();
             let source_build_sha = execution.source_sha;
             let changed = outcome.changed;
             let artifact = Value::String(execution.artifact_path.to_string_lossy().into_owned());
@@ -82,27 +71,22 @@ pub(crate) fn execute_routine_child_with_staging(
             } else {
                 "clone"
             };
-            let digest_supplier =
-                if source_policy == "developer" || receipt_dir.join("fallback.json").is_file() {
-                    "build"
-                } else if source_policy == "source" && !outcome.skipped {
-                    "release"
-                } else if source_policy == "source" {
-                    "marker-fallback"
-                } else if source_policy == "artifact"
-                    && (receipt_dir.join("module-release-candidates.json").is_file()
-                        || args
-                            .get("release_repo")
-                            .and_then(Value::as_str)
-                            .is_some_and(|repo| !repo.trim().is_empty()))
-                {
-                    "release"
-                } else {
-                    "artifact"
-                };
-            Ok((
+            let digest_supplier = if source_policy == "developer" || receipt_dir.join("fallback.json").is_file() {
+                "build"
+            } else if source_policy == "artifact"
+                && (receipt_dir.join("module-release-candidates.json").is_file()
+                    || args
+                        .get("release_repo")
+                        .and_then(Value::as_str)
+                        .is_some_and(|repo| !repo.trim().is_empty()))
+            {
+                "release"
+            } else {
+                "artifact"
+            };
+            Ok(crate::bands::routine::RoutineChildExecution {
                 outcome,
-                [
+                outputs: [
                     ("artifact".into(), artifact.clone()),
                     ("installed_path".into(), artifact),
                     ("source_build_sha".into(), Value::String(source_build_sha)),
@@ -121,7 +105,8 @@ pub(crate) fn execute_routine_child_with_staging(
                 ]
                 .into_iter()
                 .collect(),
-            ))
+                module_artifact_exhaustion,
+            })
         }
         "build-crate" => {
             let cwd = Path::new(
@@ -234,9 +219,9 @@ pub(crate) fn execute_routine_child_with_staging(
             // same-band install child. A build child only produces a staged
             // artifact; it is never a known-good convergence point.
             let result_changed = result.changed;
-            Ok((
-                result,
-                [
+            Ok(crate::bands::routine::RoutineChildExecution {
+                outcome: result,
+                outputs: [
                     ("artifact".into(), serde_json::json!(artifact_path)),
                     ("installed_path".into(), serde_json::json!(binary)),
                     ("source_build_sha".into(), serde_json::json!(source_sha)),
@@ -251,7 +236,8 @@ pub(crate) fn execute_routine_child_with_staging(
                 ]
                 .into_iter()
                 .collect(),
-            ))
+                module_artifact_exhaustion: None,
+            })
         }
         _ => Err(format!("routine-tool-not-summonable-{tool}")),
     }
