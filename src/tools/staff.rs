@@ -26,6 +26,15 @@ fn socket_post_args(intent: &str, json: &str, timeout: u64, mut args: Vec<String
     staff_curl_args(&format!("/api/v1/{intent}"), args)
 }
 
+fn status_post_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
+    socket_post_args(intent, json, timeout,
+        vec!["-sS".into(), "--write-out".into(), "\\n%{http_code}".into()])
+}
+
+fn unsupported_route(signal: &str, status: u16, intent: &str) -> String {
+    format!("{signal}: HTTP {status} POST /api/v1/{intent}")
+}
+
 const HOUSEHOLD_TRUST_INSTALL: &str = "/api/v1/network/house-ca/install-the-house-ca-trust-bundle-fetched-from-a-named-peer-by-its-server";
 const HOUSEHOLD_TRUST_FETCH: &str = "/api/v1/cert/trust-fetch";
 
@@ -395,7 +404,9 @@ impl<'a> Proposal<'a> {
             CaptureBound::Strict(crate::atoms::ask::DOOR_REPLY_LIMIT), CaptureBound::Prefix(0),
         );
         let cmd = proposal_http_body(
-            output.status.is_ok_and(|status| status.success()), &output.stdout,
+            self.observe_intent,
+            output.status.is_ok_and(|status| status.success()) && !output.stdout_truncated,
+            &output.stdout,
         )?;
         self.convergence.compare(Some(&cmd), self.observe_intent)
             .ok_or_else(|| "staff-propose-observation-receipt-refused".into())
@@ -434,7 +445,7 @@ impl<'a> Proposal<'a> {
                 let result = authorized_raw_curl(&authorization, *key, &args, None,
                     self.deadline(), crate::atoms::ask::DOOR_REPLY_LIMIT)
                     .map_err(|_| "staff-propose-act-command-failed")?;
-                let cmd = proposal_http_body(result.ok && !result.truncated, &result.stdout)?;
+                let cmd = proposal_http_body(self.act_intent, result.ok && !result.truncated, &result.stdout)?;
                 let body: Value = serde_json::from_str(&cmd.stdout)
                     .map_err(|_| "staff-propose-act-receipt-refused")?;
                 let receipt = staff_receipt(&body, self.act_intent)
@@ -460,12 +471,10 @@ impl<'a> Proposal<'a> {
 
 fn proposal_curl_args(intent: &str, id: &str, payload: &Value, timeout: u64) -> Result<Vec<String>, String> {
     let json = envelope(intent, id, payload).ok_or("staff-propose-envelope-unavailable")?;
-    // Ignore curlrc, and retain the status even for non-2xx HTTP replies.
-    Ok(socket_post_args(intent, &json, timeout,
-        vec!["-sS".into(), "--write-out".into(), "\\n%{http_code}".into()]))
+    Ok(status_post_args(intent, &json, timeout))
 }
 
-fn proposal_http_body(ok: bool, bytes: &[u8]) -> Result<CmdResult, String> {
+fn proposal_http_body(intent: &str, ok: bool, bytes: &[u8]) -> Result<CmdResult, String> {
     if !ok {
         return Err("staff-propose-unix-transport-failed".into());
     }
@@ -474,7 +483,7 @@ fn proposal_http_body(ok: bool, bytes: &[u8]) -> Result<CmdResult, String> {
     let status = std::str::from_utf8(&bytes[split + 1..]).ok().and_then(|s| s.parse::<u16>().ok())
         .ok_or("staff-propose-http-status-invalid")?;
     if matches!(status, 404 | 405) {
-        return Err("staff-propose-route-unsupported".into());
+        return Err(unsupported_route("staff-propose-route-unsupported", status, intent));
     }
     if !(200..300).contains(&status) {
         return Err(format!("staff-propose-http-status-{status}"));
@@ -568,12 +577,7 @@ pub(crate) fn capture_intent(intent: &str, id: &str, payload: &Value, options: C
 const ASK_DOOR_ABSENT: &str = "staff-ask-door-absent";
 const ASK_ROUTE_UNSUPPORTED: &str = "staff-ask-route-unsupported";
 
-fn ask_curl_args(intent: &str, json: &str, timeout: u64) -> Vec<String> {
-    socket_post_args(intent, json, timeout,
-        vec!["-sS".into(), "--write-out".into(), "\\n%{http_code}".into()])
-}
-
-fn ask_http_body(cmd: &mut CmdResult) -> Option<&'static str> {
+fn ask_http_body(intent: &str, cmd: &mut CmdResult) -> Option<String> {
     if !cmd.ok {
         return None;
     }
@@ -586,22 +590,23 @@ fn ask_http_body(cmd: &mut CmdResult) -> Option<&'static str> {
     cmd.stdout.truncate(body_len);
     // Keep curl's process exit separate from the HTTP verdict.
     cmd.ok = status.is_some_and(|status| (200..300).contains(&status));
-    matches!(status, Some(404 | 405)).then_some(ASK_ROUTE_UNSUPPORTED)
+    status.filter(|status| matches!(status, 404 | 405))
+        .map(|status| unsupported_route(ASK_ROUTE_UNSUPPORTED, status, intent))
 }
 
 fn observe(step: &ValidatedStep, intent: &str, phase: &str, timeout: u64)
-    -> (String, Option<CmdResult>, Option<&'static str>) {
+    -> (String, Option<CmdResult>, Option<String>) {
     use crate::atoms::r#do::run_command::{capture_command, CaptureBound};
     let id = send_id(&step.step_id, phase);
     if !door().exists() {
-        return (id, None, Some(ASK_DOOR_ABSENT));
+        return (id, None, Some(ASK_DOOR_ABSENT.into()));
     }
     let Some(json) = envelope(intent, &id, &step.args["observe"]) else {
         return (id, None, None);
     };
     let limit = crate::atoms::ask::DOOR_REPLY_LIMIT;
     let captured = capture_command(
-        std::process::Command::new(CURL).args(ask_curl_args(intent, &json, timeout)), None,
+        std::process::Command::new(CURL).args(status_post_args(intent, &json, timeout)), None,
         Duration::from_secs(timeout.saturating_add(1)), CaptureBound::Strict(limit), CaptureBound::Prefix(limit),
     );
     let mut command = CmdResult {
@@ -610,7 +615,7 @@ fn observe(step: &ValidatedStep, intent: &str, phase: &str, timeout: u64)
         stdout: String::from_utf8_lossy(&captured.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&captured.stderr).replace(&json, "[redacted]"),
     };
-    let signal = ask_http_body(&mut command);
+    let signal = ask_http_body(intent, &mut command);
     (id, Some(command), signal)
 }
 
@@ -627,6 +632,8 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
     };
     let timeout = step.args.get("timeout_secs").and_then(Value::as_u64)
         .filter(|seconds| *seconds != 0).unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let observe_timeout = step.args.get("observe_timeout_secs").and_then(Value::as_u64)
+        .filter(|seconds| *seconds != 0).unwrap_or(timeout);
     let lane = step.args.get("lane").and_then(Value::as_str);
     let effective_apply = apply && !(lane.is_some() && lane != active_lane);
     let mut atom = AtomEnvelope::for_active_press("staff-ask", serde_json::json!({"intent": act_intent}), effective_apply);
@@ -641,7 +648,7 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
     let action = comparison::execute_envelope(&mut atom, invocation,
         || {
             let phase = if observations.replace(observations.get() + 1) == 0 { "observe" } else { "read-back" };
-            let (id, last, signal) = observe(step, observe_intent, phase, timeout);
+            let (id, last, signal) = observe(step, observe_intent, phase, observe_timeout);
             let decision = match convergence.compare(last.as_ref(), observe_intent) {
                 Some(DiffDecision::Empty) => "Empty",
                 Some(DiffDecision::Different) => "Different",
@@ -664,7 +671,7 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
             }
             let json = envelope(act_intent, &id, &step.args["act"])
                 .ok_or_else(|| "staff-ask-act-failed".to_string())?;
-            let argv = ask_curl_args(act_intent, &json, timeout);
+            let argv = status_post_args(act_intent, &json, timeout);
             attempted.set(true);
             let movement = authorized_raw_curl(&authorization, *key, &argv, None,
                 Duration::from_secs(timeout.saturating_add(1)), crate::atoms::ask::DOOR_REPLY_LIMIT)
@@ -672,22 +679,22 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
             let mut act = CmdResult { ok: movement.ok && !movement.truncated, code: movement.code.unwrap_or(-1),
                 stdout: String::from_utf8_lossy(&movement.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&movement.stderr).replace(&json, "[redacted]") };
-            let signal = ask_http_body(&mut act);
+            let signal = ask_http_body(act_intent, &mut act);
             let succeeded = convergence.act_succeeded(&act, act_intent);
             act.stdout = act.stdout.replace(&json, "[redacted]");
             *act_result.borrow_mut() = Some(act);
-            if !succeeded { return Err(signal.unwrap_or("staff-ask-act-failed").into()); }
+            if !succeeded { return Err(signal.unwrap_or_else(|| "staff-ask-act-failed".into())); }
             Ok(Value::Null)
         }, |_, _, _| Ok(()));
 
     let (id, last, observe_signal) = latest.into_inner();
     match action {
-        Ok(CompareOutcome::Blocked) => Ok(result(observe_intent, "Blocked", false, &id, Some(observe_signal.unwrap_or("staff-ask-observation-failed")), false, false, last)),
+        Ok(CompareOutcome::Blocked) => Ok(result(observe_intent, "Blocked", false, &id, Some(observe_signal.as_deref().unwrap_or("staff-ask-observation-failed")), false, false, last)),
         Ok(CompareOutcome::Current) => Ok(result(observe_intent, "Empty", false, &id, None, false, false, last)),
         Ok(CompareOutcome::Planned) => Ok(result(observe_intent, "Different", false, &id, None, false, false, last)),
         Ok(CompareOutcome::Different) => Ok(result(observe_intent, "Different", true, &id, None, false, true, last)),
         Err(_) if observations.get() > 1 => {
-            if let Some(signal) = observe_signal {
+            if let Some(signal) = observe_signal.as_deref() {
                 return Ok(result(observe_intent, "Blocked", true, &id, Some(signal), false, false, last));
             }
             let signal = match atom.movement.get("verification").and_then(Value::as_str) {
@@ -701,7 +708,8 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
             let command = if attempted.get() { act_result.into_inner() } else { last };
             let (diff, signal) = match failure.as_ref().err().map(String::as_str) {
                 Some(ASK_DOOR_ABSENT) => ("Blocked", ASK_DOOR_ABSENT),
-                Some(ASK_ROUTE_UNSUPPORTED) => ("Blocked", ASK_ROUTE_UNSUPPORTED),
+                Some(signal) if signal.strip_prefix(ASK_ROUTE_UNSUPPORTED)
+                    .is_some_and(|detail| detail.starts_with(": ")) => ("Blocked", signal),
                 _ => ("Different", "staff-ask-act-failed"),
             };
             Ok(result(act_intent, diff, attempted.get(), &id, Some(signal), false, false, command))

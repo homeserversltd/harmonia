@@ -457,6 +457,7 @@
             { "name": "act", "kind": "json", "required": true },
             { "name": "converged", "kind": "json", "required": true },
             { "name": "timeout_secs", "kind": "integer", "required": false },
+            { "name": "observe_timeout_secs", "kind": "integer", "required": false },
             { "name": "lane", "kind": "string", "required": false },
             {"name": "observe_intent", "kind": "json", "required": false},
             {"name": "act_intent", "kind": "json", "required": false}
