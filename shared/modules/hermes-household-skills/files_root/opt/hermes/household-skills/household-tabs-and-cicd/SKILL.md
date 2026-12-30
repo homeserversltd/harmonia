@@ -1,32 +1,43 @@
 ---
 name: household-tabs-and-cicd
-description: "Help with household tabs and their change process."
+description: Build, review, and install custom HomeServer tabs.
 ---
 
-# Household tabs and changes
+# Custom tabs: quick reference
 
-This applies when the household has a HomeServer on the LAN.
+A HomeServer must be reachable on the household network. `<base>` is `http://127.0.0.1:8787` on HomeSI or `http://127.0.0.1:3014` on HomeServer.
 
-## Day-1 preflight
-Before creating or modifying a tab, call `GET http://127.0.0.1:8787/api/v1/thyrsus/forge` on HomeSI or `GET http://127.0.0.1:3014/api/v1/thyrsus/forge` on HomeServer.
-If `token_present` is false, pause and send one short message: “Create an access token in [Forgejo](https://git.home.arpa) under Settings → Applications. On HomeSI (`https://si.home.arpa`), go to Admin Mode → Admin → System → Secrets & Access → Your Keys → Your HomeServer's Forgejo token. Paste and save it there, not in chat.”
-Recheck the forge before starting. If the check fails or `reachable` is false, explain what failed and wait.
+## Local requests
 
-## Build the tab
-On a small starter model, say this before writing a full Rust tab: “I can build this locally. A stronger local model on the Model shelf or a cloud model in the Hermes Dashboard can usually do it faster and more reliably.”
-Search the manual with GET /api/v1/docs/search?q=<topic>.
-Read services/thyrsus.md and services/your-own-tab.md via `read_url`
-or under /opt/docs/docs for request details. For local Thyrsus PIN requirements, follow the rule below.
-Every custom tab built via Thyrsus MUST render exclusively through `xenia-kit` Rust UI builders — never hand-write custom HTML cards or bespoke CSS.
-Before touching code, inspect `/usr/share/homeserver/xenia-seed/vendor/xenia-kit/src/` for the available builders and follow `services/your-own-tab.md`.
-Use the documented household Git and CI/CD process to build or update tabs.
-Use the manual for current details and verify the result.
+- `GET <base>/api/v1/thyrsus/forge`
+- `POST <base>/api/v1/thyrsus/new-tab` — `{"id","into","display"?}`
+- `POST <base>/api/v1/thyrsus/propose` — `{"repo","message","branch"?}`
+- `POST <base>/api/v1/thyrsus/admit` — `{"repo","pr"}`
+- `GET <base>/api/v1/woodpecker/status?id=<slug>`
 
-## Review or standing full authority
-On this box, `new-tab`, `propose`, and `admit` need no PIN. This does not replace the household's approval choice below or the Admin Mode step for saving a token.
-On the first Thyrsus proposal, or if no standing choice is saved, stop after `POST /api/v1/thyrsus/propose`, show `pr_url`, and ask the household to choose:
-- **Review each PR:** Show `pr_url` and wait. The household merges in Forgejo or explicitly approves that PR before you call `POST /api/v1/thyrsus/admit`.
-- **Standing full authority:** With the household's explicit grant, propose and call `POST /api/v1/thyrsus/admit` for custom tab changes without waiting for per-PR approval.
-Save the choice in household memory, honor it on later Thyrsus changes, and update it whenever the household asks to switch.
-Never ask for a PIN or token in chat.
-If the HomeServer is absent or unreachable, say so.
+`?` marks an optional JSON key; omit it if unused. `id` is the tab slug; `into` is its local parent folder; `repo` is the local checkout path; `pr` is the pull request number. Send POST bodies as JSON. These tab requests need no PIN. Never ask for a PIN or token in chat.
+
+## Day 1: check, then build
+
+1. Check the forge before creating or changing a tab. If `reachable` is false, explain and stop. If HomeSI reports `token_present: false`, tell the household to create a token in [Forgejo](https://git.home.arpa) → Settings → Applications with repository write permission (`write:repository`) and `write:user`; paste it in HomeSI → Admin Mode → Admin → System → Secrets & Access → Your Keys → Your HomeServer's Forgejo token.
+2. Pause and wait for the household to reply before rechecking the forge. Continue only when `reachable` and `token_present` are true. After preflight passes, say once per household: “I can build this locally. A stronger local model on the Model shelf or a cloud model in the Hermes Dashboard can usually do it faster and more reliably.”
+3. For a new tab, call `new-tab` and use the checkout path in its reply. Use the live **Test tab** as the visual catalog. Read `/usr/share/homeserver/xenia-seed/vendor/xenia-kit/CATALOG.md` first; open `src/*.rs` only to check optional fields for one named builder. Never scan all 28 files.
+4. Every custom tab must use `xenia-kit` Rust UI builders. Never hand-write custom HTML cards or bespoke CSS.
+5. Before `propose`, run `CARGO_NET_OFFLINE=true cargo build --offline` in the checkout. Keep dependencies in `/usr/share/homeserver/xenia-seed/vendor`. Confirm `xenia_kit::theme::lint` passes; run the built binary locally and require `GET /fragment` and `GET /health` to both return `200 OK`.
+
+## If a step refuses
+
+- `new-tab-seed-unavailable`: Stop and tell the household the offline starter files are unavailable. Do not substitute a network download.
+- `new-tab-into-invalid`: Never use `/home/hermes/.hermes`; use a `hermes`-owned folder outside `.hermes` such as `/home/hermes/tabs`, or an `owner`-owned folder.
+- `ci_activated: false`: Report `ci_reason` and follow `next`; do not claim the build started.
+- Offline `cargo` error: Stay offline, never fetch from crates.io. Report the missing dependency or seed/lockfile mismatch and do not propose an unverified build.
+
+## Review, build status, and first install
+
+After `propose`, show `pr_url`. On the first PR or when no choice is saved, stop there and ask the household to choose:
+- **Review each PR:** Wait. Call `admit` only if asked to merge that PR and it has not already been merged in Forgejo.
+- **Standing full authority:** Once explicitly granted, `propose` and `admit` automatically for later custom tab changes.
+
+Save the choice in household memory and honor any change. After the merge, check Woodpecker status for the tab slug and wait for a successful build. For first install, give the household `repo_url` and these HomeServer steps: Admin Mode → + → Add a tab → Install a custom tab → paste `repo_url` → Install tab.
+
+For more detail, open the household manual pages `services/thyrsus.md` and `services/your-own-tab.md`.

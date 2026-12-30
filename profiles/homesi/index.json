@@ -45,6 +45,7 @@
     "hermes-gateway-service",
     "hermes-dashboard-service",
     "hermes-agent",
+    "xenia-seed",
     "hermes-household-skills",
     "hermes-appearance",
     "qdrant",

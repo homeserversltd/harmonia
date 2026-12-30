@@ -1,0 +1,28 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "xenia-seed",
+  "category": "known-good",
+  "optional": true,
+  "version": "1.0.0",
+  "title": "Custom tab starter files",
+  "summary": "Keeps the existing starter files and offline build dependencies for custom tabs up to date.",
+  "ladder": [
+    {
+      "step_id": "xenia-seed-sync",
+      "tool": "command",
+      "permutation": "act",
+      "args": {
+        "program": "/usr/bin/python3",
+        "args": ["${module_dir}/xenia-seed-sync.py", "apply"],
+        "timeout_secs": 180,
+        "observation": {
+          "program": "/usr/bin/python3",
+          "args": ["${module_dir}/xenia-seed-sync.py", "check"],
+          "expected_exit_code": 0,
+          "expected_stdout": "current"
+        }
+      },
+      "on_failure": "stop"
+    }
+  ]
+}
