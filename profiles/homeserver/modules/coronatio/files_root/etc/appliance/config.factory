@@ -3,26 +3,17 @@
       "wukong-staff": {
         "candidates": [
           {
-            "kind": "https",
-            "url": "https://git.home.arpa/HOMESERVERSLTD/wukong-staff"
-          },
-          {
             "url": "https://raw.githubusercontent.com/homeserversltd/mgla/main/wukong-staff/latest.mgla"
           }
         ],
         "key_line_candidates": [
           "MGLA-KEY1|key=1141623189b165d8|pub=zxFAzOGVHpkrV2k5hRWyrnBoTX--OXbvpnK5buOZZc8",
-          "https://git.home.arpa/HOMESERVERSLTD/wukong-staff/raw/branch/main/keys/1141623189b165d8.txt",
           "https://raw.githubusercontent.com/homeserversltd/mgla/main/1141623189b165d8.txt"
         ]
       },
       "documentation": {
         "ref": "main",
         "candidates": [
-          {
-            "kind": "git",
-            "url": "https://git.home.arpa/HOMESERVERSLTD/documentation.git"
-          },
           {
             "kind": "git",
             "url": "https://github.com/homeserversltd/documentation"

@@ -5,7 +5,7 @@
   "summary": "Updates Piwigo, your photo gallery, and its web address.",
   "category": "interactable",
   "version": "1.0.3",
-  "description": "Quarry-lifted HOMESERVER Piwigo configuration: assert birth-provided PHP-FPM and application material, preserve the birth-filled database configuration, converge product-owned PHP-FPM configuration and unit bytes with backups, validate them.",
+  "description": "HOMESERVER Piwigo configuration: assert birth-provided PHP-FPM and application material, preserve the birth-filled database configuration, converge product-owned PHP-FPM configuration and unit bytes with backups, validate them.",
   "constants": {},
   "files_root": "files_root",
   "birth_only_seeds": [

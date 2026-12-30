@@ -5,7 +5,7 @@
   "summary": "Keeps Tailscale ready so you can reach your HomeServer securely while you're away.",
   "category": "interactable",
   "version": "1.0.2",
-  "description": "Quarry-lifted HOMESERVER Tailscale daemon configuration: assert the birth-provided binary, converge the product-owned daemon defaults with backup.",
+  "description": "HOMESERVER Tailscale daemon configuration: assert the birth-provided binary, converge the product-owned daemon defaults with backup.",
   "files_root": "files_root",
   "ladder": [
     {

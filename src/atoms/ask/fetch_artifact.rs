@@ -1314,7 +1314,7 @@ pub(crate) fn identity_matches_bytes(
     };
     if let Some(marker) = marker {
         // The marker anchors the compiled build-sha constant; the exact 40-hex
-        // match is the identity (pali:harmonia-component-release-identity-law).
+        // match identifies the release.
         // rustc packs string literals back to back, so the byte after the sha is
         // whatever literal follows (a real caduceus binary carries "caduceus-p...",
         // a hex digit) and is never a boundary signal here.
@@ -1351,7 +1351,7 @@ pub(crate) struct Manifest {
     pub sha256: String,
     pub built_at: String,
     pub pipeline_url: String,
-    /// BeamPair toolchain identity minted by CI (pali:harmonia-beam-syzygy-law):
+    /// Toolchain fingerprint recorded when the release artifact is built:
     /// sha256(rustc -Vv || cargo -V || target triple). Optional so manifests
     /// published before 2026-09-02 still parse; when present it SHALL be 64-hex.
     #[serde(default)]
@@ -1475,7 +1475,7 @@ fn curl_with_resolved_credential(
     estate_host: &str,
     max_bytes: u64,
 ) -> Result<u16, String> {
-    // Credential placement and resolution obey pali:keyman-forgejo-token-one-place-law.
+    // Resolve the configured credential only for the designated forge host.
     let credential =
         match crate::atoms::forge_credential::resolve_for_url_at(url, credential_path, estate_host)
         {
