@@ -44,6 +44,61 @@
       "on_failure": "stop"
     },
     {
+      "step_id": "coronatio-caduceus-staff-group",
+      "tool": "command",
+      "permutation": "act",
+      "args": {
+        "program": "/usr/bin/python3",
+        "args": ["${module_dir}/staff-group.py", "ensure-group", "apply"],
+        "timeout_secs": 60,
+        "observation": {
+          "program": "/usr/bin/python3",
+          "args": ["${module_dir}/staff-group.py", "ensure-group", "check"],
+          "expected_exit_code": 0,
+          "expected_stdout": "current"
+        }
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "coronatio-caduceus-staff-dropin",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": ["etc/systemd/system/coronatio.service.d/10-caduceus-staff.conf"],
+        "owner": "root",
+        "group": "root",
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "coronatio-systemd-reload",
+      "tool": "systemd",
+      "permutation": "daemon-reload",
+      "args": {"timeout_secs": 30},
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "coronatio-caduceus-staff-running",
+      "tool": "command",
+      "permutation": "act",
+      "args": {
+        "program": "/usr/bin/python3",
+        "args": ["${module_dir}/staff-group.py", "ensure-running", "apply"],
+        "timeout_secs": 120,
+        "observation": {
+          "program": "/usr/bin/python3",
+          "args": ["${module_dir}/staff-group.py", "ensure-running", "check"],
+          "expected_exit_code": 0,
+          "expected_stdout": "current"
+        }
+      },
+      "on_failure": "stop"
+    },
+    {
       "step_id": "coronatio-service-runtime",
       "tool": "service-runtime",
       "permutation": "converge",

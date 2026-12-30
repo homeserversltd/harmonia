@@ -52,6 +52,44 @@
       "on_failure": "stop"
     },
     {
+      "step_id": "caduceus-staff-custody",
+      "tool": "command",
+      "permutation": "act",
+      "args": {
+        "program": "/usr/bin/python3",
+        "args": ["${module_dir}/staff-custody.py", "apply"],
+        "timeout_secs": 120,
+        "observation": {
+          "program": "/usr/bin/python3",
+          "args": ["${module_dir}/staff-custody.py", "check"],
+          "expected_exit_code": 0,
+          "expected_stdout": "current"
+        }
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "caduceus-staff-dropin",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": ["etc/systemd/system/caduceus.service.d/10-staff-custody.conf"],
+        "owner": "root",
+        "group": "root",
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "caduceus-systemd-reload",
+      "tool": "systemd",
+      "permutation": "daemon-reload",
+      "args": {"timeout_secs": 30},
+      "on_failure": "stop"
+    },
+    {
       "step_id": "caduceus-service-runtime",
       "tool": "service-runtime",
       "permutation": "converge",
@@ -71,6 +109,23 @@
         "run_schema": "harmonia.caduceus.install.v1",
         "managed_files_schema": "harmonia.caduceus.managed_files.v1"
       }
+    },
+    {
+      "step_id": "caduceus-staff-runtime-verify",
+      "tool": "command",
+      "permutation": "act",
+      "args": {
+        "program": "/usr/bin/python3",
+        "args": ["${module_dir}/staff-custody.py", "ensure-caduceus-running", "apply"],
+        "timeout_secs": 180,
+        "observation": {
+          "program": "/usr/bin/python3",
+          "args": ["${module_dir}/staff-custody.py", "ensure-caduceus-running", "check"],
+          "expected_exit_code": 0,
+          "expected_stdout": "current"
+        }
+      },
+      "on_failure": "stop"
     }
   ]
 }
