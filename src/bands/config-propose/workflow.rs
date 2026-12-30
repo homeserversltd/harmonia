@@ -565,8 +565,11 @@ fn persist_household_trust_renew_receipt(
         .join(format!("{}-{stamp}.json", p.trust_kind));
     crate::atoms::attest::write_json_atomic(&receipt_path, &receipt)?;
     let intent = if ok {
-        crate::bands::config_propose::FeedPersistenceIntent::Remove {
-            ids: [item.id.clone()].into_iter().collect(),
+        let changed = before_fingerprint.is_null() || after_fingerprint.is_null()
+            || before_fingerprint != after_fingerprint;
+        crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+            id: item.id.clone(), kind: item.kind.clone(),
+            disposition: crate::ledger::CompletionDisposition::Applied, changed,
             receipts: vec![receipt.clone()],
         }
     } else {
@@ -813,8 +816,11 @@ pub(crate) fn run_bump(
     (p.validate_bump)(&receipt)?;
     crate::bands::config_propose::persist_feed_with_intent(
         path,
-        crate::bands::config_propose::FeedPersistenceIntent::Remove {
-            ids: [item.id.clone()].into_iter().collect(),
+        crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+            id: item.id.clone(), kind: item.kind.clone(),
+            disposition: if status == 404 { crate::ledger::CompletionDisposition::AlreadyTrue }
+                else { crate::ledger::CompletionDisposition::Applied },
+            changed: status != 404,
             receipts: vec![receipt.clone()],
         },
     )?;

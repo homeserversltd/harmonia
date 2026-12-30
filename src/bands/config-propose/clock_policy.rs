@@ -246,7 +246,13 @@ impl ClockPolicy {
         }
         let marker =
             self.marker_from_item(item).ok_or_else(|| self.signal("marker-invalid").to_string())?;
-        if marker.profile != self.profile_id
+        if marker.profile.trim().is_empty()
+            || marker.profile != marker.profile.trim()
+            || marker.profile.contains('/')
+            || marker.profile.contains('\\')
+            || marker.profile == "."
+            || marker.profile == ".."
+            || marker.profile.chars().any(char::is_control)
             || marker.desired_timezone != DESIRED_TIMEZONE
             || marker.observed_timezone.trim().is_empty()
             || self.is_utc_timezone(&marker.observed_timezone)
@@ -671,6 +677,66 @@ impl ClockPolicy {
         )
     }
 
+    fn authority_drift(&self, profile: &Profile) -> Option<String> {
+        if profile.id != self.profile_id || profile.identity != self.profile_id {
+            Some(format!(
+                "{}profile-superseded expected={} actual={} identity={}",
+                self.signal_prefix, self.profile_id, profile.id, profile.identity
+            ))
+        } else if !profile.modules.iter().any(|module| module == self.module_id) {
+            Some(self.module_authority_error.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn superseded_run_receipt(&self, phase: &str, reason: &str) -> Value {
+        let mut receipt = self.run_receipt(
+            None,
+            None,
+            json!({"phase":phase,"error":reason}),
+            Vec::new(),
+            false,
+            true,
+            None,
+            true,
+            false,
+        );
+        receipt["superseded"] = json!(true);
+        receipt["actuator"]["final-state"]["superseded"] = json!(true);
+        receipt
+    }
+
+    fn complete_yes(
+        &self,
+        receipt: &Value,
+        disposition: crate::ledger::CompletionDisposition,
+        changed: bool,
+    ) -> Result<ActionOutcome, String> {
+        let path = crate::ledger::database_path();
+        match crate::bands::config_propose::persist_feed_with_intent(
+            &path,
+            crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+                id: self.interactable_id.to_string(),
+                kind: self.kind.to_string(),
+                disposition,
+                changed,
+                receipts: vec![receipt.clone()],
+            },
+        ) {
+            Ok(_) => ActionOutcome::receipt(receipt.clone(), true, None),
+            Err(error) => {
+                let reason = format!("{}completion-persistence-failed: {error}", self.signal_prefix);
+                let mut failed = receipt.clone();
+                failed["ok"] = json!(false);
+                failed["first_missing_signal"] = json!(reason);
+                failed["actuator"]["final-state"]["proposal_removed"] = json!(false);
+                failed["actuator"]["final-state"]["proposal_retained"] = json!(true);
+                ActionOutcome::receipt(failed, true, Some(reason))
+            }
+        }
+    }
+
     pub(crate) fn run_value(&self,
         path: &Path,
         item: &Interactable,
@@ -716,15 +782,25 @@ impl ClockPolicy {
             Ok(resolved) => resolved,
             Err(reason) => return self.emit_run_receipt(&self.run_refusal_receipt(&reason)),
         };
-        let certificate_profile = match self.require_authority(&profile) {
-            Ok(certificate_profile) => certificate_profile,
-            Err(reason) => return self.emit_run_receipt(&self.run_refusal_receipt(&reason)),
-        };
-        if marker.profile != certificate_profile {
-            let reason = format!("{}profile-stale expected={} actual={}", self.signal_prefix,
-                certificate_profile, marker.profile
+        if let Some(reason) = self.authority_drift(&profile) {
+            let receipt = self.superseded_run_receipt("authority", &reason);
+            return self.complete_yes(
+                &receipt,
+                crate::ledger::CompletionDisposition::Superseded,
+                false,
             );
-            return self.emit_run_receipt(&self.run_refusal_receipt(&reason));
+        }
+        if marker.profile != profile.id {
+            let reason = format!(
+                "{}profile-stale expected={} actual={}",
+                self.signal_prefix, profile.id, marker.profile
+            );
+            let receipt = self.superseded_run_receipt("marker", &reason);
+            return self.complete_yes(
+                &receipt,
+                crate::ledger::CompletionDisposition::Superseded,
+                false,
+            );
         }
         let program = match self.timedatectl_program() {
             Ok(program) => program,
@@ -738,20 +814,6 @@ impl ClockPolicy {
                 return self.emit_run_receipt(&receipt);
             }
         };
-        if let Err(reason) = self.reconcile_observation(&profile, &before) {
-            let receipt = self.run_receipt(
-                Some(&before),
-                None,
-                json!({"phase":"proposal-reconcile","timezone":before,"error":reason}),
-                Vec::new(),
-                false,
-                false,
-                Some(self.reconcile_failure_signal(&reason)),
-                false,
-                true,
-            );
-            return self.emit_run_receipt(&receipt);
-        }
         if self.is_utc_timezone(&before) {
             let receipt = self.run_receipt(
                 Some(&before),
@@ -763,6 +825,24 @@ impl ClockPolicy {
                 None,
                 true,
                 false,
+            );
+            return self.complete_yes(
+                &receipt,
+                crate::ledger::CompletionDisposition::AlreadyTrue,
+                false,
+            );
+        }
+        if let Err(reason) = self.reconcile_observation(&profile, &before) {
+            let receipt = self.run_receipt(
+                Some(&before),
+                None,
+                json!({"phase":"proposal-reconcile","timezone":before,"error":reason}),
+                Vec::new(),
+                false,
+                false,
+                Some(self.reconcile_failure_signal(&reason)),
+                false,
+                true,
             );
             return self.emit_run_receipt(&receipt);
         }
@@ -784,6 +864,24 @@ impl ClockPolicy {
                 return self.emit_run_receipt(&receipt);
             }
         };
+        if self.is_utc_timezone(&current) {
+            let receipt = self.run_receipt(
+                Some(&before),
+                Some(&current),
+                json!({"timezone_before":before,"timezone_before_set":current,"setter_skipped":self.already_current_label}),
+                Vec::new(),
+                false,
+                true,
+                None,
+                true,
+                false,
+            );
+            return self.complete_yes(
+                &receipt,
+                crate::ledger::CompletionDisposition::AlreadyTrue,
+                false,
+            );
+        }
         if let Err(reason) = self.reconcile_observation(&profile, &current) {
             let receipt = self.run_receipt(
                 Some(&current),
@@ -795,20 +893,6 @@ impl ClockPolicy {
                 Some(self.reconcile_failure_signal(&reason)),
                 false,
                 true,
-            );
-            return self.emit_run_receipt(&receipt);
-        }
-        if self.is_utc_timezone(&current) {
-            let receipt = self.run_receipt(
-                Some(&before),
-                Some(&current),
-                json!({"timezone_before":before,"timezone_before_set":current,"setter_skipped":self.already_current_label}),
-                Vec::new(),
-                before != current,
-                true,
-                None,
-                true,
-                false,
             );
             return self.emit_run_receipt(&receipt);
         }
@@ -867,20 +951,6 @@ impl ClockPolicy {
             crate::atoms::envelope::CompareOutcome::Current => {
                 let observation = current.clone();
                 // This branch is defensive; current was freshly observed non-UTC.
-                if let Err(reason) = self.reconcile_observation(&profile, &observation) {
-                    let receipt = self.run_receipt(
-                        Some(&observation),
-                        Some(&observation),
-                        json!({"timezone":observation,"setter_skipped":self.already_current_label}),
-                        Vec::new(),
-                        false,
-                        false,
-                        Some(self.reconcile_failure_signal(&reason)),
-                        false,
-                        true,
-                    );
-                    return self.emit_run_receipt(&receipt);
-                }
                 let receipt = self.run_receipt(
                     Some(&observation),
                     Some(&observation),
@@ -892,7 +962,11 @@ impl ClockPolicy {
                     true,
                     false,
                 );
-                return self.emit_run_receipt(&receipt);
+                return self.complete_yes(
+                    &receipt,
+                    crate::ledger::CompletionDisposition::AlreadyTrue,
+                    false,
+                );
             }
             crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or(self.signal("movement-missing"))?,
             other => return Err(format!("{}unexpected-outcome-{other:?}", self.signal_prefix)),
@@ -925,15 +999,8 @@ impl ClockPolicy {
         let mut proposal_retained = true;
         let mut proposal_failure = None;
         if set_ok && self.is_utc_timezone(&after) {
-            match self.reconcile_observation(&profile, &after) {
-                Ok(_) => {
-                    proposal_removed = true;
-                    proposal_retained = false;
-                }
-                Err(reason) => {
-                    proposal_failure = Some(format!("{}: {reason}", self.reconcile_failure_signal(&reason)));
-                }
-            }
+            proposal_removed = true;
+            proposal_retained = false;
         } else if set_ok {
             if let Err(reason) = self.reconcile_observation(&profile, &after) {
                 proposal_failure = Some(format!("{}: {reason}", self.reconcile_failure_signal(&reason)));
@@ -970,6 +1037,14 @@ impl ClockPolicy {
             proposal_removed,
             proposal_retained,
         );
-        self.emit_run_receipt(&receipt)
+        if ok {
+            self.complete_yes(
+                &receipt,
+                crate::ledger::CompletionDisposition::Applied,
+                changed,
+            )
+        } else {
+            self.emit_run_receipt(&receipt)
+        }
     }
 }

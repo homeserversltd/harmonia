@@ -4,6 +4,31 @@ use std::path::PathBuf;
 
 pub(crate) const DATABASE: &str = "/var/lib/harmonia/harmonia.sqlite3";
 
+#[derive(Clone, Copy)]
+pub(crate) enum CompletionDisposition {
+    Applied,
+    AlreadyTrue,
+    Superseded,
+}
+
+impl CompletionDisposition {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::AlreadyTrue => "already-true",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
+pub(crate) struct CompletionDeed {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) disposition: CompletionDisposition,
+    pub(crate) changed: bool,
+    pub(crate) resolved_at: String,
+}
+
 pub(crate) struct ConfigProposal {
     pub(crate) id: String,
     pub(crate) state: Value,
@@ -48,6 +73,8 @@ pub(crate) use crate::atoms::attest::ledger_store::{
     load_proposals_on,
     load_proposal_on,
     load_proposal,
+    load_completion_deed_on,
+    complete_proposal_on,
     set_proposal_silence_on,
     remove_proposal_on,
     validate_proposals_on,

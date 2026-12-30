@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use super::proposal_feed::{FEED_SCHEMA, Interactable, InteractablesFeed, LEGACY_FEED_SCHEMA, make_feed};
-use crate::ledger::{ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
+use crate::ledger::{CompletionDeed, CompletionDisposition, ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
 const ENTRY: &str = "harmonia.ledger.entry.v1";
 const PAGE: &str = "caduceus.receipts.ledger.v1";
 const PROPOSAL_IDENTITY_MIGRATION: &str = "proposal-product-identity-v1";
@@ -151,6 +151,13 @@ fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(),
          CREATE INDEX IF NOT EXISTS ledger_module ON ledger(module_id, recorded_at DESC);
          CREATE INDEX IF NOT EXISTS ledger_receipt ON ledger(receipt_ref);
          CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS interactable_completion_deeds (
+            id TEXT PRIMARY KEY NOT NULL,
+            kind TEXT NOT NULL,
+            disposition TEXT NOT NULL CHECK(disposition IN ('applied','already-true','superseded')),
+            changed INTEGER NOT NULL CHECK(changed IN (0,1) AND (disposition='applied' OR changed=0)),
+            resolved_at TEXT NOT NULL
+         );
          DROP TABLE IF EXISTS deed_outbox;"
     ).map_err(database_error)?;
     transaction.execute_batch(PROPOSALS_TABLE).map_err(database_error)?;
@@ -614,7 +621,7 @@ fn set_proposal_position(connection: &Connection, feed_id: &str, id: &str, posit
 }
 
 fn upsert_proposal_row(connection: &Connection, feed_id: &str, item: &Interactable) -> Result<(), String> {
-    connection.execute(
+    let written = connection.execute(
         "INSERT INTO proposals(feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run,document)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
          ON CONFLICT(feed_id,id) DO UPDATE SET module_id=excluded.module_id,kind=excluded.kind,
@@ -627,7 +634,55 @@ fn upsert_proposal_row(connection: &Connection, feed_id: &str, item: &Interactab
             stored_reference(item),item.live_sha,item.reference_sha,item.silenced,item.has_run,
             serde_json::to_string(item).map_err(|error| error.to_string())?],
     ).map_err(database_error)?;
+    if written != 0 && feed_id == PROPOSAL_FEED {
+        // A fresh offer and invalidation of the old Yes share one transaction.
+        connection.execute("DELETE FROM interactable_completion_deeds WHERE id=?1", [&item.id])
+            .map_err(database_error)?;
+        if item.kind == "hermes-appearance" {
+            connection.execute("DELETE FROM appearance_completion WHERE module_id=?1 AND id=?2",
+                params![item.module_id,item.id]).map_err(database_error)?;
+        }
+    }
     Ok(())
+}
+
+pub(crate) fn load_completion_deed_on(connection: &Connection, id: &str) -> Result<Option<CompletionDeed>, String> {
+    let row: Option<(String, String, bool, String)> = connection.query_row(
+        "SELECT kind,disposition,changed,resolved_at FROM interactable_completion_deeds WHERE id=?1",
+        [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+    ).optional().map_err(database_error)?;
+    let Some((kind, disposition, changed, resolved_at)) = row else { return Ok(None); };
+    let disposition = match disposition.as_str() {
+        "applied" => CompletionDisposition::Applied,
+        "already-true" => CompletionDisposition::AlreadyTrue,
+        "superseded" => CompletionDisposition::Superseded,
+        _ => return Err("interactable-completion-disposition-invalid".into()),
+    };
+    Ok(Some(CompletionDeed { id: id.into(), kind, disposition, changed, resolved_at }))
+}
+
+/// The caller owns the proposal transaction. No command or reply Value crosses
+/// this boundary; only the settled proposal identity and proven disposition do.
+pub(crate) fn complete_proposal_on(
+    connection: &Connection, id: &str, kind: &str, disposition: CompletionDisposition, changed: bool,
+) -> Result<bool, String> {
+    // Bound the escaped identity bytes as well as the typed SQLite row.
+    if serde_json::to_vec(&(id, kind)).map_err(|error| error.to_string())?.len() > 512 {
+        return Err("interactable-completion-identity-too-long".into());
+    }
+    let pending_kind: Option<String> = connection.query_row(
+        "SELECT kind FROM proposals WHERE feed_id=?1 AND id=?2", params![PROPOSAL_FEED,id],
+        |row| row.get(0),
+    ).optional().map_err(database_error)?;
+    if pending_kind.as_deref() != Some(kind) || !remove_proposal_on(connection, id)? {
+        return Ok(false);
+    }
+    connection.execute(
+        "INSERT INTO interactable_completion_deeds(id,kind,disposition,changed,resolved_at)
+         VALUES(?1,?2,?3,?4,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        params![id,kind,disposition.as_str(),changed],
+    ).map_err(database_error)?;
+    Ok(true)
 }
 
 pub(crate) fn load_proposals_on(connection: &Connection) -> Result<InteractablesFeed, String> {

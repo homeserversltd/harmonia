@@ -160,44 +160,86 @@ fn run_interactable_value_inner(
         Err(_) => return record_preflight_failure(state_path, item, &evidence, seat, "hermes-appearance-home-discovery-failed", None),
     };
     let by_path = current_homes.iter().map(|home| (home.path.to_string_lossy().into_owned(), home.clone())).collect::<BTreeMap<_, _>>();
-    let mut plans = Vec::new();
     let mut observed = BTreeMap::<String, Observation>::new();
-    let mut first_missing = None;
+    let mut snapshot_states = Vec::<Result<(Home, Observation), &'static str>>::with_capacity(evidence.homes.len());
     let mut seen = BTreeSet::new();
     for snapshot in &evidence.homes {
         if !Path::new(&snapshot.home).is_absolute() || !seen.insert(snapshot.home.clone()) {
-            first_missing.get_or_insert("hermes-appearance-snapshot-invalid");
+            snapshot_states.push(Err("hermes-appearance-snapshot-invalid"));
             continue;
         }
         let Some(mut home) = by_path.get(&snapshot.home).cloned() else {
-            first_missing.get_or_insert("hermes-appearance-snapshot-home-no-longer-declared");
+            snapshot_states.push(Err("hermes-appearance-snapshot-home-no-longer-declared"));
             continue;
         };
         if ensure_no_symlink_components(&home.path).is_err() {
-            first_missing.get_or_insert("hermes-appearance-unsafe-home-target");
+            snapshot_states.push(Err("hermes-appearance-unsafe-home-target"));
             continue;
         }
         let home_meta = match crate::atoms::ask::nofollow_metadata(&home.path) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() && meta.uid() == runtime.uid => meta,
             _ => {
-                first_missing.get_or_insert("hermes-appearance-unsafe-home-target");
+                snapshot_states.push(Err("hermes-appearance-unsafe-home-target"));
                 continue;
             }
         };
         home.uid = home_meta.uid();
         home.gid = home_meta.gid();
-        if let Err(_) = preflight_home(&home) {
-            first_missing.get_or_insert("hermes-appearance-unsafe-home-target");
+        if preflight_home(&home).is_err() {
+            snapshot_states.push(Err("hermes-appearance-unsafe-home-target"));
             continue;
         }
         let current = match observe_home(&runtime, &home) {
             Ok(current) => current,
             Err(_) => {
-                first_missing.get_or_insert("hermes-appearance-config-unreadable");
+                snapshot_states.push(Err("hermes-appearance-config-unreadable"));
                 continue;
             }
         };
         observed.insert(snapshot.home.clone(), current.clone());
+        snapshot_states.push(Ok((home, current)));
+    }
+    let already_true = snapshot_states.len() == evidence.homes.len()
+        && snapshot_states.iter().all(|state| match state {
+            Ok((_, current)) => current.selected_skin.as_deref() == Some(SKIN_NAME)
+                && current.skin_sha256.as_deref() == Some(SKIN_SHA256),
+            Err(_) => false,
+        });
+    if already_true {
+        let plans = snapshot_states.iter().filter_map(|state| {
+            state.as_ref().ok().map(|(home, current)| HomePlan {
+                home: home.clone(),
+                before: current.clone(),
+                config_backup: None,
+                skin_backup: None,
+                skin_changed: false,
+                config_attempted: false,
+                created_skins_dir: false,
+            })
+        }).collect::<Vec<_>>();
+        let mut receipt = build_receipt(item, true, false, &evidence, &plans, None);
+        apply_actual_rows(&mut receipt, &plans, &observed, true);
+        receipt["changed"] = json!(false);
+        seat.validate(&receipt).map_err(|_| "hermes-appearance-receipt-seat-desync".to_string())?;
+        persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
+            module_id: MODULE_ID.into(),
+            item_id: item.id.clone(),
+            disposition: Some(crate::ledger::CompletionDisposition::AlreadyTrue),
+            changed: false,
+            receipt: receipt.clone(),
+        })?;
+        return crate::interactables::ActionOutcome::receipt(receipt, true, None);
+    }
+    let mut plans = Vec::new();
+    let mut first_missing = None;
+    for (snapshot, state) in evidence.homes.iter().zip(snapshot_states) {
+        let (home, current) = match state {
+            Ok(observation) => observation,
+            Err(signal) => {
+                first_missing.get_or_insert(signal);
+                continue;
+            }
+        };
         if current.selected_skin != snapshot.selected_skin {
             first_missing.get_or_insert("hermes-appearance-stale-selected-skin");
             continue;
@@ -206,11 +248,11 @@ fn run_interactable_value_inner(
             first_missing.get_or_insert("hermes-appearance-stale-skin-asset");
             continue;
         }
-        if current.selected_skin != Some(SKIN_NAME.to_string()) {
-            if let Err(_) = preflight_config_backup(&home) {
-                first_missing.get_or_insert("hermes-appearance-config-backup-path-unsafe");
-                continue;
-            }
+        if current.selected_skin.as_deref() != Some(SKIN_NAME)
+            && preflight_config_backup(&home).is_err()
+        {
+            first_missing.get_or_insert("hermes-appearance-config-backup-path-unsafe");
+            continue;
         }
         plans.push(HomePlan {
             home,
@@ -318,6 +360,8 @@ fn run_interactable_value_inner(
         persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
             module_id: MODULE_ID.into(),
             item_id: item.id.clone(),
+            disposition: None,
+            changed: receipt.get("changed").and_then(Value::as_bool).unwrap_or(false),
             receipt: receipt.clone(),
         })?;
         return crate::interactables::ActionOutcome::receipt(receipt, true, Some(signal.into()));
@@ -328,10 +372,14 @@ fn run_interactable_value_inner(
     apply_actual_rows(&mut receipt, &plans, &actual, true);
     let changed = receipt.get("homes").and_then(Value::as_array).is_some_and(|rows| rows.iter().any(|row| row.get("changed").and_then(Value::as_bool) == Some(true)));
     receipt["changed"] = json!(changed);
+    let disposition = (receipt.get("ok").and_then(Value::as_bool) == Some(true))
+        .then_some(crate::ledger::CompletionDisposition::Applied);
     seat.validate(&receipt).map_err(|_| "hermes-appearance-receipt-seat-desync".to_string())?;
     if let Err(error) = persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
         module_id: MODULE_ID.into(),
         item_id: item.id.clone(),
+        disposition,
+        changed,
         receipt: receipt.clone(),
     }) {
         let rollback_signal = rollback(&witness, &runtime, &mut plans, &mut asset_changes, &asset_bytes, item, state_path, invocation);
@@ -340,7 +388,11 @@ fn run_interactable_value_inner(
         apply_actual_rows(&mut failed, &plans, &actual, false);
         if let Some(signal) = rollback_signal { failed["rollback_signal"] = json!(signal); }
         let _ = persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
-            module_id: MODULE_ID.into(), item_id: item.id.clone(), receipt: failed,
+            module_id: MODULE_ID.into(),
+            item_id: item.id.clone(),
+            disposition: None,
+            changed: failed.get("changed").and_then(Value::as_bool).unwrap_or(false),
+            receipt: failed,
         });
         return Err(format!("hermes-appearance-completion-persist-failed: {error}"));
     }
@@ -717,7 +769,11 @@ fn persist_preflight_failure(
     });
     seat.validate(&receipt).map_err(|_| "hermes-appearance-receipt-seat-desync".to_string())?;
     persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
-        module_id: MODULE_ID.into(), item_id: item.id.clone(), receipt: receipt.clone(),
+        module_id: MODULE_ID.into(),
+        item_id: item.id.clone(),
+        disposition: None,
+        changed: false,
+        receipt: receipt.clone(),
     })?;
     crate::interactables::ActionOutcome::receipt(receipt, true, Some(signal.to_string()))
 }

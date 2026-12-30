@@ -303,6 +303,13 @@ pub(crate) enum FeedPersistenceIntent {
         ids: BTreeSet<String>,
         receipts: Vec<Value>,
     },
+    CompleteYes {
+        id: String,
+        kind: String,
+        disposition: crate::ledger::CompletionDisposition,
+        changed: bool,
+        receipts: Vec<Value>,
+    },
 
     AppendReceipts(Vec<Value>),
     HermesAppearanceOffer {
@@ -313,6 +320,8 @@ pub(crate) enum FeedPersistenceIntent {
         module_id: String,
         item_id: String,
         receipt: Value,
+        disposition: Option<crate::ledger::CompletionDisposition>,
+        changed: bool,
     },
 }
 
@@ -452,6 +461,7 @@ fn compose_feed(
             module_id,
             item_id,
             receipt,
+            ..
         } => {
             feed.receipts.push(receipt.clone());
             feed.interactables.retain(|current| {
@@ -461,6 +471,7 @@ fn compose_feed(
             });
             feed
         }
+        FeedPersistenceIntent::CompleteYes { .. } => return Err("completion-needs-keyed-settlement".into()),
     })
 }
 
@@ -478,6 +489,24 @@ pub(crate) fn persist_feed_with_config(
 ) -> Result<Option<usize>, String> {
     crate::ledger::with_proposal_transaction(|connection| {
         let before = connection.total_changes();
+        match &intent {
+            FeedPersistenceIntent::CompleteYes { id, kind, disposition, changed, receipts } => {
+                if !resolve_config_proposal_locked(connection, id, kind, *disposition, *changed, receipts)? {
+                    return Err("interactable-completion-proposal-no-longer-pending".into());
+                }
+                return Ok(Some((connection.total_changes() - before) as usize));
+            }
+            FeedPersistenceIntent::CompleteHermesAppearance { module_id, item_id, receipt, disposition: Some(disposition), changed } => {
+                let item = crate::ledger::load_proposal_on(connection, item_id)?
+                    .filter(|item| item.module_id == *module_id && item.kind == "hermes-appearance")
+                    .ok_or("hermes-appearance-completion-proposal-no-longer-pending")?;
+                if !resolve_config_proposal_locked(connection, item_id, &item.kind, *disposition, *changed, std::slice::from_ref(receipt))? {
+                    return Err("hermes-appearance-completion-proposal-no-longer-pending".into());
+                }
+                return Ok(Some((connection.total_changes() - before) as usize));
+            }
+            _ => {}
+        }
         if let FeedPersistenceIntent::AppendReceipts(receipts) = &intent {
             for receipt in receipts { crate::ledger::record_appearance_facts(connection, receipt)?; }
             crate::ledger::validate_proposals_on(connection)?;
@@ -503,12 +532,15 @@ pub(crate) fn persist_feed_with_config(
 pub(crate) fn resolve_config_proposal_locked(
     connection: &rusqlite::Connection,
     id: &str,
-    receipts: Vec<Value>,
+    kind: &str,
+    disposition: crate::ledger::CompletionDisposition,
+    changed: bool,
+    receipts: &[Value],
 ) -> Result<bool, String> {
-    if !crate::ledger::remove_proposal_on(connection, id)? {
+    if !crate::ledger::complete_proposal_on(connection, id, kind, disposition, changed)? {
         return Ok(false);
     }
-    for receipt in &receipts { crate::ledger::record_appearance_facts(connection, receipt)?; }
+    for receipt in receipts { crate::ledger::record_appearance_facts(connection, receipt)?; }
     crate::ledger::validate_proposals_on(connection)?;
     Ok(true)
 }

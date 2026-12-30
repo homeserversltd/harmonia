@@ -151,8 +151,14 @@ pub(crate) fn run(
     let outcome = intent.accept(&binding.step_id, key, || {
         binding.check_step(&item.module_id, path).map(|_| ())
     })?;
-    persist_feed_with_intent(ledger, FeedPersistenceIntent::Remove {
-        ids: [item.id.clone()].into_iter().collect(), receipts: Vec::new(),
+    persist_feed_with_intent(ledger, FeedPersistenceIntent::CompleteYes {
+        id: item.id.clone(), kind: item.kind.clone(),
+        disposition: if outcome["executed"].as_bool() == Some(true) {
+            crate::ledger::CompletionDisposition::Applied
+        } else {
+            crate::ledger::CompletionDisposition::AlreadyTrue
+        },
+        changed: outcome["changed"].as_bool() == Some(true), receipts: Vec::new(),
     })?;
     ActionOutcome::receipt(json!({
         "schema": "harmonia.interactables.hard_stamp.receipt.v1",

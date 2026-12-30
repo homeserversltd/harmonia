@@ -65,13 +65,92 @@ enum Fact {
     Stale { zone: Value, observed_at: Value, valid_until: Value },
 }
 
-fn authority(policy: &ZonePolicy, profile: &Profile) -> Result<(), String> {
-    if crate::device_profile::certificate_product()? != policy.resolve_product
-        || !profile.modules.iter().any(|module| module == policy.module_id)
-    {
-        return Err(policy.resolve_authority_error.into());
+fn known_product(policy: &ZonePolicy, product: &str) -> bool {
+    product == policy.resolve_product || policy.follower_products.contains(&product)
+}
+
+fn authority_drift(
+    policy: &ZonePolicy,
+    profile: &Profile,
+    follower: bool,
+) -> Result<Option<String>, String> {
+    let product = crate::device_profile::certificate_product()?;
+    if !known_product(policy, &product) {
+        return Err(policy.signal("certificate-product-unknown"));
     }
-    Ok(())
+    let authorized = if follower {
+        policy.follower_products.contains(&product.as_str())
+    } else {
+        product == policy.resolve_product
+    };
+    if !authorized {
+        let expected = if follower {
+            policy.follower_products.join(",")
+        } else {
+            policy.resolve_product.to_string()
+        };
+        let authority_error = if follower {
+            policy.follower_authority_error
+        } else {
+            policy.resolve_authority_error
+        };
+        return Ok(Some(format!(
+            "{authority_error}; {}product-superseded expected={} actual={}",
+            policy.signal_prefix, expected, product
+        )));
+    }
+    if !profile.modules.iter().any(|module| module == policy.module_id) {
+        return Ok(Some(format!(
+            "{}module-superseded module={}",
+            policy.signal_prefix, policy.module_id
+        )));
+    }
+    Ok(None)
+}
+
+fn superseded_receipt(id: &str, reason: &str) -> Value {
+    json!({
+        "id":id,
+        "ok":true,
+        "changed":false,
+        "converged":false,
+        "proposal_removed":true,
+        "superseded":true,
+        "superseded_reason":reason,
+        "first_missing_signal":"none"
+    })
+}
+
+fn complete_yes(
+    policy: &ZonePolicy,
+    id: &str,
+    kind: &str,
+    receipt: &Value,
+    disposition: crate::ledger::CompletionDisposition,
+    changed: bool,
+) -> Result<ActionOutcome, String> {
+    let path = crate::ledger::database_path();
+    match crate::bands::config_propose::persist_feed_with_intent(
+        &path,
+        crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            disposition,
+            changed,
+            receipts: vec![receipt.clone()],
+        },
+    ) {
+        Ok(_) => ActionOutcome::receipt(receipt.clone(), false, None),
+        Err(error) => {
+            let reason = format!("{}completion-persistence-failed: {error}", policy.signal_prefix);
+            let mut failed = receipt.clone();
+            failed["ok"] = json!(false);
+            failed["first_missing_signal"] = json!(reason);
+            failed["proposal_removed"] = json!(false);
+            failed["proposal_retained"] = json!(true);
+            ActionOutcome::receipt(failed, false, Some(reason))
+        }
+    }
 }
 
 fn valid_utc(policy: &ZonePolicy, value: &str) -> Option<i64> {
@@ -188,7 +267,7 @@ pub(crate) fn reconcile_for_update(policy: &ZonePolicy, profile: &Profile) {
     if let Err(reason) = reconcile_set(policy, None) {
         eprintln!("actor=harmonia verb=reconcile target={} outcome=failed signal={reason}", policy.set_id);
     }
-    if authority(policy, profile).is_err() { return; }
+    if !matches!(authority_drift(policy, profile, false), Ok(None)) { return; }
     let fact = observe(policy);
     let result = reconcile(policy, fact.as_ref().ok());
     if let Err(reason) = fact.map(|_| ()).and(result) {
@@ -348,18 +427,34 @@ fn run_set_value_inner(policy: &ZonePolicy,
 ) -> Result<ActionOutcome, String> {
     if !is_generated_set_proposal(policy, item) { return Err(policy.signal("set-binding-invalid").into()); }
     let key = invocation.and_then(crate::Invocation::key).ok_or(policy.signal("owner-invocation-required"))?;
-    let (profile, _) = match crate::device_profile::resolve_certificate_profile() {
-        Ok(profile) => profile,
-        Err(reason) => { reconcile_unavailable_profile(policy); return Err(reason); }
-    };
-    face_authority(policy, &profile)?;
+    let (profile, _) = crate::device_profile::resolve_certificate_profile()?;
+    if let Some(reason) = authority_drift(policy, &profile, true)? {
+        let receipt = superseded_receipt(policy.set_id, &reason);
+        return complete_yes(
+            policy,
+            policy.set_id,
+            policy.kind,
+            &receipt,
+            crate::ledger::CompletionDisposition::Superseded,
+            false,
+        );
+    }
     let before = match observe_face(policy) { Ok(fact) => fact, Err(reason) => { reconcile_set(policy, None)?; return Err(reason); } };
     if before.zone == before.face_zone {
-        reconcile_set(policy, Some(&before))?;
-        return ActionOutcome::receipt(
-            json!({"id":policy.set_id,"ok":true,"changed":false,"converged":true}),
+        let receipt = json!({
+            "id":policy.set_id,
+            "ok":true,
+            "changed":false,
+            "converged":true,
+            "proposal_removed":true
+        });
+        return complete_yes(
+            policy,
+            policy.set_id,
+            policy.kind,
+            &receipt,
+            crate::ledger::CompletionDisposition::AlreadyTrue,
             false,
-            None,
         );
     }
     if let Err(reason) = require_follow_mode(policy) {
@@ -401,9 +496,9 @@ fn run_set_value_inner(policy: &ZonePolicy,
         Err(error) => return Err(error),
         _ => return Err(policy.signal("observation-changed").into()),
     };
-    let receipt = serde_json::from_str::<Value>(&result.stdout).ok();
-    let changed = receipt.as_ref().and_then(|v| v.get("changed")).and_then(Value::as_bool);
-    let success = result.ok && result.code == 0 && receipt.as_ref().and_then(|v| v.get("ok")).and_then(Value::as_bool) == Some(true) && changed.is_some();
+    let command_receipt = serde_json::from_str::<Value>(&result.stdout).ok();
+    let changed = command_receipt.as_ref().and_then(|v| v.get("changed")).and_then(Value::as_bool);
+    let success = result.ok && result.code == 0 && command_receipt.as_ref().and_then(|v| v.get("ok")).and_then(Value::as_bool) == Some(true) && changed.is_some();
     let after = match readback.into_inner().ok_or(policy.signal("readback-missing"))? {
         Ok(fact) => fact,
         Err(reason) => {
@@ -413,10 +508,20 @@ fn run_set_value_inner(policy: &ZonePolicy,
             return ActionOutcome::receipt(receipt, false, Some(reason));
         }
     };
-    reconcile_set(policy, Some(&after))?;
-    let converged = after.face_zone == after.zone && after.zone == before.zone;
+    let converged = after.face_zone == after.zone;
     let receipt = json!({"id":policy.set_id,"ok":success && converged,"changed":changed,
-        "converged":converged,"proposal_removed":after.face_zone == after.zone});
+        "converged":converged,"proposal_removed":converged});
+    if success && converged {
+        return complete_yes(
+            policy,
+            policy.set_id,
+            policy.kind,
+            &receipt,
+            crate::ledger::CompletionDisposition::Applied,
+            changed.unwrap_or(false),
+        );
+    }
+    reconcile_set(policy, Some(&after))?;
     let error = if !success {
         Some(policy.signal("set-failed").into())
     } else if !converged {
@@ -446,17 +551,37 @@ fn run_value_inner(policy: &ZonePolicy,
     if !is_generated_proposal(policy, item) { return Err(policy.signal("binding-invalid").into()); }
     let key = invocation.and_then(crate::Invocation::key).ok_or(policy.signal("owner-invocation-required"))?;
     let (profile, _) = crate::device_profile::resolve_certificate_profile()?;
-    authority(policy, &profile)?;
+    if let Some(reason) = authority_drift(policy, &profile, false)? {
+        let receipt = superseded_receipt(policy.resolve_id, &reason);
+        return complete_yes(
+            policy,
+            policy.resolve_id,
+            policy.kind,
+            &receipt,
+            crate::ledger::CompletionDisposition::Superseded,
+            false,
+        );
+    }
     let before = match observe(policy) {
         Ok(fact) => fact,
         Err(reason) => { reconcile(policy, None)?; return Err(reason); }
     };
     if matches!(before, Fact::Fresh) {
-        reconcile(policy, Some(&before))?;
-        return ActionOutcome::receipt(
-            json!({"id":policy.resolve_id,"ok":true,"changed":false,"converged":true,"resolve":"skipped-already-fresh"}),
+        let receipt = json!({
+            "id":policy.resolve_id,
+            "ok":true,
+            "changed":false,
+            "converged":true,
+            "proposal_removed":true,
+            "resolve":"skipped-already-fresh"
+        });
+        return complete_yes(
+            policy,
+            policy.resolve_id,
+            policy.kind,
+            &receipt,
+            crate::ledger::CompletionDisposition::AlreadyTrue,
             false,
-            None,
         );
     }
     let request = crate::set_clock::Request {
@@ -491,10 +616,25 @@ fn run_value_inner(policy: &ZonePolicy,
         Ok(fact) => fact,
         Err(reason) => { reconcile(policy, None)?; return Err(reason); }
     };
-    reconcile(policy, Some(&after))?;
-    let result = match comparison? {
-        crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or(policy.signal("movement-missing"))?,
-        _ => return Err(policy.signal("observation-changed").into()),
+    let comparison = match comparison {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            reconcile(policy, Some(&after))?;
+            return Err(error);
+        }
+    };
+    let result = match comparison {
+        crate::atoms::envelope::CompareOutcome::Different => match movement.into_inner() {
+            Some(result) => result,
+            None => {
+                reconcile(policy, Some(&after))?;
+                return Err(policy.signal("movement-missing").into());
+            }
+        },
+        _ => {
+            reconcile(policy, Some(&after))?;
+            return Err(policy.signal("observation-changed").into());
+        }
     };
     let resolve_receipt = serde_json::from_str::<Value>(&result.stdout).ok();
     let changed = resolve_receipt.as_ref().and_then(|value| value.get("changed")).and_then(Value::as_bool);
@@ -503,12 +643,21 @@ fn run_value_inner(policy: &ZonePolicy,
     let fresh = matches!(after, Fact::Fresh);
     let receipt = json!({"id":policy.resolve_id,"ok":resolve_ok && fresh,"changed":changed,
         "converged":fresh,"proposal_removed":fresh,"first_missing_signal":if !resolve_ok {policy.signal("resolve-failed")} else if !fresh {policy.signal("readback-stale")} else {"none".to_string()}});
+    if resolve_ok && fresh {
+        return complete_yes(
+            policy,
+            policy.resolve_id,
+            policy.kind,
+            &receipt,
+            crate::ledger::CompletionDisposition::Applied,
+            changed.unwrap_or(false),
+        );
+    }
+    reconcile(policy, Some(&after))?;
     let error = if !resolve_ok {
-        Some(policy.signal("resolve-failed").into())
-    } else if !fresh {
-        Some(policy.signal("readback-stale").into())
+        Some(policy.signal("resolve-failed"))
     } else {
-        None
+        Some(policy.signal("readback-stale"))
     };
     ActionOutcome::receipt(receipt, false, error)
 }

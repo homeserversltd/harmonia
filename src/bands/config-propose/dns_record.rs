@@ -96,6 +96,33 @@ pub(crate) fn run_dns_record(
     let original =
         crate::atoms::ask::bytes(&target).map_err(|error| format!("dns-record-target-read-failed: {error}"))?;
     let candidate = insert_dns_record(&original, record)?;
+    if candidate.as_slice() == original.as_slice() {
+        let receipt = serde_json::json!({
+            "schema": crate::atoms::ask::mint_seats::DNS_RECORD_RECEIPT,
+            "ok": true,
+            "id": item.id,
+            "hostname": item.evidence.get("hostname"),
+            "record": record,
+            "changed": false,
+            "target": target,
+            "checkconf": {"skipped": "already-current"},
+            "at": now_seconds()
+        });
+        if let Ok(seat) = &crate::atoms::ask::mint_seats::interactables_at_start().dns_record_receipt {
+            seat.validate(&receipt)?;
+        }
+        crate::bands::config_propose::persist_feed_with_intent(
+            path,
+            crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+                id: item.id.clone(),
+                kind: item.kind.clone(),
+                disposition: crate::ledger::CompletionDisposition::AlreadyTrue,
+                changed: false,
+                receipts: vec![receipt.clone()],
+            },
+        )?;
+        return ActionOutcome::receipt(receipt, true, None);
+    }
     let scratch = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -157,6 +184,7 @@ pub(crate) fn run_dns_record(
             return Ok(ActionOutcome::value_failure(receipt, "dns-record-projectio-failed"));
         }
     };
+    let changed = projection.before_sha256 != projection.target_sha256;
     receipt["projectio"] = serde_json::to_value(&projection).map_err(|e| e.to_string())?;
     receipt["target"] = serde_json::json!(target);
     receipt["backup_path"] = serde_json::json!(projection.backup_path);
@@ -210,8 +238,11 @@ pub(crate) fn run_dns_record(
     if let Ok(seat) = &crate::atoms::ask::mint_seats::interactables_at_start().dns_record_receipt {
         seat.validate(&receipt)?;
     }
-    let intent = crate::bands::config_propose::FeedPersistenceIntent::Remove {
-        ids: [item.id.clone()].into_iter().collect(),
+    let intent = crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+        id: item.id.clone(),
+        kind: item.kind.clone(),
+        disposition: crate::ledger::CompletionDisposition::Applied,
+        changed,
         receipts: vec![receipt.clone()],
     };
     crate::bands::config_propose::persist_feed_with_intent(path, intent)?;

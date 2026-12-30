@@ -199,6 +199,14 @@ pub(crate) fn inspect_value(id: &str) -> Result<Interactable, String> {
         .ok_or_else(|| format!("interactable-unknown-id {id}"))
 }
 
+pub(crate) fn replay_completion(deed: crate::ledger::CompletionDeed) -> Result<ActionOutcome, String> {
+    ActionOutcome::receipt(serde_json::json!({
+        "schema": "harmonia.interactables.completion_deed.v1",
+        "id": deed.id, "kind": deed.kind, "disposition": deed.disposition.as_str(),
+        "ok": true, "changed": deed.changed, "resolved_at": deed.resolved_at, "replayed": true,
+    }), true, None)
+}
+
 /// Execute one interactable and return its receipt without writing to stdout.
 pub(crate) fn run_value(id: &str, invocation: Option<&crate::Invocation>) -> ActionOutcome {
     interactable_run_args_value(&[id.to_owned()], invocation)
@@ -231,17 +239,23 @@ pub(crate) fn interactable_run_args_value(
         return ActionOutcome::failure(error);
     }
     let mut pressed_kind = None;
+    let mut replayed = false;
     let result: Result<ActionOutcome, String> = (|| {
         // Run is a mutation: import a pre-molt feed before the first keyed lookup.
-        drop(crate::ledger::writer()?);
+        let connection = crate::ledger::writer()?;
         let path = crate::ledger::database_path();
-        let Some(item) = crate::ledger::load_proposal(id)? else {
+        let Some(item) = crate::ledger::load_proposal_on(&connection, id)? else {
+            if let Some(deed) = crate::ledger::load_completion_deed_on(&connection, id)? {
+                replayed = true;
+                return replay_completion(deed);
+            }
             let feed = make_feed(Vec::new());
             if crate::interactables::has_current_completion(&feed, id)? {
                 return Ok(ActionOutcome::no_output());
             }
             return Err(format!("interactable-unknown-id {id}"));
         };
+        drop(connection);
         pressed_kind = Some(item.kind.clone());
         if let Some(target) = item.target_path.as_deref() {
             crate::atoms::touch::declare_press_target(target, "interactable");
@@ -250,6 +264,9 @@ pub(crate) fn interactable_run_args_value(
         let position = 0;
         crate::interactables::dispatch_item(&path, &mut feed, position, &item, invocation)
     })();
+    if replayed {
+        return result.unwrap_or_else(ActionOutcome::failure);
+    }
     let mut receipt = crate::atoms::touch::receipt();
     if let Some(object) = receipt.as_object_mut() {
         object.insert("id".into(), serde_json::json!(args.first()));

@@ -143,7 +143,46 @@ pub(crate) fn run_toolchain_ratchet(
         None => return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-watermark-invalid".into(), observed),
     };
     if installed_parsed >= watermark_parsed {
-        return persist_toolchain_preflight_refusal(path, item, format!("toolchain-ratchet-watermark-stale installed={installed_now} watermark={watermark}"), observed);
+        let receipt = serde_json::json!({
+            "schema": "harmonia.config_state.receipt.v1",
+            "config_state": "interactable",
+            "id": item.id,
+            "target": null,
+            "reference_id": null,
+            "score": null,
+            "kind": "toolchain-ratchet",
+            "before": installed_before,
+            "after": installed_now,
+            "watermark": watermark,
+            "witness": evidence.get("witness").cloned().unwrap_or(Value::Null),
+            "lane": evidence.get("lane").cloned().unwrap_or(Value::Null),
+            "commands": [],
+            "readback": current_readback,
+            "apply": Value::Null,
+            "actuator": {
+                "has_run": true,
+                "changed": false,
+                "kind": "toolchain-ratchet",
+                "observed": {"installed": installed_now, "watermark": watermark},
+                "could-change": "install the declared Rust release with the rustup-owned module shims",
+                "attempt": [],
+                "final-state": {"release": installed_now, "converged": true}
+            },
+            "changed": false,
+            "ok": true,
+            "first_missing_signal": "none"
+        });
+        crate::bands::config_propose::persist_feed_with_intent(
+            path,
+            crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+                id: item.id.clone(),
+                kind: "toolchain-ratchet".into(),
+                disposition: crate::ledger::CompletionDisposition::AlreadyTrue,
+                changed: false,
+                receipts: vec![receipt.clone()],
+            },
+        )?;
+        return ActionOutcome::receipt(receipt, true, None);
     }
     if evidence.pointer("/witness/component").and_then(Value::as_str).is_none()
         || evidence.pointer("/witness/source_sha").and_then(Value::as_str).is_none()
@@ -506,9 +545,10 @@ pub(crate) fn run_toolchain_ratchet(
     }
     receipt["commands"] = Value::Array(commands.clone());
     let after = receipt.get("after").cloned().unwrap_or(Value::Null);
+    let changed = after.as_str().is_some_and(|release| release != installed_before);
     receipt["actuator"] = serde_json::json!({
         "has_run": true,
-        "changed": after.as_str().is_some_and(|release| release != installed_before),
+        "changed": changed,
         "kind": "toolchain-ratchet",
         "observed": {
             "installed_before": installed_before,
@@ -520,8 +560,12 @@ pub(crate) fn run_toolchain_ratchet(
         "final-state": {"release": after, "converged": receipt["ok"] == Value::Bool(true)},
     });
     let intent = if remove_item {
-        crate::bands::config_propose::FeedPersistenceIntent::Remove {
-            ids: [item.id.clone()].into_iter().collect(), receipts: vec![receipt.clone()],
+        crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+            id: item.id.clone(),
+            kind: "toolchain-ratchet".into(),
+            disposition: crate::ledger::CompletionDisposition::Applied,
+            changed,
+            receipts: vec![receipt.clone()],
         }
     } else {
         crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])

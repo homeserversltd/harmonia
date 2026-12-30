@@ -263,7 +263,13 @@ pub(crate) fn run_validated_symlink_proposal(
         if !outcome.ok {
             return Err(format!("validated-symlink-owner-act-failed {}", outcome.message));
         }
-        crate::bands::config_propose::resolve_config_proposal_locked(connection, proposal_id, Vec::new())?;
+        let disposition = if outcome.changed { crate::ledger::CompletionDisposition::Applied }
+            else { crate::ledger::CompletionDisposition::AlreadyTrue };
+        if !crate::bands::config_propose::resolve_config_proposal_locked(
+            connection, proposal_id, &item.kind, disposition, outcome.changed, &[],
+        )? {
+            return Err("interactable-acceptance-proposal-no-longer-pending".into());
+        }
         Ok(())
     });
     if let Some(mut native) = receipt {
@@ -374,12 +380,15 @@ pub(crate) fn run_file_config_proposal(
 ) -> Result<ActionOutcome, String> {
     let accepted = crate::ledger::with_proposal_transaction(|connection| {
         let Some(item) = crate::ledger::load_proposal_on(connection, proposal_id)? else {
+            if let Some(deed) = crate::ledger::load_completion_deed_on(connection, proposal_id)? {
+                return Ok(Err(super::catalog::replay_completion(deed)?));
+            }
             let feed = make_feed(Vec::new());
             if crate::bands::config_propose::hermes_appearance::has_current_successful_completion(
                 &feed,
                 proposal_id,
             )? {
-                return Ok(None);
+                return Ok(Err(ActionOutcome::no_output()));
             }
             return Err(format!("interactable-unknown-id {proposal_id}"));
         };
@@ -401,10 +410,11 @@ pub(crate) fn run_file_config_proposal(
             return Err("config-acceptance-owner-invocation-required".into());
         }
         let (receipt, rollback) = accept_config_file_locked(path, &item, invocation.and_then(crate::Invocation::key))?;
-        Ok(Some((item, receipt, rollback, continuation)))
+        Ok(Ok((item, receipt, rollback, continuation)))
     })?;
-    let Some((item, mut receipt, rollback, continuation)) = accepted else {
-        return Ok(ActionOutcome::no_output());
+    let (item, mut receipt, rollback, continuation) = match accepted {
+        Ok(accepted) => accepted,
+        Err(replay) => return Ok(replay),
     };
     let key = invocation.and_then(crate::Invocation::key);
     let continuation = continuation.filter(|continuation| !continuation.steps.is_empty());
@@ -435,7 +445,13 @@ pub(crate) fn run_file_config_proposal(
                     "score": item.recognition_score, "actuator": receipt.clone(),
                 })]
             };
-            if !crate::bands::config_propose::resolve_config_proposal_locked(connection, proposal_id, receipts)? {
+            let changed = receipt["changed"].as_bool() == Some(true)
+                || acts.iter().any(|act| act["changed"].as_bool() == Some(true));
+            let disposition = if changed { crate::ledger::CompletionDisposition::Applied }
+                else { crate::ledger::CompletionDisposition::AlreadyTrue };
+            if !crate::bands::config_propose::resolve_config_proposal_locked(
+                connection, proposal_id, &item.kind, disposition, changed, &receipts,
+            )? {
                 return Err("interactable-acceptance-proposal-no-longer-pending".into());
             }
             Ok(())
@@ -1274,8 +1290,9 @@ pub(crate) fn run_command_proposal(
     });
     crate::bands::config_propose::persist_feed_with_intent(
         path,
-        crate::bands::config_propose::FeedPersistenceIntent::Remove {
-            ids: [item.id.clone()].into_iter().collect(),
+        crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+            id: item.id.clone(), kind: item.kind.clone(),
+            disposition: crate::ledger::CompletionDisposition::Applied, changed: outcome.changed,
             receipts: Vec::new(),
         },
     )?;
