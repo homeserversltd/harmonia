@@ -15,6 +15,8 @@ Environment=PATH=/opt/calibre-web/venv/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/opt/calibre-web
 ExecStart=/opt/calibre-web/venv/bin/python3 /opt/calibre-web/cps.py -i 127.0.0.1 -p /var/lib/calibre-web/app.db -o /var/log/calibre-web/calibre-web.log
 Restart=on-failure
+TimeoutStopSec=15s
+KillMode=mixed
 
 
 [Install]

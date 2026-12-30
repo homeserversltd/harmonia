@@ -13,6 +13,8 @@ ExecStart=/usr/local/bin/filebrowser -c /etc/filebrowser/config.yaml
 WorkingDirectory=/mnt/nas
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=15s
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target
