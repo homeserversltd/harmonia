@@ -76,7 +76,7 @@ fn backfill_envelope<O: Clone + BackfillEnvelopeObservation, M: BackfillEnvelope
 }
 
 pub(crate) fn execute(request: BackfillFileRequest<'_>) -> Result<BackfillFileOutcome, String> {
-    crate::atoms::ask::backfill_file::validate_target(request.path)?;
+    crate::atoms::ask::backfill_file::validate_backfill_target(request.path)?;
     let backup_path = match request.backup {
         BackupPolicy::Observed(path) => Some(path),
         BackupPolicy::None => None,
@@ -175,11 +175,141 @@ pub(crate) fn execute(request: BackfillFileRequest<'_>) -> Result<BackfillFileOu
         }
     };
     let receipt = receipt::receipt(request.path, drift, &movement);
-    let hotfix_receipt = receipt::hotfix_receipt(request.path, movement.changed());
+    let hotfix_receipt = receipt::hotfix_receipt(request.path, &movement);
     Ok(BackfillFileOutcome {
         movement,
         receipt,
         hotfix_receipt,
+    })
+}
+
+// Hotfixes have stronger preimage and backup custody than generic backfills.
+impl BackfillEnvelopeObservation for crate::atoms::ask::backfill_file::probe::HotfixPreimage {
+    fn envelope_value(&self) -> serde_json::Value { self.file.envelope_value() }
+}
+
+pub(crate) const HOTFIX_BACKUP_ROOT: &str = "/var/lib/harmonia/hotfix-backups";
+
+fn backup_directory(path: &Path) -> Result<Option<std::fs::File>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let open = atoms::ask::open_read_only_with_flags(path, libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    let dir = match open {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("hotfix-backup-directory-refused {}: {error}", path.display())),
+    };
+    let metadata = dir.metadata().map_err(|error| error.to_string())?;
+    if metadata.uid() != atoms::os::effective_uid()
+        || (path.starts_with(HOTFIX_BACKUP_ROOT) && metadata.mode() & 0o077 != 0)
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err(format!("hotfix-backup-directory-not-private {}", path.display()));
+    }
+    Ok(Some(dir))
+}
+
+fn backup_directories(path: &Path) -> Result<Vec<&Path>, String> {
+    let root = Path::new(HOTFIX_BACKUP_ROOT);
+    let parent = path.parent().filter(|parent| parent.starts_with(root))
+        .ok_or("hotfix-backup-outside-private-state")?;
+    let state = root.parent().ok_or("hotfix-backup-state-parent-missing")?;
+    if state.canonicalize().map_err(|error| format!("hotfix-backup-state-unavailable: {error}"))? != state {
+        return Err("hotfix-backup-state-alias-refused".into());
+    }
+    Ok(parent.ancestors().take_while(|ancestor| ancestor.starts_with(state)).collect())
+}
+
+pub(crate) fn hotfix_backup_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::os::unix::fs::MetadataExt;
+    for dir in backup_directories(path)?.into_iter().rev() {
+        if backup_directory(dir)?.is_none() { return Ok(None); }
+    }
+    if let Some(metadata) = atoms::files::target_metadata(path)? {
+        if metadata.uid() != atoms::os::effective_uid() || metadata.mode() & 0o077 != 0 {
+            return Err(format!("hotfix-backup-file-not-private {}", path.display()));
+        }
+    }
+    atoms::files::read_target_optional(path)
+}
+
+fn save_hotfix_backup(
+    authorization: &atoms::comparison::ActionAuthorization, path: &Path, bytes: &[u8],
+) -> Result<(), String> {
+    use atoms::r#do::projectio;
+    let mut parent: Option<std::fs::File> = None;
+    for dir in backup_directories(path)?.into_iter().rev() {
+        parent = Some(match backup_directory(dir)? {
+            Some(opened) => opened,
+            None => {
+                let parent = parent.as_ref().ok_or("hotfix-backup-state-unavailable")?;
+                let name = dir.file_name().ok_or("hotfix-backup-directory-name-missing")?;
+                let opened = projectio::act_at_make_dir(authorization, parent, name, 0o700, Some(dir))
+                    .map_err(|error| format!("hotfix-backup-directory-create-failed {}: {error}", dir.display()))?;
+                parent.sync_all().map_err(|error| format!("hotfix-backup-directory-sync-failed: {error}"))?;
+                opened
+            }
+        });
+    }
+    projectio::act_put(authorization, path, bytes, Some(0o600), None, None)
+        .map_err(|error| format!("hotfix-backup-write-failed {}: {error}", path.display()))?;
+    Ok(())
+}
+
+pub(crate) fn execute_hotfix(
+    request: BackfillFileRequest<'_>,
+    authorize_preimage: impl Fn(Option<&[u8]>) -> Result<(), String>,
+) -> Result<BackfillFileOutcome, String> {
+    use crate::atoms::ask::backfill_file::{probe, validate_target};
+    use crate::atoms::comparison::DiffDecision;
+    let invocation = request.invocation.ok_or("hotfix-ledger-invocation-missing")?;
+    validate_target(request.path)?;
+    let BackupPolicy::Observed(backup_path) = request.backup else {
+        return Err("hotfix-private-backup-required".into());
+    };
+    let observe = || probe::hotfix_file(request.path, request.declared_bytes, request.mode, request.ownership);
+    let run = backfill_envelope(
+        "backfill-file", request.path, Some(invocation), true, true, None,
+        observe,
+        |before| if before.file.current() { DiffDecision::Empty } else { DiffDecision::Different },
+        |authorization, before| {
+            validate_target(request.path)?;
+            authorize_preimage(before.bytes.as_deref())?;
+            let existing = hotfix_backup_bytes(backup_path)?;
+            let backed_up = match (&before.bytes, existing) {
+                (Some(bytes), None) => {
+                    save_hotfix_backup(&authorization, backup_path, bytes)?;
+                    Some(backup_path.to_path_buf())
+                }
+                (Some(bytes), Some(saved)) if bytes == &saved => Some(backup_path.to_path_buf()),
+                (None, None) => None,
+                _ => return Err("hotfix-backup-preimage-mismatch".into()),
+            };
+            if observe()? != *before {
+                return Err("hotfix-target-preimage-changed".into());
+            }
+            // Complete byte and metadata placement in one atomic write.
+            atoms::r#do::write_file::file_write(&authorization, *invocation,
+                request.path, request.declared_bytes, atoms::r#do::write_file::FileWriteOptions {
+                    write_bytes: true, mode: request.mode, uid: request.ownership.uid,
+                    gid: request.ownership.gid, backup_to: None,
+                })?;
+            Ok(BackfillFileMovement {
+                bytes: !before.file.bytes_equal,
+                mode: !before.file.mode_equal,
+                owner: !before.file.owner_equal || !before.file.group_equal,
+                created: !before.file.existed,
+                backed_up,
+            })
+        },
+    )?;
+    let movement = match run {
+        crate::atoms::comparison::ComparisonRun::Current { .. } => BackfillFileMovement::default(),
+        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => movement,
+    };
+    Ok(BackfillFileOutcome {
+        receipt: receipt::receipt(request.path, Drift::Current, &movement),
+        hotfix_receipt: receipt::hotfix_receipt(request.path, &movement),
+        movement,
     })
 }
 
@@ -277,12 +407,13 @@ mod receipt {
         }
     }
 
-    pub(super) fn hotfix_receipt(path: &Path, changed: bool) -> HotfixFileBackfillOutcome {
+    pub(super) fn hotfix_receipt(path: &Path, movement: &BackfillFileMovement) -> HotfixFileBackfillOutcome {
         HotfixFileBackfillOutcome {
             ok: true,
-            changed,
+            changed: movement.changed(),
             target_path: path.to_path_buf(),
-            movement: "atomic-file-backfill".into(),
+            movement: (if movement.changed() { "atomic-file-backfill" } else { "none" }).into(),
+            backup_path: movement.backed_up.clone(),
         }
     }
 }

@@ -368,6 +368,7 @@ pub(crate) fn walk_breath(
         first_missing_signal: "none".to_string(),
         engine_debt: None,
         engine_failure: None,
+        hotfix_outcomes: Vec::new(),
         module_count: active_profile.modules.len(),
         operation_count: 0,
         module_states: BTreeMap::new(),
@@ -487,7 +488,8 @@ pub(crate) fn walk_breath(
 
     let stage = EngineBreath::StageProfile;
     state.visited_bands.push(format!("{stage:?}"));
-    migrations::run_profile_hotfixes(profile, receipt_dir, invocation);
+    state.hotfix_outcomes = migrations::run_profile_hotfixes(profile, receipt_dir, invocation);
+    state.changed |= state.hotfix_outcomes.iter().any(|outcome| outcome.changed);
     let staged = (|| -> Result<(), String> {
         if apply && materialize_on_stage {
             let engine_source_root = crate::bands::renew_self::engine_source_root();

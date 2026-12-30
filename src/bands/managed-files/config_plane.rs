@@ -189,13 +189,58 @@ fn apply_managed_file_modes(
     Ok(())
 }
 
+pub(crate) fn validate_inline_managed_target(path: &Path) -> Result<(), String> {
+    if matches!(crate::atoms::files::classify_target(path), crate::atoms::files::TargetClass::Config) {
+        return Err(format!("managed-files-inline-config-refused {}", path.display()));
+    }
+    Ok(())
+}
+
+fn inline_managed_files(args: &BTreeMap<String, Value>) -> Result<Option<Vec<crate::ManagedFileManifest>>, String> {
+    let Some(value) = args.get("files") else { return Ok(None); };
+    let files: Vec<crate::ManagedFileManifest> = serde_json::from_value(value.clone())
+        .map_err(|error| format!("managed-files-args-invalid: {error}"))?;
+    for file in &files {
+        validate_inline_managed_target(Path::new(&file.path))?;
+    }
+    if args.contains_key("source_root") { return Err("managed-files-mixed-sources-refused".into()); }
+    Ok(Some(files))
+}
+
+fn explicit_managed_root(args: &BTreeMap<String, Value>) -> Result<Option<&Path>, String> {
+    args.get("source_root").map(|value| {
+        let root = Path::new(value.as_str().ok_or("managed-files-source-root-invalid")?);
+        crate::atoms::files::validate_relative_path(root)?;
+        Ok(root)
+    }).transpose()
+}
+
+pub(crate) fn validate_managed_file_args(args: &BTreeMap<String, Value>) -> Result<(), String> {
+    inline_managed_files(args)?;
+    explicit_managed_root(args)?;
+    parse_managed_file_modes(args)?;
+    Ok(())
+}
+
 pub(crate) fn materialize_managed_files(
     step: &ValidatedStep,
     manifest: &LadderManifest,
 ) -> Result<Vec<crate::ManagedFileManifest>, String> {
-    let files: Vec<crate::ManagedFileManifest> = if let Some(files_value) = step.args.get("files") {
-        serde_json::from_value(files_value.clone())
-            .map_err(|e| format!("managed-files-args-invalid: {e}"))?
+    let files = if let Some(files) = inline_managed_files(&step.args)? {
+        files
+    } else if let Some(source_root) = explicit_managed_root(&step.args)? {
+        let root = manifest.base_dir.join(source_root);
+        crate::atoms::files::ensure_resolved_containment(&manifest.base_dir, &root)?;
+        if !manifest.birth_only_seeds.is_empty() {
+            if let Some(files_root) = &manifest.files_root {
+                let files_root = manifest.base_dir.join(files_root).canonicalize().map_err(|error| error.to_string())?;
+                let selected = root.canonicalize().map_err(|error| error.to_string())?;
+                if selected.starts_with(&files_root) || files_root.starts_with(&selected) {
+                    return Err("managed-files-source-root-overlaps-birth-only-root".into());
+                }
+            }
+        }
+        managed_files_from_files_root(&root, manifest.category.as_deref())?
     } else if let Some(files_root) = &manifest.files_root {
         managed_files_from_files_root(
             &manifest.base_dir.join(files_root),
@@ -217,7 +262,7 @@ fn validate_managed_file_mode_targets(
     manifest: &LadderManifest,
 ) -> Result<(), String> {
     let modes = parse_managed_file_modes(&step.args)?;
-    if modes.is_empty() {
+    if modes.is_empty() && !step.args.contains_key("source_root") {
         return Ok(());
     }
     let mut files = materialize_managed_files(step, manifest)?;
@@ -255,7 +300,7 @@ pub(crate) fn managed_files_step_with_authorization(
     let attest_log = module_dir.join("managed-files");
     for file in hold {
         let path = Path::new(&file.path);
-        crate::atoms::ask::backfill_file::validate_target(path)?;
+        crate::atoms::ask::backfill_file::validate_backfill_target(path)?;
         let target = crate::atoms::files::read_target_optional(path)?;
         let target_exists = target.is_some();
         let actual = target.as_deref().map(crate::atoms::file_sha256);

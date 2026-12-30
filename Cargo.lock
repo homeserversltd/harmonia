@@ -286,6 +286,7 @@ dependencies = [
  "ed25519-dalek",
  "libc",
  "rusqlite",
+ "semver",
  "serde",
  "serde-saphyr",
  "serde_json",

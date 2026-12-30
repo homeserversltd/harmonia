@@ -335,8 +335,7 @@ pub(crate) fn validate_tool_semantics(
                 }
             })
         }
-        ("files", "managed-files") => crate::atoms::ask::parse_managed_file_modes(args)
-            .map(|_| ())
+        ("files", "managed-files") => crate::bands::managed_files::validate_managed_file_args(args)
             .map_err(|defect| LadderValidationError {
                 step_id: step_id.into(),
                 defect,

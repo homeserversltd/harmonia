@@ -20,19 +20,50 @@ struct Payload {
     owner: Option<String>,
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct HotfixOutcome {
+    hotfix_id: String,
+    status: &'static str,
+    pub(crate) changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_error: Option<String>,
+}
+
+fn valid_hotfix_id(id: &str) -> bool {
+    id.len() <= 128 && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 pub(crate) fn run_profile_hotfixes(
     profile: &Profile,
     receipt_dir: &Path,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) {
+) -> Vec<HotfixOutcome> {
+    let mut outcomes = Vec::new();
     for (ordinal, declaration) in profile.hotfixes.iter().enumerate() {
-        if let Err(blocker) = run_one(profile, receipt_dir, declaration, invocation) {
-            // A Hotfix failure is terminal for that declaration, never for the
-            // profile engine.  Receipt persistence is attempted independently
-            // so a broken receipt destination cannot suppress sibling hotfixes.
-            let _ = write_blocked_receipt(profile, receipt_dir, declaration, ordinal, &blocker);
+        let mut changed = false;
+        match run_one(profile, receipt_dir, declaration, invocation, &mut changed) {
+            Ok(Some(outcome)) => outcomes.push(outcome),
+            Ok(None) => {},
+            Err(signal) => {
+                let id = declaration.as_object().and_then(|value| optional_string(value, "id"))
+                    .filter(|id| valid_hotfix_id(id)).map(str::to_string)
+                    .unwrap_or_else(|| format!(".invalid-{ordinal}"));
+                let status = if changed || signal.starts_with("hotfix-receipt-") || signal.starts_with("hotfix-ledger-close-") {
+                    "failed"
+                } else { "blocked" };
+                eprintln!("actor=harmonia verb=hotfix id={id} outcome={status} signal={signal:?}");
+                let receipt_error = write_blocked_receipt(profile, receipt_dir, declaration, &id, &signal, status, changed).err();
+                if let Some(error) = &receipt_error {
+                    eprintln!("actor=harmonia verb=hotfix-receipt id={id} outcome=failed signal={error:?}");
+                }
+                outcomes.push(HotfixOutcome { hotfix_id: id, status, changed, signal: Some(signal), receipt_error });
+            }
         }
     }
+    outcomes
 }
 
 fn run_one(
@@ -40,67 +71,89 @@ fn run_one(
     receipt_dir: &Path,
     declaration: &Value,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
-) -> Result<(), String> {
-    let object = declaration
-        .as_object()
-        .ok_or_else(|| "hotfix-declaration-not-object".to_string())?;
-    // Schema is additive declaration metadata, not a behavior gate. Field
-    // presence selects this primitive and the full declaration is preserved.
+    changed: &mut bool,
+) -> Result<Option<HotfixOutcome>, String> {
+    use crate::atoms::ask::backfill_file::{probe, validate_target};
+    use crate::bands::config_propose::catalog::{config_score, RECOGNITION_FLOOR};
+    let object = declaration.as_object().ok_or("hotfix-declaration-not-object")?;
     let schema = optional_string(object, "schema").unwrap_or(SCHEMA);
     let id = required_string(object, "id", "hotfix-id-missing")?;
+    if !valid_hotfix_id(id) { return Err("hotfix-id-invalid".into()); }
     let description = optional_string(object, "description").unwrap_or_default();
     let scope = parse_scope(object.get("scope"))?;
     let in_scope = (scope.profiles.is_empty()
         || scope.profiles.iter().any(|value| value == &profile.id))
         && (scope.bodies.is_empty() || scope.bodies.iter().any(|value| value == &profile.identity));
-    if !in_scope {
-        // Scope is evaluated before every other phase. No target observation,
-        // file action, or subscription-ledger write occurs for excluded bodies.
-        return Ok(());
-    }
+    if !in_scope { return Ok(None); }
 
-    let hotfix_receipt_dir = receipt_dir.join("hotfixes");
-    let receipt_path = hotfix_receipt_dir.join(format!("{id}.json"));
-    let predicate = observe_predicate(object.get("predicate"), object.get("payload"))?;
-    let ledger = crate::hotfix_ledger_entry(&subscription_path(), id)?;
-    let ledger_open = ledger.is_none();
-    let payload = parse_payload(object.get("payload"))?;
-    let eligible = predicate.0 && ledger_open && payload.is_some();
-    let (movement, changed, tool_receipt) = if eligible {
-        // Preserve the hotfix's pre-backfill shadow guard, including no-op and error paths.
-        crate::atoms::r#do::ritual::authorize_shadow()?;
-        let payload = payload.as_ref().expect("nonempty eligibility has payload");
-        let backup = payload.target_path.with_extension("harmonia-hotfix.bak");
-        let ownership = crate::backfill_file::resolve_ownership(payload.owner.as_deref())?;
-        let backup_policy = crate::backfill_file::BackupPolicy::Observed(&backup);
-        let outcome = crate::backfill_file::execute(crate::backfill_file::BackfillFileRequest {
-            path: &payload.target_path,
-            declared_bytes: &payload.file_bytes,
-            mode: payload.mode,
-            ownership,
-            backup: backup_policy,
-            invocation: invocation,
-        })?;
-        (
-            "comparison-gated-file-backfill",
-            outcome.hotfix_receipt.changed,
-            serde_json::to_value(&outcome.hotfix_receipt).map_err(|error| error.to_string())?,
-        )
-    } else {
-        ("none", false, Value::Null)
-    };
-    let closing_reason = if !predicate.0 {
-        Some("predicate-false")
-    } else if ledger.is_some() {
-        Some("ledger-closed")
-    } else if payload.is_none() {
-        Some("payload-absent")
-    } else {
-        None
-    };
-
-    // The file-tool receipt is durable before the machine-local completion fact.
+    let receipt_path = receipt_dir.join("hotfixes").join(format!("{id}.json"));
     let mut receipt = prior_receipt(&receipt_path)?;
+    let declaration_sha = crate::atoms::file_sha256(&serde_json::to_vec(declaration).map_err(|error| error.to_string())?);
+    let payload = parse_payload(object.get("payload"))?;
+    if let Some(payload) = &payload { validate_target(&payload.target_path)?; }
+    let (predicate_true, predicate) = observe_predicate(object.get("predicate"), object.get("payload"))?;
+    let subscription = subscription_path();
+    let ledger_open = crate::hotfix_ledger_entry(&subscription, id)?.is_none();
+    let eligible = predicate_true && ledger_open && payload.is_some();
+    let mut proved = false;
+    let mut tool_receipt = Value::Null;
+    if let Some(payload) = payload.as_ref().filter(|_| ledger_open) {
+        let ownership = crate::backfill_file::resolve_ownership(payload.owner.as_deref())?;
+        let target = &payload.target_path;
+        let filename = target.file_name().ok_or("hotfix-target-filename-missing")?;
+        let target_sha = crate::atoms::file_sha256(target.as_os_str().as_encoded_bytes());
+        // Bind recovery evidence to the concrete target, declaration and body.
+        let body_sha = crate::atoms::file_sha256(profile.identity.as_bytes());
+        let backup = Path::new(crate::backfill_file::HOTFIX_BACKUP_ROOT).join(id)
+            .join(target_sha).join(body_sha).join(&declaration_sha).join(filename);
+        let backup_present = crate::backfill_file::hotfix_backup_bytes(&backup)?.is_some();
+        if backup_present
+            && probe::hotfix_file(target, &payload.file_bytes, payload.mode, ownership)?.file.current()
+        {
+            proved = true;
+        } else if eligible {
+            let key = invocation.ok_or("hotfix-ledger-invocation-missing")?;
+            crate::atoms::r#do::ritual::authorize_shadow()?;
+            let exact = (predicate["family"] == "FileMatchesExactly")
+                .then(|| predicate["expected_sha256"].as_str()).flatten();
+            let outcome = crate::backfill_file::execute_hotfix(crate::backfill_file::BackfillFileRequest {
+                path: target, declared_bytes: &payload.file_bytes, mode: payload.mode,
+                ownership, backup: crate::backfill_file::BackupPolicy::Observed(&backup), invocation: Some(key),
+            }, |live| {
+                if let Some(expected) = exact {
+                    return if live.is_some_and(|bytes| crate::atoms::file_sha256(bytes) == expected) { Ok(()) }
+                        else { Err("hotfix-exact-preimage-changed".into()) };
+                }
+                let Some(live) = live else { return Ok(()); };
+                if predicate["family"] == "FileAbsent"
+                    && predicate["target_path"].as_str().is_some_and(|path| Path::new(path) == target)
+                {
+                    return Err("hotfix-absent-preimage-changed".into());
+                }
+                let score = config_score(target, live, &payload.file_bytes);
+                if score >= RECOGNITION_FLOOR { Ok(()) }
+                else { Err(format!("hotfix-target-unrecognized {} score={score:.6} threshold={RECOGNITION_FLOOR:.2}", target.display())) }
+            })?;
+            *changed = outcome.hotfix_receipt.changed;
+            proved = *changed;
+            tool_receipt = serde_json::to_value(&outcome.hotfix_receipt).map_err(|error| error.to_string())?;
+        }
+    }
+    let closure_key = if proved { Some(invocation.ok_or("hotfix-ledger-invocation-missing")?) } else { None };
+    let (status, movement, retirement) = if *changed {
+        ("applied", "comparison-gated-file-backfill", None)
+    } else if proved {
+        ("recovered", "prior-file-backfill-verified", None)
+    } else if !ledger_open {
+        ("retired", "none", Some("ledger-closed"))
+    } else if !predicate_true {
+        ("retired", "none", Some("predicate-false"))
+    } else if payload.is_none() {
+        ("retired", "none", Some("payload-absent"))
+    } else {
+        ("current", "none", Some("target-current-without-movement"))
+    };
+
     receipt.insert("schema".into(), json!(RECEIPT_SCHEMA));
     receipt.insert("hotfix_schema".into(), json!(schema));
     receipt.insert("hotfix_id".into(), json!(id));
@@ -108,55 +161,38 @@ fn run_one(
     receipt.insert("profile_id".into(), json!(profile.id));
     receipt.insert("body_identity".into(), json!(profile.identity));
     receipt.insert("scope_observation".into(), json!("in-scope"));
-    receipt.insert("predicate_observation".into(), predicate.1);
-    receipt.insert(
-        "ledger_state".into(),
-        json!(if ledger_open { "open" } else { "closed" }),
-    );
-    receipt.insert(
-        "eligibility_comparison".into(),
-        json!(if eligible { "nonempty" } else { "empty" }),
-    );
+    receipt.insert("predicate_observation".into(), predicate);
+    receipt.insert("ledger_state".into(), json!(if ledger_open { "open" } else { "closed" }));
+    receipt.insert("eligibility_comparison".into(), json!(if eligible { "nonempty" } else { "empty" }));
+    receipt.insert("lifecycle".into(), json!(status));
+    receipt.remove("blocker");
     receipt.insert("movement".into(), json!(movement));
     receipt.insert("changed".into(), json!(changed));
     receipt.insert("file_tool_receipt".into(), tool_receipt);
-    receipt.insert("retirement".into(), json!(closing_reason));
-    receipt.insert(
-        "source_cure_debt".into(),
-        json!(format!("source-cure-required:hotfix:{id}")),
-    );
+    receipt.insert("retirement".into(), json!(retirement));
+    receipt.insert("source_cure_debt".into(), json!(format!("source-cure-required:hotfix:{id}")));
     receipt.insert("declaration".into(), declaration.clone());
-    receipt.insert(
-        "receipt_stamps".into(),
-        append_stamp(receipt.get("receipt_stamps"), "hotfix-proved"),
-    );
-    write_json(&receipt_path, &Value::Object(receipt))?;
-
-    if eligible {
-        crate::close_hotfix_ledger(
-            &subscription_path(),
-            id,
-            &profile.identity,
-            "file-tool-proved",
-            &receipt_path,
-            invocation.ok_or_else(|| "hotfix-ledger-invocation-missing".to_string())?,
-        )?;
+    receipt.insert("receipt_stamps".into(), append_stamp(receipt.get("receipt_stamps"),
+        if proved { "hotfix-proved" } else { "hotfix-observed" }));
+    write_json(&receipt_path, &Value::Object(receipt))
+        .map_err(|error| format!("hotfix-receipt-write-failed: {error}"))?;
+    if let Some(key) = closure_key {
+        crate::close_hotfix_ledger(&subscription, id, &profile.identity, "file-tool-proved", &receipt_path, key)
+            .map_err(|error| format!("hotfix-ledger-close-failed: {error}"))?;
     }
-    Ok(())
+    Ok(Some(HotfixOutcome { hotfix_id: id.into(), status, changed: *changed,
+        signal: retirement.map(str::to_string), receipt_error: None }))
 }
 
 fn write_blocked_receipt(
     profile: &Profile,
     receipt_dir: &Path,
     declaration: &Value,
-    ordinal: usize,
+    id: &str,
     blocker: &str,
+    status: &str,
+    changed: bool,
 ) -> Result<(), String> {
-    let id = declaration
-        .as_object()
-        .and_then(|object| optional_string(object, "id"))
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("invalid-{ordinal}"));
     let receipt_path = receipt_dir.join("hotfixes").join(format!("{id}.json"));
     let mut receipt = prior_receipt(&receipt_path)?;
     receipt.insert("schema".into(), json!(RECEIPT_SCHEMA));
@@ -178,10 +214,10 @@ fn write_blocked_receipt(
     receipt.insert("profile_id".into(), json!(profile.id));
     receipt.insert("body_identity".into(), json!(profile.identity));
     receipt.insert("scope_observation".into(), json!("in-scope-or-unreadable"));
-    receipt.insert("lifecycle".into(), json!("blocked"));
+    receipt.insert("lifecycle".into(), json!(status));
     receipt.insert("blocker".into(), json!(blocker));
     receipt.insert("movement".into(), json!("none"));
-    receipt.insert("changed".into(), json!(false));
+    receipt.insert("changed".into(), json!(changed));
     receipt.insert("file_tool_receipt".into(), Value::Null);
     receipt.insert(
         "source_cure_debt".into(),

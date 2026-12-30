@@ -5,20 +5,16 @@
   "summary": "Lets the console start without waiting for its network connection.",
   "category": "interactable",
   "version": "1.0.0",
+  "files_root": "files_root",
   "ladder": [
     {
       "step_id": "homeconsole-network-managed-files",
       "tool": "files",
       "permutation": "managed-files",
       "args": {
-        "files": [
-          {
-            "path": "/etc/systemd/system/systemd-networkd-wait-online.service.d/10-no-wait.conf",
-            "content": "[Service]\nExecStart=\nExecStart=/bin/true\n",
-            "mode": 420,
-            "category": "interactable"
-          }
-        ],
+        "file_modes": {
+          "/etc/systemd/system/systemd-networkd-wait-online.service.d/10-no-wait.conf": 420
+        },
         "owner": "root",
         "group": "root"
       },

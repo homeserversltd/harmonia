@@ -931,11 +931,12 @@ fn refresh_interactables_at_path_with_policy_and_step(
             feed.interactables.retain(|item| !is_own_config(item));
             continue;
         }
-        let drift = DriftSummary {
+        let mut drift = DriftSummary {
             content: !entry.content_equal_before,
-            mode: !entry.mode_equal_before,
+            mode: entry.final_mode.is_some() && !entry.mode_equal_before,
             ownership: entry.ownership_changed,
         };
+        let pinned_metadata_differs = drift.mode || drift.ownership;
         if drift.content || drift.mode || drift.ownership {
             crate::tools::files::validate_interactable_target(&entry.target)?;
         }
@@ -972,7 +973,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         checks.push((entry.target.clone(), Some(live_sha.clone())));
         let decision = assess_config(manifest, &entry.source, &entry.target, &live_bytes, &reference_bytes,
             request.prior_head(), compiled_artifact_authoritative)?;
-        if current_equal {
+        if current_equal && !pinned_metadata_differs {
             update.ancestor_oid = decision.upstream_oid;
             custody.push(update);
             remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
@@ -999,7 +1000,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         let threshold = RECOGNITION_FLOOR;
         let state = if score < threshold {
             "refused-unrecognized"
-        } else if matches!(resolved, ConfigAncestor::Unnamed) {
+        } else if !current_equal && matches!(resolved, ConfigAncestor::Unnamed) {
             "ancestor-unnamed"
         } else {
             "interactable"
@@ -1031,9 +1032,10 @@ fn refresh_interactables_at_path_with_policy_and_step(
             continue;
         }
         if let ConfigAncestor::Named { oid, .. } = &resolved { update.ancestor_oid = Some(oid.clone()); }
+        if current_equal { update.ancestor_oid = upstream_oid.clone(); }
         custody.push(update);
         if let ConfigAncestor::Named { bytes, .. } = &resolved {
-            if bytes == &reference_bytes {
+            if bytes == &reference_bytes && !pinned_metadata_differs {
                 remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
                 feed.interactables.retain(|item| !is_own_config(item));
                 recognitions.push(recognition("owner-kept", None));
@@ -1041,25 +1043,48 @@ fn refresh_interactables_at_path_with_policy_and_step(
             }
         }
         let generated_config = matches!(resolved, ConfigAncestor::Generated);
-        let (proposal_bytes, slice) = match resolved {
-            ConfigAncestor::Named { oid, bytes } => {
-                let (merged, case) = land_config_slice(&bytes, &live_bytes, &reference_bytes)?;
-                let sentence = match case {
-                    "default-moved" => "HomeServer updated this file's default.",
-                    "default-rolled" => "HomeServer updated this file's default. Your own changes stay as they are.",
-                    _ => "HomeServer updated a line you also changed. Yes keeps HomeServer's line there; your other changes stay.",
-                };
-                (merged, Some((oid, serde_json::json!({"case": case, "sentence": sentence}))))
+        let keeps_live_content = current_equal || matches!(&resolved,
+            ConfigAncestor::Named { bytes, .. } if bytes == &reference_bytes);
+        let (proposal_bytes, slice) = if keeps_live_content {
+            (live_bytes.clone(), None)
+        } else {
+            match resolved {
+                ConfigAncestor::Named { oid, bytes } => {
+                    let (merged, case) = land_config_slice(&bytes, &live_bytes, &reference_bytes)?;
+                    let sentence = match case {
+                        "default-moved" => "HomeServer updated this file's default.",
+                        "default-rolled" => "HomeServer updated this file's default. Your own changes stay as they are.",
+                        _ => "HomeServer updated a line you also changed. Yes keeps HomeServer's line there; your other changes stay.",
+                    };
+                    (merged, Some((oid, serde_json::json!({"case": case, "sentence": sentence}))))
+                }
+                _ => (reference_bytes.clone(), None),
             }
-            _ => (reference_bytes.clone(), None),
         };
-        if proposal_bytes == live_bytes {
+        drift.content = proposal_bytes != live_bytes;
+        if !drift.content && !pinned_metadata_differs {
             remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
             feed.interactables.retain(|item| !is_own_config(item));
             recognitions.push(recognition("owner-kept", None));
             continue;
         }
-        let proposal_diff_text = proposal_diff(&entry.target, &live_bytes, &proposal_bytes);
+        let proposal_diff_text = if drift.content {
+            proposal_diff(&entry.target, &live_bytes, &proposal_bytes)
+        } else {
+            let mut summary = String::from("File contents are unchanged.\n");
+            if let Some(mode) = entry.final_mode.filter(|_| drift.mode) {
+                summary.push_str(&format!("Mode: {:04o} → {mode:04o}\n", current_metadata.mode() & 0o7777));
+            }
+            if drift.ownership {
+                if let Some(owner) = &request.owner {
+                    summary.push_str(&format!("Owner: UID {} → {owner}\n", current_metadata.uid()));
+                }
+                if let Some(group) = &request.group {
+                    summary.push_str(&format!("Group: GID {} → {group}\n", current_metadata.gid()));
+                }
+            }
+            Some(summary)
+        };
         let interactable_id = id.clone();
         let mut refreshed = Interactable {
             id: id.clone(),

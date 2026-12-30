@@ -56,6 +56,8 @@ pub(crate) struct HotfixFileBackfillOutcome {
     pub changed: bool,
     pub target_path: PathBuf,
     pub movement: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_path: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -85,6 +87,27 @@ fn resolve_uid(value: &str) -> Result<u32, String> {
 }
 
 pub(crate) fn validate_target(path: &Path) -> Result<(), String> {
+    validate_backfill_target(path)?;
+    if path == Path::new("/etc/appliance/config.json")
+        || path.starts_with("/etc/sudoers.d")
+        || path.starts_with("/etc/homeserver")
+        || path.starts_with("/var/lib/harmonia")
+        || path.components().any(|part| matches!(part, std::path::Component::Normal(name) if name.as_encoded_bytes().starts_with(b".")))
+    {
+        return Err(format!("hotfix-target-identity-or-config-wall {}", path.display()));
+    }
+    // The shape gate must also hold at the real parent, not through an alias.
+    let parent = path.parent().ok_or("hotfix-target-parent-missing")?;
+    let resolved = parent.canonicalize()
+        .map_err(|error| format!("hotfix-target-parent-unreadable {}: {error}", parent.display()))?;
+    if resolved != parent {
+        return Err(format!("hotfix-target-parent-alias-refused {}", parent.display()));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_backfill_target(path: &Path) -> Result<(), String> {
+    crate::atoms::files::validate_interactable_target(path)?;
     use std::path::Component;
     let file_name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
     let home_dotfile = path.starts_with("/home")
@@ -165,6 +188,44 @@ pub(crate) mod probe {
         })
     }
 
+    #[derive(Clone, PartialEq, Eq)]
+    pub(crate) struct HotfixPreimage {
+        pub(crate) file: BackfillFileObservation,
+        pub(crate) bytes: Option<Vec<u8>>,
+        identity: Option<(u64, u64)>,
+    }
+
+    pub(crate) fn hotfix_file(
+        path: &Path, declared_bytes: &[u8], mode: Option<u32>, owner: DeclaredOwnership,
+    ) -> Result<HotfixPreimage, String> {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let Some(before) = crate::atoms::files::target_metadata(path)? else {
+            return Ok(HotfixPreimage { file: BackfillFileObservation {
+                existed: false, backup_exists: false, regular: false, bytes_equal: false,
+                mode: None, mode_equal: false, uid: None, gid: None, owner_equal: false, group_equal: false,
+            }, bytes: None, identity: None });
+        };
+        let io_error = |error| format!("hotfix-target-observe-failed {}: {error}", path.display());
+        let mut file = crate::atoms::ask::open_read_only_with_flags(path,
+            libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).map_err(io_error)?;
+        let opened = file.metadata().map_err(io_error)?;
+        let identity = (before.dev(), before.ino());
+        if !opened.is_file() || (opened.dev(), opened.ino()) != identity {
+            return Err("hotfix-target-preimage-changed".into());
+        }
+        let mut live = Vec::new();
+        file.read_to_end(&mut live).map_err(io_error)?;
+        let observed_mode = opened.mode() & 0o7777;
+        Ok(HotfixPreimage { file: BackfillFileObservation {
+            existed: true, backup_exists: false, regular: true, bytes_equal: live == declared_bytes,
+            mode: Some(observed_mode), mode_equal: mode.is_none_or(|wanted| observed_mode == wanted),
+            uid: Some(opened.uid()), gid: Some(opened.gid()),
+            owner_equal: owner.uid.is_none_or(|wanted| opened.uid() == wanted),
+            group_equal: owner.gid.is_none_or(|wanted| opened.gid() == wanted),
+        }, bytes: Some(live), identity: Some(identity) })
+    }
+
     pub(crate) fn predicate(
         predicate: Option<&Value>,
         payload: Option<&Value>,
@@ -173,7 +234,8 @@ pub(crate) mod probe {
             .and_then(Value::as_object)
             .and_then(|o| o.get("family"))
             .and_then(Value::as_str)
-            .unwrap_or("Always");
+            .filter(|family| !family.trim().is_empty())
+            .ok_or("hotfix-predicate-required")?;
         let args = predicate
             .and_then(Value::as_object)
             .and_then(|o| o.get("args"))
@@ -201,6 +263,11 @@ pub(crate) mod probe {
             }
             "FileMatchesExactly" => {
                 let path = path_arg("target_path")?;
+                if payload.and_then(|value| value.get("target_path")).and_then(Value::as_str)
+                    .is_some_and(|target| Path::new(target) != Path::new(path))
+                {
+                    return Err("hotfix-file-matches-target-mismatch".into());
+                }
                 let expected = args
                     .and_then(|a| a.get("sha256"))
                     .and_then(Value::as_str)
@@ -209,8 +276,8 @@ pub(crate) mod probe {
                     return Err("hotfix-file-matches-sha256-invalid".into());
                 }
                 let expected = expected.to_ascii_lowercase();
-                let actual = crate::atoms::ask::file_if_present(Path::new(path))?
-                    .map(|o| o.sha256.to_ascii_lowercase());
+                let actual = crate::atoms::files::read_target_optional(Path::new(path))?
+                    .map(|bytes| crate::atoms::file_sha256(&bytes));
                 let matches = actual.as_deref() == Some(expected.as_str());
                 Ok((
                     matches,
@@ -223,7 +290,7 @@ pub(crate) mod probe {
                 let minimum =
                     required_string(args, "minimum", "hotfix-engine-at-or-above-minimum-missing")?;
                 let observed = crate::VERSION;
-                let at_or_above = !version_below(observed, minimum);
+                let at_or_above = !version_below(observed, minimum)?;
                 Ok((
                     at_or_above,
                     json!({"family":family,"observed_version":observed,"minimum":minimum,"condition":if at_or_above{"at-or-above"}else{"below-minimum"}}),
@@ -235,10 +302,12 @@ pub(crate) mod probe {
                     required_string(args, "version_path", "hotfix-version-below-witness-missing")?;
                 let minimum =
                     required_string(args, "minimum", "hotfix-version-below-minimum-missing")?;
-                let observed = crate::atoms::ask::file_if_present(Path::new(path))?
-                    .map(|o| String::from_utf8_lossy(&o.bytes).trim().to_string())
-                    .unwrap_or_default();
-                let below = version_below(&observed, minimum);
+                let bytes = crate::atoms::files::read_target_optional(Path::new(path))?
+                    .ok_or("hotfix-version-witness-absent")?;
+                let observed = std::str::from_utf8(&bytes)
+                    .map_err(|_| "hotfix-version-unparseable")?.trim();
+                if observed.is_empty() { return Err("hotfix-version-witness-empty".into()); }
+                let below = version_below(observed, minimum)?;
                 Ok((
                     below,
                     json!({"family":family,"version_path":path,"observed_version":observed,"minimum":minimum,"condition":if below{"below"}else{"current-or-newer"}}),
@@ -247,25 +316,10 @@ pub(crate) mod probe {
             other => Err(format!("hotfix-predicate-unsupported {other}")),
         }
     }
-    fn version_below(observed: &str, minimum: &str) -> bool {
-        let parse = |v: &str| {
-            v.split('.')
-                .map(|p| p.parse::<u64>().ok())
-                .collect::<Option<Vec<_>>>()
-        };
-        match (parse(observed), parse(minimum)) {
-            (Some(a), Some(b)) => {
-                let n = a.len().max(b.len());
-                (0..n)
-                    .find_map(|i| {
-                        let x = *a.get(i).unwrap_or(&0);
-                        let y = *b.get(i).unwrap_or(&0);
-                        (x != y).then_some(x < y)
-                    })
-                    .unwrap_or(false)
-            }
-            _ => observed < minimum,
-        }
+    fn version_below(observed: &str, minimum: &str) -> Result<bool, String> {
+        let parse = |version: &str| semver::Version::parse(version.strip_prefix('v').unwrap_or(version))
+            .map_err(|_| "hotfix-version-unparseable".to_string());
+        Ok(parse(observed)?.cmp_precedence(&parse(minimum)?).is_lt())
     }
     fn required_string<'a>(o: &'a Map<String, Value>, n: &str, e: &str) -> Result<&'a str, String> {
         o.get(n)

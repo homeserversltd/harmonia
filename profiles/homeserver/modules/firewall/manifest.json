@@ -47,14 +47,10 @@
       "tool": "files",
       "permutation": "managed-files",
       "args": {
-        "files": [
-          {
-            "path": "/etc/systemd/system/systemd-networkd-wait-online.service.d/10-no-wait.conf",
-            "content": "[Service]\nExecStart=\nExecStart=/bin/true\n",
-            "mode": 420,
-            "category": "interactable"
-          }
-        ],
+        "source_root": "dropin_root",
+        "file_modes": {
+          "/etc/systemd/system/systemd-networkd-wait-online.service.d/10-no-wait.conf": 420
+        },
         "owner": "root",
         "group": "root"
       },

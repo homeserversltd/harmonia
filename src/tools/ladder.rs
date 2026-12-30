@@ -311,10 +311,9 @@ fn resolve_managed_file_lists(
 ) -> Result<(), String> {
     fn visit_step(step: &mut Value, constants: &BTreeMap<String, Value>) -> Result<(), String> {
         let Some(step) = step.as_object_mut() else { return Ok(()); };
-        let target = (step.get("tool").and_then(Value::as_str) == Some("files")
-            && step.get("permutation").and_then(Value::as_str) == Some("managed-files"))
-            || step.get("tool").and_then(Value::as_str) == Some("service-runtime");
-        if target {
+        let managed_files = step.get("tool").and_then(Value::as_str) == Some("files")
+            && step.get("permutation").and_then(Value::as_str) == Some("managed-files");
+        if managed_files || step.get("tool").and_then(Value::as_str) == Some("service-runtime") {
             if let Some(args) = step.get_mut("args").and_then(Value::as_object_mut) {
                 let key = if args.contains_key("files") { "files" } else { "managed_files" };
                 if let Some(value) = args.get_mut(key) {
@@ -332,6 +331,14 @@ fn resolve_managed_file_lists(
                                 let resolved = resolve_args(&lookup, constants)?;
                                 if let Some(spec @ Value::Object(_)) = resolved.get("file") {
                                     *file = spec.clone();
+                                }
+                            }
+                            if managed_files && key == "files" {
+                                if let Some(path) = file.get("path") {
+                                    let resolved = resolve_args(&BTreeMap::from([("path".into(), path.clone())]), constants)?;
+                                    if let Some(path) = resolved.get("path").and_then(Value::as_str) {
+                                        crate::bands::managed_files::validate_inline_managed_target(Path::new(path))?;
+                                    }
                                 }
                             }
                         }

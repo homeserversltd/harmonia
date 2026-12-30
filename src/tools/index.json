@@ -693,9 +693,10 @@
         },
         {
           "name": "managed-files",
-          "description": "converge managed file declarations from typed JSON",
+          "description": "converge tracked managed files or inline software declarations",
           "routine_summonable": true,
           "args": [
+            {"name": "source_root", "kind": "string", "required": false},
             {
               "name": "files",
               "kind": "json",

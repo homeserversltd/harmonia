@@ -82,6 +82,7 @@ pub(crate) struct DeferredRunSummary {
     pub engine_debt: Option<EngineArtifactExhaustionDebt>,
     pub module_artifact_debt: Vec<serde_json::Value>,
     pub engine_failure: Option<crate::hyalos::RunProfileFailure>,
+    pub hotfix_outcomes: Vec<crate::bands::migrations::HotfixOutcome>,
     pub module_count: usize,
     pub operation_count: usize,
     pub duration_ms: u128,
@@ -103,6 +104,7 @@ pub(crate) struct RunState {
     pub engine_debt: Option<EngineArtifactExhaustionDebt>,
     pub module_count: usize,
     pub engine_failure: Option<crate::hyalos::RunProfileFailure>,
+    pub hotfix_outcomes: Vec<crate::bands::migrations::HotfixOutcome>,
     pub operation_count: usize,
     pub module_states: BTreeMap<String, ModuleExecution>,
     pub engine_stamps: Vec<crate::atoms::envelope::AtomStamp>,
@@ -912,7 +914,7 @@ pub(crate) fn settle(
         collect_package_pin_witnesses(receipt_dir);
     write_json(
         &receipt_dir.join("band-walk.receipt.json"),
-        &json!({"schema":"harmonia.band-walk.receipt.v1","bands":state.visited_bands,"band_failures":state.band_failures,"module_steps":state.module_states.iter().map(|(id,s)| json!({"module_id":id,"operation_count":s.operation_count,"ok":s.ok,"changed":s.changed,"first_missing_signal":s.first_missing_signal,"steps":s.placements,"stamps":s.stamps})).collect::<Vec<_>>(),"engine_stamps":state.engine_stamps,"package_pin_exclusion_set":package_pin_exclusion_set,"package_pin_witnesses":package_pin_witnesses,"pin_scope_limitation":crate::atoms::package::PACKAGE_PIN_SCOPE_LIMITATION}),
+        &json!({"schema":"harmonia.band-walk.receipt.v1","bands":state.visited_bands,"band_failures":state.band_failures,"hotfix_outcomes":state.hotfix_outcomes,"module_steps":state.module_states.iter().map(|(id,s)| json!({"module_id":id,"operation_count":s.operation_count,"ok":s.ok,"changed":s.changed,"first_missing_signal":s.first_missing_signal,"steps":s.placements,"stamps":s.stamps})).collect::<Vec<_>>(),"engine_stamps":state.engine_stamps,"package_pin_exclusion_set":package_pin_exclusion_set,"package_pin_witnesses":package_pin_witnesses,"pin_scope_limitation":crate::atoms::package::PACKAGE_PIN_SCOPE_LIMITATION}),
     )?;
     let settlement = state
         .settlement
@@ -943,6 +945,7 @@ pub(crate) fn settle(
             first_missing_signal: first_missing_signal.clone(),
             engine_debt: state.engine_debt.clone(),
             engine_failure: state.engine_failure.clone(),
+            hotfix_outcomes: state.hotfix_outcomes.clone(),
             module_artifact_debt: module_artifact_debt.clone(),
             module_count: state.module_count,
             operation_count: state.operation_count,
@@ -959,7 +962,7 @@ pub(crate) fn settle(
         };
     }
     let module_steps = closing_module_steps(&state, receipt_dir);
-    let receipt = build_engine_run_receipt_with_stamps_and_ledger(
+    let mut receipt = build_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         state.apply,
@@ -977,6 +980,7 @@ pub(crate) fn settle(
         &stamps,
         state.apply.then_some(&ledger_report),
     )?;
+    receipt["hotfix_outcomes"] = json!(state.hotfix_outcomes);
     if let Some(carrier) = carrier {
         carrier.borrow_mut().pending_run_receipt = Some(receipt);
     } else {
@@ -1056,7 +1060,7 @@ pub(crate) fn finalize_deferred_terminal(
         .map(serde_json::to_value)
         .transpose()
         .map_err(|error| format!("report-engine-debt-serialize-failed: {error}"))?;
-    let receipt = build_engine_run_receipt_with_stamps_and_ledger(
+    let mut receipt = build_engine_run_receipt_with_stamps_and_ledger(
         receipt_dir,
         profile,
         summary.apply,
@@ -1079,6 +1083,7 @@ pub(crate) fn finalize_deferred_terminal(
     )?;
     println!("schema=harmonia.run_profile.v1");
     println!("run_id={}", summary.run_id);
+    receipt["hotfix_outcomes"] = json!(summary.hotfix_outcomes);
     let degraded = engine_debt.is_some() || !summary.module_artifact_debt.is_empty();
     let overall_ok = summary.ok && !degraded;
     forward_module_outcomes_from_steps(profile, &summary.module_steps, Some(&summary.run_id));

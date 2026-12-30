@@ -677,11 +677,26 @@ impl Pool<'_> {
                 }
             }
             ("files", "managed-files") if args.get("files").is_none() => {
-                if !self.assets.seeds.is_empty() {
-                    return Err("implicit-managed-files-with-birth-only-seeds".into());
-                }
-                if let Some(root) = &self.assets.files_root {
-                    consume_tree(repo, root, used)?;
+                if let Some(raw) = args.get("source_root").and_then(Value::as_str) {
+                    let root = self.module_dir.join(relative(raw)?);
+                    if !self.assets.seeds.is_empty() {
+                        if let Some(files_root) = &self.assets.files_root {
+                            let canon = |path: &Path| path.canonicalize().map_err(|error| error.to_string());
+                            let selected = canon(&root)?;
+                            let files_root = canon(files_root)?;
+                            if selected.starts_with(&files_root) || files_root.starts_with(&selected) {
+                                return Err("managed-files-source-root-overlaps-birth-only-root".into());
+                            }
+                        }
+                    }
+                    consume_tree(repo, &root, used)?;
+                } else {
+                    if !self.assets.seeds.is_empty() {
+                        return Err("implicit-managed-files-with-birth-only-seeds".into());
+                    }
+                    if let Some(root) = &self.assets.files_root {
+                        consume_tree(repo, root, used)?;
+                    }
                 }
             }
             ("files", "compile-fragments") => {
@@ -840,7 +855,9 @@ impl Pool<'_> {
                 }
             } else if rule["files_root"] == true {
                 if args.get("files").is_none() {
-                    if let Some(root) = &self.assets.files_root {
+                    let explicit_root = args.get("source_root").and_then(Value::as_str)
+                        .map(relative).transpose()?.map(|path| self.module_dir.join(path));
+                    if let Some(root) = explicit_root.as_ref().or(self.assets.files_root.as_ref()) {
                         for file in files(root)? {
                             paths.push(format!("/{}", file.display()));
                         }

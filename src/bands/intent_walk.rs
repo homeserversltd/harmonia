@@ -931,7 +931,8 @@ pub(crate) fn run_single_intent_breath(
     let mut state = RunState {
         run_id: "single-intent-breath".into(), apply: mode.is_software_apply(), ok: true,
         outside_module_failure: false, suite_ok: true, changed: false, first_missing_signal: "none".into(),
-        engine_debt: None, engine_failure: None, module_count: profile.modules.len(), operation_count: 0, module_states: BTreeMap::new(),
+        engine_debt: None, engine_failure: None, hotfix_outcomes: Vec::new(),
+        module_count: profile.modules.len(), operation_count: 0, module_states: BTreeMap::new(),
         engine_stamps: Vec::new(), visited_bands: Vec::new(), band_failures: Vec::new(), run_started: Instant::now(),
         transaction_state: Value::Null, settlement: None, defer_terminal: false, requested_latest_alias: None,
     };

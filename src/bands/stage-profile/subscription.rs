@@ -277,7 +277,8 @@ pub(crate) fn close_hotfix_ledger(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    ledger.entry(hotfix_id.to_string()).or_insert_with(|| json!({"hotfix_id": hotfix_id, "body_identity": body_identity, "closing_reason": closing_reason, "receipt_reference": receipt_reference}));
+    if ledger.contains_key(hotfix_id) { return Ok(()); }
+    ledger.insert(hotfix_id.to_string(), json!({"hotfix_id": hotfix_id, "body_identity": body_identity, "closing_reason": closing_reason, "receipt_reference": receipt_reference}));
     root.insert("hotfix_ledger".to_string(), Value::Object(ledger));
     root.insert("schema".to_string(), json!(SUBSCRIPTION_SCHEMA));
     root.insert("updated_at_unix_ms".to_string(), json!(now_unix_ms()));
