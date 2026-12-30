@@ -188,6 +188,16 @@ pub(crate) const HOME_CONSOLE_UPDATE_LOCK_PATH: &str = "/run/harmonia/homeconsol
 pub(crate) const HOME_SERVER_UPDATE_LOCK_PATH: &str = "/run/harmonia/homeserver-update.lock";
 pub(crate) const HOMETV_UPDATE_LOCK_PATH: &str = "/run/harmonia/hometv-update.lock";
 
+/// Serializes ratchet presses without occupying the general engine handoff slot.
+#[cfg(unix)]
+pub(crate) fn try_acquire_toolchain_ratchet_lock() -> Result<fs::File, String> {
+    let path = engine_run_lock_path().with_file_name("toolchain-ratchet.lock");
+    lock_engine_file(&path, "toolchain-ratchet-lock").map_err(|error| match error {
+        EngineRunLockFailure::Busy => "toolchain-ratchet-download-in-progress".into(),
+        other => other.signal(),
+    })
+}
+
 pub(crate) fn engine_run_lock_path() -> PathBuf {
     PathBuf::from(ENGINE_RUN_LOCK_PATH)
 }
@@ -282,29 +292,38 @@ pub(crate) fn engine_run_lock_pid_is_live(_pid: u32) -> io::Result<bool> {
 
 #[cfg(unix)]
 pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, EngineRunLockFailure> {
-    use std::os::unix::fs::MetadataExt;
-    use std::os::unix::io::AsRawFd;
-
     let path = engine_run_lock_path();
+    let file = lock_engine_file(&path, "engine-run-lock")?;
+    let contents = format!("pid={}\n", std::process::id());
+    crate::atoms::attest::engine_fd_write(&file, contents.as_bytes(), Some(&path))
+        .map_err(|error| EngineRunLockFailure::Unavailable(format!(
+            "engine-run-lock-write-failed {}: {error}", path.display()
+        )))?;
+    Ok(EngineRunLockGuard { _held: HeldLock::new(file, &ENGINE_LOCK) })
+}
+
+#[cfg(unix)]
+fn lock_engine_file(path: &Path, label: &str) -> Result<fs::File, EngineRunLockFailure> {
+    use std::os::unix::fs::MetadataExt;
     let parent = path.parent().ok_or_else(|| EngineRunLockFailure::Unavailable(
-        format!("engine-run-lock-parent-missing {}", path.display())
+        format!("{label}-parent-missing {}", path.display())
     ))?;
     crate::atoms::attest::ensure_engine_dir(parent).map_err(|error| {
         EngineRunLockFailure::Unavailable(format!(
-            "engine-run-lock-parent-create-failed {}: {error}", parent.display()
+            "{label}-parent-create-failed {}: {error}", parent.display()
         ))
     })?;
     let failure = |operation: &str, error: io::Error| EngineRunLockFailure::Unavailable(
-        format!("engine-run-lock-{operation}-failed {}: {error}", path.display())
+        format!("{label}-{operation}-failed {}: {error}", path.display())
     );
 
     // Attest creates/checks the persistent inode. Its lock opener is write-only;
     // reopen through the pen for readback by engine_fd_write and verify the same inode.
-    let created = crate::atoms::attest::open_engine_lock(&path)
+    let created = crate::atoms::attest::open_engine_lock(path)
         .map_err(|error| failure("open", error))?;
     let directory = fs::File::open(parent).map_err(|error| failure("parent-open", error))?;
     let name = path.file_name().ok_or_else(|| EngineRunLockFailure::Unavailable(
-        format!("engine-run-lock-name-missing {}", path.display())
+        format!("{label}-name-missing {}", path.display())
     ))?;
     let file = crate::atoms::attest::engine_at_open_write(&directory, name)
         .map_err(|error| failure("open", error))?;
@@ -312,7 +331,7 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
     let second = file.metadata().map_err(|error| failure("stat", error))?;
     if (first.dev(), first.ino()) != (second.dev(), second.ino()) {
         return Err(EngineRunLockFailure::Unavailable(format!(
-            "engine-run-lock-inode-changed {}", path.display()
+            "{label}-inode-changed {}", path.display()
         )));
     }
     let fd = file.as_raw_fd();
@@ -323,7 +342,7 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
     }
     if flags & libc::FD_CLOEXEC == 0 {
         return Err(EngineRunLockFailure::Unavailable(format!(
-            "engine-run-lock-close-on-exec-missing {}", path.display()
+            "{label}-close-on-exec-missing {}", path.display()
         )));
     }
     if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -333,10 +352,7 @@ pub(crate) fn try_acquire_engine_run_lock() -> Result<EngineRunLockGuard, Engine
         }
         return Err(failure("flock", error));
     }
-    let contents = format!("pid={}\n", std::process::id());
-    crate::atoms::attest::engine_fd_write(&file, contents.as_bytes(), Some(&path))
-        .map_err(|error| failure("write", error))?;
-    Ok(EngineRunLockGuard { _held: HeldLock::new(file, &ENGINE_LOCK) })
+    Ok(file)
 }
 
 #[cfg(not(unix))]

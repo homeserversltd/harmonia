@@ -261,8 +261,11 @@ fn is_currently_listable(path: &Path, item: &Interactable) -> bool {
     if item.extra.get("config_act_binding").is_some_and(|binding| !manifest_binding_is_current(binding)) {
         return false;
     }
-    if item.kind != "hard-stamp" {
-        return true;
+    match item.kind.as_str() {
+        "toolchain-ratchet" => return super::toolchain_ratchet::is_currently_listable(item),
+        "hermes-appearance" => return super::hermes_appearance::is_currently_listable(item),
+        "hard-stamp" => {}
+        _ => return true,
     }
 
     // A link snapshot can also live in the keyed config row. Match the
@@ -386,7 +389,7 @@ pub(crate) fn run_value(id: &str, invocation: Option<&crate::Invocation>) -> Act
     interactable_run_args_value(&[id.to_owned()], invocation)
 }
 
-fn wait_for_engine_run_lock() -> Result<crate::EngineRunLockGuard, crate::EngineRunLockFailure> {
+pub(super) fn wait_for_engine_run_lock() -> Result<crate::EngineRunLockGuard, crate::EngineRunLockFailure> {
     const WAIT: Duration = Duration::from_secs(60);
     const POLL: Duration = Duration::from_millis(250);
     let started = Instant::now();
@@ -407,6 +410,12 @@ fn wait_for_engine_run_lock() -> Result<crate::EngineRunLockGuard, crate::Engine
     }
 }
 
+fn is_toolchain_press(item: &Interactable) -> bool {
+    use crate::interactables::{homeserver_clock_utc, household_zone};
+    item.kind == "toolchain-ratchet" && !matches!(item.id.as_str(),
+        homeserver_clock_utc::INTERACTABLE_ID | household_zone::INTERACTABLE_ID | household_zone::SET_INTERACTABLE_ID)
+}
+
 pub(crate) fn interactable_run_args_value(
     args: &[String],
     invocation: Option<&crate::Invocation>,
@@ -414,9 +423,17 @@ pub(crate) fn interactable_run_args_value(
     let [id] = args else {
         return ActionOutcome::failure("config-proposal accept requires exactly one <id>".to_string());
     };
-    let _run_lock = match wait_for_engine_run_lock() {
-        Ok(guard) => guard,
-        Err(error) => return ActionOutcome::failure(error.signal()),
+    // Only a keyed read can bypass the normal run lock. A legacy feed still
+    // gets its initial import under that lock, then follows the same ratchet lane.
+    let mut run_lock = if crate::ledger::load_proposal(id)
+        .is_ok_and(|item| item.as_ref().is_some_and(is_toolchain_press))
+    {
+        None
+    } else {
+        match wait_for_engine_run_lock() {
+            Ok(guard) => Some(guard),
+            Err(error) => return ActionOutcome::failure(error.signal()),
+        }
     };
     let _touch = crate::atoms::touch::TouchGuard::start();
     let (profile_id, profile_error) = match crate::device_profile::resolve_certificate_profile() {
@@ -428,10 +445,12 @@ pub(crate) fn interactable_run_args_value(
         }
         Err(error) => ("interactable".to_owned(), Some(error)),
     };
-    if let Err(error) = crate::atoms::r#do::ritual::guard_unarmed_act(
-        invocation.and_then(crate::Invocation::key), &profile_id,
-    ) {
-        return ActionOutcome::failure(error);
+    if run_lock.is_some() {
+        if let Err(error) = crate::atoms::r#do::ritual::guard_unarmed_act(
+            invocation.and_then(crate::Invocation::key), &profile_id,
+        ) {
+            return ActionOutcome::failure(error);
+        }
     }
     let mut pressed_kind = None;
     let mut replayed = false;
@@ -451,6 +470,11 @@ pub(crate) fn interactable_run_args_value(
             return Err(format!("interactable-unknown-id {id}"));
         };
         drop(connection);
+        if is_toolchain_press(&item) {
+            drop(run_lock.take());
+        } else if run_lock.is_none() {
+            return Err("interactable-kind-changed-retry".into());
+        }
         pressed_kind = Some(item.kind.clone());
         if let Some(target) = item.target_path.as_deref() {
             crate::atoms::touch::declare_press_target(target, "interactable");

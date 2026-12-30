@@ -1,3 +1,4 @@
+use crate::ledger::CompletionDisposition;
 use crate::interactables::{ActionOutcome, Interactable, InteractablesFeed, parse_toolchain_version, rust_package_manager_lane};
 use serde_json::Value;
 use std::path::Path;
@@ -93,6 +94,143 @@ fn persist_toolchain_preflight_refusal(
     ActionOutcome::receipt(receipt, true, Some(format!("{signal}; item-retained")))
 }
 
+fn comparator_readback(program: &str) -> Result<Value, String> {
+    use crate::atoms::command::{capture_with_options, CaptureOptions};
+
+    // Keep the engine's fixed system PATH. Rustup proxies can otherwise
+    // auto-install a missing override, so disable that for observation.
+    let result = capture_with_options(program, &["-Vv"], CaptureOptions::new()
+        .env([(String::from("RUSTUP_AUTO_INSTALL"), String::from("0"))].into())
+        .timeout_secs(10));
+    if !result.ok {
+        return Err("toolchain-ratchet-installed-comparator-failed".into());
+    }
+    let release = result.stdout.lines().find_map(|line| line.strip_prefix("release:").map(str::trim))
+        .ok_or("toolchain-ratchet-installed-readback-absent")?;
+    Ok(serde_json::json!({"path":program, "release":release, "verbose":result.stdout}))
+}
+
+fn readback_version(readback: &Value) -> Result<(&str, [u64; 3]), String> {
+    let release = readback["release"].as_str().ok_or("toolchain-ratchet-installed-readback-absent")?;
+    let version = parse_toolchain_version(release).ok_or("toolchain-ratchet-installed-version-invalid")?;
+    Ok((release, version))
+}
+
+fn disposition(before: &str, now: &str, installed: [u64; 3], watermark: [u64; 3]) -> Option<CompletionDisposition> {
+    if installed >= watermark {
+        Some(CompletionDisposition::AlreadyTrue)
+    } else if now != before {
+        Some(CompletionDisposition::Superseded)
+    } else {
+        None
+    }
+}
+
+pub(super) fn is_currently_listable(item: &Interactable) -> bool {
+    let evidence = &item.evidence;
+    let Some(before) = evidence["installed"].as_str() else { return false; };
+    let Some(watermark) = evidence["watermark"].as_str().and_then(parse_toolchain_version) else { return false; };
+    comparator_readback("rustc").is_ok_and(|readback| readback_version(&readback)
+        .is_ok_and(|(now, installed)| disposition(before, now, installed, watermark).is_none()))
+}
+
+fn verify_pending(item: &Interactable) -> Result<(), String> {
+    // Refresh timestamps and triage metadata are not execution inputs.
+    if crate::ledger::load_proposal(&item.id)?.is_some_and(|pending|
+        pending.kind == item.kind && pending.module_id == item.module_id && pending.evidence == item.evidence)
+    {
+        Ok(())
+    } else {
+        Err("toolchain-ratchet-pending-offer-changed-retry".into())
+    }
+}
+
+fn lock_activation(item: &Interactable, key: &crate::atoms::r#do::InvocationKey) -> Result<crate::EngineRunLockGuard, String> {
+    let guard = super::catalog::wait_for_engine_run_lock().map_err(crate::EngineRunLockFailure::signal)?;
+    verify_pending(item)?;
+    let profile_id = crate::resolve_certificate_profile()
+        .map_or_else(|_| "interactable".to_owned(), |(profile, _)| profile.id);
+    crate::atoms::r#do::ritual::guard_unarmed_act(Some(key), &profile_id)?;
+    Ok(guard)
+}
+
+fn profile_lane(policy: &ToolchainRatchetPolicy<'_>, profile: &crate::Profile) -> &'static str {
+    if let Some(lane) = rust_package_manager_lane(profile) {
+        lane
+    } else if profile.modules.iter().any(|module| module == policy.module_id)
+        && crate::atoms::ask::is_dir(Path::new(policy.rustup_home))
+    {
+        "rustup"
+    } else {
+        "none"
+    }
+}
+
+fn verify_shim_module(policy: &ToolchainRatchetPolicy<'_>, profile_path: &Path) -> Result<(), String> {
+    let module_id = policy.module_id;
+    let module_root = crate::default_module_root(profile_path);
+    let module_dir = crate::bands::stage_profile::resolve_module_dir(&module_root, module_id)?;
+    let manifest = crate::load_ladder_manifest(&module_dir.join(policy.manifest_name))?;
+    if manifest.id != module_id {
+        return Err(format!("toolchain-ratchet-module-id-mismatch {module_id} {}", manifest.id));
+    }
+    Ok(())
+}
+
+fn retire_offer(
+    path: &Path, item: &Interactable, disposition: CompletionDisposition, readback: &Value,
+    commands: Vec<Value>,
+) -> Result<ActionOutcome, String> {
+    let evidence = &item.evidence;
+    let installed_before = &evidence["installed"];
+    let installed_now = &readback["release"];
+    let watermark = &evidence["watermark"];
+    let current_readback = readback;
+    let superseded = matches!(disposition, CompletionDisposition::Superseded);
+    let receipt = serde_json::json!({
+        "schema": "harmonia.config_state.receipt.v1",
+        "config_state": "interactable",
+        "id": item.id,
+        "target": null,
+        "reference_id": null,
+        "score": null,
+        "kind": "toolchain-ratchet",
+        "before": installed_before,
+        "after": installed_now,
+        "watermark": watermark,
+        "witness": evidence.get("witness").cloned().unwrap_or(Value::Null),
+        "lane": evidence.get("lane").cloned().unwrap_or(Value::Null),
+        "commands": commands,
+        "readback": current_readback,
+        "apply": Value::Null,
+        "actuator": {
+            "has_run": true,
+            "changed": false,
+            "kind": "toolchain-ratchet",
+            "observed": {"installed": installed_now, "watermark": watermark},
+            "could-change": "install the declared Rust release with the rustup-owned module shims",
+            "attempt": [],
+            "final-state": {"release": installed_now, "converged": !superseded}
+        },
+        "changed": false,
+        "disposition": disposition.as_str(),
+        "superseded": superseded,
+        "ok": true,
+        "first_missing_signal": "none"
+    });
+    crate::bands::config_propose::persist_feed_with_intent(
+        path,
+        crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
+            id: item.id.clone(),
+            kind: "toolchain-ratchet".into(),
+            disposition,
+            changed: false,
+            receipts: vec![receipt.clone()],
+        },
+    )?;
+    ActionOutcome::receipt(receipt, true, None)
+}
+
 pub(crate) fn run_toolchain_ratchet(
     policy: &ToolchainRatchetPolicy<'_>,
     path: &Path,
@@ -106,6 +244,9 @@ pub(crate) fn run_toolchain_ratchet(
         Some(key) => key,
         None => return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-invocation-key-missing".into(), observed),
     };
+    // Lock order is ratchet first, then engine only at activation/settlement.
+    let _download_lock = crate::atoms::r#do::transaction::convergence_lock::try_acquire_toolchain_ratchet_lock()?;
+    verify_pending(item)?;
     let evidence = &item.evidence;
     observed["evidence"] = evidence.clone();
     let installed_before = match evidence.get("installed").and_then(Value::as_str) {
@@ -113,76 +254,31 @@ pub(crate) fn run_toolchain_ratchet(
         None => return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-installed-version-absent".into(), observed),
     };
     observed["installed"] = serde_json::json!(installed_before);
-    // This lane-independent comparator permits pacman bodies without a shim.
-    let comparator = crate::atoms::command::capture(policy.comparator_bin, &["-Vv"]);
-    observed["comparator"] = serde_json::json!({"ok": comparator.ok, "stdout": comparator.stdout});
-    if !comparator.ok {
-        return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-installed-comparator-failed".into(), observed);
-    }
-    let installed_verbose = comparator.stdout;
-    let installed_now = match installed_verbose.lines().find_map(|line| line.strip_prefix("release:").map(str::trim)) {
-        Some(version) => version.to_owned(),
-        None => return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-installed-readback-absent".into(), observed),
+    let current_readback = match comparator_readback(policy.comparator_bin) {
+        Ok(readback) => readback,
+        Err(reason) => return persist_toolchain_preflight_refusal(path, item, reason, observed),
     };
-    let current_readback = serde_json::json!({"path":policy.comparator_bin, "release":installed_now, "verbose":installed_verbose});
     observed["readback"] = current_readback.clone();
-    if installed_now != installed_before {
-        return persist_toolchain_preflight_refusal(path, item, format!("toolchain-ratchet-feed-stale expected={installed_before} actual={installed_now}"), observed);
-    }
+    let (installed_now, installed_parsed) = match readback_version(&current_readback) {
+        Ok(state) => state,
+        Err(reason) => return persist_toolchain_preflight_refusal(path, item, reason, observed),
+    };
     let watermark = match evidence.get("watermark").and_then(Value::as_str) {
         Some(version) => version,
         None => return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-watermark-absent".into(), observed),
     };
     observed["watermark"] = serde_json::json!(watermark);
-    let installed_parsed = match parse_toolchain_version(&installed_now) {
-        Some(version) => version,
-        None => return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-installed-version-invalid".into(), observed),
-    };
-    let watermark_parsed = match parse_toolchain_version(&watermark) {
+    let watermark_parsed = match parse_toolchain_version(watermark) {
         Some(version) => version,
         None => return persist_toolchain_preflight_refusal(path, item, "toolchain-ratchet-watermark-invalid".into(), observed),
     };
-    if installed_parsed >= watermark_parsed {
-        let receipt = serde_json::json!({
-            "schema": "harmonia.config_state.receipt.v1",
-            "config_state": "interactable",
-            "id": item.id,
-            "target": null,
-            "reference_id": null,
-            "score": null,
-            "kind": "toolchain-ratchet",
-            "before": installed_before,
-            "after": installed_now,
-            "watermark": watermark,
-            "witness": evidence.get("witness").cloned().unwrap_or(Value::Null),
-            "lane": evidence.get("lane").cloned().unwrap_or(Value::Null),
-            "commands": [],
-            "readback": current_readback,
-            "apply": Value::Null,
-            "actuator": {
-                "has_run": true,
-                "changed": false,
-                "kind": "toolchain-ratchet",
-                "observed": {"installed": installed_now, "watermark": watermark},
-                "could-change": "install the declared Rust release with the rustup-owned module shims",
-                "attempt": [],
-                "final-state": {"release": installed_now, "converged": true}
-            },
-            "changed": false,
-            "ok": true,
-            "first_missing_signal": "none"
-        });
-        crate::bands::config_propose::persist_feed_with_intent(
-            path,
-            crate::bands::config_propose::FeedPersistenceIntent::CompleteYes {
-                id: item.id.clone(),
-                kind: "toolchain-ratchet".into(),
-                disposition: crate::ledger::CompletionDisposition::AlreadyTrue,
-                changed: false,
-                receipts: vec![receipt.clone()],
-            },
-        )?;
-        return ActionOutcome::receipt(receipt, true, None);
+    if disposition(installed_before, &installed_now, installed_parsed, watermark_parsed).is_some() {
+        let _engine_lock = lock_activation(item, key)?;
+        let current = comparator_readback(policy.comparator_bin)?;
+        let (release, version) = readback_version(&current)?;
+        let settled = disposition(installed_before, release, version, watermark_parsed)
+            .ok_or("toolchain-ratchet-preflight-changed-retry")?;
+        return retire_offer(path, item, settled, &current, Vec::new());
     }
     if evidence.pointer("/witness/component").and_then(Value::as_str).is_none()
         || evidence.pointer("/witness/source_sha").and_then(Value::as_str).is_none()
@@ -200,15 +296,7 @@ pub(crate) fn run_toolchain_ratchet(
         Ok(profile) => profile,
         Err(reason) => return persist_toolchain_preflight_refusal(path, item, reason, observed),
     };
-    let actual_lane = if let Some(lane) = rust_package_manager_lane(&profile) {
-        lane
-    } else if profile.modules.iter().any(|module| module == policy.module_id)
-        && crate::atoms::ask::is_dir(Path::new(policy.rustup_home))
-    {
-        "rustup"
-    } else {
-        "none"
-    };
+    let actual_lane = profile_lane(policy, &profile);
     if actual_lane != lane {
         return persist_toolchain_preflight_refusal(path, item, format!("toolchain-ratchet-lane-stale expected={actual_lane} actual={lane}"), observed);
     }
@@ -270,18 +358,8 @@ pub(crate) fn run_toolchain_ratchet(
     if !profile.modules.iter().any(|module| module == module_id) {
         return persist_toolchain_preflight_refusal(path, item, format!("toolchain-ratchet-module-not-declared {module_id}"), observed);
     }
-    let module_root = crate::default_module_root(&profile_path);
-    let module_dir = match crate::bands::stage_profile::resolve_module_dir(&module_root, module_id) {
-        Ok(path) => path,
-        Err(reason) => return persist_toolchain_preflight_refusal(path, item, reason, observed),
-    };
-    let manifest_path = module_dir.join(policy.manifest_name);
-    let manifest = match crate::load_ladder_manifest(&manifest_path) {
-        Ok(manifest) => manifest,
-        Err(reason) => return persist_toolchain_preflight_refusal(path, item, reason, observed),
-    };
-    if manifest.id != module_id {
-        return persist_toolchain_preflight_refusal(path, item, format!("toolchain-ratchet-module-id-mismatch {module_id} {}", manifest.id), observed);
+    if let Err(reason) = verify_shim_module(policy, &profile_path) {
+        return persist_toolchain_preflight_refusal(path, item, reason, observed);
     }
     let mut receipt = serde_json::json!({
         "schema": "harmonia.config_state.receipt.v1", "config_state": "interactable",
@@ -319,6 +397,8 @@ pub(crate) fn run_toolchain_ratchet(
     let rollback_failure = std::cell::RefCell::new(None::<String>);
     let observe_count = std::cell::Cell::new(0usize);
     let executor_invoked = std::cell::Cell::new(false);
+    let engine_lock = std::cell::OnceCell::new();
+    let retired = std::cell::RefCell::new(None);
 
     // Keep the existing root/apply refusal ahead of the rustup preimage read.
     let envelope_result: Result<(), String> = (|| {
@@ -370,36 +450,13 @@ pub(crate) fn run_toolchain_ratchet(
                 })
             },
             |_| {
-                let row = run_logged(
-                    policy, policy.rustup_probe_bin,
-                    &["toolchain", "list"],
-                    &mut *commands.borrow_mut(),
-                )?;
-                let toolchains = row
-                    .get("stdout")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                if toolchains.len() >= 16 * 1024 {
-                    return Err("rustup-toolchain-list-output-limit-reached".into());
-                }
-                let prior_toolchain = toolchains
-                    .lines()
-                    .find_map(|line| {
-                        let (toolchain, flags) = rustup_list_flags(line)?;
-                        flags
-                            .iter()
-                            .any(|flag| *flag == "default")
-                            .then(|| toolchain.to_owned())
-                    })
-                    .ok_or_else(|| "rustup-default-toolchain-unreadable".to_string())?;
+                let (toolchains, prior_toolchain) = rustup_preimage(policy, &mut commands.borrow_mut())?;
                 let existed = toolchains.lines().any(|line| {
                     line.split_whitespace().next().is_some_and(|toolchain| {
                         rustup_toolchain_matches_watermark(toolchain, watermark)
                     })
                 });
                 Ok(serde_json::json!({
-                    "toolchains": toolchains,
                     "prior_toolchain": prior_toolchain,
                     "existed": existed,
                 }))
@@ -430,9 +487,41 @@ pub(crate) fn run_toolchain_ratchet(
                     "existed": existed,
                 })))
             },
-            |authorization, action_key, _observed, _acquired, _preimage| {
+            |authorization, action_key, _observed, acquired, _preimage| {
                 let mut command_rows = commands.borrow_mut();
                 let mut receipt = receipt_state.borrow_mut();
+                // Do not start even a cache download while rollback recovery is owed.
+                if crate::ledger::rollback_read()?.is_some() {
+                    return Err("rollback-shadow-record-present".into());
+                }
+                if let Err(error) = run_logged_env(policy, &authorization, action_key, policy.rustup_bin,
+                    &["toolchain", "install", watermark, "--profile", "minimal"], &mut command_rows)
+                {
+                    receipt["first_missing_signal"] = original_tool_sentence(&command_rows, &error);
+                    return Err(error);
+                }
+
+                // Keep this guard through child handoff, post-apply observation,
+                // any armed rollback, and ledger settlement.
+                let _ = engine_lock.set(lock_activation(item, key)?);
+                let current = comparator_readback(policy.comparator_bin)?;
+                let (release, version) = readback_version(&current)?;
+                if let Some(settled) = disposition(installed_before, release, version, watermark_parsed) {
+                    *retired.borrow_mut() = Some((settled, current));
+                    return Err("toolchain-ratchet-retired-before-activation".into());
+                }
+                let (current_profile, current_profile_path) = crate::resolve_certificate_profile()?;
+                if current_profile.id != profile.id || current_profile_path != profile_path
+                    || profile_lane(policy, &current_profile) != lane
+                    || !current_profile.modules.iter().any(|module| module == module_id)
+                {
+                    return Err("toolchain-ratchet-profile-changed-retry".into());
+                }
+                verify_shim_module(policy, &current_profile_path)?;
+                let (_, current_default) = rustup_preimage(policy, &mut command_rows)?;
+                if acquired["prior_toolchain"].as_str() != Some(current_default.as_str()) {
+                    return Err("toolchain-ratchet-rustup-default-changed-retry".into());
+                }
                 let result = run_toolchain_ratchet_action(
                     policy,
                     watermark,
@@ -491,6 +580,10 @@ pub(crate) fn run_toolchain_ratchet(
             Err(error) => Err(error),
         }
     })();
+
+    if let Some((settled, readback)) = retired.into_inner() {
+        return retire_offer(path, item, settled, &readback, commands.into_inner());
+    }
 
     let result: Result<(), String> = match envelope_result {
         Ok(()) => {
@@ -599,6 +692,33 @@ fn run_logged_env(policy: &ToolchainRatchetPolicy<'_>, authorization: &crate::at
     if output.ok { Ok(row) } else { Err(format!("{program}-failed exit={:?}: {}", output.code, output.stderr.trim())) }
 }
 
+fn rustup_preimage(policy: &ToolchainRatchetPolicy<'_>, commands: &mut Vec<Value>) -> Result<(String, String), String> {
+    let row = run_logged(
+        policy, policy.rustup_probe_bin,
+        &["toolchain", "list"],
+        commands,
+    )?;
+    let toolchains = row
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if toolchains.len() >= 16 * 1024 {
+        return Err("rustup-toolchain-list-output-limit-reached".into());
+    }
+    let prior_toolchain = toolchains
+        .lines()
+        .find_map(|line| {
+            let (toolchain, flags) = rustup_list_flags(line)?;
+            flags
+                .iter()
+                .any(|flag| *flag == "default")
+                .then(|| toolchain.to_owned())
+        })
+        .ok_or_else(|| "rustup-default-toolchain-unreadable".to_string())?;
+    Ok((toolchains, prior_toolchain))
+}
+
 fn run_rustc_readback(policy: &ToolchainRatchetPolicy<'_>, commands: &mut Vec<Value>) -> Result<Value, String> {
     let row = run_logged(policy, policy.rustc_bin, &["-Vv"], commands)?;
     let stdout = row["stdout"].as_str().unwrap_or("");
@@ -648,11 +768,15 @@ fn run_toolchain_ratchet_action(
         receipt["first_missing_signal"] = serde_json::json!("missing-target-file");
         return Err("missing-target-file".into());
     }
+    crate::atoms::attest::ensure_engine_dir(policy.apply_receipt_dir)
+        .map_err(|error| format!("toolchain-ratchet-receipt-dir-failed: {error}"))?;
+    let run_dir = crate::atoms::attest::scratch_temp_dir(policy.apply_receipt_dir, std::ffi::OsStr::new("run-"))
+        .map_err(|error| format!("toolchain-ratchet-fresh-receipt-dir-failed: {error}"))?;
+    crate::atoms::touch::record_made_directory(&run_dir, "self");
+    let executable = std::env::current_exe().map_err(|error| format!("toolchain-ratchet-current-exe-failed: {error}"))?;
+    let executable = executable.to_str().ok_or("toolchain-ratchet-current-exe-not-utf8")?;
+    let receipt_dir = run_dir.to_str().ok_or("toolchain-ratchet-receipt-dir-not-utf8")?;
     mutation_started.set(true);
-    if let Err(error) = run_logged_env(policy, authorization, key, policy.rustup_bin, &["toolchain", "install", watermark, "--profile", "minimal"], commands) {
-        receipt["first_missing_signal"] = original_tool_sentence(commands, &error);
-        return Err(error);
-    }
     if let Err(error) = run_logged_env(policy, authorization, key, policy.rustup_bin, &["default", watermark], commands) {
         receipt["first_missing_signal"] = original_tool_sentence(commands, &error);
         return Err(error);
@@ -666,11 +790,6 @@ fn run_toolchain_ratchet_action(
         receipt["first_missing_signal"] = serde_json::json!(error);
         return Err(error);
     }
-    crate::atoms::attest::ensure_engine_dir(policy.apply_receipt_dir)
-        .map_err(|error| format!("toolchain-ratchet-receipt-dir-failed: {error}"))?;
-    let executable = std::env::current_exe().map_err(|error| format!("toolchain-ratchet-current-exe-failed: {error}"))?;
-    let executable = executable.to_str().ok_or("toolchain-ratchet-current-exe-not-utf8")?;
-    let receipt_dir = policy.apply_receipt_dir.to_str().ok_or("toolchain-ratchet-receipt-dir-not-utf8")?;
     let mut args = vec!["update".into(), "--apply".into(), "--receipt-dir".into(), receipt_dir.into()];
     if crate::hyalos::debug_enabled() { args.push(crate::DEBUG_FLAG.into()); }
     let envs = [(policy.rustup_home_key, policy.rustup_home), (policy.cargo_home_key, policy.cargo_home), (policy.handoff_env_key, "1")];
@@ -679,19 +798,12 @@ fn run_toolchain_ratchet_action(
         Err(error) => { apply_failed.set(true); return Err(error); }
     };
     commands.push(observation_row(&output));
-    let run_path = policy.apply_receipt_dir.join(policy.run_receipt_name);
-    let run: Value = crate::atoms::ask::raw_text(&run_path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
-    let current_run = run.get("run_id").and_then(Value::as_str).filter(|id| !id.is_empty()).is_some_and(|id| {
-        if let Ok(value) = serde_json::from_str::<Value>(&output.stdout) {
-            return value.pointer("/payload/run_id").and_then(Value::as_str) == Some(id)
-                || value.get("run_id").and_then(Value::as_str) == Some(id);
-        }
-        let quoted = serde_json::to_string(id).unwrap_or_default();
-        let truncated = output.stdout.starts_with('{') && output.stdout.contains("[output truncated after first 16384 bytes]")
-            && (output.stdout.contains(&format!("\"run_id\":{quoted}")) || output.stdout.contains(&format!("\"run_id\": {quoted}")));
-        truncated || output.stdout.lines().collect::<Vec<_>>().windows(2).any(|lines|
-            lines[0] == "schema=harmonia.run_profile.v1" && lines[1].strip_prefix("run_id=") == Some(id))
-    });
+    // Only this invocation was given the newly allocated directory; bounded
+    // stdout is diagnostic and is not part of the run identity proof.
+    let run_path = run_dir.join(policy.run_receipt_name);
+    let run: Value = crate::atoms::ask::read_regular_nofollow_optional(&run_path).ok().flatten()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
+    let current_run = run.get("run_id").and_then(Value::as_str).is_some_and(|id| !id.trim().is_empty());
     receipt["apply"] = serde_json::json!({"command":"harmonia update --apply", "exit_code":output.code,
         "stdout":output.stdout, "stderr":output.stderr, "run_id":run.get("run_id"), "ok":run.get("ok"),
         "current_run":current_run, "first_missing_signal":run.get("first_missing_signal"), "receipt_path":run_path});

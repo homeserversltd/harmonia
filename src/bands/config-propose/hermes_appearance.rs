@@ -150,6 +150,57 @@ pub(crate) fn run_interactable_value(
     }
 }
 
+/// This projection reads the exact offered paths, without running Hermes's
+/// Python imports, consulting account services, or opening a ledger writer.
+pub(super) fn is_currently_listable(item: &Interactable) -> bool {
+    let check = || -> Option<bool> {
+        let evidence: Evidence = serde_json::from_value(item.evidence.clone()).ok()?;
+        if item.module_id != MODULE_ID || evidence.skin_name != SKIN_NAME
+            || evidence.skin_sha256 != SKIN_SHA256 || evidence.homes.is_empty()
+            || item.id != offer_id(&evidence.homes).ok()?
+        {
+            return Some(false);
+        }
+        let mut seen = BTreeSet::new();
+        let mut needs_change = false;
+        for snapshot in &evidence.homes {
+            let path = PathBuf::from(&snapshot.home);
+            if !path.is_absolute() || !seen.insert(snapshot.home.as_str()) {
+                return Some(false);
+            }
+            let metadata = crate::atoms::ask::nofollow_metadata(&path).ok()?;
+            if metadata.uid() == 0 { return Some(false); }
+            let home = Home {
+                name: String::new(),
+                config: path.join("config.yaml"),
+                skins: path.join("skins"),
+                asset: path.join("skins").join(format!("{SKIN_NAME}.yaml")),
+                path, uid: metadata.uid(), gid: metadata.gid(),
+            };
+            preflight_home(&home).ok()?;
+            let bytes = crate::atoms::ask::read_regular_nofollow_optional(&home.config).ok()??;
+            let text = std::str::from_utf8(&bytes).ok()?;
+            let config: Option<Value> = serde_saphyr::from_str(text).ok()?;
+            let config = config.unwrap_or_else(|| json!({}));
+            let selected = match config.as_object()?.get("display") {
+                None => None,
+                Some(section) => match section.as_object()?.get("skin") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_str()?),
+                },
+            };
+            let asset = crate::atoms::ask::read_regular_nofollow_optional(&home.asset).ok()?
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+            if selected != snapshot.selected_skin.as_deref() || asset != snapshot.skin_sha256 {
+                return Some(false);
+            }
+            needs_change |= selected != Some(SKIN_NAME) || asset.as_deref() != Some(SKIN_SHA256);
+        }
+        Some(needs_change)
+    };
+    check().unwrap_or(false)
+}
+
 fn run_interactable_value_inner(
     state_path: &Path,
     item: &Interactable,
