@@ -42,14 +42,6 @@
       }
     }
   },
-  "field_types": {
-    "schema": "string",
-    "profile": "string",
-    "extends": "string",
-    "allow": "array<Allow>",
-    "never": "array<path-pattern>",
-    "operations": "array<Operation>"
-  },
   "required": [
     "schema",
     "allow",

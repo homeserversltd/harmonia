@@ -45,14 +45,6 @@
       }
     }
   },
-  "field_types": {
-    "schema": "string",
-    "profile": "string",
-    "interactable": "array<Row>",
-    "hotfix": "array<Row>",
-    "clobbered": "array<Row>",
-    "operations": "array<OperationRow>"
-  },
   "required": [
     "schema",
     "profile",

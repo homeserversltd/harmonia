@@ -96,14 +96,6 @@
       ]
     }
   },
-  "field_types": {
-    "schema": "string",
-    "self": "RuyiRow",
-    "seen": "map<mac,PeerEntry>",
-    "their_view_of_me": "map<mac,Reflection>",
-    "written_at": "integer",
-    "why": "object|null"
-  },
   "required": [
     "schema",
     "self"
