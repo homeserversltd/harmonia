@@ -203,6 +203,11 @@ fn check_shadows(snapshot: &Snapshot, selected: &[&Target]) -> Result<(), String
             }
         }
     }
+    for node in &snapshot.nodes {
+        if selected.iter().any(|root| node.path.starts_with(&root.path)) {
+            if let Some(error) = node.shadow_refusal() { return Err(error); }
+        }
+    }
     Ok(())
 }
 
@@ -241,7 +246,9 @@ fn build_shadows(
                         return Err(format!("rollback-shadow-seal-mismatch {}", node.path.display()));
                     }
                 },
-                Kind::Special => return Err(format!("rollback-shadow-special-file {}", node.path.display())),
+                Kind::Special | Kind::CrossDevice(_) => {
+                    return Err(node.shadow_refusal().expect("unshadowable node"));
+                },
                 Kind::Missing => {},
             }
         }
@@ -464,10 +471,26 @@ pub(crate) fn remove_shadow_roots(roots: &[PathBuf]) -> Result<(), String> {
 }
 
 fn shadow_owner_is_live(press: &crate::ledger::RollbackPress) -> Result<bool, String> {
-    let live = super::transaction::convergence_lock::engine_run_lock_pid_is_live(press.pid)
-        .map_err(|error| format!("rollback-shadow-cleanup-failed pid={}: {error}", press.pid))?;
-    let ticks = crate::atoms::attest::convergence_receipts::process_start_ticks(press.pid);
-    Ok(live && (press.start_ticks.is_none() || ticks.is_none() || press.start_ticks == ticks))
+    use crate::atoms::attest::convergence_receipts::{process_start_ticks, ProcessStartTicks};
+    use std::io::ErrorKind;
+    let probe_error = |error: std::io::Error| {
+        format!("rollback-shadow-cleanup-failed pid={}: {error}", press.pid)
+    };
+    match super::transaction::convergence_lock::engine_run_lock_pid_is_live(press.pid) {
+        Ok(false) => return Ok(false),
+        Ok(true) => {},
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            if press.start_ticks.is_some() { return Ok(false); }
+        }
+        Err(error) => return Err(probe_error(error)),
+    }
+    match (press.start_ticks, process_start_ticks(press.pid)) {
+        (_, ProcessStartTicks::Dead) => Ok(false),
+        (None, _) => Ok(true), // Only legacy rows may rely on the PID alone.
+        (Some(expected), ProcessStartTicks::Ticks(actual)) => Ok(expected == actual),
+        (Some(_), ProcessStartTicks::Unreadable(ErrorKind::PermissionDenied)) => Ok(false),
+        (Some(_), ProcessStartTicks::Unreadable(kind)) => Err(probe_error(kind.into())),
+    }
 }
 
 fn lock_shadow_cleanup() -> Result<fs::File, String> {
@@ -564,7 +587,7 @@ pub(crate) fn restore_journal_pointer(
 pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str) -> Result<(), String> {
     for _ in 0..8 {
         let Some(press) = crate::ledger::rollback_read()? else { return Ok(()); };
-        if shadow_owner_is_live(&press)? { return Ok(()); }
+        if shadow_owner_is_live(&press)? { return Err("rollback-shadow-record-present".into()); }
         let _cleanup = lock_shadow_cleanup()?;
         return match press.state.as_str() {
             "held" => {
@@ -642,6 +665,7 @@ enum Kind {
     Missing,
     File([u8; 32]),
     Special,
+    CrossDevice(u64),
     Symlink(PathBuf),
     Dir,
 }
@@ -652,6 +676,16 @@ struct Node {
     mode: u32,
     uid: u32,
     gid: u32,
+}
+impl Node {
+    fn shadow_refusal(&self) -> Option<String> {
+        let signal = match self.kind {
+            Kind::Special => "rollback-shadow-special-file",
+            Kind::CrossDevice(_) => "rollback-shadow-cross-device",
+            _ => return None,
+        };
+        Some(format!("{signal} {}", self.path.display()))
+    }
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Snapshot {
@@ -666,7 +700,9 @@ fn snapshot_rows(snapshot: &Snapshot, selected: &[&Target]) -> Result<crate::led
             Kind::Dir => ("dir", None, None),
             Kind::File(hash) => ("file", Some(hash.to_vec()), None),
             Kind::Symlink(text) => ("link", None, Some(text.as_os_str().as_bytes().to_vec())),
-            Kind::Special => return Err(format!("rollback-shadow-special-file {}", node.path.display())),
+            Kind::Special | Kind::CrossDevice(_) => {
+                return Err(node.shadow_refusal().expect("unshadowable node"));
+            },
         };
         Ok(crate::ledger::RollbackNodeRow { path: node.path.as_os_str().as_bytes().to_vec(), kind: kind.into(), mode: node.mode, uid: node.uid, gid: node.gid, sha256, link })
     }).collect::<Result<Vec<_>, String>>()?;
@@ -742,7 +778,16 @@ pub(crate) fn validate_member_scoped_target(path: &Path, member: &str) -> Result
     }
     Ok(())
 }
-fn capture_tree(p: &Path, n: &mut Vec<Node>) -> Result<(), String> {
+// At the root, compare with the parent device where the sibling shadow would
+// be built. Below it, stop at the first device boundary without opening it.
+fn shadow_device(p: &Path, root_dev: Option<u64>) -> std::io::Result<u64> {
+    match root_dev {
+        Some(dev) => Ok(dev),
+        None => fs::metadata(p.parent().ok_or(std::io::ErrorKind::InvalidInput)?).map(|m| m.dev()),
+    }
+}
+
+fn capture_tree(p: &Path, root_dev: Option<u64>, n: &mut Vec<Node>) -> Result<(), String> {
     let m = match fs::symlink_metadata(p) {
         Ok(x) => x,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -757,14 +802,17 @@ fn capture_tree(p: &Path, n: &mut Vec<Node>) -> Result<(), String> {
         }
         Err(e) => return Err(e.to_string()),
     };
-    let kind = if m.file_type().is_symlink() {
+    let root_dev = shadow_device(p, root_dev).map_err(|e| e.to_string())?;
+    let kind = if m.dev() != root_dev {
+        Kind::CrossDevice(m.dev())
+    } else if m.file_type().is_symlink() {
         Kind::Symlink(fs::read_link(p).map_err(|e| e.to_string())?)
     } else if m.is_dir() {
         Kind::Dir
     } else if m.file_type().is_file() {
         Kind::File(hash_regular_nofollow(p).map_err(|e| format!("rollback-shadow-read-failed {}: {e}", p.display()))?)
     } else {
-        return Err(format!("rollback-shadow-special-file {}", p.display()));
+        Kind::Special
     };
     let dir = matches!(kind, Kind::Dir);
     n.push(Node {
@@ -776,7 +824,7 @@ fn capture_tree(p: &Path, n: &mut Vec<Node>) -> Result<(), String> {
     });
     if dir {
         for e in fs::read_dir(p).map_err(|e| e.to_string())? {
-            capture_tree(&e.map_err(|e| e.to_string())?.path(), n)?;
+            capture_tree(&e.map_err(|e| e.to_string())?.path(), Some(root_dev), n)?;
         }
     }
     Ok(())
@@ -798,7 +846,7 @@ pub(crate) fn snapshot(ts: &[Target]) -> Result<Snapshot, String> {
     }
     let mut nodes = Vec::new();
     for r in &roots {
-        capture_tree(&r.path, &mut nodes)?;
+        capture_tree(&r.path, None, &mut nodes)?;
     }
     Ok(Snapshot {
         roots,
@@ -914,7 +962,7 @@ fn rm(root: &Path, p: &Path, witness: crate::atoms::r#do::projectio::PenWitness<
 fn root_matches_snapshot(root: &Path, expected: &[Node]) -> Result<bool, String> {
     let mut current = Vec::new();
     let mut capture_errors = Vec::new();
-    capture_tree_for_verify(root, &mut current, &mut capture_errors);
+    capture_tree_for_verify(root, None, &mut current, &mut capture_errors);
     if !capture_errors.is_empty() { return Err(capture_errors.join("; ")); }
     let mut wanted = expected
         .iter()
@@ -932,6 +980,7 @@ fn root_matches_snapshot(root: &Path, expected: &[Node]) -> Result<bool, String>
                 && std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
                 && match (&a.kind, &b.kind) {
                     (Kind::File(x), Kind::File(y)) => x == y,
+                    (Kind::CrossDevice(x), Kind::CrossDevice(y)) => x == y,
                     (Kind::Symlink(x), Kind::Symlink(y)) => x == y,
                     _ => true,
                 }
@@ -963,7 +1012,7 @@ fn hash_regular_nofollow(path: &Path) -> Result<[u8; 32], String> {
     Ok(hasher.finalize().into())
 }
 
-fn capture_tree_for_verify(p: &Path, nodes: &mut Vec<Node>, errors: &mut Vec<String>) {
+fn capture_tree_for_verify(p: &Path, root_dev: Option<u64>, nodes: &mut Vec<Node>, errors: &mut Vec<String>) {
     let m = match fs::symlink_metadata(p) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -984,7 +1033,16 @@ fn capture_tree_for_verify(p: &Path, nodes: &mut Vec<Node>, errors: &mut Vec<Str
             return;
         }
     };
-    let kind = if m.file_type().is_symlink() {
+    let root_dev = match shadow_device(p, root_dev) {
+        Ok(dev) => dev,
+        Err(error) => {
+            errors.push(format!("rollback-capture-failed {}: {error}", p.display()));
+            return;
+        }
+    };
+    let kind = if m.dev() != root_dev {
+        Kind::CrossDevice(m.dev())
+    } else if m.file_type().is_symlink() {
         match fs::read_link(p) {
             Ok(target) => Kind::Symlink(target),
             Err(error) => {
@@ -1030,7 +1088,7 @@ fn capture_tree_for_verify(p: &Path, nodes: &mut Vec<Node>, errors: &mut Vec<Str
         };
         for entry in entries {
             match entry {
-                Ok(entry) => capture_tree_for_verify(&entry.path(), nodes, errors),
+                Ok(entry) => capture_tree_for_verify(&entry.path(), Some(root_dev), nodes, errors),
                 Err(error) => errors.push(format!(
                     "rollback-capture-failed {} (directory entry): {error}",
                     p.display()
@@ -1045,6 +1103,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Missing => "missing",
         Kind::File(_) => "file",
         Kind::Special => "special",
+        Kind::CrossDevice(_) => "cross-device",
         Kind::Symlink(_) => "symlink",
         Kind::Dir => "directory",
     }
@@ -1061,7 +1120,7 @@ fn verify(s: &Snapshot) -> SnapshotVerification {
     for (root_index, root) in s.roots.iter().enumerate() {
         let mut root_nodes = Vec::new();
         let mut capture_errors = Vec::new();
-        capture_tree_for_verify(&root.path, &mut root_nodes, &mut capture_errors);
+        capture_tree_for_verify(&root.path, None, &mut root_nodes, &mut capture_errors);
         for error in capture_errors {
             errors.push(format!("{error} (root {})", root.path.display()));
             verified_roots.remove(&root.path);
@@ -1141,6 +1200,10 @@ fn verify(s: &Snapshot) -> SnapshotVerification {
                             expected_target.display(),
                             actual_target.display()
                         ));
+                        verified_roots.remove(&root.path);
+                    }
+                    (Kind::CrossDevice(actual), Kind::CrossDevice(expected)) if actual != expected => {
+                        errors.push(format!("rollback-device-mismatch {} (root {})", observed.path.display(), root.path.display()));
                         verified_roots.remove(&root.path);
                     }
                     _ if std::mem::discriminant(&observed.kind)
@@ -1468,6 +1531,7 @@ pub(crate) fn restore(
         let named = nodes.iter().filter(|n| !matches!(n.kind, Kind::Missing)).map(|n| n.path.clone()).collect::<BTreeSet<_>>();
         for n in &nodes {
             let result = (|| -> Result<(), String> {
+                if let Some(error) = n.shadow_refusal() { return Err(error); }
                 if matches!(n.kind, Kind::Missing) {
                     return restore_missing(root, &n.path, &witness).map_err(|e| format!("rollback-remove-failed {}: {e}", n.path.display()));
                 }
@@ -1484,7 +1548,7 @@ pub(crate) fn restore(
                     let same = match &n.kind {
                         Kind::Dir => m.file_type().is_dir(),
                         Kind::File(_) => m.file_type().is_file(),
-                        Kind::Special => false,
+                        Kind::Special | Kind::CrossDevice(_) => false,
                         Kind::Symlink(_) => m.file_type().is_symlink(),
                         Kind::Missing => false,
                     };
@@ -1506,7 +1570,7 @@ pub(crate) fn restore(
                         }
                     },
                     Kind::File(hash) => comparison_authorized_write(n, root, hash, &witness, key)?,
-                    Kind::Special => return Err(format!("rollback-shadow-special-file {}", n.path.display())),
+                    Kind::Special | Kind::CrossDevice(_) => unreachable!("refused before restore"),
                     Kind::Symlink(target) => restore_link(n, root, target, &witness)?,
                 }
                 Ok(())
@@ -1611,18 +1675,24 @@ pub(crate) fn restore_services(states: &[ServiceStateSnapshot], key: &Invocation
         if observed.enabled != sealed.enabled || observed.active != sealed.active || restart || observed.needs_reload {
             let target_user = sealed.target_user.as_deref().filter(|name| !name.trim().is_empty());
             let scope = (sealed.user, if sealed.user { target_user } else { None });
-            scopes.entry(scope).or_default().push((sealed, restart));
+            let needs_reload = observed.needs_reload || restart || (sealed.active && !observed.active);
+            scopes.entry(scope).or_default().push((sealed, restart, needs_reload));
         }
     }
     for ((user, target_user), services) in scopes {
         // Files have already been restored. Never start/restart from a stale
         // unit cache, and do not repeat the reload for each unit in this scope.
-        if let Err(error) = crate::atoms::r#do::change_unit::restore_daemon_reload(*key, user, target_user) {
-            errors.push(format!("systemd-rollback-scope user={user} target={target_user:?}: {error}"));
-            continue;
-        }
-        for (sealed, restart) in services {
-            if let Err(error) = crate::atoms::r#do::change_unit::restore_service_state(*key, sealed, restart) {
+        let reloaded = services.iter().any(|(_, _, needs_reload)| *needs_reload)
+            && match crate::atoms::r#do::change_unit::restore_daemon_reload(*key, user, target_user) {
+                Ok(()) => true,
+                Err(error) => {
+                    errors.push(format!("systemd-rollback-scope user={user} target={target_user:?}: {error}"));
+                    false
+                }
+            };
+        for (sealed, restart, needs_reload) in services {
+            if needs_reload && !reloaded { continue; }
+            if let Err(error) = crate::atoms::r#do::change_unit::restore_service_state(*key, sealed, restart, reloaded) {
                 errors.push(format!("{}: {error}", sealed.name));
             }
         }

@@ -80,6 +80,7 @@ pub(crate) fn restore_service_state(
     invocation: InvocationKey,
     state_before: &crate::atoms::ask::change_unit::ServiceStateSnapshot,
     restart: bool,
+    reloaded: bool,
 ) -> Result<(), String> {
     use crate::atoms::ask::change_unit::ServiceStateSnapshot;
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
@@ -99,6 +100,13 @@ pub(crate) fn restore_service_state(
             serde_json::to_value(observed).map_err(|error| error.to_string())
         },
         |observed| {
+            // A fresh observation may differ from the scope's planning read.
+            // Do not turn an independent restore into a start on a stale cache.
+            if !reloaded && (restart || observed["needs_reload"].as_bool() == Some(true)
+                || (state_before.active && observed["active"].as_bool() != Some(true)))
+            {
+                return Err("systemd-state-restore-reload-required".into());
+            }
             Ok(if observed["enabled"].as_bool() == Some(state_before.enabled)
                 && observed["active"].as_bool() == Some(state_before.active)
                 && (!restart || restarted.get())

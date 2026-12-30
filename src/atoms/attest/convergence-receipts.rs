@@ -128,18 +128,37 @@ fn validated_receipt_root(root: &Path, error_prefix: &str) -> Result<(PathBuf, u
     }
 }
 
-pub(crate) fn process_start_ticks(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let close = stat.rfind(')')?;
-    stat[close + 1..]
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
+pub(crate) enum ProcessStartTicks {
+    Ticks(u64),
+    Dead,
+    Unreadable(std::io::ErrorKind),
+}
+
+pub(crate) fn process_start_ticks(pid: u32) -> ProcessStartTicks {
+    use std::io::ErrorKind;
+    let stat = match std::fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+            return ProcessStartTicks::Dead;
+        }
+        Err(error) => return ProcessStartTicks::Unreadable(error.kind()),
+    };
+    // A process name can contain non-UTF-8 bytes and closing parentheses.
+    let ticks = stat.iter().rposition(|&byte| byte == b')')
+        .and_then(|close| std::str::from_utf8(&stat[close + 1..]).ok())
+        .and_then(|fields| fields.split_ascii_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse().ok());
+    match ticks {
+        Some(ticks) => ProcessStartTicks::Ticks(ticks),
+        None => ProcessStartTicks::Unreadable(ErrorKind::InvalidData),
+    }
 }
 
 pub(crate) fn current_process_start_ticks() -> Option<u64> {
-    process_start_ticks(std::process::id())
+    match process_start_ticks(std::process::id()) {
+        ProcessStartTicks::Ticks(ticks) => Some(ticks),
+        ProcessStartTicks::Dead | ProcessStartTicks::Unreadable(_) => None,
+    }
 }
 
 pub(crate) fn read_regular_json(path: &Path) -> Result<Option<serde_json::Value>, String> {

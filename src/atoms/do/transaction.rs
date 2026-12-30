@@ -261,24 +261,23 @@ pub(crate) fn ensure_press_engine_lock(
 }
 
 #[cfg(unix)]
-pub(crate) fn engine_run_lock_pid_is_live(pid: u32) -> Result<bool, String> {
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+pub(crate) fn engine_run_lock_pid_is_live(pid: u32) -> io::Result<bool> {
+    let pid = libc::pid_t::try_from(pid).ok().filter(|&pid| pid > 0)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let rc = unsafe { libc::kill(pid, 0) };
     if rc == 0 {
         return Ok(true);
     }
     let error = io::Error::last_os_error();
     match error.raw_os_error() {
         Some(libc::ESRCH) => Ok(false),
-        Some(libc::EPERM) => Ok(true),
-        _ => Err(format!(
-            "engine-run-lock-pid-probe-failed pid={pid}: {error}"
-        )),
+        _ => Err(error),
     }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn engine_run_lock_pid_is_live(_pid: u32) -> Result<bool, String> {
-    Err("engine-run-lock-pid-probe-unsupported".to_string())
+pub(crate) fn engine_run_lock_pid_is_live(_pid: u32) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(unix)]
