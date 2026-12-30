@@ -1292,7 +1292,7 @@ fn converge_files_authorized_with_policy(
                 &policy,
                 ConvergencePolicy::Interactable {
                     policy: crate::atoms::files::InteractablePolicy::Default,
-                    ladder_optional: None,
+                    ..
                 }
             );
         if !target_exists_before
