@@ -4,5 +4,4 @@
 /receipts/
 __pycache__/
 *.py[cod]
-profiles/.observe-cross-band-fixture/
 .worktrees/

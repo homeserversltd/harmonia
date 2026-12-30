@@ -53,12 +53,16 @@ Apply-capable commands require explicit authorization (`harmonia update --apply`
 ## Repository map
 
 ```text
+artwork/    raw GRUB authoring source outside files_root/
 assets/     Papercraft Press storefront visuals
+build/      compile-time schema, tool registry, and touch-pool cooks
 src/atoms/  primitive operations (ask, compare, do, attest)
 src/tools/  composable update operations and registry
 src/bands/  ordered execution stages
 profiles/   appliance profiles and module declarations
 shared/     modules shared across appliance profiles
+locks/      embedded beam lock (locks/beam.json)
+schema/     Alkahest command and receipt schemas
 docs/       architecture and update cadence reference
 ```
 
