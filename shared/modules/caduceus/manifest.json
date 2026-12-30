@@ -12,6 +12,11 @@
   "version": "1.1.0",
   "description": "Shared appliance-neutral module that synchronizes Caduceus source, maintains its service, and selects declared profile inputs.",
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "homeconsole/etc/appliance/config.factory",
+    "homesi/etc/appliance/config.factory",
+    "hometv/etc/appliance/config.factory"
+  ],
   "profile_input": {
     "axis": "profile",
     "fragment": "runtime.json",

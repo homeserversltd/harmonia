@@ -1,6 +1,6 @@
 use crate::touch_document::{read_pool, valid_profile_id, TOUCH_SCHEMA};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -71,17 +71,11 @@ fn normalize(path: &str) -> Result<String> {
 
 fn files(root: &Path) -> Result<Vec<PathBuf>> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-        if !dir.exists() {
-            return Ok(());
-        }
-        let mut entries = fs::read_dir(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
-            .collect::<std::io::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let ty = entry.file_type().map_err(|e| e.to_string())?;
+        for entry in entries(dir)? {
             let path = entry.path();
+            let ty = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             if ty.is_dir() {
                 walk(root, &path, out)?;
             } else if ty.is_file() || ty.is_symlink() {
@@ -90,6 +84,11 @@ fn files(root: &Path) -> Result<Vec<PathBuf>> {
                         .map_err(|e| e.to_string())?
                         .to_path_buf(),
                 );
+            } else {
+                return Err(format!(
+                    "repo-source-not-file-or-directory {}",
+                    path.display()
+                ));
             }
         }
         Ok(())
@@ -97,6 +96,387 @@ fn files(root: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     walk(root, root, &mut out)?;
     Ok(out)
+}
+
+// Resolve each link before following it. Checking only the final canonical path
+// would miss an absolute link partway through an otherwise in-repo chain.
+fn repo_path(repo: &Path, path: &Path, content: bool) -> Result<PathBuf> {
+    resolve_source(repo, path, content).map(|(target, _)| target)
+}
+
+fn resolve_source(repo: &Path, path: &Path, content: bool) -> Result<(PathBuf, Vec<PathBuf>)> {
+    use std::path::Component;
+    fn walk(
+        repo: &Path,
+        at: &mut PathBuf,
+        path: &Path,
+        content: bool,
+        links: &mut Vec<PathBuf>,
+    ) -> Result<()> {
+        for part in path.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir if at != repo => {
+                    at.pop();
+                }
+                Component::Normal(part) => {
+                    at.push(part);
+                    let meta = fs::symlink_metadata(&*at)
+                        .map_err(|e| format!("repo-source {}: {e}", at.display()))?;
+                    if meta.is_symlink() {
+                        links.push(at.clone());
+                        if links.len() > 40 {
+                            return Err(format!("repo-source-symlink-loop {}", at.display()));
+                        }
+                        let link =
+                            fs::read_link(&*at).map_err(|e| format!("{}: {e}", at.display()))?;
+                        if link.is_absolute() {
+                            if content {
+                                return Err(format!("absolute-content-symlink {}", at.display()));
+                            }
+                            let path = link
+                                .strip_prefix(repo)
+                                .map_err(|_| format!("repo-source-escape {}", at.display()))?;
+                            *at = repo.to_path_buf();
+                            walk(repo, at, path, content, links)?;
+                        } else {
+                            at.pop();
+                            walk(repo, at, &link, content, links)?;
+                        }
+                    }
+                }
+                _ => return Err(format!("repo-source-escape {}", at.join(path).display())),
+            }
+        }
+        Ok(())
+    }
+    let relative = path
+        .strip_prefix(repo)
+        .map_err(|_| format!("repo-source-escape {}", path.display()))?;
+    let mut target = repo.to_path_buf();
+    let mut links = Vec::new();
+    walk(repo, &mut target, relative, content, &mut links)?;
+    let canonical =
+        fs::canonicalize(path).map_err(|e| format!("repo-source {}: {e}", path.display()))?;
+    if canonical != target || (!canonical.is_file() && !canonical.is_dir()) {
+        return Err(format!("repo-source-invalid {}", path.display()));
+    }
+    Ok((canonical, links))
+}
+
+fn relative(raw: &str) -> Result<&Path> {
+    let path = Path::new(raw);
+    if raw.is_empty() || path.is_absolute() || raw.split('/').any(|p| p == "..") {
+        return Err(format!("unsafe-relative-source {raw:?}"));
+    }
+    Ok(path)
+}
+
+fn source_path(base: &Path, raw: &str) -> Result<Option<PathBuf>> {
+    if let Some(raw) = raw.strip_prefix("${module_dir}/") {
+        return Ok(Some(base.join(relative(raw)?)));
+    }
+    if Path::new(raw).is_absolute() {
+        return Ok(None); // This input belongs to the installed host, not the checkout.
+    }
+    Ok(Some(base.join(relative(raw)?)))
+}
+
+#[derive(Default)]
+struct Assets {
+    modules: BTreeMap<PathBuf, ModuleAssets>,
+    consumed: BTreeSet<PathBuf>,
+}
+
+struct ModuleAssets {
+    files_root: Option<PathBuf>,
+    seeds: BTreeSet<PathBuf>,
+    fragments: BTreeMap<PathBuf, BTreeSet<String>>,
+}
+
+impl ModuleAssets {
+    fn load(repo: &Path, dir: &Path, manifest: &Value) -> Result<Self> {
+        // Unlike step arguments, this declaration names a checkout inventory.
+        let files_root = manifest["files_root"]
+            .as_str()
+            .map(|raw| relative(raw).map(|path| dir.join(path)))
+            .transpose()?;
+        if let Some(path) = &files_root {
+            source_dir(repo, path, false)?;
+        }
+        let mut seeds = BTreeSet::new();
+        if let Some(declared) = manifest.get("birth_only_seeds") {
+            for seed in declared.as_array().ok_or("birth-only-seeds-not-array")? {
+                let raw = seed.as_str().ok_or("birth-only-seed-not-string")?;
+                let root = files_root
+                    .as_ref()
+                    .ok_or("birth-only-seeds-require-repo-files-root")?;
+                if raw.split('/').any(|p| p.is_empty() || p == ".") {
+                    return Err(format!("unsafe-birth-only-seed {raw:?}"));
+                }
+                let path = root.join(relative(raw)?);
+                let target = repo_path(repo, &path, false)?;
+                let canonical_root = repo_path(repo, root, false)?;
+                if !target.starts_with(&canonical_root) || !target.is_file() {
+                    return Err(format!(
+                        "birth-only-seed-not-file-in-files-root {}",
+                        path.display()
+                    ));
+                }
+                if !seeds.insert(path) {
+                    return Err(format!("duplicate-birth-only-seed {raw}"));
+                }
+            }
+        }
+        Ok(Self {
+            files_root,
+            seeds,
+            fragments: BTreeMap::new(),
+        })
+    }
+}
+
+fn source_dir(repo: &Path, path: &Path, content: bool) -> Result<PathBuf> {
+    let actual = repo_path(repo, path, content)?;
+    if !actual.is_dir() {
+        return Err(format!("repo-source-not-directory {}", path.display()));
+    }
+    watch_source(repo, path);
+    if actual != path {
+        watch_source(repo, &actual);
+    }
+    Ok(actual)
+}
+
+fn watch_source(repo: &Path, path: &Path) {
+    println!(
+        "cargo:rerun-if-changed={}",
+        path.strip_prefix(repo).unwrap_or(path).display()
+    );
+}
+
+fn consume_path(repo: &Path, path: &Path, used: &mut BTreeSet<PathBuf>) -> Result<PathBuf> {
+    let (target, links) = resolve_source(repo, path, true)?;
+    for link in links {
+        watch_source(repo, &link);
+        used.insert(link);
+    }
+    watch_source(repo, &target);
+    used.insert(path.to_path_buf());
+    used.insert(target.clone());
+    Ok(target)
+}
+
+fn consume_file(repo: &Path, path: &Path, used: &mut BTreeSet<PathBuf>) -> Result<()> {
+    let target = consume_path(repo, path, used)?;
+    if !target.is_file() {
+        return Err(format!("repo-source-not-file {}", path.display()));
+    }
+    Ok(())
+}
+
+fn consume_tree(repo: &Path, path: &Path, used: &mut BTreeSet<PathBuf>) -> Result<()> {
+    consume_tree_with(repo, path, used, |_| false)
+}
+
+fn consume_tree_with(
+    repo: &Path,
+    root: &Path,
+    used: &mut BTreeSet<PathBuf>,
+    excluded: impl Fn(&Path) -> bool,
+) -> Result<()> {
+    fn walk(
+        repo: &Path,
+        root: &Path,
+        path: &Path,
+        used: &mut BTreeSet<PathBuf>,
+        ancestors: &mut BTreeSet<PathBuf>,
+        excluded: &impl Fn(&Path) -> bool,
+    ) -> Result<()> {
+        let actual = consume_path(repo, path, used)?;
+        if !actual.is_dir() {
+            return Ok(());
+        }
+        if !ancestors.insert(actual.clone()) {
+            return Err(format!("repo-source-directory-cycle {}", path.display()));
+        }
+        for child in entries(path)? {
+            let child = child.path();
+            let relative = child.strip_prefix(root).map_err(|e| e.to_string())?;
+            if !excluded(relative) {
+                walk(repo, root, &child, used, ancestors, excluded)?;
+            }
+        }
+        ancestors.remove(&actual);
+        Ok(())
+    }
+    source_dir(repo, root, true)?;
+    walk(repo, root, root, used, &mut BTreeSet::new(), &excluded)
+}
+
+// Match the source shelf's bytewise * / ? rules against either the relative
+// path or any component. Excluded payloads must not count as consumed.
+fn shelf_excluded(path: &Path, patterns: &[String]) -> bool {
+    fn matches(pattern: &str, value: &str) -> bool {
+        let mut seen = vec![false; value.len() + 1];
+        seen[0] = true;
+        for token in pattern.bytes() {
+            if token == b'*' {
+                for i in 1..seen.len() {
+                    seen[i] |= seen[i - 1];
+                }
+            } else {
+                for (i, byte) in value.bytes().enumerate().rev() {
+                    seen[i + 1] = seen[i] && (token == b'?' || token == byte);
+                }
+                seen[0] = false;
+            }
+        }
+        seen[value.len()]
+    }
+    let path = path.to_string_lossy();
+    patterns
+        .iter()
+        .map(String::as_str)
+        .chain(["__pycache__", "*.pyc", "*.pyo"])
+        .any(|pattern| {
+            matches(pattern, &path) || path.split('/').any(|part| matches(pattern, part))
+        })
+}
+
+fn module_file_args(
+    repo: &Path,
+    module_dir: &Path,
+    value: &Value,
+    used: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    match value {
+        Value::String(raw) if raw.starts_with("${module_dir}/") => {
+            let path = module_dir.join(relative(raw.trim_start_matches("${module_dir}/"))?);
+            consume_file(repo, &path, used)?;
+        }
+        Value::Object(map) => {
+            for (key, value) in map {
+                if !matches!(
+                    key.as_str(),
+                    "source_root"
+                        | "source_tree"
+                        | "shelf_source"
+                        | "theme_source_dir"
+                        | "template_payload"
+                ) {
+                    module_file_args(repo, module_dir, value, used)?;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                module_file_args(repo, module_dir, value, used)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn fragment_files(repo: &Path, dir: &Path, used: &mut BTreeSet<PathBuf>) -> Result<()> {
+    if !consume_path(repo, dir, used)?.is_dir() {
+        return Err(format!("repo-source-not-directory {}", dir.display()));
+    }
+    for entry in entries(dir)? {
+        let path = entry.path();
+        if !repo_path(repo, &path, true)?.is_dir() {
+            consume_file(repo, &path, used)?;
+        }
+    }
+    Ok(())
+}
+
+impl Assets {
+    fn finish(self, repo: &Path, profile_dirs: &[PathBuf]) -> Result<()> {
+        for parent in profile_dirs
+            .iter()
+            .map(|p| p.join("modules"))
+            .chain([repo.join("shared/modules")])
+        {
+            if !present(&parent)? {
+                continue;
+            }
+            source_dir(repo, &parent, true)?;
+            for entry in entries(&parent)? {
+                let dir = entry.path();
+                if !repo_path(repo, &dir, true)?.is_dir() || self.modules.contains_key(&dir) {
+                    continue;
+                }
+                let manifest =
+                    repo_path(repo, &dir.join("manifest.json"), true).and_then(|p| read_json(&p));
+                if !manifest.is_ok_and(|m| m["metadata_only"] == true) {
+                    return Err(format!(
+                        "orphan-module {}",
+                        dir.strip_prefix(repo).unwrap_or(&dir).display()
+                    ));
+                }
+            }
+        }
+        for (dir, module) in self.modules {
+            for (source, selectors) in &module.fragments {
+                for entry in entries(source)? {
+                    let path = entry.path();
+                    if repo_path(repo, &path, true)?.is_dir()
+                        && !selectors.contains(&entry.file_name().to_string_lossy().into_owned())
+                    {
+                        return Err(format!(
+                            "unreached-compile-fragments-selector {}",
+                            path.strip_prefix(repo).unwrap_or(&path).display()
+                        ));
+                    }
+                }
+            }
+            let Some(root) = module.files_root else {
+                continue;
+            };
+            let actual_root = source_dir(repo, &root, false)?;
+            let mut seeds = module.seeds;
+            for rel in files(&root)? {
+                let path = root.join(&rel);
+                repo_path(repo, &path, false)?;
+                let consumed = self.consumed.contains(&path)
+                    || self.consumed.contains(&actual_root.join(&rel));
+                match (consumed, seeds.remove(&path)) {
+                    (true, true) => {
+                        return Err(format!(
+                            "birth-only-seed-overlaps-step-source module={} file={}",
+                            dir.strip_prefix(repo).unwrap_or(&dir).display(),
+                            rel.display()
+                        ))
+                    }
+                    (false, false) => {
+                        return Err(format!(
+                            "unaccounted-files-root-entry module={} file={}",
+                            dir.strip_prefix(repo).unwrap_or(&dir).display(),
+                            rel.display()
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(path) = seeds.first() {
+                return Err(format!(
+                    "birth-only-seed-not-in-files-root-inventory {}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 fn module_list(root: &Path, profile: &Value) -> Result<Vec<(String, bool)>> {
@@ -135,6 +515,8 @@ fn module_list(root: &Path, profile: &Value) -> Result<Vec<(String, bool)>> {
 }
 
 fn apply_profile_input(
+    repo: &Path,
+    consumed: &mut BTreeSet<PathBuf>,
     manifest: &mut Value,
     module_dir: &Path,
     profile: &str,
@@ -153,19 +535,33 @@ fn apply_profile_input(
     let files_root = manifest["files_root"]
         .as_str()
         .ok_or("profile-input-files-root-missing")?;
-    let root = module_dir.join(files_root);
+    let root =
+        source_path(module_dir, files_root)?.ok_or("profile-input-files-root-not-repo-relative")?;
     let mut choices = vec![profile];
     if let Some(b) = base {
         choices.push(b);
     }
-    if let Some(f) = selector["fallback"].as_str() {
-        choices.push(f);
+    relative(fragment)?;
+    if let Some(fallback) = selector["fallback"].as_str() {
+        // The fallback is a declared input even when every public profile
+        // currently finds a more specific fragment first.
+        consume_file(
+            repo,
+            &root.join(relative(fallback)?).join(fragment),
+            consumed,
+        )?;
+        choices.push(fallback);
     }
-    let file = choices
-        .iter()
-        .map(|id| root.join(id).join(fragment))
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("profile-input-fragment-missing profile={profile}"))?;
+    let mut file = None;
+    for id in choices {
+        let choice = root.join(relative(id)?).join(fragment);
+        if present(&choice)? {
+            consume_file(repo, &choice, consumed)?;
+            file = Some(choice);
+            break;
+        }
+    }
+    let file = file.ok_or_else(|| format!("profile-input-fragment-missing profile={profile}"))?;
     let selected = read_json(&file)?;
     let step = manifest["ladder"]
         .as_array_mut()
@@ -187,16 +583,147 @@ fn apply_profile_input(
 }
 
 struct Pool<'a> {
+    repo: &'a Path,
+    profile_id: &'a str,
+    fragment_pools: &'a [String],
+    assets: &'a mut ModuleAssets,
+    consumed: &'a mut BTreeSet<PathBuf>,
     registry: &'a Value,
     module: &'a str,
     module_dir: &'a Path,
-    manifest: &'a Value,
     constants: &'a Map<String, Value>,
     paths: Vec<Value>,
     operations: Vec<Value>,
 }
 
 impl Pool<'_> {
+    fn account_sources(&mut self, tool: &str, permutation: &str, args: &Value) -> Result<()> {
+        let repo = self.repo;
+        let content = matches!(
+            (tool, permutation),
+            (
+                "files",
+                "converge"
+                    | "directory-sync"
+                    | "managed-files"
+                    | "compile-fragments"
+                    | "source-shelf-sweep"
+                    | "validated-sudoers-converge"
+            ) | ("systemd", "model-slots")
+                | ("grub", "apply-theme")
+        );
+        let arg_path = |key: &str| -> Result<Option<PathBuf>> {
+            args[key]
+                .as_str()
+                .map(|raw| source_path(self.module_dir, raw))
+                .transpose()
+                .map(Option::flatten)
+        };
+        let source_root = arg_path("source_root")?;
+        for dir in [
+            &source_root,
+            &arg_path("source_tree")?,
+            &arg_path("theme_source_dir")?,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            source_dir(repo, dir, content)?;
+        }
+        let used = &mut *self.consumed;
+        module_file_args(repo, self.module_dir, args, used)?;
+        if let Some(file) = arg_path("template_payload")? {
+            consume_file(repo, &file, used)?;
+        }
+        for key in ["source_tree", "theme_source_dir"] {
+            if let Some(dir) = arg_path(key)? {
+                consume_tree(repo, &dir, used)?;
+            }
+        }
+        if let Some(raw) = args["shelf_source"].as_str() {
+            let base = if raw.starts_with("${module_dir}/") || args["source_root"].is_null() {
+                Some(self.module_dir)
+            } else {
+                source_root.as_deref()
+            };
+            if let Some(path) = base
+                .map(|base| source_path(base, raw))
+                .transpose()?
+                .flatten()
+            {
+                let excludes = strings(&args["launcher_exclude"]);
+                consume_tree_with(repo, &path, used, |relative| {
+                    shelf_excluded(relative, &excludes)
+                })?;
+            }
+        }
+        if let Some(root) = &source_root {
+            for file in strings(&args["files"]) {
+                consume_file(repo, &root.join(relative(&file)?), used)?;
+            }
+        }
+        match (tool, permutation) {
+            ("files", "directory-sync") if args.get("files").is_none() => {
+                if let Some(root) = &source_root {
+                    consume_tree(repo, root, used)?;
+                }
+            }
+            ("files", "managed-files") if args.get("files").is_none() => {
+                if !self.assets.seeds.is_empty() {
+                    return Err("implicit-managed-files-with-birth-only-seeds".into());
+                }
+                if let Some(root) = &self.assets.files_root {
+                    consume_tree(repo, root, used)?;
+                }
+            }
+            ("files", "compile-fragments") => {
+                if let Some(root) = &source_root {
+                    let reached = self.assets.fragments.entry(root.clone()).or_default();
+                    for pool in self
+                        .fragment_pools
+                        .iter()
+                        .map(String::as_str)
+                        .chain(["all"])
+                    {
+                        reached.insert(pool.to_owned());
+                        let dir = root.join(relative(pool)?);
+                        if present(&dir)? {
+                            fragment_files(repo, &dir, used)?;
+                        }
+                    }
+                    reached.insert("platform".into());
+                    let platform = root.join("platform");
+                    if present(&platform)? {
+                        consume_path(repo, &platform, used)?;
+                        for os in entries(&platform)? {
+                            fragment_files(repo, &os.path(), used)?;
+                        }
+                    }
+                }
+            }
+            ("files", "validated-sudoers-converge") => {
+                if let Some(root) = &source_root {
+                    for pool in ["all", self.profile_id] {
+                        let dir = root.join(pool);
+                        if present(&dir)? {
+                            fragment_files(repo, &dir, used)?;
+                        }
+                    }
+                }
+            }
+            ("hermes-appearance", "offer") => {
+                // This is the fixed asset read by the offer, not a manifest arg.
+                consume_file(
+                    repo,
+                    &self.module_dir.join("files_root/skins/homeserver-llc.yaml"),
+                    used,
+                )?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn step(&mut self, step: &Value, parent: Option<&str>) -> Result<()> {
         let name = if parent.is_some() {
             step["name"].as_str().unwrap_or("")
@@ -232,6 +759,7 @@ impl Pool<'_> {
             .find(|p| p["name"] == permutation)
             .ok_or_else(|| format!("undeclared-permutation {tool}.{permutation}"))?;
         let args = resolve(&step["args"], self.constants)?;
+        self.account_sources(tool, permutation, &args)?;
         let label = format!("{tool}.{permutation}");
         for rule in array(&perm["touches"]["paths"]) {
             let mut paths = Vec::new();
@@ -241,10 +769,9 @@ impl Pool<'_> {
                         paths.push(format!("{}/**", p.trim_end_matches('/')));
                     }
                     if rule["parent"] == true {
-                        if let Some(parent) = Path::new(&p)
-                            .parent()
-                            .filter(|parent| !parent.as_os_str().is_empty() && *parent != Path::new("/"))
-                        {
+                        if let Some(parent) = Path::new(&p).parent().filter(|parent| {
+                            !parent.as_os_str().is_empty() && *parent != Path::new("/")
+                        }) {
                             let parent = parent.display().to_string();
                             if parent.contains('*') {
                                 return Err(format!("touch-parent-path-must-be-exact {parent}"));
@@ -287,11 +814,8 @@ impl Pool<'_> {
             } else if let Some(tree) = rule.get("source_tree") {
                 if args.get("files").is_none() {
                     if let Some(source) = tree["source"].as_str().and_then(|k| args[k].as_str()) {
-                        let source_path = Path::new(source);
-                        let source_path = if source_path.is_absolute() {
-                            source_path.to_path_buf()
-                        } else {
-                            self.module_dir.join(source_path)
+                        let Some(source_path) = source_path(self.module_dir, source)? else {
+                            continue; // Host-only input; no checkout paths to declare.
                         };
                         let target = tree["root"]
                             .as_str()
@@ -308,8 +832,8 @@ impl Pool<'_> {
                 }
             } else if rule["files_root"] == true {
                 if args.get("files").is_none() {
-                    if let Some(root) = self.manifest["files_root"].as_str() {
-                        for file in files(&self.module_dir.join(root))? {
+                    if let Some(root) = &self.assets.files_root {
+                        for file in files(root)? {
                             paths.push(format!("/{}", file.display()));
                         }
                     }
@@ -360,12 +884,34 @@ fn sort_rows(rows: &mut Vec<Value>, keys: &[&str]) {
     rows.dedup();
 }
 
-fn build(root: &Path, profile_id: &str, registry: &Value, clobbered: &Value) -> Result<String> {
+fn build(
+    root: &Path,
+    profile_id: &str,
+    registry: &Value,
+    clobbered: &Value,
+    assets: &mut Assets,
+) -> Result<String> {
     if !valid_profile_id(profile_id) {
         return Err("touch-profile-id-invalid".into());
     }
     let profile = read_json(&root.join("profiles").join(profile_id).join("index.json"))?;
     let base = profile["extends"].as_str();
+    let inherited = base
+        .map(|id| read_json(&root.join("profiles").join(id).join("index.json")))
+        .transpose()?;
+    let profile_field = |key| {
+        profile
+            .get(key)
+            .filter(|v| !v.is_null())
+            .or_else(|| inherited.as_ref().and_then(|v| v.get(key)))
+    };
+    let mut fragment_pools = vec![profile_field("dotfile_pool")
+        .and_then(Value::as_str)
+        .unwrap_or(base.unwrap_or(profile_id))
+        .to_owned()];
+    if let Some(overlays) = profile_field("dotfile_overlay_pools") {
+        fragment_pools.extend(strings(overlays));
+    }
     let mut paths = Vec::new();
     let mut operations = Vec::new();
     for (module, from_base) in module_list(root, &profile)? {
@@ -388,10 +934,23 @@ fn build(root: &Path, profile_id: &str, registry: &Value, clobbered: &Value) -> 
         } else {
             root.join("shared/modules").join(&module)
         };
-        let mut manifest = read_json(&module_dir.join("manifest.json"))
+        let mut manifest = repo_path(root, &module_dir.join("manifest.json"), true)
+            .and_then(|path| read_json(&path))
             .map_err(|e| format!("module={module} step=<load>: {e}"))?;
-        apply_profile_input(&mut manifest, &module_dir, profile_id, base)
-            .map_err(|e| format!("module={module} step=<load>: {e}"))?;
+        if !assets.modules.contains_key(&module_dir) {
+            let module_assets = ModuleAssets::load(root, &module_dir, &manifest)
+                .map_err(|e| format!("module={module} step=<assets>: {e}"))?;
+            assets.modules.insert(module_dir.clone(), module_assets);
+        }
+        apply_profile_input(
+            root,
+            &mut assets.consumed,
+            &mut manifest,
+            &module_dir,
+            profile_id,
+            base,
+        )
+        .map_err(|e| format!("module={module} step=<load>: {e}"))?;
         let mut constants = manifest["constants"]
             .as_object()
             .cloned()
@@ -400,10 +959,17 @@ fn build(root: &Path, profile_id: &str, registry: &Value, clobbered: &Value) -> 
             constants.insert("login_shell".into(), manifest["login_shell"].clone());
         }
         let mut pool = Pool {
+            repo: root,
+            profile_id,
+            fragment_pools: &fragment_pools,
+            assets: assets
+                .modules
+                .get_mut(&module_dir)
+                .expect("loaded module assets"),
+            consumed: &mut assets.consumed,
             registry,
             module: &module,
             module_dir: &module_dir,
-            manifest: &manifest,
             constants: &constants,
             paths: Vec::new(),
             operations: Vec::new(),
@@ -458,7 +1024,11 @@ fn watch_tree(dir: &Path) -> Result<()> {
     println!("cargo:rerun-if-changed={}", dir.display());
     for entry in entries(dir)? {
         let path = entry.path();
-        if entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?.is_dir() {
+        if entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .is_dir()
+        {
             watch_tree(&path)?;
         } else {
             println!("cargo:rerun-if-changed={}", path.display());
@@ -479,15 +1049,25 @@ fn cook(registry: &Value) -> Result<Vec<(String, String)>> {
     println!("cargo:rerun-if-changed={}", schema_path.display());
     let schema = read_json(schema_path)?;
 
+    let root = fs::canonicalize(".").map_err(|e| format!("repository-root: {e}"))?;
     let mut resolved = Vec::new();
-    for dir in entries(profiles)? {
+    let mut assets = Assets::default();
+    let mut profile_dirs = Vec::new();
+    for dir in entries(&root.join(profiles))? {
+        if dir.path().is_dir() {
+            profile_dirs.push(dir.path());
+        }
         if !dir.path().join("index.json").is_file() {
             continue;
         }
-        let profile = dir.file_name().into_string().map_err(|_| "profile-name-not-utf8")?;
-        let raw = build(Path::new("."), &profile, registry, &schema["clobbered"])
+        let profile = dir
+            .file_name()
+            .into_string()
+            .map_err(|_| "profile-name-not-utf8")?;
+        let raw = build(&root, &profile, registry, &schema["clobbered"], &mut assets)
             .map_err(|e| format!("profile={profile} {e}"))?;
         resolved.push((profile, raw));
     }
+    assets.finish(&root, &profile_dirs)?;
     Ok(resolved)
 }

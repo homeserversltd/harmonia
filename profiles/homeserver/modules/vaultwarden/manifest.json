@@ -7,6 +7,9 @@
   "version": "1.0.4",
   "description": "Quarry-lifted HOMESERVER Vaultwarden configuration: assert the birth-provided runtime, preserve the user-editable secret-bearing environment file, converge the product-owned unit with backup, validate it.",
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/vaultwarden.env"
+  ],
   "ladder": [
     {
       "step_id": "vaultwarden-product-config",

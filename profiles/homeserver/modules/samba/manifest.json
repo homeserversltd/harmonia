@@ -7,6 +7,10 @@
   "version": "1.0.3",
   "description": "HOMESERVER Samba and discovery configuration: preserve user-editable Samba and hosts seeds, converge product-owned Avahi files and the preplaced wsdd2 LAN-only drop-in with backups.",
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/hosts",
+    "etc/samba/smb.conf"
+  ],
   "ladder": [
     {
       "step_id": "samba-product-config",

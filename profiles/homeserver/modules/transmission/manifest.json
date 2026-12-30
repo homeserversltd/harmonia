@@ -7,6 +7,9 @@
   "version": "1.0.4",
   "description": "Maintain the product-owned Transmission sysctl and website routing configuration with backups, without changing the secret-bearing settings seed.",
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/transmission-daemon/settings.json"
+  ],
   "ladder": [
     {
       "step_id": "transmission-product-config",

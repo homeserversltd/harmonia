@@ -8,6 +8,9 @@
   "description": "Maintain HomeSI's nginx web front for noesis at /, this box's own MkDocs manual at /manual/, and the Hermes dashboard at /dashboard/, using the birth-provided nginx service with validated graceful reloads and a bounded restart-on-failure policy.",
   "optional": false,
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/nginx/sites-enabled/homesi-face"
+  ],
   "ladder": [
     {
       "step_id": "web-front-nginx-managed-files",

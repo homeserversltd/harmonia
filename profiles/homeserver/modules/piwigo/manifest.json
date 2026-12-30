@@ -8,6 +8,9 @@
   "description": "Quarry-lifted HOMESERVER Piwigo configuration: assert birth-provided PHP-FPM and application material, preserve the birth-filled database configuration, converge product-owned PHP-FPM configuration and unit bytes with backups, validate them.",
   "constants": {},
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "opt/piwigo/piwigo/local/config/database.inc.php"
+  ],
   "ladder": [
     {
       "step_id": "piwigo-product-config",

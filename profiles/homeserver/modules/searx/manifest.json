@@ -12,6 +12,9 @@
     "loopback": "127.0.0.1:8888"
   },
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/searxng/settings.yml"
+  ],
   "ladder": [
     {
       "step_id": "searx-unit-config",

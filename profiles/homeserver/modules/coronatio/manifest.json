@@ -10,6 +10,9 @@
   "version": "2.2.1",
   "description": "HOMESERVER Coronatio configuration custody and native Forgejo Release runtime convergence.",
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/appliance/config.factory"
+  ],
   "ladder": [
     {
       "step_id": "coronatio-portal-images",

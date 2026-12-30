@@ -7,6 +7,10 @@
   "version": "1.0.3",
   "description": "Maintain the birth-provided Woodpecker service units; the instance's credentials and runtime data remain birth-owned.",
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/default/woodpecker-agent",
+    "etc/default/woodpecker-server"
+  ],
   "ladder": [
     {
       "step_id": "woodpecker-product-config",

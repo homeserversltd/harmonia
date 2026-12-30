@@ -7,6 +7,9 @@
   "version": "1.1.16",
   "description": "Keeps birth-provided HomeServer nginx configuration current with backups and validates before graceful reloads.",
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/nginx/snippets/hestia/tls.conf"
+  ],
   "ladder": [
     {
       "step_id": "nginx-product-config",

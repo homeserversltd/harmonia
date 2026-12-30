@@ -60,6 +60,8 @@ pub(crate) struct LadderManifest {
     pub package_ceilings: BTreeMap<String, String>,
     #[serde(default)]
     pub files_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub birth_only_seeds: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_input: Option<Value>,
     #[serde(default)]

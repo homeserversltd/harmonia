@@ -79,5 +79,8 @@
       }
     }
   ],
-  "files_root": "files_root"
+  "files_root": "files_root",
+  "birth_only_seeds": [
+    ".config/waybar/clock-override.json"
+  ]
 }

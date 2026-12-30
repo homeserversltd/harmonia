@@ -39,6 +39,9 @@
     "meaning": "KDE application appearance and preferences stay together in one shared module."
   },
   "files_root": "files_root",
+  "birth_only_seeds": [
+    ".config/kdeglobals"
+  ],
   "ladder": [
     {
       "step_id": "managed-files",

@@ -8,6 +8,9 @@
   "description": "Quarry-lifted HOMESERVER Jellyfin configuration: assert the birth-provided binary, converge the product-owned unit with backup, preserve user-editable system.xml.",
   "constants": {},
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "etc/jellyfin/system.xml"
+  ],
   "ladder": [
     {
       "step_id": "jellyfin-product-config",
