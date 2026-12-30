@@ -2,7 +2,7 @@
 Type=Application
 Name=Shut Down
 Comment=Power off this device
-Exec=systemctl poweroff
+Exec=sh -c "choice=\\$( { echo Cancel; echo 'Shut Down'; } | wofi --dmenu --sort-order=alphabetical --lines=2 --cache-file=/dev/null --define=exec_search=false --define=no_custom_entry=true --prompt 'Shut down this device?' ) || exit 0; if [ \\"\\$choice\\" = 'Shut Down' ]; then exec systemctl poweroff --no-ask-password; fi"
 Icon=system-shutdown
 Terminal=false
 Categories=System;

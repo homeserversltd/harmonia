@@ -2,7 +2,7 @@
 Type=Application
 Name=Reboot
 Comment=Restart this device
-Exec=systemctl reboot
+Exec=sh -c "choice=\\$( { echo Cancel; echo 'Reboot'; } | wofi --dmenu --sort-order=alphabetical --lines=2 --cache-file=/dev/null --define=exec_search=false --define=no_custom_entry=true --prompt 'Reboot this device?' ) || exit 0; if [ \\"\\$choice\\" = 'Reboot' ]; then exec systemctl reboot --no-ask-password; fi"
 Icon=system-reboot
 Terminal=false
 Categories=System;
