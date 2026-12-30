@@ -1,6 +1,7 @@
 [Unit]
 Description=Woodpecker CI Agent
-After=network.target woodpecker-server.service
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
@@ -12,6 +13,7 @@ EnvironmentFile=/etc/default/woodpecker-agent
 ExecCondition=/bin/sh -c 'test -s /etc/woodpecker-agent/token'
 ExecStart=/opt/woodpecker/woodpecker-agent
 Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

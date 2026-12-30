@@ -13,6 +13,7 @@ Environment="WOODPECKER_KEEPALIVE_MIN_TIME=60s"
 EnvironmentFile=/etc/default/woodpecker-server
 ExecStart=/opt/woodpecker/woodpecker-server
 Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
