@@ -19,7 +19,7 @@ const MEMBERS: [&str; 9] = [
     "hermes-agent",
     "rebis",
 ];
-// Frozen pre-retirement order for collective prefixes and legacy fire seals.
+// Frozen pre-retirement order for legacy fire seals and historical member names.
 const HISTORICAL_MEMBERS_10: [&str; 10] = [
     "harmonia",
     "caduceus",
@@ -214,6 +214,7 @@ struct CachedSourceObservation {
     stamp: StampObservation,
     own_profile: Option<String>,
     verified_candidates: Vec<(bool, FetchedStamp)>,
+    unbound_candidates: Vec<(bool, UnboundFireSeal)>,
     deferred_external: Vec<StampCandidate>,
     fire_seal: OnceLock<FireSealObservation>,
 }
@@ -229,12 +230,19 @@ fn source_observation() -> &'static CachedSourceObservation {
     OBSERVATION.get_or_init(|| {
         let own_profile = crate::device_profile::own_sold_profile();
         let mut verified_candidates = Vec::new();
+        let mut unbound_candidates = Vec::new();
         let mut deferred_external = Vec::new();
-        let stamp = observe_uncached(&mut verified_candidates, &mut deferred_external);
+        let stamp = observe_uncached(
+            own_profile.as_deref(),
+            &mut verified_candidates,
+            &mut unbound_candidates,
+            &mut deferred_external,
+        );
         CachedSourceObservation {
             stamp,
             own_profile,
             verified_candidates,
+            unbound_candidates,
             deferred_external,
             fire_seal: OnceLock::new(),
         }
@@ -280,7 +288,10 @@ fn observe_candidate_fire_seals(
 ) -> FireSealObservation {
     let mut best = None;
     for (_, candidate) in cached.verified_candidates.iter().take_while(|(house, _)| *house) {
-        keep_better_fire_seal(&mut best, observe_fire_seal(candidate, profile));
+        keep_better_fire_seal(&mut best, observe_bound_candidate(candidate, profile));
+    }
+    for (_, candidate) in cached.unbound_candidates.iter().filter(|(house, _)| *house) {
+        keep_better_fire_seal(&mut best, candidate.observe(profile));
     }
     if let Some(seal) = best.take_if(|seal| seal.status == "VALID") {
         return seal;
@@ -289,13 +300,27 @@ fn observe_candidate_fire_seals(
     // The collective stamp and its receipts are already fixed; only the seal
     // can benefit from these external reads. Do not retry a visited mirror.
     for (_, candidate) in cached.verified_candidates.iter().skip_while(|(house, _)| *house) {
-        keep_better_fire_seal(&mut best, observe_fire_seal(candidate, profile));
+        keep_better_fire_seal(&mut best, observe_bound_candidate(candidate, profile));
+    }
+    for (_, candidate) in cached.unbound_candidates.iter().filter(|(house, _)| !*house) {
+        keep_better_fire_seal(&mut best, candidate.observe(profile));
     }
     for candidate in &cached.deferred_external {
-        if let Ok(fetched) =
-            fetch_candidate_stamp(&candidate.locator, &candidate.key_candidates, &mut None)
-        {
-            keep_better_fire_seal(&mut best, observe_fire_seal(&fetched, profile));
+        let mut unbound = None;
+        match fetch_candidate_stamp(
+            &candidate.locator,
+            &candidate.key_candidates,
+            &mut None,
+            Some((profile, &mut unbound)),
+        ) {
+            Ok(fetched) => {
+                keep_better_fire_seal(&mut best, observe_bound_candidate(&fetched, profile));
+            }
+            Err(_) => {
+                if let Some(candidate) = unbound {
+                    keep_better_fire_seal(&mut best, candidate.observe(profile));
+                }
+            }
         }
     }
     best.unwrap_or_else(|| unavailable_fire_seal(profile, "wukong-fire-stamp-unavailable", None))
@@ -306,7 +331,9 @@ pub(crate) fn target_sha(member: &str) -> Option<String> {
 }
 
 fn observe_uncached(
+    profile: Option<&str>,
     verified_candidates: &mut Vec<(bool, FetchedStamp)>,
+    unbound_candidates: &mut Vec<(bool, UnboundFireSeal)>,
     deferred_external: &mut Vec<StampCandidate>,
 ) -> StampObservation {
     let config_path = crate::atoms::ask::device_config::appliance_config_path();
@@ -456,7 +483,13 @@ fn observe_uncached(
 
         let configured_key_candidates = stamp_candidate_keys(candidate, &source_inline_keys, &key_candidates);
         let mut release_pages_read = None;
-        match fetch_candidate_stamp(&locator, &configured_key_candidates, &mut release_pages_read) {
+        let mut unbound = None;
+        match fetch_candidate_stamp(
+            &locator,
+            &configured_key_candidates,
+            &mut release_pages_read,
+            profile.map(|profile| (profile, &mut unbound)),
+        ) {
             Ok(fetched) => {
                 let parsed = &fetched.parsed;
                 receipt["key_attempts"] = json!(fetched.key_attempts);
@@ -479,6 +512,9 @@ fn observe_uncached(
                 verified_candidates.push((house, fetched));
             }
             Err(failure) => {
+                if let Some(candidate) = unbound {
+                    unbound_candidates.push((house, candidate));
+                }
                 let disposition = failure.verdict.to_ascii_lowercase();
                 receipt["final_state"] = json!({
                     "disposition":disposition,
@@ -834,6 +870,7 @@ struct FetchedStamp {
     mirror_base: MirrorBase,
 }
 
+#[derive(Clone)]
 enum MirrorBase {
     HttpsFile(String),
     LocalRoot(std::path::PathBuf),
@@ -842,6 +879,20 @@ enum MirrorBase {
         repo_path: String,
         commit: String,
     },
+}
+
+struct UnboundFireSeal {
+    locator: String,
+    mirror_base: MirrorBase,
+    key_candidates: Vec<String>,
+}
+
+impl UnboundFireSeal {
+    fn observe(&self, profile: &str) -> FireSealObservation {
+        observe_fire_seal(
+            &self.locator, &self.mirror_base, &self.key_candidates, None, profile,
+        )
+    }
 }
 
 struct CandidateFailure {
@@ -860,39 +911,23 @@ fn failure_rank(verdict: &str) -> u8 {
 }
 
 impl FetchedStamp {
-    fn mirror_key_url(&self, key_id: &str) -> Option<String> {
-        if !lower_hex(key_id, 16) {
-            return None;
-        }
-        match &self.mirror_base {
-            MirrorBase::HttpsFile(stamp_url) => {
-                let rest = stamp_url.strip_prefix("https://")?;
-                let (authority, path) = rest.split_once('/')?;
-                let path = path.split(['?', '#']).next()?;
-                let root = https_stamp_root(path);
-                Some(format!("https://{authority}{root}/keys/{key_id}.txt"))
-            }
-            MirrorBase::LocalRoot(root) => {
-                Some(local_file_url(&root.join("keys").join(format!("{key_id}.txt"))))
-            }
-            MirrorBase::Forgejo {
-                authority,
-                repo_path,
-                commit,
-            } => Some(format!(
-                "https://{authority}/{repo_path}/raw/commit/{commit}/keys/{key_id}.txt"
-            )),
-        }
-    }
-
     fn fire_seal_locator(&self, profile: &str) -> Option<String> {
         let asset = format!("fire-{profile}.mgla");
         match &self.mirror_base {
-            MirrorBase::HttpsFile(stamp_url) => https_sibling(stamp_url, &asset),
-            MirrorBase::LocalRoot(root) => Some(local_file_url(
+            MirrorBase::Forgejo { .. } => self.fire_asset_urls.get(&asset).cloned(),
+            mirror => mirror.sibling_fire_seal(profile),
+        }
+    }
+}
+
+impl MirrorBase {
+    fn sibling_fire_seal(&self, profile: &str) -> Option<String> {
+        match self {
+            Self::HttpsFile(stamp_url) => https_sibling(stamp_url, &format!("fire-{profile}.mgla")),
+            Self::LocalRoot(root) => Some(local_file_url(
                 &root.join("fire").join(profile).join("latest.mgla"),
             )),
-            MirrorBase::Forgejo { .. } => self.fire_asset_urls.get(&asset).cloned(),
+            Self::Forgejo { .. } => None,
         }
     }
 }
@@ -912,7 +947,7 @@ fn unavailable_fire_seal(
     }
 }
 
-fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservation {
+fn observe_bound_candidate(fetched: &FetchedStamp, profile: &str) -> FireSealObservation {
     let Some(locator) = fetched.fire_seal_locator(profile) else {
         return unavailable_fire_seal(
             profile,
@@ -920,13 +955,29 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             Some(fetched.stamp_source.clone()),
         );
     };
-    let response = match read_locator(&locator, MAX_STAMP_BYTES) {
+    observe_fire_seal(
+        &locator,
+        &fetched.mirror_base,
+        &fetched.key_candidates,
+        Some(&fetched.parsed.stamp_sha),
+        profile,
+    )
+}
+
+fn observe_fire_seal(
+    locator: &str,
+    mirror_base: &MirrorBase,
+    key_candidates: &[String],
+    verified_stamp_band: Option<&str>,
+    profile: &str,
+) -> FireSealObservation {
+    let response = match read_locator(locator, MAX_STAMP_BYTES) {
         Ok(response) => response,
         Err(_) => {
             return unavailable_fire_seal(
                 profile,
                 "wukong-fire-seal-unreachable",
-                Some(locator),
+                Some(locator.to_owned()),
             );
         }
     };
@@ -934,7 +985,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
         return FireSealObservation {
             profile: profile.to_owned(),
             status: "INVALID".into(),
-            source: Some(safe_source_label(&locator)),
+            source: Some(safe_source_label(locator)),
             signal: "wukong-fire-seal-response-oversized".into(),
             ..FireSealObservation::default()
         };
@@ -947,7 +998,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             } else {
                 "wukong-fire-seal-unreachable"
             },
-            Some(locator),
+            Some(locator.to_owned()),
         );
     }
     let (parsed, grant) = match parse_mgla(&response.body) {
@@ -956,7 +1007,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             return FireSealObservation {
                 profile: profile.to_owned(),
                 status,
-                source: Some(safe_source_label(&locator)),
+                source: Some(safe_source_label(locator)),
                 signal,
                 ..FireSealObservation::default()
             };
@@ -969,15 +1020,20 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             .iter()
             .zip(HISTORICAL_MEMBERS_10)
             .all(|((name, value), member)| name == member && lower_hex(value, 40));
-    if !legacy && !valid_e2_fire_terms(profile, &parsed.ordered_terms) {
+    let release_terms = if legacy {
+        Some(parsed.ordered_terms.as_slice())
+    } else {
+        valid_e2_fire_terms(&parsed.ordered_terms)
+    };
+    let Some(release_terms) = release_terms else {
         return FireSealObservation {
             profile: profile.to_owned(),
             status: "INVALID".into(),
-            source: Some(safe_source_label(&locator)),
+            source: Some(safe_source_label(locator)),
             signal: "wukong-staff-stamp-terms-invalid".into(),
             ..FireSealObservation::default()
         };
-    }
+    };
     let expected_product = format!("wukong-fire-{profile}");
     if parsed.product != expected_product {
         return FireSealObservation {
@@ -986,7 +1042,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             band: Some(parsed.stamp_sha),
             licensee: Some(parsed.licensee),
             issued: Some(parsed.issued),
-            source: Some(safe_source_label(&locator)),
+            source: Some(safe_source_label(locator)),
             signal: "wukong-fire-product-invalid".into(),
             ..FireSealObservation::default()
         };
@@ -998,20 +1054,20 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
             band: Some(parsed.stamp_sha),
             licensee: Some(parsed.licensee),
             issued: Some(parsed.issued),
-            source: Some(safe_source_label(&locator)),
+            source: Some(safe_source_label(locator)),
             signal: "wukong-fire-band-mismatch".into(),
             ..FireSealObservation::default()
         };
     }
 
-    let pinned_inline = fetched.key_candidates.iter().any(|candidate| is_inline_key(candidate));
-    let mut key_inputs = fetched.key_candidates.iter()
+    let pinned_inline = key_candidates.iter().any(|candidate| is_inline_key(candidate));
+    let mut key_inputs = key_candidates.iter()
         .filter(|candidate| !pinned_inline || is_inline_key(candidate))
         .cloned()
         .map(|candidate| (candidate, "declared-key-line"))
         .collect::<Vec<_>>();
     if !pinned_inline {
-        if let Some(mirror) = fetched.mirror_key_url(&parsed.key_id) {
+        if let Some(mirror) = mirror_base_key_url(mirror_base, &parsed.key_id) {
             key_inputs.push((mirror, "source-mirror-key"));
         }
     }
@@ -1031,14 +1087,19 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
         match read_key_candidate(&key_candidate) {
             Ok(key_line) => match verify_collective_stamp(&parsed, &key_line) {
                 Ok((_, _, _)) => {
-                    if legacy && parsed.stamp_sha != fetched.parsed.stamp_sha {
+                    if legacy && verified_stamp_band.is_none() {
+                        return unavailable_fire_seal(
+                            profile, "wukong-fire-stamp-unavailable", Some(locator.to_owned()),
+                        );
+                    }
+                    if legacy && verified_stamp_band != Some(parsed.stamp_sha.as_str()) {
                         return FireSealObservation {
                             profile: profile.to_owned(),
                             status: "INVALID".into(),
                             band: Some(parsed.stamp_sha.clone()),
                             licensee: Some(parsed.licensee),
                             issued: Some(parsed.issued),
-                            source: Some(safe_source_label(&locator)),
+                            source: Some(safe_source_label(locator)),
                             signal: format!(
                                 "wukong-fire-band-mismatch {profile} fire_band={}",
                                 parsed.stamp_sha
@@ -1046,20 +1107,15 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
                             ..FireSealObservation::default()
                         };
                     }
-                    let mut terms = parsed.terms;
-                    if !legacy {
-                        // The OS and floating programs bind the band, but are not Release targets.
-                        terms.remove("debian");
-                        terms.remove("yarr");
-                        terms.remove("hermes-agent");
-                    }
+                    // The whole grant binds the band, but only the Release section supplies pins.
+                    let terms = release_terms.iter().cloned().collect();
                     return FireSealObservation {
                         profile: profile.to_owned(),
                         status: "VALID".into(),
                         band: Some(parsed.stamp_sha),
                         licensee: Some(parsed.licensee),
                         issued: Some(parsed.issued),
-                        source: Some(safe_source_label(&locator)),
+                        source: Some(safe_source_label(locator)),
                         signal: "none".into(),
                         terms,
                     };
@@ -1085,7 +1141,7 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
         band: Some(parsed.stamp_sha),
         licensee: Some(parsed.licensee),
         issued: Some(parsed.issued),
-        source: Some(safe_source_label(&locator)),
+        source: Some(safe_source_label(locator)),
         signal: last_invalid
             .or(last_unknown)
             .unwrap_or(last_unavailable),
@@ -1093,35 +1149,16 @@ fn observe_fire_seal(fetched: &FetchedStamp, profile: &str) -> FireSealObservati
     }
 }
 
-fn valid_e2_fire_terms(profile: &str, terms: &[(String, String)]) -> bool {
-    let expected: &[&str] = match profile {
-        // Keep accepting HomeTV seals minted before Rebis joined the Release members.
-        "hometv" if terms.len() == 7 => &[
-            "harmonia", "caduceus", "sbin", "documentation", "keyman", "rebis", "debian",
-        ],
-        "hometv" => &[
-            "harmonia", "caduceus", "sbin", "documentation", "keyman", "debian",
-        ],
-        "homeserver" => &[
-            "harmonia", "caduceus", "sbin", "documentation", "keyman", "coronatio", "debian", "yarr",
-        ],
-        "homesi" => &[
-            "harmonia", "caduceus", "sbin", "documentation", "keyman", "noesis", "debian", "hermes-agent",
-        ],
-        _ => return false,
-    };
-    terms.len() == expected.len()
-        && terms
-            .iter()
-            .zip(expected)
-            .all(|((name, value), &expected_name)| {
-                name == expected_name
-                    && match expected_name {
-                        "debian" => valid_debian_term(value),
-                        "yarr" => valid_fire_version(value),
-                        _ => lower_hex(value, 40),
-                    }
-            })
+fn valid_e2_fire_terms(terms: &[(String, String)]) -> Option<&[(String, String)]> {
+    // Role comes from position, not the shape of a value (HomeSI has a SHA-valued suffix).
+    let debian = terms.iter().position(|(name, _)| name == "debian")?;
+    let (release, os_and_floating) = terms.split_at(debian);
+    let ((_, os), floating) = os_and_floating.split_first()?;
+    (!release.is_empty()
+        && release.iter().all(|(_, value)| lower_hex(value, 40))
+        && valid_debian_term(os)
+        && floating.iter().all(|(name, value)| name != "debian" && valid_fire_version(value)))
+        .then_some(release)
 }
 
 fn valid_debian_term(value: &str) -> bool {
@@ -1188,9 +1225,12 @@ fn fetch_candidate_stamp(
     locator: &str,
     configured_key_candidates: &[String],
     release_pages_read: &mut Option<usize>,
+    seal_fallback: Option<(&str, &mut Option<UnboundFireSeal>)>,
 ) -> Result<FetchedStamp, CandidateFailure> {
     if let Some((api, authority, repo_path)) = release_endpoint(locator) {
-        return fetch_release_stamp(&api, &authority, &repo_path, configured_key_candidates, release_pages_read);
+        return fetch_release_stamp(
+            &api, &authority, &repo_path, configured_key_candidates, release_pages_read, seal_fallback,
+        );
     }
     let safe_locator = safe_locator(locator).ok_or_else(|| CandidateFailure {
         verdict: "UNKNOWN".into(),
@@ -1241,6 +1281,13 @@ fn fetch_candidate_stamp(
                 "plain-https-file".into(),
             )
         };
+    if let Some((profile, fallback)) = seal_fallback {
+        *fallback = mirror_base.sibling_fire_seal(profile).map(|locator| UnboundFireSeal {
+            locator,
+            mirror_base: mirror_base.clone(),
+            key_candidates: configured_key_candidates.to_vec(),
+        });
+    }
     let response = read_locator(&stamp_locator, MAX_STAMP_BYTES).map_err(|_| CandidateFailure {
         verdict: "UNAVAILABLE".into(),
         signal: "wukong-staff-stamp-unreachable".into(),
@@ -1296,6 +1343,7 @@ fn fetch_release_stamp(
     repo_path: &str,
     configured_key_candidates: &[String],
     release_pages_read: &mut Option<usize>,
+    seal_fallback: Option<(&str, &mut Option<UnboundFireSeal>)>,
 ) -> Result<FetchedStamp, CandidateFailure> {
     let mut releases = Vec::<Value>::new();
     *release_pages_read = Some(0);
@@ -1474,6 +1522,29 @@ fn fetch_release_stamp(
             key_candidates: configured_key_candidates.to_vec(),
             fire_asset_urls,
             mirror_base,
+        });
+    }
+    // Use the listed seal asset even when none of this candidate's stamps verify.
+    // Its mirror key, if needed, comes from the commit that advertised the seal.
+    if let Some((profile, fallback)) = seal_fallback {
+        let name = format!("fire-{profile}.mgla");
+        *fallback = releases.iter().find_map(|release| {
+            let locator = release.get("assets")?.as_array()?.iter().find_map(|asset| {
+                if asset.get("name")?.as_str()? == name {
+                    release_asset_url(asset)
+                } else {
+                    None
+                }
+            })?;
+            Some(UnboundFireSeal {
+                locator,
+                mirror_base: MirrorBase::Forgejo {
+                    authority: authority.to_owned(),
+                    repo_path: repo_path.to_owned(),
+                    commit: eligible_release(release)?.to_owned(),
+                },
+                key_candidates: configured_key_candidates.to_vec(),
+            })
         });
     }
     Err(last_failure)
@@ -1721,20 +1792,6 @@ fn parse_collective_stamp(bytes: &[u8]) -> Result<ParsedStamp, (String, String)>
     let expected_band = format!("{:x}", Sha256::digest(concatenated.as_bytes()));
     if parsed.stamp_sha != expected_band {
         return Err(("INVALID".into(), "wukong-staff-stamp-band-invalid".into()));
-    }
-    let historical_prefix = (5..=HISTORICAL_MEMBERS_10.len()).contains(&parsed.ordered_terms.len())
-        && parsed
-            .ordered_terms
-            .iter()
-            .zip(HISTORICAL_MEMBERS_10)
-            .all(|((name, _), member)| name == member);
-    // The current order satisfies this check, as do records with additional terms.
-    if !historical_prefix
-        && MEMBERS
-            .into_iter()
-            .any(|member| member != "hermes-agent" && !parsed.terms.contains_key(member))
-    {
-        return Err(("UNKNOWN".into(), "wukong-staff-stamp-member-missing".into()));
     }
     Ok(parsed)
 }
