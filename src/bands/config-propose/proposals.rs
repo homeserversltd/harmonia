@@ -963,7 +963,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         let current_metadata = crate::atoms::ask::nofollow_metadata(&entry.target).map_err(|error|
             format!("config-interactable-target-observe-failed {}: {error}", entry.target.display()))?;
         let current_equal = live_bytes == reference_bytes;
-        let mode_equal = Some(current_metadata.mode() & 0o777) == entry.final_mode;
+        let mode_equal = entry.final_mode.map_or(true, |wanted| (current_metadata.mode() & 0o7777) == wanted);
         let current_diff = if current_equal { None } else {
             crate::atoms::files::unified_file_diff(&entry.source, &entry.target)?.text
         };

@@ -462,7 +462,7 @@ fn managed_files_from_files_root(
                             .map_err(|e| e.to_string())?
                             .permissions()
                             .mode()
-                            & 0o777,
+                            & 0o7777,
                     )
                 };
                 #[cfg(not(unix))]

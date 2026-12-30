@@ -434,7 +434,7 @@ pub(crate) fn link_target(path: &Path) -> Result<std::path::PathBuf, String> {
 pub(crate) fn file_mode(path: &Path) -> Result<u32, String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
-        .map(|metadata| metadata.permissions().mode() & 0o777)
+        .map(|metadata| metadata.permissions().mode() & 0o7777)
         .map_err(|error| error.to_string())
 }
 

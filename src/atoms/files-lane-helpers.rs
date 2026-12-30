@@ -657,7 +657,7 @@ fn executable_metadata(candidate: &Path) -> Result<ExecutableMetadata, String> {
         .as_ref()
         .map(|metadata| {
             (
-                Some(metadata.permissions().mode() & 0o777),
+                Some(metadata.permissions().mode() & 0o7777),
                 Some(metadata.uid()),
                 Some(metadata.gid()),
             )
@@ -889,7 +889,8 @@ pub(crate) fn validate_receipt_name(receipt_name: &str) -> Result<(), String> {
 }
 
 pub(crate) fn source_mode(path: &Path) -> Result<u32, String> {
-    file_mode(path)
+    // The checkout fallback for software has never inherited special bits.
+    file_mode(path).map(|mode| mode & 0o777)
 }
 
 pub(crate) fn target_mode(path: &Path) -> Result<Option<u32>, String> {
@@ -923,7 +924,7 @@ pub(crate) fn file_mode(path: &Path) -> Result<u32, String> {
         .map_err(|e| format!("files-metadata-failed {}: {e}", path.display()))?
         .permissions()
         .mode()
-        & 0o777)
+        & 0o7777)
 }
 
 #[cfg(not(unix))]

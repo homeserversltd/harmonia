@@ -1291,7 +1291,14 @@ fn converge_files_authorized_with_policy(
             continue;
         }
 
-        let absent_config_proposal = matches!(class, TargetClass::Config)
+        let config_target = matches!(class, TargetClass::Config);
+        let final_mode = if matches!(class, TargetClass::Software) {
+            spec.mode.or_else(|| source_mode(&source).ok())
+        } else {
+            spec.mode
+        };
+        let preserve_target_mode = config_target && final_mode.is_none();
+        let absent_config_proposal = config_target
             && matches!(
                 &policy,
                 ConvergencePolicy::Interactable {
@@ -1330,9 +1337,7 @@ fn converge_files_authorized_with_policy(
                 mode_equal_after: false,
                 changed: false,
                 backed_up_to: None,
-                final_mode: spec
-                    .mode
-                    .or_else(|| source_mode(&request.source_root.join(&spec.relative_path)).ok()),
+                final_mode,
                 ownership_source: ownership_source.to_string(),
                 observed_uid_before: None,
                 observed_gid_before: None,
@@ -1375,9 +1380,8 @@ fn converge_files_authorized_with_policy(
         } else {
             false
         };
-        let final_mode = spec.mode.or_else(|| source_mode(&source).ok());
         let mode_equal_before = if target_exists_before {
-            target_mode(&target)? == final_mode
+            preserve_target_mode || target_mode(&target)? == final_mode
         } else {
             false
         };
@@ -1504,7 +1508,7 @@ fn converge_files_authorized_with_policy(
             false
         };
         let mode_equal_after = if target_exists_after {
-            target_mode(&target)? == final_mode
+            preserve_target_mode || target_mode(&target)? == final_mode
         } else {
             false
         };

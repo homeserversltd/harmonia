@@ -455,10 +455,17 @@ pub(crate) fn run_file_config_proposal(
         Err(format!("config-acceptance-module-act-failed step_id={step_id}"))
     } else {
         crate::ledger::with_proposal_transaction(|connection| {
-            let pending = crate::ledger::load_proposal_on(connection, proposal_id)?
+            let mut pending = crate::ledger::load_proposal_on(connection, proposal_id)?
                 .ok_or("interactable-acceptance-proposal-no-longer-pending")?;
+            // Catalog triage can change while the continuation is running.
+            // Keep every other proposal field in the settlement comparison.
+            let mut expected = item.clone();
+            pending.silenced = false;
+            pending.silenced_at = None;
+            expected.silenced = false;
+            expected.silenced_at = None;
             if serde_json::to_value(&pending).map_err(|error| error.to_string())?
-                != serde_json::to_value(&item).map_err(|error| error.to_string())?
+                != serde_json::to_value(&expected).map_err(|error| error.to_string())?
             {
                 return Err("interactable-acceptance-proposal-changed".into());
             }
@@ -1078,9 +1085,7 @@ fn accept_config_file_locked(
         let (owner, group) = resolve_config_ownership(item)?;
         let desired_uid = owner.unwrap_or_else(|| target_metadata.uid());
         let desired_gid = group.unwrap_or_else(|| target_metadata.gid());
-        let desired_mode = item
-            .mode
-            .unwrap_or(reference_mode);
+        let desired_mode = item.mode.unwrap_or_else(|| target_metadata.mode() & 0o7777);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_nanos().to_string())
