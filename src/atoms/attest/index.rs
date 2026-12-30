@@ -140,6 +140,7 @@ pub(crate) mod replace_process;
 pub(crate) mod set_clock;
 use super::Receipt;
 use std::fs::{self, File, OpenOptions};
+use std::os::unix::fs::fchown;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 #[cfg(unix)]
@@ -541,7 +542,7 @@ pub(crate) fn engine_fd_owner(file: &File, uid: libc::uid_t, gid: libc::gid_t, r
     let lane = "self";
     let before = file.metadata()?;
     let changed = (uid != !0 && before.uid() != uid) || (gid != !0 && before.gid() != gid);
-    if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
+    fchown(file, (uid != !0).then_some(uid), (gid != !0).then_some(gid))?;
     if changed { pen_record(record, lane); }
     let after = file.metadata()?;
     if (uid != !0 && after.uid() != uid) || (gid != !0 && after.gid() != gid) { return Err(pen_error("fd-owner", record)); }
@@ -551,7 +552,7 @@ pub(crate) fn engine_fd_mode(file: &File, mode: u32, record: Option<&Path>) -> s
     pen_check(record)?;
     let lane = "self";
     let changed = file.metadata()?.mode() & 0o7777 != mode & 0o7777;
-    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+    file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
     if changed { pen_record(record, lane); }
     if file.metadata()?.mode() & 0o7777 != mode & 0o7777 { return Err(pen_error("fd-mode", record)); }
     Ok(())
@@ -623,7 +624,7 @@ pub(crate) fn engine_at_make_dir(dir: &File, name: &std::ffi::OsStr, mode: u32, 
         if file.metadata()?.uid() != crate::atoms::os::effective_uid() {
             return Err(std::io::Error::other(format!("projectio-made-directory-substituted {}", record.unwrap_or_else(|| Path::new("<fd>")).display())));
         }
-        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
         let actual = file.metadata()?;
         let named = stat_at_nofollow(dir, &name)?;
         if !actual.is_dir() || actual.mode() & 0o7777 != mode & 0o7777 || file_identity(&actual) != stat_identity(&named) { return Err(pen_error("make-dir-at", record)); }
@@ -642,7 +643,7 @@ pub(crate) fn engine_at_create_new(dir: &File, name: &std::ffi::OsStr, mode: u32
     let file = unsafe { File::from_raw_fd(fd) };
     pen_record(record, lane);
     let result = (|| {
-        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
         let actual = file.metadata()?; let named = stat_at_nofollow(dir, &name)?;
         if !actual.is_file() || actual.mode() & 0o7777 != mode & 0o7777 || file_identity(&actual) != stat_identity(&named) { return Err(pen_error("create-at", record)); }
         Ok(())
@@ -697,7 +698,7 @@ fn engine_put_file_owned(target: &Path, bytes: &[u8], mode: u32, uid: u32, gid: 
     let (mut file, path) = temporary.ok_or_else(|| std::io::Error::other(format!("projectio-temp-create-exhausted {}", parent.display())))?;
     let result = (|| {
         file.write_all(bytes)?;
-        if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
+        fchown(&file, (uid != !0).then_some(uid), (gid != !0).then_some(gid))?;
         file.set_permissions(fs::Permissions::from_mode(mode))?;
         file.sync_all()?;
         let staged = file.metadata()?;

@@ -124,7 +124,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -345,9 +345,7 @@ fn expand_home(raw: &Path, owner_home: &Path) -> Result<PathBuf, String> {
 }
 
 fn passwd_name(uid: u32) -> Result<String, String> {
-    let entry = unsafe { libc::getpwuid(uid) };
-    if entry.is_null() { return Err("hermes-owner-account-unavailable".into()); }
-    let name = unsafe { CStr::from_ptr((*entry).pw_name) }.to_string_lossy().into_owned();
+    let name = crate::atoms::os::account_by_uid(uid).ok_or("hermes-owner-account-unavailable")?;
     if name.is_empty() || name == "root" { return Err("hermes-owner-account-invalid".into()); }
     Ok(name)
 }

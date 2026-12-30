@@ -349,13 +349,7 @@ pub(crate) fn current_command_bearer_name() -> String {
     if uid == 0 {
         return "root".to_string();
     }
-    let passwd = unsafe { libc::getpwuid(uid) };
-    if passwd.is_null() {
-        return format!("uid:{uid}");
-    }
-    unsafe { std::ffi::CStr::from_ptr((*passwd).pw_name) }
-        .to_string_lossy()
-        .into_owned()
+    crate::atoms::os::account_by_uid(uid).unwrap_or_else(|| format!("uid:{uid}"))
 }
 
 pub(crate) fn resolve_command_bearer(bearer: Option<&str>) -> CommandBearer {

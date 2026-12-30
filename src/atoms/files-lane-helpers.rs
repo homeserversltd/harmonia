@@ -530,12 +530,9 @@ pub(crate) fn resolve_gid(value: &str) -> Result<u32, String> {
     if let Ok(gid) = value.parse::<u32>() {
         return Ok(gid);
     }
-    let name = CString::new(value).map_err(|_| format!("managed-file-group-invalid {value:?}"))?;
-    let entry = unsafe { libc::getgrnam(name.as_ptr()) };
-    if entry.is_null() {
-        return Err(format!("managed-file-group-unknown {value}"));
-    }
-    Ok(unsafe { (*entry).gr_gid })
+    crate::atoms::os::group_by_name(value)
+        .map_err(|_| format!("managed-file-group-invalid {value:?}"))?
+        .ok_or_else(|| format!("managed-file-group-unknown {value}"))
 }
 
 #[cfg(not(unix))]

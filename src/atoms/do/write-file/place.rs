@@ -11,8 +11,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::os::unix::io::AsRawFd;
+use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2380,12 +2379,10 @@ fn create_new_sibling_at(path: &Path) -> Result<fs::File, String> {
 }
 
 fn set_fd_owner_mode(file: &fs::File, uid: u32, gid: u32, mode: u32) -> Result<(), String> {
-    if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
-        return Err(format!("engine-binary-fchown-failed: {}", std::io::Error::last_os_error()));
-    }
-    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
-        return Err(format!("engine-binary-fchmod-failed: {}", std::io::Error::last_os_error()));
-    }
+    fchown(file, (uid != !0).then_some(uid), (gid != !0).then_some(gid))
+        .map_err(|error| format!("engine-binary-fchown-failed: {error}"))?;
+    file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))
+        .map_err(|error| format!("engine-binary-fchmod-failed: {error}"))?;
     Ok(())
 }
 

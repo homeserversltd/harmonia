@@ -3,7 +3,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -590,21 +590,10 @@ fn strike_with_tracking<'a, W: Into<ProjectionWitness<'a>>>(
         let result = (|| {
             temp.write_all(desired_bytes)
                 .map_err(|e| io_error("temp-write", &temp_path, e))?;
-            let fd = temp.as_raw_fd();
-            if unsafe { libc::fchown(fd, uid as libc::uid_t, gid as libc::gid_t) } != 0 {
-                return Err(io_error(
-                    "temp-chown",
-                    &temp_path,
-                    std::io::Error::last_os_error(),
-                ));
-            }
-            if unsafe { libc::fchmod(fd, mode as libc::mode_t) } != 0 {
-                return Err(io_error(
-                    "temp-chmod",
-                    &temp_path,
-                    std::io::Error::last_os_error(),
-                ));
-            }
+            fchown(&temp, (uid != !0).then_some(uid), (gid != !0).then_some(gid))
+                .map_err(|error| io_error("temp-chown", &temp_path, error))?;
+            temp.set_permissions(fs::Permissions::from_mode(mode & 0o7777))
+                .map_err(|error| io_error("temp-chmod", &temp_path, error))?;
             temp.sync_all()
                 .map_err(|e| io_error("temp-sync", &temp_path, e))?;
             drop(temp);
@@ -830,20 +819,10 @@ fn create_absent_with_witness<'a, W: Into<ProjectionWitness<'a>>>(
         staged
             .write_all(desired_bytes)
             .map_err(|error| io_error("absent-temp-write", &staged_path, error))?;
-        if unsafe { libc::fchown(staged.as_raw_fd(), uid as libc::uid_t, gid as libc::gid_t) } != 0 {
-            return Err(io_error(
-                "absent-temp-chown",
-                &staged_path,
-                std::io::Error::last_os_error(),
-            ));
-        }
-        if unsafe { libc::fchmod(staged.as_raw_fd(), mode as libc::mode_t) } != 0 {
-            return Err(io_error(
-                "absent-temp-chmod",
-                &staged_path,
-                std::io::Error::last_os_error(),
-            ));
-        }
+        fchown(&staged, (uid != !0).then_some(uid), (gid != !0).then_some(gid))
+            .map_err(|error| io_error("absent-temp-chown", &staged_path, error))?;
+        staged.set_permissions(fs::Permissions::from_mode(mode & 0o7777))
+            .map_err(|error| io_error("absent-temp-chmod", &staged_path, error))?;
         staged
             .sync_all()
             .map_err(|error| io_error("absent-temp-sync", &staged_path, error))?;
@@ -1078,9 +1057,8 @@ fn restore_existing_engine_state(
     let (mut temp, temp_path) = create_temp(parent, target_name)?;
     let result = (|| {
         temp.write_all(&original_bytes).map_err(|error| io_error("state-restore-write", &temp_path, error))?;
-        if unsafe { libc::fchown(temp.as_raw_fd(), original_metadata.uid(), original_metadata.gid()) } != 0 {
-            return Err(io_error("state-restore-owner", &temp_path, std::io::Error::last_os_error()));
-        }
+        fchown(&temp, Some(original_metadata.uid()), Some(original_metadata.gid()))
+            .map_err(|error| io_error("state-restore-owner", &temp_path, error))?;
         temp.set_permissions(fs::Permissions::from_mode(original_metadata.mode() & 0o7777))
             .map_err(|error| io_error("state-restore-mode", &temp_path, error))?;
         temp.sync_all().map_err(|error| io_error("state-restore-sync", &temp_path, error))?;
@@ -1315,7 +1293,7 @@ pub(crate) fn act_fd_owner<'a>(w: impl Into<PenWitness<'a>>, file: &File, uid: l
     let lane = w.into().lane();
     let before = file.metadata()?;
     let changed = (uid != !0 && before.uid() != uid) || (gid != !0 && before.gid() != gid);
-    if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
+    fchown(file, (uid != !0).then_some(uid), (gid != !0).then_some(gid))?;
     if changed { pen_record(record, lane); }
     let after = file.metadata()?;
     if (uid != !0 && after.uid() != uid) || (gid != !0 && after.gid() != gid) { return Err(pen_error("fd-owner", record)); }
@@ -1325,7 +1303,7 @@ pub(crate) fn act_fd_mode<'a>(w: impl Into<PenWitness<'a>>, file: &File, mode: u
     pen_check(record)?;
     let lane = w.into().lane();
     let changed = file.metadata()?.mode() & 0o7777 != mode & 0o7777;
-    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+    file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
     if changed { pen_record(record, lane); }
     if file.metadata()?.mode() & 0o7777 != mode & 0o7777 { return Err(pen_error("fd-mode", record)); }
     Ok(())
@@ -1388,7 +1366,7 @@ pub(crate) fn act_at_make_dir<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name
         if file.metadata()?.uid() != crate::atoms::os::effective_uid() {
             return Err(std::io::Error::other(format!("projectio-made-directory-substituted {}", record.unwrap_or_else(|| Path::new("<fd>")).display())));
         }
-        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
         let actual = file.metadata()?;
         let named = stat_at_nofollow(dir, &name)?;
         if !actual.is_dir() || actual.mode() & 0o7777 != mode & 0o7777 || file_identity(&actual) != stat_identity(&named) { return Err(pen_error("make-dir-at", record)); }
@@ -1407,7 +1385,7 @@ pub(crate) fn act_at_create_new<'a>(w: impl Into<PenWitness<'a>>, dir: &File, na
     let file = unsafe { File::from_raw_fd(fd) };
     pen_record(record, lane);
     let result = (|| {
-        if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
         let actual = file.metadata()?; let named = stat_at_nofollow(dir, &name)?;
         if !actual.is_file() || actual.mode() & 0o7777 != mode & 0o7777 || file_identity(&actual) != stat_identity(&named) { return Err(pen_error("create-at", record)); }
         Ok(())
@@ -1469,6 +1447,7 @@ pub(crate) fn act_at_owner<'a>(w: impl Into<PenWitness<'a>>, dir: &File, name: &
     let lane = w.into().lane();
     let before = stat_at_nofollow(dir, &name)?;
     if before.st_uid == uid && before.st_gid == gid { return Ok(()); }
+    // SAFETY: dir holds the live directory fd and name is a live, NUL-terminated relative leaf.
     if unsafe { libc::fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) } != 0 { return Err(std::io::Error::last_os_error()); }
     pen_record(record, lane);
     let after = stat_at_nofollow(dir, &name)?;
@@ -1550,7 +1529,7 @@ pub(crate) fn act_scratch_make_dir_new_mode<'a>(w: impl Into<ScratchWitness<'a>>
     if dir.metadata()?.uid() != crate::atoms::os::effective_uid() {
         return Err(std::io::Error::other(format!("projectio-made-directory-substituted {}", path.display())));
     }
-    if unsafe { libc::fchmod(dir.as_raw_fd(), mode as libc::mode_t) } != 0 { return Err(std::io::Error::last_os_error()); }
+    dir.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
     let opened = dir.metadata()?; let named = fs::symlink_metadata(path)?;
     if !opened.is_dir() || opened.mode() & 0o7777 != mode & 0o7777 || file_identity(&opened) != file_identity(&named) { return Err(act_mismatch("scratch-make-dir", path)); }
     Ok(())
@@ -1755,9 +1734,7 @@ fn put_file(target: &Path, bytes: &[u8], mode: u32, uid: Option<u32>, gid: Optio
     let result = (|| {
         temp.write_all(bytes)?;
         if uid.is_some() || gid.is_some() {
-            if unsafe { libc::fchown(temp.as_raw_fd(), uid.unwrap_or(!0), gid.unwrap_or(!0)) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            fchown(&temp, uid.filter(|&id| id != !0), gid.filter(|&id| id != !0))?;
         }
         temp.set_permissions(fs::Permissions::from_mode(mode))?;
         temp.sync_all()?;

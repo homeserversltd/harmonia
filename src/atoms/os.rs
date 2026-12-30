@@ -5,6 +5,10 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::ptr;
 
+// NSS entries vary in size. Retry ERANGE without unbounded allocation.
+const NSS_INITIAL_BUFFER: usize = 16 * 1024;
+const NSS_MAX_BUFFER: usize = 1024 * 1024;
+
 pub(crate) struct Account {
     pub uid: u32,
     pub gid: u32,
@@ -12,9 +16,7 @@ pub(crate) struct Account {
 }
 
 pub(crate) fn account(name: &CStr) -> Option<Account> {
-    // NSS entries vary in size. Retry ERANGE without unbounded allocation.
-    const MAX_BUFFER: usize = 1024 * 1024;
-    let mut buffer = vec![0u8; 16 * 1024];
+    let mut buffer = vec![0u8; NSS_INITIAL_BUFFER];
     loop {
         let mut record = MaybeUninit::<libc::passwd>::uninit();
         let mut result = ptr::null_mut();
@@ -28,7 +30,7 @@ pub(crate) fn account(name: &CStr) -> Option<Account> {
                 &mut result,
             )
         };
-        if status == libc::ERANGE && buffer.len() < MAX_BUFFER {
+        if status == libc::ERANGE && buffer.len() < NSS_MAX_BUFFER {
             buffer.resize(buffer.len() * 2, 0);
             continue;
         }
@@ -45,6 +47,68 @@ pub(crate) fn account(name: &CStr) -> Option<Account> {
             gid: record.pw_gid,
             home,
         });
+    }
+}
+
+pub(crate) fn group_by_name(name: &str) -> Result<Option<u32>, std::ffi::NulError> {
+    let name = CString::new(name)?;
+    let mut buffer = vec![0u8; NSS_INITIAL_BUFFER];
+    loop {
+        let mut record = MaybeUninit::<libc::group>::uninit();
+        let mut result = ptr::null_mut();
+        // SAFETY: the name is NUL-terminated and the caller-owned outputs are live and writable.
+        let status = unsafe {
+            libc::getgrnam_r(
+                name.as_ptr(),
+                record.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < NSS_MAX_BUFFER {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || result.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: success with a non-null result means libc initialized the record.
+        return Ok(Some(unsafe { record.assume_init() }.gr_gid));
+    }
+}
+
+/// Resolve a UID to its owned, lossy NSS account name.
+pub(crate) fn account_by_uid(uid: u32) -> Option<String> {
+    let mut buffer = vec![0u8; NSS_INITIAL_BUFFER];
+    loop {
+        let mut record = MaybeUninit::<libc::passwd>::uninit();
+        let mut result = ptr::null_mut();
+        // SAFETY: all caller-owned outputs are live and writable for the call.
+        let status = unsafe {
+            libc::getpwuid_r(
+                uid,
+                record.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < NSS_MAX_BUFFER {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || result.is_null() {
+            return None;
+        }
+        // SAFETY: success with a non-null result means libc initialized the record.
+        let record = unsafe { record.assume_init() };
+        if record.pw_name.is_null() {
+            return None;
+        }
+        // SAFETY: libc supplies a NUL-terminated name in the still-live buffer.
+        let name = unsafe { CStr::from_ptr(record.pw_name) };
+        return Some(name.to_string_lossy().into_owned());
     }
 }
 

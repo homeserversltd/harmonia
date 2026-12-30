@@ -697,12 +697,10 @@ pub(crate) fn xenia_owner_ids(owner: &str) -> Result<(u32, u32), String> {
     let name = std::ffi::CString::new(owner).map_err(|_| "xenia-owner-invalid".to_string())?;
     let account = crate::atoms::os::account(&name)
         .ok_or_else(|| format!("xenia-owner-absent {owner}"))?;
-    let group = std::ffi::CString::new("xenia").map_err(|_| "xenia-group-invalid".to_string())?;
-    let shared = unsafe { libc::getgrnam(group.as_ptr()) };
-    if shared.is_null() {
-        return Err("xenia-group-absent".into());
-    }
-    Ok((account.uid, unsafe { (*shared).gr_gid }))
+    let shared = crate::atoms::os::group_by_name("xenia")
+        .map_err(|_| "xenia-group-invalid".to_string())?
+        .ok_or_else(|| "xenia-group-absent".to_string())?;
+    Ok((account.uid, shared))
 }
 
 /// Source orchestration is owned by the pull-repo Do atom.
