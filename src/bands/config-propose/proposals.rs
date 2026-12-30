@@ -297,12 +297,6 @@ fn stable_id(surface: &Path, live_sha: &str, reference_sha: &str) -> String {
     format!("config-proposal-{}", &format!("{digest:x}")[..16])
 }
 
-pub(crate) fn compiled_absent_proposal_id(surface: &Path, reference_sha: &str) -> String {
-    let digest =
-        Sha256::digest(format!("{}:absent:{reference_sha}", surface.display()).as_bytes());
-    format!("config-proposal-{}", &format!("{digest:x}")[..16])
-}
-
 fn is_config_proposal_id(id: &str) -> bool {
     id.strip_prefix("config-proposal-")
         .is_some_and(|key| key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
@@ -1013,7 +1007,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
         let config_state = serde_json::json!({
             "schema": "harmonia.config_state.v1", "config_state": state, "id": id,
             "target": entry.target, "reference": reference_source, "score": score,
-            "live_sha": live_sha, "compiled_target_absent": false,
+            "live_sha": live_sha,
             "reference_sha": reference_sha, "threshold": threshold, "reference_id": reference_id,
             "nearest_reference": reference_id, "nearest_ref_sha": nearest_ref_sha,
         });
@@ -1123,7 +1117,6 @@ fn refresh_interactables_at_path_with_policy_and_step(
             refreshed.extra.insert("ancestor_sha".into(), Value::String(oid));
             refreshed.extra.insert("slice".into(), details);
         }
-        refreshed.extra.remove("compiled_target_absent");
         refreshed.extra.remove("config_act_binding");
         let preflight = (|| -> Result<(), String> {
             super::accept::resolve_config_ownership(&refreshed)?;

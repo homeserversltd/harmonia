@@ -749,14 +749,6 @@ fn unlink_owned_staged_file(
     }
 }
 
-/// Create a genuinely absent target after an owner hand, without a placeholder
-/// or a replace-capable rename. The staged file and final entry share a parent.
-pub(crate) fn create_absent(
-    request: AbsentCreationRequest<'_>,
-) -> Result<AbsentCreationReceipt, String> {
-    create_absent_with_witness(request)
-}
-
 fn create_absent_with_witness<'a, W: Into<ProjectionWitness<'a>>>(
     request: AbsentCreationRequest<'_, W>,
 ) -> Result<AbsentCreationReceipt, String> {

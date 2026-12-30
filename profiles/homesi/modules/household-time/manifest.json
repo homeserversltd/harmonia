@@ -37,6 +37,16 @@
         "timeout_secs": 15
       },
       "on_failure": "stop"
+    },
+    {
+      "step_id": "household-time-restart-timesyncd",
+      "tool": "systemd",
+      "permutation": "restart",
+      "args": {
+        "service": "systemd-timesyncd.service",
+        "timeout_secs": 15
+      },
+      "on_failure": "stop"
     }
   ],
   "files_root": "files_root"

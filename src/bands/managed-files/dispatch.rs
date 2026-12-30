@@ -106,14 +106,33 @@ pub(crate) fn interactable_policy(
     }
 }
 
+pub(super) fn refuse_birth_only_seed(
+    manifest: &LadderManifest,
+    target: &Path,
+    relative: Option<&Path>,
+) -> Result<(), String> {
+    if manifest.birth_only_seeds.iter().any(|seed| {
+        let seed = Path::new(seed);
+        target == seed || target == Path::new("/").join(seed) || Some(seed) == relative
+    }) {
+        return Err(format!("birth-only-seed-write-refused {}", target.display()));
+    }
+    Ok(())
+}
+
 pub(crate) fn structural_file_blocker(
     step: &crate::tools::routine::ValidatedStep,
-    _manifest: &crate::tools::ladder::LadderManifest,
+    manifest: &crate::tools::ladder::LadderManifest,
 ) -> Option<String> {
     if step.tool != "files" {
         return None;
     }
     let mut targets = Vec::new();
+    let target_root = if matches!(step.permutation.as_str(), "converge" | "directory-sync") {
+        step.args.get("target_root").and_then(serde_json::Value::as_str).map(Path::new)
+    } else {
+        None
+    };
     for key in [
         "target_root",
         "target",
@@ -128,7 +147,12 @@ pub(crate) fn structural_file_blocker(
     if let Some(value) = step.args.get("files").and_then(serde_json::Value::as_array) {
         for item in value {
             if let Some(path) = item.as_str() {
-                targets.push(PathBuf::from(path));
+                let path = Path::new(path);
+                let target = target_root.map_or_else(|| path.to_path_buf(), |root| root.join(path));
+                if let Err(reason) = refuse_birth_only_seed(manifest, &target, Some(path)) {
+                    return Some(reason);
+                }
+                targets.push(target);
             }
             if let Some(path) = item.get("path").and_then(serde_json::Value::as_str) {
                 targets.push(PathBuf::from(path));
@@ -147,6 +171,9 @@ pub(crate) fn structural_file_blocker(
         }
     }
     for target in targets {
+        if let Err(reason) = refuse_birth_only_seed(manifest, &target, None) {
+            return Some(reason);
+        }
         match crate::atoms::files::classify_target(&target) {
             crate::atoms::files::TargetClass::Config
                 if !matches!(
@@ -411,6 +438,17 @@ pub(crate) fn files_converge_step(
             .get("allow_same_root")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+    let rels = if step.permutation == "directory-sync" && !step.args.contains_key("files") {
+        files_under_root(&source_root)?
+    } else {
+        string_array_arg(&step.args, "files")
+    };
+    for relative in &rels {
+        let relative = Path::new(relative);
+        let target = target_root.join(relative);
+        refuse_birth_only_seed(manifest, &target, Some(relative))?;
+        crate::atoms::files::validate_interactable_target(&target)?;
+    }
     if let Some(outcome) = crate::atoms::r#do::write_file::place::same_root_directory_sync(
         &source_root,
         &target_root,
@@ -421,11 +459,6 @@ pub(crate) fn files_converge_step(
     )? {
         return Ok(outcome);
     }
-    let rels = if step.permutation == "directory-sync" && !step.args.contains_key("files") {
-        files_under_root(&source_root)?
-    } else {
-        string_array_arg(&step.args, "files")
-    };
     let files = rels
         .into_iter()
         .map(|rel| crate::atoms::files::FileSpec {

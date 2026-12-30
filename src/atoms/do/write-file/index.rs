@@ -301,15 +301,6 @@ pub(crate) fn owner_strike(
     crate::atoms::r#do::projectio::strike(request)
 }
 
-pub(crate) fn owner_create_absent(
-    authorization: ActionAuthorization,
-    invocation: InvocationKey,
-    request: projectio::AbsentCreationRequest<'_>,
-) -> Result<projectio::AbsentCreationReceipt, String> {
-    let _ = (authorization, invocation);
-    projectio::create_absent(request)
-}
-
 pub(crate) fn owner_strike_if_current(
     authorization: ActionAuthorization,
     invocation: InvocationKey,

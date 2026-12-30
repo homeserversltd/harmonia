@@ -376,45 +376,6 @@ fn compile_fragments_declared_owner_group(
     }
 }
 
-pub(super) fn absent_config_offer_persisted(
-    target: &Path,
-    recognition: &crate::bands::config_propose::ConfigRecognition,
-) -> Result<bool, String> {
-    if recognition.config_state != "interactable"
-        || !recognition.target_absent
-        || recognition.live_sha.is_some()
-    {
-        return Ok(false);
-    }
-    let Some(id) = recognition.interactable_id.as_deref() else {
-        return Ok(false);
-    };
-    let feed = crate::interactables::load_feed(
-        &crate::ledger::database_path(),
-    )?;
-    let matching = feed
-        .interactables
-        .iter()
-        .filter(|item| item.target_path.as_deref() == Some(target))
-        .collect::<Vec<_>>();
-    if matching.len() != 1 {
-        return Ok(false);
-    }
-    let item = matching[0];
-    Ok(item.id == id
-        && item.kind == "hard-stamp"
-        && item.live_sha.is_none()
-        && item
-            .reference_sha
-            .as_deref()
-            .map_or(true, |reference_sha| reference_sha == recognition.reference_sha.as_str())
-        && item.extra.get("compiled_target_absent").and_then(Value::as_bool) == Some(true)
-        && crate::bands::config_propose::compiled_absent_proposal_id(
-            target,
-            &recognition.reference_sha,
-        ) == item.id)
-}
-
 pub(crate) fn compile_fragments_step(
     step: &ValidatedStep,
     manifest: &LadderManifest,
@@ -459,6 +420,7 @@ pub(crate) fn compile_fragments_step(
         .and_then(Value::as_str)
         .map(PathBuf::from)
         .ok_or("compile-fragments-target-path-missing")?;
+    refuse_birth_only_seed(manifest, &target, None)?;
     if step.args.get("backup_existing").and_then(Value::as_bool) != Some(true) {
         return Err("compile-fragments-backup-existing-required".into());
     }
@@ -552,31 +514,17 @@ pub(crate) fn compile_fragments_step(
                 manifest, &request, &outcome, &step.step_id,
             )?;
         let target_exists_after = compile_fragments_target_exists(&target)?;
-        let absent_offer_persisted = if !target_exists_before && !target_exists_after {
-            recognitions
-                .iter()
-                .filter(|recognition| recognition.target.as_path() == target.as_path())
-                .try_fold(false, |already, recognition| {
-                    if already {
-                        return Ok(false);
-                    }
-                    absent_config_offer_persisted(&target, recognition)
-                })?
-        } else {
-            false
-        };
         let config_state = if manifest.optional && !target_exists_before && !target_exists_after && outcome.ok {
             "optional-target-absent"
+        } else if !target_exists_before || !target_exists_after {
+            "target-absent"
         } else if outcome.config_state
             == Some(crate::atoms::files::ConfigConvergenceState::InteractableExempt)
         {
             "interactable-exempt"
-        } else if !target_exists_before {
-            if absent_offer_persisted { "interactable" } else { "refused-unrecognized" }
-        } else if !target_exists_after
-            || recognitions
-                .iter()
-                .any(|recognition| recognition.config_state == "refused-unrecognized")
+        } else if recognitions
+            .iter()
+            .any(|recognition| recognition.config_state == "refused-unrecognized")
         {
             "refused-unrecognized"
         } else if recognitions
@@ -593,7 +541,6 @@ pub(crate) fn compile_fragments_step(
             "converged"
         };
         let skipped = !target_exists_before || config_state != "interactable";
-        let operation_ok = outcome.ok || absent_offer_persisted;
         let message = format!("compile-fragments-config-{config_state}");
         crate::place_file::write_compile_fragments_config_projection(
             module_dir,
@@ -603,10 +550,9 @@ pub(crate) fn compile_fragments_step(
             &outcome,
             config_state,
             skipped,
-            absent_offer_persisted,
         )?;
         return Ok(OperationOutcome {
-            ok: operation_ok,
+            ok: outcome.ok,
             changed: crate::atoms::files::convergence_truthful_changed(
                 &outcome.entries, false, outcome.config_state,
             ),

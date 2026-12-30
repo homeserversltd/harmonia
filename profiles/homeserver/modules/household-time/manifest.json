@@ -18,15 +18,6 @@
       }
     },
     {
-      "step_id": "household-time-upstream-unit-present",
-      "tool": "ask",
-      "permutation": "path-exists",
-      "args": {
-        "path": "/etc/systemd/system/chrony-household-upstream.service"
-      },
-      "on_failure": "stop"
-    },
-    {
       "step_id": "household-time-chrony-lan-policy",
       "tool": "files",
       "permutation": "managed-files",

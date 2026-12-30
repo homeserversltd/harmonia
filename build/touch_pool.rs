@@ -55,6 +55,14 @@ fn resolve(value: &Value, constants: &Map<String, Value>) -> Result<Value> {
     }
 }
 
+#[path = "../src/atoms/file-target-plane.rs"]
+mod file_target_plane;
+
+// The build enforces these mandated roots even if runtime policy regresses.
+const REQUIRED_CONFIG_ROOTS: &[&str] = &[
+    "/etc", "/home", "/root", "$HOME", "/opt/homeserver/postgresql/current",
+];
+
 fn normalize(path: &str) -> Result<String> {
     if path.split('/').any(|p| p == "..") {
         return Err(format!("path-dotdot-refused {path}"));
@@ -983,16 +991,13 @@ fn build(
     let mut interactable = Vec::new();
     let mut hotfix = Vec::new();
     for row in paths {
-        let path = row["path"].as_str().unwrap_or("");
-        let config = ["/etc", "/home", "/root"].iter().any(|prefix| {
-            path == *prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|s| s.starts_with('/'))
-        }) || path.contains("config_deploy:interactable");
-        if config {
+        let path = Path::new(row["path"].as_str().unwrap_or(""));
+        if file_target_plane::is_config(path) {
             interactable.push(row);
         } else {
+            if REQUIRED_CONFIG_ROOTS.iter().any(|root| path.starts_with(root)) {
+                return Err(format!("config-plane-target-classified-software {}", path.display()));
+            }
             hotfix.push(row);
         }
     }
@@ -1042,6 +1047,17 @@ pub fn generate(registry: &Value) -> Vec<(String, String)> {
 }
 
 fn cook(registry: &Value) -> Result<Vec<(String, String)>> {
+    println!("cargo:rerun-if-changed=src/atoms/file-target-plane.rs");
+    // Pin the required policy independently of the shared classifier, even
+    // when a profile has no declaration beneath one of these roots.
+    for root in REQUIRED_CONFIG_ROOTS {
+        let root = Path::new(root);
+        if !file_target_plane::is_config(root)
+            || !file_target_plane::is_config(&root.join("example.conf"))
+        {
+            return Err(format!("config-plane-root-classified-software {}", root.display()));
+        }
+    }
     let profiles = Path::new("profiles");
     watch_tree(profiles)?;
     watch_tree(Path::new("shared/modules"))?;

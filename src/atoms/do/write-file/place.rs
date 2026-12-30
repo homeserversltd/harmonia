@@ -184,14 +184,13 @@ fn execute_with_authority(
         }
         _ => {}
     }
-    if let Ok(metadata) = std::fs::symlink_metadata(request.path) {
-        if !metadata.file_type().is_file() {
-            return Err(format!(
-                "place-file-target-collision-{} {}",
-                collision_kind(&metadata),
-                request.path.display()
-            ));
-        }
+    match fs::symlink_metadata(request.path) {
+        Ok(metadata) if !metadata.is_file() => return Err(format!(
+            "place-file-target-collision-{} {}", collision_kind(&metadata), request.path.display()
+        )),
+        Ok(_) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(format!("files-target-observe-failed {}: {error}", request.path.display())),
     }
     let (before_observation, run) = file_envelope(
         "place-file", request.path, request.invocation,
@@ -253,11 +252,12 @@ fn execute_with_authority(
     } else {
         Drift::File {
             expected_sha256: atoms::file_sha256(request.declared_bytes),
-            actual_sha256: observation
-                .regular
-                .then(|| std::fs::read(request.path).ok())
-                .flatten()
-                .map(|bytes| atoms::file_sha256(&bytes)),
+            actual_sha256: if observation.regular {
+                crate::atoms::files::read_target_optional(request.path)?
+                    .map(|bytes| atoms::file_sha256(&bytes))
+            } else {
+                None
+            },
         }
     };
     let receipt = receipt::receipt(
@@ -301,24 +301,14 @@ mod probe {
         declared_mode: Option<u32>,
         ownership: DeclaredOwnership,
     ) -> Result<PlaceFileObservation, String> {
-        let metadata = match std::fs::symlink_metadata(path) {
-            Ok(metadata) => Some(metadata),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(format!(
-                    "place-file-metadata-failed {}: {error}",
-                    path.display()
-                ))
-            }
-        };
+        let metadata = crate::atoms::files::target_metadata(path)?;
         let existed = metadata.is_some();
         let regular = metadata
             .as_ref()
             .is_some_and(|metadata| metadata.file_type().is_file());
-        let bytes_equal = regular
-            && std::fs::read(path)
-                .map(|bytes| bytes == declared_bytes)
-                .map_err(|error| format!("place-file-read-failed {}: {error}", path.display()))?;
+        let bytes_equal = regular && crate::atoms::files::read_target_optional(path)?
+            .ok_or_else(|| format!("files-target-observe-failed {}: target disappeared", path.display()))?
+            == declared_bytes;
         let mode = if regular {
             crate::atoms::files::target_mode(path)?
         } else {
@@ -660,7 +650,6 @@ pub(crate) fn write_compile_fragments_config_projection(
     outcome: &FileConvergenceOutcome,
     config_state: &str,
     skipped: bool,
-    absent_offer_persisted: bool,
 ) -> Result<(), String> {
     let message = format!("compile-fragments-config-{config_state}");
     let target_entry = outcome.entries.first();
@@ -675,21 +664,20 @@ pub(crate) fn write_compile_fragments_config_projection(
         });
     let receipt = Receipt {
         atom: "place-file".into(),
-        ok: outcome.ok || absent_offer_persisted,
+        ok: outcome.ok,
         drift: Drift::Current,
         message,
     };
     let projection = json!({
         "schema":"harmonia.compile-fragments.receipt.v1",
-        "ok":outcome.ok || absent_offer_persisted,
+        "ok":outcome.ok,
         "changed":crate::atoms::files::convergence_truthful_changed(
             &outcome.entries, false, outcome.config_state,
         ),
         "ownership_changed":outcome.ownership_changed,
         "skipped":skipped,
         "config_state":config_state,
-        "recognition_ok":outcome.ok || absent_offer_persisted,
-        "compiled_target_absent":absent_offer_persisted,
+        "recognition_ok":outcome.ok && target_exists_before && target_exists_after,
         "target_exists_before":target_exists_before,
         "target_exists_after":target_exists_after,
         "converged":converged,
@@ -857,10 +845,9 @@ pub(crate) fn hotfix_file_backfill(
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
-            let actual_sha256 = fs::symlink_metadata(path)
-                .ok()
-                .filter(|metadata| metadata.file_type().is_file())
-                .and_then(|_| fs::read(path).ok())
+            let actual_sha256 = execute_started
+                .then(|| crate::atoms::files::read_target_optional(path).ok().flatten())
+                .flatten()
                 .map(|bytes| atoms::file_sha256(&bytes));
             let refused = !execute_started;
             let movement = if !apply {
@@ -1256,11 +1243,7 @@ fn converge_files_authorized_with_policy(
         let target = request.target_root.join(&spec.relative_path);
         let relative_path = spec.relative_path.to_string_lossy().to_string();
         let source_exists = source.is_file();
-        let target_exists_before = match fs::symlink_metadata(&target) {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound || ladder_optional.is_none() => false,
-            Err(error) => return Err(format!("files-target-observe-failed {}: {error}", target.display())),
-        };
+        let target_exists_before = crate::atoms::files::target_metadata(&target)?.is_some();
         if !source_exists {
             missing.push(relative_path.clone());
             entries.push(FileConvergenceEntry {
@@ -1352,7 +1335,7 @@ fn converge_files_authorized_with_policy(
             continue;
         }
 
-        let content_equal_before = if target.is_file() {
+        let content_equal_before = if target_exists_before {
             match same_file_bytes(&source, &target) {
                 Ok(equal) => equal,
                 Err(signal) => {
@@ -1501,7 +1484,7 @@ fn converge_files_authorized_with_policy(
             written += 1;
         }
 
-        let target_exists_after = target.exists();
+        let target_exists_after = crate::atoms::files::target_metadata(&target)?.is_some();
         let content_equal_after = if target_exists_after {
             same_file_bytes(&source, &target)?
         } else {

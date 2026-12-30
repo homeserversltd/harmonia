@@ -97,7 +97,6 @@ fn config_plane_witness(
     observed: &crate::atoms::files::FileConvergenceOutcome,
     recognitions: &[crate::bands::config_propose::ConfigRecognition],
     interactable_exempt: bool,
-    absent_offer_persisted: bool,
 ) -> Result<Option<crate::atoms::attest::ConfigPlaneWitness>, String> {
     let target = Path::new(&file.path);
     if !matches!(
@@ -116,9 +115,7 @@ fn config_plane_witness(
         .iter()
         .find(|entry| entry.target.as_path() == target)
         .ok_or_else(|| "config-plane-target-observation-missing".to_string())?;
-    if !entry.target_exists_after && !absent_offer_persisted {
-        // An absent Config target is complete only while its exact creation
-        // proposal remains present in the interactables feed.
+    if !entry.target_exists_after {
         return Ok(None);
     }
     let recognition = recognitions
@@ -207,6 +204,11 @@ pub(crate) fn materialize_managed_files(
     } else {
         Vec::new()
     };
+    for file in &files {
+        let target = Path::new(&file.path);
+        refuse_birth_only_seed(manifest, target, None)?;
+        crate::atoms::files::validate_interactable_target(target)?;
+    }
     Ok(files)
 }
 
@@ -254,10 +256,9 @@ pub(crate) fn managed_files_step_with_authorization(
     for file in hold {
         let path = Path::new(&file.path);
         crate::atoms::ask::backfill_file::validate_target(path)?;
-        let target_exists = path.exists();
-        let actual = crate::atoms::ask::bytes(path)
-            .ok()
-            .map(|bytes| crate::atoms::file_sha256(&bytes));
+        let target = crate::atoms::files::read_target_optional(path)?;
+        let target_exists = target.is_some();
+        let actual = target.as_deref().map(crate::atoms::file_sha256);
         let expected = crate::atoms::file_sha256(file.content.as_bytes());
         let missing_signal = format!("managed-file-target-absent:{}", path.display());
         result.ok &= target_exists;
@@ -338,22 +339,9 @@ pub(crate) fn managed_files_step_with_authorization(
         let recognitions = crate::bands::config_propose::refresh_interactables_for_convergence_at_step(
             manifest, &request, &observed, &step.step_id,
         )?;
-        let target_exists_after = target.exists();
-        let absent_offer_persisted = if !target_exists_before && !target_exists_after {
-            recognitions
-                .iter()
-                .filter(|recognition| recognition.target.as_path() == target.as_path())
-                .try_fold(false, |already, recognition| {
-                    if already {
-                        return Ok(false);
-                    }
-                    absent_config_offer_persisted(&target, recognition)
-                })?
-        } else {
-            false
-        };
+        let target_exists_after = crate::atoms::files::target_metadata(&target)?.is_some();
         let optional_absent = manifest.optional && !target_exists_before && !target_exists_after;
-        let file_ok = observed.ok && (target_exists_after || optional_absent || absent_offer_persisted);
+        let file_ok = observed.ok && (target_exists_after || optional_absent);
         result.ok &= file_ok;
         if !file_ok {
             first_missing_signal.get_or_insert(missing_signal.clone());
@@ -376,7 +364,6 @@ pub(crate) fn managed_files_step_with_authorization(
             &observed,
             &recognitions,
             interactable_exempt,
-            absent_offer_persisted,
         )?;
         let attestation_message = if let Some(witness) = witness.as_ref() {
             let serialized = serde_json::to_value(witness)

@@ -316,14 +316,14 @@ pub(super) fn resolve_config_ownership(item: &Interactable) -> Result<(Option<u3
 
 pub(super) struct ConfigFileRollback {
     postimage_sha256: String,
-    backup: Option<(PathBuf, String, std::fs::Metadata)>,
+    backup: (PathBuf, String, std::fs::Metadata),
 }
 
 impl ConfigFileRollback {
     pub(super) fn from_projection(projection: crate::tools::files::ProjectionReceipt, before: std::fs::Metadata) -> Self {
         Self {
             postimage_sha256: projection.target_sha256,
-            backup: Some((projection.backup_path, projection.before_sha256, before)),
+            backup: (projection.backup_path, projection.before_sha256, before),
         }
     }
 
@@ -358,35 +358,24 @@ impl ConfigFileRollback {
             |_| Ok(Value::Null), |_, _| Ok(None),
             |authorization, invocation, _, _, _| {
                 // Backups contain bytes, not the original ownership and mode.
-                let preimage = self.backup.as_ref().map(|(backup_path, before_sha, metadata)| {
-                    let (bytes, _) = Self::read_regular(backup_path)?;
-                    if format!("{:x}", Sha256::digest(&bytes)) != *before_sha {
-                        return Err(format!("config-rollback-backup-changed {}", backup_path.display()));
-                    }
-                    Ok((bytes, metadata))
-                }).transpose()?;
+                let (backup_path, before_sha, metadata) = &self.backup;
+                let (bytes, _) = Self::read_regular(backup_path)?;
+                if format!("{:x}", Sha256::digest(&bytes)) != *before_sha {
+                    return Err(format!("config-rollback-backup-changed {}", backup_path.display()));
+                }
                 let (current, _) = Self::read_regular(target)?;
                 if format!("{:x}", Sha256::digest(&current)) != self.postimage_sha256 {
                     return Err(format!("config-rollback-target-changed {}", target.display()));
                 }
-                if let Some((bytes, metadata)) = preimage {
-                    let mode = metadata.mode() & 0o7777;
-                    crate::tools::files::internal_file_write(&authorization, *invocation, target, &bytes,
-                        crate::tools::files::FileWriteOptions { write_bytes: true, mode: Some(mode),
-                            uid: Some(metadata.uid()), gid: Some(metadata.gid()), backup_to: None })?;
-                    let (after, restored) = Self::read_regular(target)?;
-                    if after != bytes || restored.mode() & 0o7777 != mode
-                        || restored.uid() != metadata.uid() || restored.gid() != metadata.gid()
-                    {
-                        return Err(format!("config-rollback-readback-mismatch {}", target.display()));
-                    }
-                } else {
-                    // Compiled-absent proposals have no backup; restore absence.
-                    crate::tools::files::internal_remove_file(&authorization, *invocation, target)?;
-                    match crate::atoms::ask::nofollow_metadata(target) {
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                        _ => return Err(format!("config-rollback-absence-not-verified {}", target.display())),
-                    }
+                let mode = metadata.mode() & 0o7777;
+                crate::tools::files::internal_file_write(&authorization, *invocation, target, &bytes,
+                    crate::tools::files::FileWriteOptions { write_bytes: true, mode: Some(mode),
+                        uid: Some(metadata.uid()), gid: Some(metadata.gid()), backup_to: None })?;
+                let (after, restored) = Self::read_regular(target)?;
+                if after != bytes || restored.mode() & 0o7777 != mode
+                    || restored.uid() != metadata.uid() || restored.gid() != metadata.gid()
+                {
+                    return Err(format!("config-rollback-readback-mismatch {}", target.display()));
                 }
                 crate::atoms::touch::record_lane(target, "interactable");
                 verified.set(true);
@@ -464,9 +453,7 @@ pub(crate) fn run_file_config_proposal(
             {
                 return Err("interactable-acceptance-proposal-changed".into());
             }
-            let receipts = if item.extra.contains_key("json_key_proposal")
-                || item.extra.get("compiled_target_absent").and_then(Value::as_bool) == Some(true)
-            {
+            let receipts = if item.extra.contains_key("json_key_proposal") {
                 Vec::new()
             } else {
                 vec![serde_json::json!({
@@ -948,189 +935,81 @@ fn accept_config_file_locked(
         .target_path
         .as_deref()
         .ok_or_else(|| "interactable-target-path-absent".to_string())?;
-    let reference_source_path = item
-        .reference_source_path
+    item.reference_source_path
         .as_deref()
         .ok_or_else(|| "interactable-reference-source-absent".to_string())?;
     crate::atoms::files::validate_interactable_target(target_path)?;
-    let compiled_target_absent = item
-        .extra
-        .get("compiled_target_absent")
-        .and_then(Value::as_bool)
-        == Some(true);
     // Snapshot bytes are state in the keyed source row, never a side file.
     let desired_bytes = backing.map(|(_, source)| source.as_slice())
         .ok_or_else(|| format!("interactable-reference-source-row-absent {}", item.id))?;
-    let reference_mode = 0o644;
-    let reference_sha256 = format!("{:x}", Sha256::digest(desired_bytes));
-    let (mut receipt, rollback) = if compiled_target_absent {
-        if item.live_sha.is_some()
-            || item
-                .reference_sha
-                .as_deref()
-                .is_some_and(|reference_sha| reference_sha != reference_sha256.as_str())
-        {
-            return Err("compiled-absent-interactable-preimage-invalid".to_string());
-        }
-        let expected_id = crate::bands::config_propose::compiled_absent_proposal_id(
-            target_path,
-            &reference_sha256,
-        );
-        if item.id != expected_id {
-            return Err("compiled-absent-interactable-id-binding-invalid".to_string());
-        }
-        if reference_source_path.file_name().and_then(|name| name.to_str())
-            != Some(format!("{}.source", item.id).as_str())
-            || reference_source_path
-                .parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                != Some("proposal-sources")
-        {
-            return Err("compiled-absent-reference-snapshot-binding-invalid".to_string());
-        }
-        match crate::atoms::ask::nofollow_metadata(target_path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(_) => return Err(format!("compiled-absent-target-appeared {}", target_path.display())),
-            Err(error) => {
-                return Err(format!(
-                    "compiled-absent-target-observe-failed {}: {error}",
-                    target_path.display()
-                ))
-            }
-        }
-        let parent = target_path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let parent_metadata = crate::atoms::ask::nofollow_metadata(parent).map_err(|error| {
-            format!(
-                "compiled-absent-target-parent-observe-failed {}: {error}",
-                parent.display()
-            )
-        })?;
-        if parent_metadata.file_type().is_symlink() || !parent_metadata.file_type().is_dir() {
-            return Err(format!(
-                "compiled-absent-target-parent-not-directory {}",
-                parent.display()
-            ));
-        }
-        let mut default_uid = parent_metadata.uid();
-        let mut default_gid = parent_metadata.gid();
-        if let Some(owner) = item
-            .owner
-            .as_deref()
-            .filter(|owner| item.group.is_none() && owner.parse::<u32>().is_err())
-        {
-            let (owner_uid, owner_gid) =
-                crate::bands::managed_files::compile_fragments_owner_primary_ids(owner)?;
-            default_uid = owner_uid;
-            default_gid = owner_gid;
-        }
-        let desired_uid = item
-            .owner
-            .as_deref()
-            .map(crate::atoms::files::resolve_uid)
-            .transpose()?
-            .unwrap_or(default_uid);
-        let desired_gid = item
-            .group
-            .as_deref()
-            .map(crate::atoms::files::resolve_gid)
-            .transpose()?
-            .unwrap_or(default_gid);
-        let desired_mode = item.mode.unwrap_or(reference_mode);
-        let projectio_receipt = crate::tools::files::internal_project_absent(
-            invocation,
-            crate::tools::files::AbsentProjectionRequest {
-                target: target_path,
-                desired_bytes,
-                mode: desired_mode,
-                uid: desired_uid,
-                gid: desired_gid,
-                witness: crate::tools::files::projection_owner(operator_hand()),
-            },
-        )?;
-        let receipt = serde_json::json!({
-            "schema": "harmonia.interactables.hard_stamp.receipt.v1",
-            "ok": true,
-            "id": item.id.clone(),
-            "kind": "hard-stamp",
-            "backup_path": projectio_receipt.backup_path.clone(),
-            "backed_up_to": projectio_receipt.backup_path,
-            "before_sha256": projectio_receipt.before_sha256,
-            "reference_sha256": projectio_receipt.struck_sha256,
-            "target_sha256": projectio_receipt.target_sha256,
-            "target": item.target_path.clone(),
-            "reference_source": item.reference_source_path.clone(),
-            "compiled_target_absent": true,
-            "changed": true,
-        });
-        (receipt, ConfigFileRollback { postimage_sha256: projectio_receipt.target_sha256, backup: None })
-    } else {
-        let target_metadata = crate::atoms::ask::nofollow_metadata(target_path).map_err(|error| {
-            format!(
-                "interactable-target-stat-failed {}: {error}",
-                target_path.display()
-            )
-        })?;
-        if !target_metadata.file_type().is_file() {
-            return Err(format!(
-                "interactable-target-not-regular-file {}",
-                target_path.display()
-            ));
-        }
-        let (owner, group) = resolve_config_ownership(item)?;
-        let desired_uid = owner.unwrap_or_else(|| target_metadata.uid());
-        let desired_gid = group.unwrap_or_else(|| target_metadata.gid());
-        let desired_mode = item.mode.unwrap_or_else(|| target_metadata.mode() & 0o7777);
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos().to_string())
-            .unwrap_or_else(|_| "0".to_string());
-        let backup = backup_root.join(&item.id).join(format!(
-            "{}-{}",
-            stamp,
-            target_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("target")
+    let live_sha = item.live_sha.as_deref().ok_or("interactable-live-preimage-absent")?;
+    let target_metadata = crate::atoms::ask::nofollow_metadata(target_path).map_err(|error| {
+        format!(
+            "interactable-target-stat-failed {}: {error}",
+            target_path.display()
+        )
+    })?;
+    if !target_metadata.file_type().is_file() {
+        return Err(format!(
+            "interactable-target-not-regular-file {}",
+            target_path.display()
         ));
-        // Bind acceptance to the owner's bytes the proposal was calculated from.
-        // Projectio rechecks this same preimage after preparing the backup.
-        let mut target_file = crate::atoms::ask::open_read_only_with_flags(target_path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .map_err(|error| format!("interactable-target-open-failed {}: {error}", target_path.display()))?;
-        let preimage_metadata = target_file.metadata().map_err(|error| error.to_string())?;
-        let mut preimage = Vec::new();
-        target_file.read_to_end(&mut preimage).map_err(|error| error.to_string())?;
-        if item.live_sha.as_deref().is_some_and(|expected| expected != format!("{:x}", Sha256::digest(&preimage))) {
-            return Err("interactable-live-preimage-changed".to_string());
-        }
-        let projectio_receipt = crate::tools::files::internal_project_if_current(invocation, crate::tools::files::ProjectionRequest {
-            target: target_path,
-            desired_bytes,
-            mode: desired_mode,
-            uid: desired_uid,
-            gid: desired_gid,
-            backup_path: &backup,
-            witness: crate::tools::files::projection_owner(operator_hand()),
-        }, &preimage, &preimage_metadata)?;
-        let receipt = serde_json::json!({
-            "schema": "harmonia.interactables.hard_stamp.receipt.v1",
-            "ok": true,
-            "id": item.id.clone(),
-            "kind": "hard-stamp",
-            "backup_path": projectio_receipt.backup_path.clone(),
-            "backed_up_to": projectio_receipt.backup_path.clone(),
-            "before_sha256": projectio_receipt.before_sha256.clone(),
-            "reference_sha256": projectio_receipt.struck_sha256.clone(),
-            "target_sha256": projectio_receipt.target_sha256.clone(),
-            "target": item.target_path.clone(),
-            "reference_source": item.reference_source_path.clone(),
-            "changed": true,
-        });
-        (receipt, ConfigFileRollback::from_projection(projectio_receipt, preimage_metadata))
-    };
+    }
+    let (owner, group) = resolve_config_ownership(item)?;
+    let desired_uid = owner.unwrap_or_else(|| target_metadata.uid());
+    let desired_gid = group.unwrap_or_else(|| target_metadata.gid());
+    let desired_mode = item.mode.unwrap_or_else(|| target_metadata.mode() & 0o7777);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos().to_string())
+        .unwrap_or_else(|_| "0".to_string());
+    let backup = backup_root.join(&item.id).join(format!(
+        "{}-{}",
+        stamp,
+        target_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("target")
+    ));
+    // Bind acceptance to the owner's bytes the proposal was calculated from.
+    // Projectio rechecks this same preimage after preparing the backup.
+    let mut target_file = crate::atoms::ask::open_read_only_with_flags(target_path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .map_err(|error| format!("interactable-target-open-failed {}: {error}", target_path.display()))?;
+    let preimage_metadata = target_file.metadata().map_err(|error| error.to_string())?;
+    if !preimage_metadata.is_file()
+        || (preimage_metadata.dev(), preimage_metadata.ino()) != (target_metadata.dev(), target_metadata.ino())
+    {
+        return Err("interactable-live-preimage-changed".into());
+    }
+    let mut preimage = Vec::new();
+    target_file.read_to_end(&mut preimage).map_err(|error| error.to_string())?;
+    if live_sha != format!("{:x}", Sha256::digest(&preimage)) {
+        return Err("interactable-live-preimage-changed".to_string());
+    }
+    let projectio_receipt = crate::tools::files::internal_project_if_current(invocation, crate::tools::files::ProjectionRequest {
+        target: target_path,
+        desired_bytes,
+        mode: desired_mode,
+        uid: desired_uid,
+        gid: desired_gid,
+        backup_path: &backup,
+        witness: crate::tools::files::projection_owner(operator_hand()),
+    }, &preimage, &preimage_metadata)?;
+    let mut receipt = serde_json::json!({
+        "schema": "harmonia.interactables.hard_stamp.receipt.v1",
+        "ok": true,
+        "id": item.id.clone(),
+        "kind": "hard-stamp",
+        "backup_path": projectio_receipt.backup_path.clone(),
+        "backed_up_to": projectio_receipt.backup_path.clone(),
+        "before_sha256": projectio_receipt.before_sha256.clone(),
+        "reference_sha256": projectio_receipt.struck_sha256.clone(),
+        "target_sha256": projectio_receipt.target_sha256.clone(),
+        "target": item.target_path.clone(),
+        "reference_source": item.reference_source_path.clone(),
+        "changed": true,
+    });
+    let rollback = ConfigFileRollback::from_projection(projectio_receipt, preimage_metadata);
     receipt["has_run"] = serde_json::Value::Bool(true);
     receipt["config_state"] = serde_json::Value::String("interactable".into());
     Ok((receipt, Some(rollback)))

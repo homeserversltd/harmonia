@@ -299,19 +299,8 @@ fn is_currently_listable(path: &Path, item: &Interactable) -> bool {
     }
 
     let Some(target) = item.target_path.as_deref() else { return false; };
-    if item.extra.get("compiled_target_absent").and_then(Value::as_bool) == Some(true) {
-        item.live_sha.is_none()
-            && crate::atoms::files::validate_interactable_target(target).is_ok()
-            && matches!(crate::atoms::ask::nofollow_metadata(target), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            && crate::ledger::proposal_source(path, &item.id).is_ok_and(|source| {
-                source.is_some_and(|bytes| {
-                    item.reference_sha.as_deref() == Some(format!("{:x}", Sha256::digest(&bytes)).as_str())
-                })
-            })
-    } else {
-        matches_file_sha(Some(target), item.live_sha.as_deref())
-            && crate::ledger::proposal_source(path, &item.id).is_ok_and(|source| source.is_some())
-    }
+    matches_file_sha(Some(target), item.live_sha.as_deref())
+        && crate::ledger::proposal_source(path, &item.id).is_ok_and(|source| source.is_some())
 }
 
 pub(crate) fn pending_config_proposal_count() -> usize {

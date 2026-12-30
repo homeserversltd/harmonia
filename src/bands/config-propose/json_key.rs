@@ -70,11 +70,6 @@ fn target_allowed(target: &Path) -> Result<(), String> {
         return Err("json-key-target-path-invalid".into());
     }
     crate::atoms::files::validate_interactable_target(target)?;
-    if target == Path::new("/etc/appliance/profile.json")
-        || target == Path::new("/etc/appliance/config.factory")
-    {
-        return Err("json-key-identity-target-refused".into());
-    }
     if !matches!(
         crate::atoms::files::classify_target(target),
         crate::atoms::files::TargetClass::Config

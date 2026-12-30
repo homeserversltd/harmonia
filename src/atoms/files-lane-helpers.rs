@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs;
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
 use std::path::{Component, Path, PathBuf};
 
@@ -90,6 +90,9 @@ pub(crate) enum TargetClass {
     Refused(String),
 }
 
+#[path = "file-target-plane.rs"]
+mod file_target_plane;
+
 pub(crate) fn is_protected_path(path: &Path) -> bool {
     let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
     name.starts_with("id_")
@@ -119,20 +122,18 @@ pub(crate) fn authorize_routine_target(path: &Path, apply: bool) -> Result<Targe
 }
 
 pub(crate) fn classify_target(path: &Path) -> TargetClass {
+    if path.components().any(|part| part == Component::ParentDir) {
+        return TargetClass::Refused(format!("files-target-dotdot-refused {}", path.display()));
+    }
+    if path == Path::new("/etc/appliance/profile.json")
+        || path == Path::new("/etc/appliance/config.factory")
+    {
+        return TargetClass::Refused(format!("appliance-identity-target-refused {}", path.display()));
+    }
     if is_protected_path(path) {
         return TargetClass::Refused(format!("credential-boundary-refused {}", path.display()));
     }
-    let text = path.to_string_lossy();
-    if text == "/etc"
-        || text.starts_with("/etc/")
-        || text == "/home"
-        || text.starts_with("/home/")
-        || text == "/root"
-        || text.starts_with("/root/")
-        || text == "$HOME"
-        || text.starts_with("$HOME/")
-        || text.contains("config_deploy:interactable")
-    {
+    if file_target_plane::is_config(path) {
         TargetClass::Config
     } else {
         TargetClass::Software
@@ -222,16 +223,7 @@ pub(crate) struct UnifiedFileDiff {
 pub(crate) fn unified_file_diff(source: &Path, target: &Path) -> Result<UnifiedFileDiff, String> {
     let declared = fs::read(source)
         .map_err(|error| format!("files-source-read-failed {}: {error}", source.display()))?;
-    let current = match fs::read(target) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => {
-            return Err(format!(
-                "files-target-read-failed {}: {error}",
-                target.display()
-            ));
-        }
-    };
+    let current = read_target_optional(target)?.unwrap_or_default();
     if current.len() > UNIFIED_DIFF_BYTE_LIMIT || declared.len() > UNIFIED_DIFF_BYTE_LIMIT {
         return Ok(UnifiedFileDiff {
             text: None,
@@ -546,11 +538,9 @@ pub(crate) fn ownership_equal(
     desired_uid: Option<u32>,
     desired_gid: Option<u32>,
 ) -> Result<(bool, bool), String> {
-    if !path.exists() {
+    let Some(metadata) = target_metadata(path)? else {
         return Ok((desired_uid.is_none(), desired_gid.is_none()));
-    }
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|e| format!("managed-file-owner-metadata-failed {}: {e}", path.display()))?;
+    };
     Ok((
         desired_uid.map_or(true, |uid| metadata.uid() == uid),
         desired_gid.map_or(true, |gid| metadata.gid() == gid),
@@ -843,11 +833,8 @@ pub(crate) fn reject_ssh_path(path: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn validate_interactable_target(path: &Path) -> Result<(), String> {
-    if is_protected_path(path) {
-        return Err(format!(
-            "credential-boundary-refused: {} is key-shaped, Harmonia never hard-stamps credential material",
-            path.display()
-        ));
+    if let TargetClass::Refused(reason) = classify_target(path) {
+        return Err(reason);
     }
     Ok(())
 }
@@ -893,24 +880,48 @@ pub(crate) fn source_mode(path: &Path) -> Result<u32, String> {
     file_mode(path).map(|mode| mode & 0o777)
 }
 
-pub(crate) fn target_mode(path: &Path) -> Result<Option<u32>, String> {
-    if path.exists() {
-        Ok(Some(file_mode(path)?))
-    } else {
-        Ok(None)
+fn target_observe_failed(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("files-target-observe-failed {}: {error}", path.display())
+}
+
+pub(crate) fn target_metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Ok(_) => Err(target_observe_failed(path, "not a regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(target_observe_failed(path, error)),
     }
+}
+
+pub(crate) fn read_target_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    let Some(before) = target_metadata(path)? else {
+        return Ok(None);
+    };
+    // A disappearance or substitution after the stat is an observation
+    // failure, not permission to treat the target as absent.
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| target_observe_failed(path, error))?;
+    let opened = file.metadata().map_err(|error| target_observe_failed(path, error))?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (before.dev(), before.ino()) {
+        return Err(target_observe_failed(path, "target changed during open"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|error| target_observe_failed(path, error))?;
+    Ok(Some(bytes))
+}
+
+pub(crate) fn target_mode(path: &Path) -> Result<Option<u32>, String> {
+    Ok(target_metadata(path)?.map(|metadata| metadata.mode() & 0o7777))
 }
 
 #[cfg(unix)]
 pub(crate) fn observed_ownership(path: &Path) -> Result<(Option<u32>, Option<u32>), String> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => Ok((Some(metadata.uid()), Some(metadata.gid()))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
-        Err(error) => Err(format!(
-            "files-owner-metadata-failed {}: {error}",
-            path.display()
-        )),
-    }
+    Ok(target_metadata(path)?
+        .map_or((None, None), |metadata| (Some(metadata.uid()), Some(metadata.gid()))))
 }
 
 #[cfg(not(unix))]
@@ -935,8 +946,8 @@ pub(crate) fn file_mode(_path: &Path) -> Result<u32, String> {
 pub(crate) fn same_file_bytes(source: &Path, target: &Path) -> Result<bool, String> {
     let source_bytes = fs::read(source)
         .map_err(|e| format!("files-source-read-failed {}: {e}", source.display()))?;
-    let target_bytes = fs::read(target)
-        .map_err(|e| format!("files-target-read-failed {}: {e}", target.display()))?;
+    let target_bytes = read_target_optional(target)?
+        .ok_or_else(|| target_observe_failed(target, "target disappeared"))?;
     Ok(source_bytes == target_bytes)
 }
 
