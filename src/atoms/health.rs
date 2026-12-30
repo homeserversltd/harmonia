@@ -125,7 +125,8 @@ fn run_probe(request: &ProbeRequest<'_>) -> ProbeRun {
             Ok(body) => {
                 let expected_matched = if request.staff_socket {
                     serde_json::from_slice::<serde_json::Value>(&body).ok().is_some_and(|reply| {
-                        reply.pointer("/build/source_build_sha")
+                        reply.pointer("/build_sha")
+                            .or_else(|| reply.pointer("/build/source_build_sha"))
                             .and_then(serde_json::Value::as_str) == request.expected_contains
                     })
                 } else {
