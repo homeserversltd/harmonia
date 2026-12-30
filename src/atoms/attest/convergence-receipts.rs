@@ -2,11 +2,24 @@ use super::hyalos;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+pub(crate) const UPDATE_RECEIPT_LATEST: &str = "/var/lib/harmonia/receipts/update-latest";
 pub(crate) const HOME_CONSOLE_UPDATE_RECEIPT_LATEST: &str =
     "/var/lib/harmonia/receipts/homeconsole-update-latest";
 pub(crate) const HOME_SERVER_UPDATE_RECEIPT_LATEST: &str =
     "/var/lib/harmonia/receipts/homeserver-update-latest";
 pub(crate) const HOMETV_UPDATE_RECEIPT_LATEST: &str = "/var/lib/harmonia/receipts/hometv-update-latest";
+
+/// Only the four fixed convergence receipt directories own engine preimages.
+pub(crate) fn is_latest_convergence_slot(receipt_dir: &Path) -> bool {
+    [
+        UPDATE_RECEIPT_LATEST,
+        HOME_SERVER_UPDATE_RECEIPT_LATEST,
+        HOME_CONSOLE_UPDATE_RECEIPT_LATEST,
+        HOMETV_UPDATE_RECEIPT_LATEST,
+    ]
+    .iter()
+    .any(|slot| receipt_dir == Path::new(slot))
+}
 
 pub(crate) fn homeconsole_update_receipt_latest() -> PathBuf {
     PathBuf::from(HOME_CONSOLE_UPDATE_RECEIPT_LATEST)

@@ -46,7 +46,16 @@ pub(crate) fn proof_battery(
 ) -> Result<(bool, Option<String>, usize), String> {
     let mut operations = 0usize;
     let staged = request.staged;
-    let explain = run_proof_command(staged, &["explain".into()], request.apply);
+    let mut explain = run_proof_command(staged, &["explain".into()], request.apply);
+    // An older successor would interpret the frozen argv as a fresh default
+    // press and ignore the inherited scope. Prove it understands continuation
+    // before making its binary visible at the install name.
+    if request.apply && explain.ok && !serde_json::from_str::<serde_json::Value>(&explain.stdout)
+        .is_ok_and(|answer| answer.pointer("/payload/self_update_press_continuation").and_then(serde_json::Value::as_u64) == Some(1))
+    {
+        explain.ok = false;
+        explain.stderr.push_str("engine-explain-press-continuation-unsupported");
+    }
     crate::atoms::attest::check_health::write_proof_receipt(
         request.receipt_dir,
         "proof-explain",

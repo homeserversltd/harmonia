@@ -470,7 +470,7 @@ fn engine_write_file(target: &Path, bytes: &[u8], mode: u32, exclusive: bool) ->
     let mut temporary = None;
     for sequence in 0..1000u32 {
         let path = parent.join(format!(".projectio-{}-{sequence}-{name}", std::process::id()));
-        match OpenOptions::new().write(true).read(true).create_new(true).open(&path) {
+        match OpenOptions::new().write(true).read(true).create_new(true).mode(0o600).open(&path) {
             Ok(file) => { temporary = Some((file, path)); break; }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(std::io::Error::other(format!("projectio-temp-create {}: {error}", path.display()))),
@@ -1083,6 +1083,13 @@ pub(crate) fn write_receipt_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<bo
     put_engine_file_owned(path, bytes, 0o644, uid, gid)
         .map_err(|error| format!("receipt-atomic-promote-failed: {error}"))?;
     Ok(true)
+}
+
+pub(crate) fn write_press_continuation(path: &Path, continuation: &crate::command_envelope::PressContinuation) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(continuation).map_err(|error| format!("engine-reexec-continuation-serialize: {error}"))?;
+    put_engine_file(path, &bytes, 0o600).map_err(|error| format!("engine-reexec-continuation-write: {error}"))?;
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {

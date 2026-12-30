@@ -2,17 +2,6 @@ use super::*;
 use crate::atoms::r#do::replace_process::ReplaceProcessFailure;
 use std::os::unix::fs::MetadataExt;
 
-pub(super) fn read_install_preimage(path: &Path) -> Result<(Option<Vec<u8>>, Option<u32>), String> {
-    let metadata = match crate::atoms::ask::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
-        Err(error) => return Err(format!("engine-install-preimage-metadata-failed: {error}")),
-    };
-    let bytes =
-        crate::atoms::ask::bytes(path).map_err(|error| format!("engine-install-preimage-read-failed: {error}"))?;
-    Ok((Some(bytes), Some(metadata.permissions().mode())))
-}
-
 pub(super) fn stage_signal(stage: &str) -> String {
     format!("engine-{stage}-failed")
 }
@@ -77,24 +66,14 @@ pub(super) struct PreflightEvidence<'a> {
     rollback_failed: bool,
 }
 
-pub(crate) fn promote_staged_binary(
-    staged: &Path,
-    install_bin: &Path,
-    apply: bool,
-    invocation: Option<&crate::atoms::r#do::InvocationKey>,
-    receipt_dir: &Path,
-) -> Result<CmdResult, String> {
-    promote_staged_binary_with_identity(staged, install_bin, apply, invocation, receipt_dir, &mut None)
-        .map(|result| result.command)
-}
-
 fn promote_staged_binary_with_identity(
     staged: &Path,
     install_bin: &Path,
-    apply: bool,
+    expected_sha: &str,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     receipt_dir: &Path,
     promoted_identity: &mut Option<(u64, u64)>,
+    rollback: &mut Option<crate::place_file::BinaryPreimage>,
 ) -> Result<PromotionResult, String> {
     if !crate::atoms::ask::exists(staged) {
         return Ok(PromotionResult::unobserved(CmdResult {
@@ -104,39 +83,10 @@ fn promote_staged_binary_with_identity(
             stderr: format!("staged-binary-missing {}", staged.display()),
         }));
     }
-    if !apply {
-        return Ok(PromotionResult::unobserved(CmdResult {
-            ok: true,
-            code: 0,
-            stdout: format!(
-                "planned atomic placement {} -> {}",
-                staged.display(),
-                install_bin.display()
-            ),
-            stderr: String::new(),
-        }));
-    }
-    let bytes = crate::atoms::ask::bytes(staged)
-        .map_err(|e| format!("staged-binary-read-failed {}: {e}", staged.display()))?;
-    let prior_identity = crate::atoms::ask::nofollow_metadata(install_bin).ok().map(|m| (m.dev(), m.ino()));
-    let placed = crate::place_file::execute(crate::place_file::PlaceFileRequest {
-        path: install_bin,
-        declared_bytes: &bytes,
-        mode: Some(0o755),
-        ownership: crate::place_file::DeclaredOwnership {
-            uid: None,
-            gid: None,
-        },
-        backup: crate::place_file::BackupPolicy::To(&receipt_dir.join("backups/prior-binary")),
-        invocation,
-        pre_write_validator: None,
-    })?;
-    if placed.receipt.ok && placed.movement.changed() {
-        *promoted_identity = crate::atoms::ask::nofollow_metadata(install_bin).ok()
-            .filter(|m| m.is_file() && !m.file_type().is_symlink())
-            .map(|m| (m.dev(), m.ino()))
-            .filter(|identity| Some(*identity) != prior_identity);
-    }
+    let placed = crate::place_file::place_engine_binary(
+        staged, install_bin, &receipt_dir.join("backups/prior-binary"), expected_sha,
+        invocation, promoted_identity, rollback,
+    )?;
     if !placed.receipt.ok || placed.movement.changed() {
         crate::atoms::attest::attest(&receipt_dir.join("harmonia"), &placed.receipt, &[], placed.movement.changed())?;
     }
@@ -529,13 +479,6 @@ pub(super) fn post_stage_preflight(
                     .1
                     .unwrap_or_else(|| "engine-proof-battery-failed".to_string());
             } else {
-                let (rollback_bytes, rollback_mode) = match read_install_preimage(&install_bin) {
-                    Ok(preimage) => preimage,
-                    Err(error) => {
-                        first_missing_signal = error;
-                        (None, None)
-                    }
-                };
                 if first_missing_signal == "none"
                     && self_update_reexec_guard_active()
                     && install_before.as_deref() != Some(staged_digest.as_str())
@@ -546,17 +489,17 @@ pub(super) fn post_stage_preflight(
                     let mut rollback_plan = rollback_process_plan(
                         &install_bin,
                         &preflight_dir.join("replace-process.json"),
-                        rollback_bytes.clone(),
-                        rollback_mode,
+                        None,
                     );
                     let mut rollback_done = false;
                     promote = match promote_staged_binary_with_identity(
                         &staged,
                         &install_bin,
-                        true,
+                        &staged_digest,
                         invocation,
                         &preflight_dir,
                         &mut rollback_plan.promoted_identity,
+                        &mut rollback_plan.rollback,
                     ) {
                         Ok(result) => result,
                         Err(error) => {
@@ -711,14 +654,22 @@ pub(super) fn post_stage_preflight(
                                             PathBuf::new()
                                         }
                                     };
-                                    if first_missing_signal == "none" {
-                                        let mut plan = rollback_plan.clone();
-                                        plan.receipt_path = handoff_path.with_file_name("replace-process.json");
-                                        plan.argv = env::args().skip(1).collect();
-                                        crate::command_envelope::materialize_stdin_envelope(&mut plan.argv);
-                                        plan.handoff_env.push((SELF_UPDATE_ROLLBACK_ENV,
-                                            rollback_witness(&rollback_plan, &handoff_path).to_string().into()));
-                                        plan.handoff_env.push((SELF_UPDATE_REEXEC_RECORD_ENV, handoff_path.into_os_string()));
+                                    let plan = if first_missing_signal == "none" {
+                                        match prepare_reexec_plan(&rollback_plan, &handoff_path) {
+                                            Ok(plan) => Some(plan),
+                                            Err(error) => {
+                                                InstallRollbackReport { signal: first_missing_signal, failed: rollback_failed } = rollback_after_install(
+                                                    &rollback_plan, Some(invocation), &preflight_dir, &error,
+                                                );
+                                                changed = false;
+                                                reexec = None;
+                                                None
+                                            }
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(plan) = plan {
                                         let replacement = crate::tools::files::internal_validate_successor(&plan).map_err(|error| {
                                             InstallRollbackReport::from(ReplaceProcessFailure::after_rollback(
                                                 error,

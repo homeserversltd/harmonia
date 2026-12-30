@@ -28,17 +28,21 @@ fn explain_payload() -> Result<Value, String> {
     if let Some(cause) = stamp.malformed_safe_modules() {
         return Err(format!("wukong-safe-modules-list-unreadable {cause}"));
     }
-    let cadence = crate::bands::stage_profile::read_device_update_cadence().map_err(|error| {
-        if error.starts_with("appliance-config-read-failed ") && error.contains("Permission denied") {
-            format!("appliance-config-read-failed: Permission denied; {ROOT_HINT}")
-        } else {
-            error
+    // Malformed legacy cadence is advisory; permission denial keeps the
+    // explicit refusal and root hint of the deployed explain face.
+    let (calendar, cadence_source, cadence_signal) = match crate::bands::stage_profile::read_device_update_cadence() {
+        Ok(cadence) => (Some(cadence.calendar), cadence.source, None),
+        Err(error) if error.starts_with("appliance-config-read-failed ") && error.contains("Permission denied") => {
+            return Err(format!("appliance-config-read-failed: Permission denied; {ROOT_HINT}"));
         }
-    })?;
+        Err(signal) => (None, "unavailable", Some(signal)),
+    };
     let mut data = json!({
         "schema": "harmonia.explain.v1", "ok": true, "name": "harmonia",
         "version": crate::VERSION, "compiled_component": crate::COMPILED_COMPONENT,
-        "update_interval": cadence.calendar, "update_interval_source": cadence.source,
+        "self_update_press_continuation": 1,
+        "update_interval": calendar, "update_interval_source": cadence_source,
+        "update_interval_signal": cadence_signal,
         "wukong_staff_stamp_source": stamp.stamp_source.as_deref()
             .map(crate::atoms::ask::collective_stamp::safe_source_label).unwrap_or_else(|| "none".into()),
         "wukong_staff_stamp_key_id": stamp.key_id.as_deref().unwrap_or("none"),
@@ -433,6 +437,9 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>, pretty: bool) ->
     });
     let _kernel = crate::receipts::KernelGuard::enter(Some(projected_kernel));
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
+    let _press = (matches!(transition.as_str(), "update" | "update-module" | "renew-self")
+        && flag(&envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true))
+        .then(|| super::PressGuard::enter(&envelope, cli_face, pretty));
     if matches!(transition.as_str(), "update" | "update-module") {
         return dispatch_update(envelope, &transition, cli_face, pretty);
     }

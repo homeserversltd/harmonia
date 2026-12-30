@@ -116,7 +116,7 @@ pub(super) fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file =
         crate::atoms::ask::open_read_only(path).map_err(|e| format!("sha256-open-failed {}: {e}", path.display()))?;
     let mut h = Sha256::new();
-    let mut buf = [0u8; 8192];
+    let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file
             .read(&mut buf)

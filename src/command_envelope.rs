@@ -13,31 +13,37 @@ use dispatch::{command_apply, dispatch};
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct PressContinuation {
+    envelope: Value,
+    cli_face: Option<String>,
+    pretty: bool,
+}
+
 thread_local! {
-    static STDIN_ENVELOPE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    static PRESS: std::cell::RefCell<Option<PressContinuation>> = const { std::cell::RefCell::new(None) };
 }
 
-struct StdinEnvelopeGuard(Option<String>);
-
-impl StdinEnvelopeGuard {
-    fn enter(text: Option<String>) -> Self {
-        Self(STDIN_ENVELOPE.with(|slot| slot.replace(text)))
+struct PressGuard(Option<PressContinuation>);
+impl PressGuard {
+    fn enter(envelope: &Value, cli_face: Option<&str>, pretty: bool) -> Self {
+        Self(PRESS.with(|slot| slot.replace(Some(PressContinuation {
+            envelope: envelope.clone(), cli_face: cli_face.map(str::to_owned), pretty,
+        }))))
     }
 }
 
-impl Drop for StdinEnvelopeGuard {
+impl Drop for PressGuard {
     fn drop(&mut self) {
-        STDIN_ENVELOPE.with(|slot| { slot.replace(self.0.take()); });
+        PRESS.with(|slot| { slot.replace(self.0.take()); });
     }
 }
 
-pub(crate) fn materialize_stdin_envelope(argv: &mut [String]) {
-    if let Some(index) = argv.windows(2).position(|pair| pair[0] == "--envelope" && pair[1] == "-") {
-        STDIN_ENVELOPE.with(|slot| {
-            if let Some(text) = slot.borrow().as_ref() { argv[index + 1] = text.clone(); }
-        });
-    }
+pub(crate) fn with_press_continuation<T>(f: impl FnOnce(&PressContinuation) -> Result<T, String>) -> Result<T, String> {
+    PRESS.with(|slot| f(slot.borrow().as_ref().ok_or("engine-reexec-press-continuation-missing")?))
 }
+
+pub(crate) const REEXEC_ARGV: [&str; 1] = ["--resume-engine-press"];
 
 fn timestamp() -> Option<String> {
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
@@ -66,7 +72,7 @@ pub(crate) fn build_cli_envelope(command: &str, target: Value, flags: Value) -> 
     envelope
 }
 
-fn read_envelope(arg: &str) -> Result<(Value, Option<String>), String> {
+fn read_envelope(arg: &str) -> Result<Value, String> {
     let text = if arg == "-" {
         let mut text = String::new();
         std::io::stdin().read_to_string(&mut text)
@@ -77,8 +83,7 @@ fn read_envelope(arg: &str) -> Result<(Value, Option<String>), String> {
     } else {
         crate::atoms::ask::raw_text(std::path::Path::new(arg)).map_err(|e| format!("command-envelope-read-failed:{e}"))?
     };
-    let envelope = serde_json::from_str(&text).map_err(|e| format!("command-envelope-json-invalid:{e}"))?;
-    Ok((envelope, (arg == "-").then_some(text)))
+    serde_json::from_str(&text).map_err(|e| format!("command-envelope-json-invalid:{e}"))
 }
 
 fn receipt(envelope: Value, result: Result<Value, String>, stamped: bool) -> (Value, i32) {
@@ -156,6 +161,12 @@ fn cli_route(args: &[String]) -> Option<&'static str> {
 
 /// Route named commands through the cooked command envelope.
 pub(crate) fn invoke(args: &[String]) -> Option<i32> {
+    if args == REEXEC_ARGV {
+        return Some(match crate::bands::renew_self::read_press_continuation(args) {
+            Ok(continuation) => dispatch(continuation.envelope, continuation.cli_face.as_deref(), continuation.pretty),
+            Err(error) => print_receipt(json!({}), Err(error), false, false),
+        });
+    }
     let pretty = args.iter().any(|arg| arg == "--pretty");
     let cleaned;
     let args = if pretty {
@@ -165,10 +176,7 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     if args.first().map(String::as_str) == Some("--envelope") {
         return Some(match args.get(1) {
             Some(arg) => match read_envelope(arg) {
-                Ok((envelope, stdin_text)) => {
-                    let _stdin = StdinEnvelopeGuard::enter(stdin_text);
-                    dispatch(envelope, None, pretty)
-                },
+                Ok(envelope) => dispatch(envelope, None, pretty),
                 Err(error) => print_receipt(json!({}), Err(error), false, pretty),
             },
             None => print_receipt(json!({}), Err("command-envelope-argument-missing".into()), false, pretty),

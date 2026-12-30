@@ -8,8 +8,13 @@ use crate::atoms::files::{
 };
 use crate::atoms::{self, Drift, Receipt};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::io::AsRawFd;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeclaredOwnership {
@@ -1627,4 +1632,807 @@ fn converge_files_authorized_with_policy(
         &typed_receipts,
     )?;
     Ok(outcome)
+}
+
+/// A verified preimage kept by the receipt backup. The fields describe the
+/// bytes and mode observed by the placing Tool before its atomic swap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BinaryPreimage {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub mode: u32,
+}
+
+const ENGINE_BINARY_MODE: u32 = 0o755;
+const STREAM_BUFFER_BYTES: usize = 64 * 1024;
+static ENGINE_BINARY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone)]
+struct EngineBinaryObservation {
+    staged_sha256: String,
+    staged_identity: (u64, u64),
+    staged_len: u64,
+    installed_sha256: Option<String>,
+    installed_identity: Option<(u64, u64)>,
+    installed: PlaceFileObservation,
+}
+
+impl FileEnvelopeObservation for EngineBinaryObservation {
+    fn envelope_value(&self) -> serde_json::Value {
+        json!({
+            "staged_sha256": self.staged_sha256,
+            "staged_dev_ino": self.staged_identity,
+            "staged_len": self.staged_len,
+            "installed_sha256": self.installed_sha256,
+            "installed_dev_ino": self.installed_identity,
+            "installed": observation_projection(&self.installed),
+        })
+    }
+}
+
+/// Stream-verify and atomically promote a staged engine binary.
+///
+/// `rollback` is filled from the exact pre-swap Tool observation after its
+/// receipt backup has been verified and made durable. The promotion identity
+/// is recorded immediately after the successful rename/exchange, before any
+/// later readback or directory-sync can fail.
+pub(crate) fn place_engine_binary(
+    staged: &Path,
+    installed: &Path,
+    backup: &Path,
+    expected_sha: &str,
+    invocation: Option<&atoms::r#do::InvocationKey>,
+    promoted_identity: &mut Option<(u64, u64)>,
+    rollback: &mut Option<BinaryPreimage>,
+) -> Result<PlaceFileOutcome, String> {
+    *promoted_identity = None;
+    *rollback = None;
+    let expected_sha = expected_sha.to_ascii_lowercase();
+    if expected_sha.len() != 64 || !expected_sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("engine-binary-expected-sha256-invalid".into());
+    }
+    validate_engine_binary_paths(staged, installed, backup)?;
+    match crate::atoms::files::classify_target(installed) {
+        TargetClass::Software => {}
+        TargetClass::Config => return Err("engine-binary-configuration-target-refused".into()),
+        TargetClass::Refused(reason) => return Err(reason),
+    }
+    crate::atoms::files::reject_ssh_path(installed)?;
+
+    let (before, run) = file_envelope(
+        "place-engine-binary",
+        installed,
+        invocation,
+        || observe_engine_binary(staged, installed, &expected_sha),
+        |observation| {
+            if observation.installed.current() {
+                crate::atoms::comparison::DiffDecision::Empty
+            } else {
+                crate::atoms::comparison::DiffDecision::Different
+            }
+        },
+        |authorization, observation| {
+            let Some(invocation) = invocation else {
+                return Ok(PlaceFileMovement::default());
+            };
+            promote_engine_binary(
+                &authorization,
+                invocation,
+                staged,
+                installed,
+                backup,
+                &expected_sha,
+                observation,
+                promoted_identity,
+                rollback,
+            )
+        },
+    )?;
+
+    let decision = run.decision();
+    let after = run.observation().clone();
+    let after_observation = after.installed.clone();
+    let movement = match run {
+        crate::atoms::comparison::ComparisonRun::Current { .. } => PlaceFileMovement::default(),
+        crate::atoms::comparison::ComparisonRun::Moved { movement, .. } => movement,
+    };
+    let drift = if after_observation.current() {
+        Drift::Current
+    } else {
+        Drift::File {
+            expected_sha256: expected_sha.clone(),
+            actual_sha256: after.installed_sha256.clone(),
+        }
+    };
+    let receipt = Receipt {
+        atom: "place-file".into(),
+        ok: true,
+        drift,
+        message: format!(
+            "path={}; diff_decision={decision:?}; desired_bytes_sha256={expected_sha}; desired_bytes_len={}; desired_mode={ENGINE_BINARY_MODE:#o}; desired_uid=preserve; desired_gid=preserve; movement_bytes={}; movement_mode={}; movement_owner={}; movement_created={}; backed_up={}",
+            installed.display(),
+            after.staged_len,
+            movement.bytes,
+            movement.mode,
+            movement.owner,
+            movement.created,
+            movement.backed_up.as_ref().map(|path| path.display().to_string()).unwrap_or_default(),
+        ),
+    };
+    Ok(PlaceFileOutcome {
+        before_observation: before.installed,
+        diff_decision: decision,
+        observation: after_observation,
+        movement,
+        receipt,
+    })
+}
+
+fn observe_engine_binary(
+    staged: &Path,
+    installed: &Path,
+    expected_sha: &str,
+) -> Result<EngineBinaryObservation, String> {
+    let (staged_metadata, staged_sha256) = stream_regular_path(staged)
+        .map_err(|error| format!("engine-binary-stage-observation-failed {}: {error}", staged.display()))?;
+    if staged_sha256 != expected_sha {
+        return Err(format!("engine-binary-stage-digest-mismatch expected={expected_sha} actual={staged_sha256}"));
+    }
+    let installed_image = stream_regular_path_optional(installed)
+        .map_err(|error| format!("engine-binary-install-observation-failed {}: {error}", installed.display()))?;
+    let (installed_metadata, installed_sha256) = match installed_image {
+        Some((metadata, sha256)) => (Some(metadata), Some(sha256)),
+        None => (None, None),
+    };
+    let regular = installed_metadata.is_some();
+    let mode = installed_metadata.as_ref().map(|metadata| metadata.mode() & 0o7777);
+    let uid = installed_metadata.as_ref().map(MetadataExt::uid);
+    let gid = installed_metadata.as_ref().map(MetadataExt::gid);
+    let installed = PlaceFileObservation {
+        existed: regular,
+        regular,
+        bytes_equal: installed_sha256.as_deref() == Some(expected_sha),
+        mode,
+        mode_equal: regular && mode == Some(ENGINE_BINARY_MODE),
+        uid,
+        gid,
+        // The existing Tool's binary placement preserves uid/gid, and an
+        // absent target follows projectio's effective uid/gid creation rule.
+        owner_equal: regular,
+        group_equal: regular,
+    };
+    Ok(EngineBinaryObservation {
+        staged_sha256,
+        staged_identity: file_identity(&staged_metadata),
+        staged_len: staged_metadata.len(),
+        installed_sha256,
+        installed_identity: installed_metadata.as_ref().map(file_identity),
+        installed,
+    })
+}
+
+fn promote_engine_binary(
+    authorization: &crate::atoms::comparison::ActionAuthorization,
+    invocation: &atoms::r#do::InvocationKey,
+    staged: &Path,
+    installed: &Path,
+    backup: &Path,
+    expected_sha: &str,
+    observation: &EngineBinaryObservation,
+    promoted_identity: &mut Option<(u64, u64)>,
+    rollback: &mut Option<BinaryPreimage>,
+) -> Result<PlaceFileMovement, String> {
+    let prior_metadata = match fs::symlink_metadata(installed) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+            if Some(file_identity(&metadata)) != observation.installed_identity {
+                return Err("engine-binary-install-changed-before-promotion".into());
+            }
+            Some(metadata)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !observation.installed.existed => None,
+        Ok(_) => return Err("engine-binary-install-collision".into()),
+        Err(error) => return Err(format!("engine-binary-install-recheck-failed: {error}")),
+    };
+
+    if let Some(metadata) = prior_metadata.as_ref() {
+        let sha256 = observation.installed_sha256.as_deref()
+            .ok_or("engine-binary-prior-digest-missing")?;
+        let mode = metadata.mode() & 0o7777;
+        ensure_binary_backup(authorization, installed, backup, metadata, sha256)?;
+        // This is the exact Tool observation, now grounded in a verified,
+        // durable backup. It is set before any install-name mutation.
+        *rollback = Some(BinaryPreimage {
+            path: backup.to_path_buf(),
+            sha256: sha256.to_string(),
+            mode,
+        });
+    } else {
+        *rollback = None;
+    }
+
+    let install_parent = installed.parent().ok_or("engine-binary-install-parent-missing")?;
+    ensure_directory_chain(install_parent, false)?;
+    let (candidate_path, mut candidate) = create_sibling_file(installed, "engine-promote")?;
+    let candidate_metadata = candidate.metadata().map_err(|error| format!("engine-binary-candidate-stat-failed: {error}"))?;
+    let candidate_identity = file_identity(&candidate_metadata);
+    let prior_uid = prior_metadata.as_ref().map(MetadataExt::uid).unwrap_or_else(crate::atoms::os::effective_uid);
+    let prior_gid = prior_metadata.as_ref().map(MetadataExt::gid).unwrap_or_else(crate::atoms::os::effective_gid);
+    let candidate_result = (|| -> Result<(), String> {
+        let (mut source, source_metadata) = open_regular(staged)
+            .map_err(|error| format!("engine-binary-stage-open-failed: {error}"))?;
+        if file_identity(&source_metadata) != observation.staged_identity {
+            return Err("engine-binary-stage-changed-before-copy".into());
+        }
+        let copied_sha = copy_stream_sha256(&mut source, &mut candidate, staged)?;
+        if copied_sha != expected_sha {
+            return Err("engine-binary-stage-changed-during-copy".into());
+        }
+        set_fd_owner_mode(&candidate, prior_uid, prior_gid, ENGINE_BINARY_MODE)?;
+        candidate.sync_all().map_err(|error| format!("engine-binary-candidate-sync-failed: {error}"))?;
+        let candidate_after = candidate.metadata().map_err(|error| format!("engine-binary-candidate-readback-failed: {error}"))?;
+        if file_identity(&candidate_after) != candidate_identity
+            || candidate_after.mode() & 0o7777 != ENGINE_BINARY_MODE
+            || candidate_after.uid() != prior_uid
+            || candidate_after.gid() != prior_gid
+        {
+            return Err("engine-binary-candidate-metadata-mismatch".into());
+        }
+        ensure_expected_install_identity(installed, observation.installed_identity)?;
+        let latest_stage = fs::symlink_metadata(staged)
+            .map_err(|error| format!("engine-binary-stage-recheck-failed: {error}"))?;
+        if file_identity(&latest_stage) != observation.staged_identity {
+            return Err("engine-binary-stage-name-changed-before-promotion".into());
+        }
+        ensure_engine_preimage_matches(installed, observation)?;
+
+        match observation.installed_identity {
+            Some(prior_identity) => rename_exchange(&candidate_path, installed)
+                .map_err(|error| format!("engine-binary-promotion-exchange-failed: {error}"))
+                .and_then(|()| {
+                    // This assignment intentionally precedes all post-rename I/O.
+                    *promoted_identity = Some(candidate_identity);
+                    crate::atoms::touch::record_lane(installed, "known-good");
+                    let exchanged = fs::symlink_metadata(&candidate_path)
+                        .map_err(|error| format!("engine-binary-exchanged-prior-stat-failed: {error}"))?;
+                    if !exchanged.is_file() || file_identity(&exchanged) != prior_identity {
+                        return match rename_exchange(&candidate_path, installed) {
+                            Ok(()) => {
+                                *promoted_identity = None;
+                                Err("engine-binary-install-changed-at-promotion".into())
+                            }
+                            Err(error) => Err(format!("engine-binary-install-changed-at-promotion; exchange-back-failed: {error}")),
+                        };
+                    }
+                    fs::remove_file(&candidate_path)
+                        .map_err(|error| format!("engine-binary-prior-sibling-remove-failed: {error}"))
+                }),
+            None => rename_noreplace(&candidate_path, installed)
+                .map_err(|error| format!("engine-binary-promotion-rename-failed: {error}"))
+                .map(|()| {
+                    // Keep this adjacent to the successful rename: a later
+                    // sync/readback failure must still permit guarded rollback.
+                    *promoted_identity = Some(candidate_identity);
+                    crate::atoms::touch::record_lane(installed, "known-good");
+                }),
+        }?;
+        sync_directory(install_parent).map_err(|error| format!("engine-binary-install-parent-sync-failed: {error}"))?;
+        let (after_metadata, after_sha) = stream_regular_path(installed)
+            .map_err(|error| format!("engine-binary-install-readback-failed: {error}"))?;
+        if after_sha != expected_sha
+            || after_metadata.mode() & 0o7777 != ENGINE_BINARY_MODE
+            || after_metadata.uid() != prior_uid
+            || after_metadata.gid() != prior_gid
+            || Some(file_identity(&after_metadata)) != *promoted_identity
+        {
+            return Err("engine-binary-install-readback-mismatch".into());
+        }
+        let _ = invocation;
+        Ok(())
+    })();
+    if let Err(error) = candidate_result {
+        let cleanup = remove_owned_sibling(&candidate_path, candidate_identity);
+        return Err(match cleanup {
+            Ok(()) => error,
+            Err(cleanup) => format!("{error}; engine-binary-candidate-cleanup-failed: {cleanup}"),
+        });
+    }
+    let _ = candidate;
+    Ok(PlaceFileMovement {
+        bytes: !observation.installed.bytes_equal,
+        mode: !observation.installed.mode_equal,
+        owner: false,
+        created: !observation.installed.existed,
+        backed_up: prior_metadata.map(|_| backup.to_path_buf()),
+    })
+}
+
+fn ensure_binary_backup(
+    authorization: &crate::atoms::comparison::ActionAuthorization,
+    installed: &Path,
+    backup: &Path,
+    prior_metadata: &fs::Metadata,
+    prior_sha256: &str,
+) -> Result<(), String> {
+    let parent = backup.parent().ok_or("engine-binary-backup-parent-missing")?;
+    crate::atoms::r#do::projectio::act_make_dir(authorization, parent)
+        .map_err(|error| format!("engine-binary-backup-parent-create-failed: {error}"))?;
+    ensure_directory_chain(parent, false)?;
+    let prior_identity = file_identity(prior_metadata);
+    match fs::symlink_metadata(backup) {
+        Ok(metadata) => {
+            if !metadata.is_file() || metadata.file_type().is_symlink() || file_identity(&metadata) != prior_identity {
+                return Err("engine-binary-backup-name-collision".into());
+            }
+            verify_backup(backup, prior_sha256, prior_metadata.mode() & 0o7777, prior_metadata.uid(), prior_metadata.gid())?;
+            sync_directory(parent).map_err(|error| format!("engine-binary-backup-parent-sync-failed: {error}"))?;
+            return Ok(());
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("engine-binary-backup-observation-failed: {error}")),
+    }
+
+    match fs::hard_link(installed, backup) {
+        Ok(()) => {
+            let result = verify_backup(backup, prior_sha256, prior_metadata.mode() & 0o7777, prior_metadata.uid(), prior_metadata.gid())
+                .and_then(|()| ensure_expected_install_identity(installed, Some(prior_identity)))
+                .and_then(|()| sync_directory(parent).map_err(|error| format!("engine-binary-backup-parent-sync-failed: {error}")));
+            result.map_err(|error| backup_failure(error, parent, &[(backup, prior_identity)]))
+        }
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            copy_backup_across_devices(installed, backup, prior_metadata, prior_sha256)
+        }
+        Err(error) => Err(format!("engine-binary-backup-link-failed: {error}")),
+    }
+}
+
+fn copy_backup_across_devices(
+    installed: &Path,
+    backup: &Path,
+    prior_metadata: &fs::Metadata,
+    prior_sha256: &str,
+) -> Result<(), String> {
+    let parent = backup.parent().ok_or("engine-binary-backup-parent-missing")?;
+    let (temp_path, mut temp) = create_sibling_file(backup, "engine-backup")?;
+    let temp_identity = file_identity(&temp.metadata().map_err(|error| format!("engine-binary-backup-temp-stat-failed: {error}"))?);
+    let result = (|| -> Result<(), String> {
+        let (mut source, source_metadata) = open_regular(installed)
+            .map_err(|error| format!("engine-binary-backup-source-open-failed: {error}"))?;
+        if file_identity(&source_metadata) != file_identity(prior_metadata) {
+            return Err("engine-binary-backup-source-changed".into());
+        }
+        if copy_stream_sha256(&mut source, &mut temp, installed)? != prior_sha256 {
+            return Err("engine-binary-backup-copy-digest-mismatch".into());
+        }
+        set_fd_owner_mode(&temp, prior_metadata.uid(), prior_metadata.gid(), prior_metadata.mode() & 0o7777)?;
+        temp.sync_all().map_err(|error| format!("engine-binary-backup-temp-sync-failed: {error}"))?;
+        if file_identity(&fs::symlink_metadata(installed).map_err(|error| error.to_string())?) != file_identity(prior_metadata) {
+            return Err("engine-binary-backup-source-changed-during-copy".into());
+        }
+        fs::hard_link(&temp_path, backup)
+            .map_err(|error| format!("engine-binary-backup-publish-failed: {error}"))?;
+        fs::remove_file(&temp_path).map_err(|error| format!("engine-binary-backup-temp-unlink-failed: {error}"))?;
+        verify_backup(backup, prior_sha256, prior_metadata.mode() & 0o7777, prior_metadata.uid(), prior_metadata.gid())?;
+        sync_directory(parent)
+            .map_err(|error| format!("engine-binary-backup-parent-sync-failed: {error}"))
+    })();
+    result.map_err(|error| backup_failure(error, parent, &[(backup, temp_identity), (&temp_path, temp_identity)]))
+}
+
+fn backup_failure(mut error: String, parent: &Path, names: &[(&Path, (u64, u64))]) -> String {
+    // A copied backup is published by linking the temporary inode. Clean up
+    // only that inode, leave any colliding file alone, and report unsynced cleanup.
+    for &(path, identity) in names {
+        if let Err(cleanup) = remove_owned_sibling(path, identity) {
+            error.push_str(&format!("; engine-binary-backup-cleanup-failed {}: {cleanup}", path.display()));
+        }
+    }
+    if let Err(sync) = sync_directory(parent) {
+        error.push_str(&format!("; engine-binary-backup-cleanup-sync-failed: {sync}"));
+    }
+    error
+}
+
+/// Restore the recorded preimage only while the installed leaf is still the
+/// inode this promotion created. The backup name is retained on success.
+pub(crate) fn restore_engine_binary(
+    authorization: &crate::atoms::comparison::ActionAuthorization,
+    invocation: atoms::r#do::InvocationKey,
+    installed: &Path,
+    promoted_identity: (u64, u64),
+    preimage: Option<&BinaryPreimage>,
+) -> Result<(), String> {
+    validate_existing_engine_path(installed)?;
+    match crate::atoms::files::classify_target(installed) {
+        TargetClass::Software => {}
+        TargetClass::Config => return Err("engine-binary-configuration-target-refused".into()),
+        TargetClass::Refused(reason) => return Err(reason),
+    }
+    crate::atoms::files::reject_ssh_path(installed)?;
+    let current = fs::symlink_metadata(installed)
+        .map_err(|error| format!("engine-binary-rollback-installed-observation-failed: {error}"))?;
+    if !current.is_file() || current.file_type().is_symlink() || file_identity(&current) != promoted_identity {
+        return Err("engine-binary-rollback-foreign-image-refused".into());
+    }
+    let parent = installed.parent().ok_or("engine-binary-rollback-parent-missing")?;
+    if let Some(preimage) = preimage {
+        if preimage.sha256.len() != 64 || !preimage.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("engine-binary-rollback-preimage-sha256-invalid".into());
+        }
+        validate_existing_engine_path(&preimage.path)?;
+        if preimage.path == installed {
+            return Err("engine-binary-rollback-backup-alias-refused".into());
+        }
+        let (backup_metadata, backup_sha) = stream_regular_path(&preimage.path)
+            .map_err(|error| format!("engine-binary-rollback-backup-observation-failed: {error}"))?;
+        if backup_sha != preimage.sha256.to_ascii_lowercase()
+            || backup_metadata.mode() & 0o7777 != preimage.mode & 0o7777
+        {
+            return Err("engine-binary-rollback-backup-mismatch".into());
+        }
+        let candidate_path = unused_sibling_path(installed, "engine-rollback")?;
+        let mut candidate_identity = None;
+        let mut linked = false;
+        let result = (|| -> Result<(), String> {
+            match fs::hard_link(&preimage.path, &candidate_path) {
+                Ok(()) => {
+                    let candidate_metadata = fs::symlink_metadata(&candidate_path)
+                        .map_err(|error| format!("engine-binary-rollback-candidate-stat-failed: {error}"))?;
+                    if file_identity(&candidate_metadata) != file_identity(&backup_metadata) {
+                        return Err("engine-binary-rollback-backup-name-changed".into());
+                    }
+                    candidate_identity = Some(file_identity(&candidate_metadata));
+                    linked = true;
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+                    let mut candidate = create_new_sibling_at(&candidate_path)?;
+                    let candidate_metadata = candidate.metadata().map_err(|error| error.to_string())?;
+                    candidate_identity = Some(file_identity(&candidate_metadata));
+                    copy_regular_to_existing_candidate(&preimage.path, &mut candidate, &backup_metadata, &preimage.sha256)?;
+                }
+                Err(error) => return Err(format!("engine-binary-rollback-link-failed: {error}")),
+            }
+            let candidate_metadata = fs::symlink_metadata(&candidate_path)
+                .map_err(|error| format!("engine-binary-rollback-candidate-stat-failed: {error}"))?;
+            if !candidate_metadata.is_file() || candidate_metadata.mode() & 0o7777 != preimage.mode & 0o7777 {
+                return Err("engine-binary-rollback-candidate-metadata-mismatch".into());
+            }
+            if file_identity(&fs::symlink_metadata(installed).map_err(|error| error.to_string())?) != promoted_identity {
+                return Err("engine-binary-rollback-foreign-image-refused".into());
+            }
+            rename_exchange(&candidate_path, installed)
+                .map_err(|error| format!("engine-binary-rollback-exchange-failed: {error}"))?;
+            let displaced = fs::symlink_metadata(&candidate_path)
+                .map_err(|error| format!("engine-binary-rollback-displaced-stat-failed: {error}"))?;
+            if !displaced.is_file() || file_identity(&displaced) != promoted_identity {
+                return match rename_exchange(&candidate_path, installed) {
+                    Ok(()) => Err("engine-binary-rollback-foreign-image-refused".into()),
+                    Err(error) => Err(format!("engine-binary-rollback-foreign-image-refused; exchange-back-failed: {error}")),
+                };
+            }
+            crate::atoms::touch::record_lane(installed, "known-good");
+            fs::remove_file(&candidate_path)
+                .map_err(|error| format!("engine-binary-rollback-displaced-remove-failed: {error}"))?;
+            sync_directory(parent).map_err(|error| format!("engine-binary-rollback-parent-sync-failed: {error}"))?;
+            let (restored_metadata, restored_sha) = stream_regular_path(installed)
+                .map_err(|error| format!("engine-binary-rollback-readback-failed: {error}"))?;
+            if restored_sha != preimage.sha256.to_ascii_lowercase()
+                || restored_metadata.mode() & 0o7777 != preimage.mode & 0o7777
+                || (linked
+                    && file_identity(&backup_metadata) != file_identity(&restored_metadata))
+            {
+                return Err("engine-binary-rollback-readback-mismatch".into());
+            }
+            let _ = (authorization, invocation);
+            Ok(())
+        })();
+        if let Some(identity) = candidate_identity {
+            if result.is_err() { let _ = remove_owned_sibling(&candidate_path, identity); }
+        }
+        result
+    } else {
+        if file_identity(&fs::symlink_metadata(installed).map_err(|error| error.to_string())?) != promoted_identity {
+            return Err("engine-binary-rollback-foreign-image-refused".into());
+        }
+        crate::atoms::r#do::projectio::act_remove(authorization, installed, false)
+            .map_err(|error| format!("engine-binary-rollback-remove-failed: {error}"))?;
+        crate::atoms::touch::record_lane(installed, "known-good");
+        sync_directory(parent).map_err(|error| format!("engine-binary-rollback-parent-sync-failed: {error}"))?;
+        let _ = invocation;
+        Ok(())
+    }
+}
+
+fn copy_regular_to_existing_candidate(
+    source: &Path,
+    target: &mut fs::File,
+    source_metadata: &fs::Metadata,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    let (mut input, opened_metadata) = open_regular(source)
+        .map_err(|error| format!("engine-binary-copy-source-open-failed: {error}"))?;
+    if file_identity(&opened_metadata) != file_identity(source_metadata) {
+        return Err("engine-binary-copy-source-changed".into());
+    }
+    if copy_stream_sha256(&mut input, target, source)? != expected_sha256.to_ascii_lowercase() {
+        return Err("engine-binary-copy-digest-mismatch".into());
+    }
+    set_fd_owner_mode(target, source_metadata.uid(), source_metadata.gid(), source_metadata.mode() & 0o7777)?;
+    target.sync_all().map_err(|error| format!("engine-binary-copy-sync-failed: {error}"))
+}
+
+fn validate_engine_binary_paths(staged: &Path, installed: &Path, backup: &Path) -> Result<(), String> {
+    validate_existing_engine_path(staged)?;
+    validate_existing_engine_path(installed)?;
+    validate_clean_engine_path(backup)?;
+    if staged == installed || backup == installed || backup == staged {
+        return Err("engine-binary-path-alias-refused".into());
+    }
+    ensure_directory_chain(staged.parent().ok_or("engine-binary-stage-parent-missing")?, false)?;
+    ensure_directory_chain(installed.parent().ok_or("engine-binary-install-parent-missing")?, false)?;
+    ensure_directory_chain(backup.parent().ok_or("engine-binary-backup-parent-missing")?, true)
+}
+
+fn validate_existing_engine_path(path: &Path) -> Result<(), String> {
+    validate_clean_engine_path(path)?;
+    ensure_directory_chain(path.parent().ok_or("engine-binary-path-parent-missing")?, false)
+}
+
+fn validate_clean_engine_path(path: &Path) -> Result<(), String> {
+    let raw = path.to_str().ok_or("engine-binary-path-not-utf8")?;
+    if !path.is_absolute()
+        || raw == "/"
+        || !raw.starts_with('/')
+        || raw.split('/').skip(1).any(|part| part.is_empty() || part == "." || part == "..")
+        || path.components().any(|part| !matches!(part, Component::RootDir | Component::Normal(_)))
+        || path.file_name().is_none()
+    {
+        return Err("engine-binary-path-must-be-clean-absolute-path".into());
+    }
+    Ok(())
+}
+
+fn ensure_directory_chain(parent: &Path, allow_missing: bool) -> Result<(), String> {
+    let mut prefix = PathBuf::from("/");
+    for component in parent.components() {
+        match component {
+            Component::RootDir => continue,
+            Component::Normal(name) => prefix.push(name),
+            _ => return Err("engine-binary-parent-path-invalid".into()),
+        }
+        match fs::symlink_metadata(&prefix) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            Ok(_) => return Err(format!("engine-binary-parent-not-directory {}", prefix.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && allow_missing => return Ok(()),
+            Err(error) => return Err(format!("engine-binary-parent-observation-failed {}: {error}", prefix.display())),
+        }
+    }
+    Ok(())
+}
+
+fn stream_regular_path(path: &Path) -> Result<(fs::Metadata, String), String> {
+    stream_regular_path_optional(path)?.ok_or_else(|| format!("regular-file-absent {}", path.display()))
+}
+
+fn stream_regular_path_optional(path: &Path) -> Result<Option<(fs::Metadata, String)>, String> {
+    let path_metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !path_metadata.is_file() || path_metadata.file_type().is_symlink() {
+        return Err("not-a-regular-file".into());
+    }
+    let (file, opened_metadata) = open_regular(path)
+        .map_err(|error| format!("regular-file-open-failed {}: {error}", path.display()))?;
+    if file_identity(&path_metadata) != file_identity(&opened_metadata) {
+        return Err("file-name-changed-during-open".into());
+    }
+    let sha256 = stream_file_sha256(file, path, &opened_metadata)?;
+    let final_metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if file_identity(&final_metadata) != file_identity(&opened_metadata) {
+        return Err("file-name-changed-during-read".into());
+    }
+    Ok(Some((final_metadata, sha256)))
+}
+
+fn open_regular(path: &Path) -> std::io::Result<(fs::File, fs::Metadata)> {
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_file() || before.file_type().is_symlink() {
+        return Err(std::io::Error::other("not-a-regular-file"));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || file_identity(&opened) != file_identity(&before) {
+        return Err(std::io::Error::other("file-name-changed-during-open"));
+    }
+    Ok((file, opened))
+}
+
+fn stream_file_sha256(mut file: fs::File, path: &Path, before: &fs::Metadata) -> Result<String, String> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; STREAM_BUFFER_BYTES];
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| format!("stream-read-failed {}: {error}", path.display()))?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    let after = file.metadata().map_err(|error| format!("stream-stat-failed {}: {error}", path.display()))?;
+    if !same_file_snapshot(before, &after) {
+        return Err(format!("stream-file-changed {}", path.display()));
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn copy_stream_sha256(source: &mut fs::File, target: &mut fs::File, path: &Path) -> Result<String, String> {
+    let before = source.metadata().map_err(|error| format!("stream-copy-stat-failed {}: {error}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; STREAM_BUFFER_BYTES];
+    loop {
+        let count = source.read(&mut buffer).map_err(|error| format!("stream-copy-read-failed {}: {error}", path.display()))?;
+        if count == 0 { break; }
+        target.write_all(&buffer[..count]).map_err(|error| format!("stream-copy-write-failed: {error}"))?;
+        hasher.update(&buffer[..count]);
+    }
+    let after = source.metadata().map_err(|error| format!("stream-copy-stat-failed {}: {error}", path.display()))?;
+    if !same_file_snapshot(&before, &after) {
+        return Err(format!("stream-copy-source-changed {}", path.display()));
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn same_file_snapshot(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    file_identity(left) == file_identity(right)
+        && left.len() == right.len()
+        && left.mode() == right.mode()
+        && left.uid() == right.uid()
+        && left.gid() == right.gid()
+        && left.mtime() == right.mtime()
+        && left.mtime_nsec() == right.mtime_nsec()
+        && left.ctime() == right.ctime()
+        && left.ctime_nsec() == right.ctime_nsec()
+}
+
+fn file_identity(metadata: &fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+fn ensure_expected_install_identity(path: &Path, expected: Option<(u64, u64)>) -> Result<(), String> {
+    match (expected, fs::symlink_metadata(path)) {
+        (None, Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        (Some(identity), Ok(metadata)) if metadata.is_file() && !metadata.file_type().is_symlink() && file_identity(&metadata) == identity => Ok(()),
+        _ => Err("engine-binary-install-changed-before-promotion".into()),
+    }
+}
+
+fn ensure_engine_preimage_matches(path: &Path, observation: &EngineBinaryObservation) -> Result<(), String> {
+    let current = stream_regular_path_optional(path)
+        .map_err(|error| format!("engine-binary-final-preimage-observation-failed: {error}"))?;
+    match current {
+        None if observation.installed_identity.is_none() => Ok(()),
+        Some((metadata, sha256))
+            if Some(file_identity(&metadata)) == observation.installed_identity
+                && observation.installed_sha256.as_deref() == Some(sha256.as_str())
+                && Some(metadata.mode() & 0o7777) == observation.installed.mode
+                && Some(metadata.uid()) == observation.installed.uid
+                && Some(metadata.gid()) == observation.installed.gid => Ok(()),
+        _ => Err("engine-binary-preimage-changed-before-swap".into()),
+    }
+}
+
+fn verify_backup(path: &Path, expected_sha: &str, mode: u32, uid: u32, gid: u32) -> Result<(), String> {
+    let (metadata, sha256) = stream_regular_path(path)
+        .map_err(|error| format!("engine-binary-backup-readback-failed: {error}"))?;
+    if sha256 != expected_sha || metadata.mode() & 0o7777 != mode & 0o7777 || metadata.uid() != uid || metadata.gid() != gid {
+        return Err("engine-binary-backup-readback-mismatch".into());
+    }
+    Ok(())
+}
+
+fn create_sibling_file(target: &Path, purpose: &str) -> Result<(PathBuf, fs::File), String> {
+    let parent = target.parent().ok_or("engine-binary-sibling-parent-missing")?;
+    let name = target.file_name().ok_or("engine-binary-sibling-name-missing")?.to_string_lossy();
+    for _ in 0..128 {
+        let sequence = ENGINE_BINARY_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".{name}.{purpose}-{}-{sequence}", std::process::id()));
+        match fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("engine-binary-sibling-create-failed: {error}")),
+        }
+    }
+    Err("engine-binary-sibling-name-exhausted".into())
+}
+
+fn unused_sibling_path(target: &Path, purpose: &str) -> Result<PathBuf, String> {
+    let parent = target.parent().ok_or("engine-binary-sibling-parent-missing")?;
+    let name = target.file_name().ok_or("engine-binary-sibling-name-missing")?.to_string_lossy();
+    for _ in 0..128 {
+        let sequence = ENGINE_BINARY_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".{name}.{purpose}-{}-{sequence}", std::process::id()));
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(path),
+            Ok(_) => continue,
+            Err(error) => return Err(format!("engine-binary-sibling-observation-failed: {error}")),
+        }
+    }
+    Err("engine-binary-sibling-name-exhausted".into())
+}
+
+fn create_new_sibling_at(path: &Path) -> Result<fs::File, String> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| format!("engine-binary-sibling-create-failed: {error}"))
+}
+
+fn set_fd_owner_mode(file: &fs::File, uid: u32, gid: u32, mode: u32) -> Result<(), String> {
+    if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
+        return Err(format!("engine-binary-fchown-failed: {}", std::io::Error::last_os_error()));
+    }
+    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
+        return Err(format!("engine-binary-fchmod-failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_dir() || before.file_type().is_symlink() {
+        return Err(std::io::Error::other("not-a-directory"));
+    }
+    let directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    let opened = directory.metadata()?;
+    if file_identity(&before) != file_identity(&opened) {
+        return Err(std::io::Error::other("directory-name-changed"));
+    }
+    directory.sync_all()
+}
+
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_at(from, to, libc::RENAME_NOREPLACE)
+}
+
+fn rename_exchange(left: &Path, right: &Path) -> std::io::Result<()> {
+    rename_at(left, right, libc::RENAME_EXCHANGE)
+}
+
+fn rename_at(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    #[cfg(target_os = "linux")]
+    let result = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), flags) };
+    #[cfg(not(target_os = "linux"))]
+    let result = { let _ = (from, to, flags); -1 };
+    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+fn remove_owned_sibling(path: &Path, expected: (u64, u64)) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() && file_identity(&metadata) == expected => {
+            fs::remove_file(path).map_err(|error| error.to_string())
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }

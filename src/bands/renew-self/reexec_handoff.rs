@@ -5,6 +5,77 @@ pub(super) const SELF_UPDATE_REEXEC_RECORD_ENV: &str = "HARMONIA_SELF_UPDATE_REE
 pub(super) const SELF_UPDATE_ROLLBACK_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC_ROLLBACK";
 pub(super) const SELF_UPDATE_REEXEC_GENERATION: u64 = 1;
 const HANDOFF_RECORD: &str = "self-update-reexec.generation-1.json";
+const HANDOFF_V1: &str = "harmonia.engine.self_update_reexec_handoff.v1";
+pub(super) const PRESS_CONTINUATION_ENV: &str = "HARMONIA_SELF_UPDATE_PRESS_CONTINUATION";
+const PRESS_CONTINUATION_FILE: &str = "self-update-press.json";
+
+fn press_continuation_active() -> bool {
+    self_update_reexec_guard_active() && env::var(PRESS_CONTINUATION_ENV).as_deref() == Ok("1")
+}
+
+pub(super) fn prepare_reexec_plan(
+    rollback_plan: &crate::atoms::r#do::replace_process::Plan,
+    handoff_path: &Path,
+) -> Result<crate::atoms::r#do::replace_process::Plan, String> {
+    let digest = crate::command_envelope::with_press_continuation(|press| {
+        crate::atoms::attest::write_press_continuation(&handoff_path.with_file_name(PRESS_CONTINUATION_FILE), press)
+    })?;
+    let mut plan = rollback_plan.clone();
+    plan.receipt_path = handoff_path.with_file_name("replace-process.json");
+    plan.argv = crate::command_envelope::REEXEC_ARGV.map(str::to_owned).to_vec();
+    plan.handoff_env.push((PRESS_CONTINUATION_ENV, "1".into()));
+    plan.handoff_env.push((SELF_UPDATE_ROLLBACK_ENV, rollback_witness(rollback_plan, handoff_path, digest).to_string().into()));
+    plan.handoff_env.push((SELF_UPDATE_REEXEC_RECORD_ENV, handoff_path.as_os_str().to_owned()));
+    Ok(plan)
+}
+
+pub(crate) fn read_press_continuation(args: &[String]) -> Result<crate::command_envelope::PressContinuation, String> {
+    use std::os::unix::fs::MetadataExt;
+    if args != crate::command_envelope::REEXEC_ARGV || !press_continuation_active() {
+        return Err("engine-reexec-continuation-argv-invalid".into());
+    }
+    let record = PathBuf::from(env::var_os(SELF_UPDATE_REEXEC_RECORD_ENV)
+        .ok_or("engine-reexec-handoff-record-missing")?);
+    let parent = record.parent().ok_or("engine-reexec-handoff-path-foreign")?;
+    // Before using the continuation to select a dispatch, bind it to this
+    // process and the already-held press. RenewSelf checks locality against
+    // the effective receipt root under the inherited locks.
+    let witness: RollbackWitness = serde_json::from_str(&env::var(SELF_UPDATE_ROLLBACK_ENV)
+        .map_err(|_| "engine-reexec-rollback-witness-missing")?)
+        .map_err(|_| "engine-reexec-rollback-witness-invalid")?;
+    if witness.pid != std::process::id() || witness.preflight_dir != parent
+        || parent.file_name() != Some(std::ffi::OsStr::new("engine-preflight"))
+        || handoff_preflight_dir(parent, &record)? != parent
+    {
+        return Err("engine-reexec-continuation-path-foreign".into());
+    }
+    read_self_update_reexec_handoff(parent)?.ok_or("engine-reexec-handoff-required")?;
+    let installed = engine_install_bin();
+    if witness.installed != installed || !crate::atoms::ask::nofollow_metadata(&installed)
+        .is_ok_and(|meta| Some((meta.dev(), meta.ino())) == witness.promoted_identity)
+    {
+        return Err("engine-reexec-continuation-witness-mismatch".into());
+    }
+    let path = parent.join(PRESS_CONTINUATION_FILE);
+    let file = crate::atoms::ask::open_read_only_with_flags(&path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .map_err(|error| format!("engine-reexec-continuation-open: {error}"))?;
+    let metadata = file.metadata().map_err(|error| format!("engine-reexec-continuation-stat: {error}"))?;
+    if !metadata.is_file() || metadata.mode() & 0o7777 != 0o600
+        || metadata.uid() != crate::atoms::os::effective_uid()
+    {
+        return Err("engine-reexec-continuation-custody-invalid".into());
+    }
+    // The same generation-zero witness carries both the canonical preflight
+    // directory and the exact cooked press, including its root and scope.
+    let mut bytes = Vec::new();
+    file.take(metadata.len().saturating_add(1)).read_to_end(&mut bytes)
+        .map_err(|error| format!("engine-reexec-continuation-read: {error}"))?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if witness.continuation_sha256.as_deref() != Some(digest.as_str()) {
+        return Err("engine-reexec-continuation-digest-mismatch".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "engine-reexec-continuation-invalid".into())
+}
 pub(super) const SELF_UPDATE_REEXEC_RUNNING_FINGERPRINT_MISSING: &str =
     "harmonia-self-update-reexec-running-fingerprint-missing";
 pub(crate) fn self_update_reexec_guard_active() -> bool {
@@ -68,24 +139,41 @@ pub(super) struct SelfUpdateReexec {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct SelfUpdateReexecHandoff {
     pub(super) schema: String,
-    pub(super) generation: u64,
-    pub(super) from_sha: String,
     pub(super) to_sha: String,
     #[serde(default)]
+    pub(super) generation: u64,
+    #[serde(default)]
+    pub(super) from_sha: String,
+    #[serde(default)]
     pub(super) prior_head: Option<String>,
+    #[serde(default)]
     pub(super) proof_battery_passed: bool,
+    #[serde(default)]
     pub(super) promotion_changed: bool,
+    #[serde(default)]
     pub(super) old_engine_preserved: bool,
+    #[serde(default)]
     pub(super) bootstrap_order: String,
+    #[serde(default)]
     pub(super) pre_sync_source_build: String,
+    #[serde(default)]
     pub(super) backup: SelfUpdateBackupEvidence,
+    #[serde(skip)]
+    closure_proven: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct SelfUpdateBackupEvidence {
     pub(super) backed_up: bool,
     pub(super) path: String,
     pub(super) promotion_stdout: String,
+}
+
+#[derive(Deserialize)]
+struct HandoffIdentity {
+    schema: String,
+    to_sha: String,
 }
 
 pub(super) fn write_self_update_reexec_handoff(
@@ -119,7 +207,8 @@ pub(super) fn write_self_update_reexec_handoff(
     let promotion_stdout = promote.stdout.clone();
     let backup_path = preflight_dir.join("backups/prior-binary");
     let handoff = SelfUpdateReexecHandoff {
-        schema: "harmonia.engine.self_update_reexec_handoff.v1".into(),
+        schema: HANDOFF_V1.into(),
+        closure_proven: false,
         generation: SELF_UPDATE_REEXEC_GENERATION,
         from_sha: from_sha.to_owned(),
         to_sha: to_sha.to_owned(),
@@ -255,16 +344,42 @@ pub(super) fn read_self_update_reexec_handoff(
     if !crate::atoms::ask::nofollow_metadata(&record_path).is_ok_and(|m| m.is_file()) {
         return Err("engine-reexec-handoff-record-not-regular".into());
     }
-    let handoff: SelfUpdateReexecHandoff = serde_json::from_slice(
-        &crate::atoms::ask::bytes(&record_path)
-            .map_err(|error| format!("engine-reexec-handoff-read-failed: {error}"))?,
-    )
-    .map_err(|error| format!("engine-reexec-handoff-parse-failed: {error}"))?;
-    if handoff.schema != "harmonia.engine.self_update_reexec_handoff.v1"
-        || handoff.generation != SELF_UPDATE_REEXEC_GENERATION
+    let record = crate::atoms::attest::convergence_receipts::read_regular_json(&record_path)?
+        .ok_or("engine-reexec-handoff-record-missing")?;
+    let identity: HandoffIdentity = serde_json::from_value(record.clone())
+        .map_err(|_| "engine-reexec-handoff-identity-invalid")?;
+    if !is_lower_hex_sha256(&identity.to_sha) {
+        return Err("engine-reexec-handoff-identity-invalid".into());
+    }
+    if install_bin_fingerprint(&engine_install_bin()).as_deref() != Some(identity.to_sha.as_str())
+        || running_binary_fingerprint().as_deref() != Some(identity.to_sha.as_str())
+    {
+        return Err("engine-reexec-handoff-current-binary-mismatch".into());
+    }
+    let known_schema = identity.schema == HANDOFF_V1;
+    let mut handoff = if known_schema {
+        serde_json::from_value::<SelfUpdateReexecHandoff>(record.clone())
+            .map_err(|_| "engine-reexec-handoff-evidence-invalid")?
+    } else {
+        // The wire layout outside the stable identity kernel is not ours to
+        // interpret for unknown revisions. Never use it for rollback custody.
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| eprintln!("engine-reexec-warning: unrecognized handoff schema; running identity verified, backup retained"));
+        serde_json::from_value(json!({"schema": identity.schema, "to_sha": identity.to_sha}))
+            .map_err(|_| "engine-reexec-handoff-identity-invalid")?
+    };
+    if handoff.prior_head.as_deref().is_some_and(|head| !crate::atoms::git_artifact::is_lower_hex_sha(head)) {
+        handoff.prior_head = None;
+    }
+    if !known_schema || ["generation", "from_sha", "proof_battery_passed", "promotion_changed",
+        "old_engine_preserved", "bootstrap_order", "pre_sync_source_build", "backup"]
+        .iter().any(|key| record.get(key).is_none())
+        || ["backed_up", "path", "promotion_stdout"].iter().any(|key| record["backup"].get(key).is_none())
+    {
+        return Ok(Some(handoff));
+    }
+    if handoff.generation != SELF_UPDATE_REEXEC_GENERATION
         || !is_lower_hex_sha256(&handoff.from_sha)
-        || !is_lower_hex_sha256(&handoff.to_sha)
-        || handoff.prior_head.as_deref().is_some_and(|head| !crate::atoms::git_artifact::is_lower_hex_sha(head))
         || handoff.from_sha == handoff.to_sha
         || !handoff.proof_battery_passed
         || !handoff.promotion_changed
@@ -331,13 +446,7 @@ pub(super) fn read_self_update_reexec_handoff(
     {
         return Err("engine-reexec-replace-receipt-unproven".into());
     }
-    let installed = install_bin_fingerprint(&engine_install_bin());
-    let running = running_binary_fingerprint();
-    if installed.as_deref() != Some(handoff.to_sha.as_str())
-        || running.as_deref() != Some(handoff.to_sha.as_str())
-    {
-        return Err("engine-reexec-handoff-current-binary-mismatch".into());
-    }
+    handoff.closure_proven = true;
     Ok(Some(handoff))
 }
 
@@ -371,6 +480,7 @@ pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path) -> Resul
         return Ok(false);
     }
     let Some(handoff) = read_self_update_reexec_handoff(preflight_dir)? else { return Ok(false); };
+    if !handoff.closure_proven { return Ok(false); }
     let preflight = crate::receipts::sibling_receipt(
         crate::receipts::SiblingReceipt::Preflight, &preflight_dir.join("run.json"),
     );
@@ -445,10 +555,14 @@ pub(super) fn compose_self_update_reexec_receipt(
     };
     receipt["changed"] = json!(true);
     receipt["reexec"] = json!({
-        "from_sha": handoff.from_sha,
+        "from_sha": is_lower_hex_sha256(&handoff.from_sha).then_some(&handoff.from_sha),
         "to_sha": handoff.to_sha,
         "generation": SELF_UPDATE_REEXEC_GENERATION
     });
+    if !handoff.closure_proven {
+        receipt["reexec"]["handoff_evidence"] = json!("identity-only");
+        return crate::receipts::write_sibling_receipt(&path, &receipt, crate::receipts::SiblingReceipt::Preflight);
+    }
     receipt["successor_promoted_only_after"] = json!("explain+validate-ladder+plan-run");
     receipt["presses_per_engine_change"] = json!(1);
     receipt["old_engine_preserved"] = json!(handoff.old_engine_preserved);
@@ -465,8 +579,7 @@ pub(super) fn compose_self_update_reexec_receipt(
 pub(super) fn rollback_process_plan(
     installed: &Path,
     receipt_path: &Path,
-    bytes: Option<Vec<u8>>,
-    mode: Option<u32>,
+    rollback: Option<crate::place_file::BinaryPreimage>,
 ) -> crate::atoms::r#do::replace_process::Plan {
     crate::atoms::r#do::replace_process::Plan {
         successor: installed.to_path_buf(),
@@ -474,8 +587,7 @@ pub(super) fn rollback_process_plan(
         guard_name: SELF_UPDATE_REEXEC_ENV.into(),
         guard_value: "1".into(),
         receipt_path: receipt_path.to_path_buf(),
-        rollback_bytes: bytes,
-        rollback_mode: mode,
+        rollback,
         promoted_identity: None,
         handoff_env: Vec::new(),
     }
@@ -488,18 +600,21 @@ struct RollbackWitness {
     promoted_identity: Option<(u64, u64)>,
     prior_sha256: Option<String>,
     prior_mode: Option<u32>,
+    #[serde(default)]
+    continuation_sha256: Option<String>,
 }
 
 // Bound to the generation-zero preimage, not to the running digest (which
 // can differ from what was installed) or a receipt that generation one rejects.
-pub(super) fn rollback_witness(plan: &crate::atoms::r#do::replace_process::Plan, handoff_path: &Path) -> Value {
+fn rollback_witness(plan: &crate::atoms::r#do::replace_process::Plan, handoff_path: &Path, digest: String) -> Value {
     json!(RollbackWitness {
         pid: std::process::id(),
         preflight_dir: handoff_path.parent().unwrap_or(Path::new("")).to_path_buf(),
         installed: plan.successor.clone(),
         promoted_identity: plan.promoted_identity,
-        prior_sha256: plan.rollback_bytes.as_deref().map(|bytes| format!("{:x}", Sha256::digest(bytes))),
-        prior_mode: plan.rollback_mode,
+        prior_sha256: plan.rollback.as_ref().map(|prior| prior.sha256.clone()),
+        prior_mode: plan.rollback.as_ref().map(|prior| prior.mode),
+        continuation_sha256: Some(digest),
     })
 }
 
@@ -530,7 +645,7 @@ fn legacy_rollback_witness(preflight_dir: &Path, installed: &Path) -> Result<Rol
     Ok(RollbackWitness {
         pid: std::process::id(), preflight_dir: first, installed: installed.to_owned(),
         promoted_identity: Some((replace.successor_dev, replace.successor_ino)),
-        prior_sha256: Some(handoff.from_sha), prior_mode: None,
+        prior_sha256: Some(handoff.from_sha), prior_mode: None, continuation_sha256: None,
     })
 }
 
@@ -558,19 +673,15 @@ fn restore_generation_one(
         return Err("engine-reexec-prior-binary-backups-directory-invalid".into());
     }
     let backup = backups.join("prior-binary");
-    let mut file = crate::atoms::ask::open_read_only_with_flags(&backup, libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .map_err(|error| format!("engine-reexec-prior-binary-open-failed: {error}"))?;
-    let metadata = file.metadata().map_err(|error| format!("engine-reexec-prior-binary-stat-failed: {error}"))?;
+    let metadata = crate::atoms::ask::nofollow_metadata(&backup)
+        .map_err(|error| format!("engine-reexec-prior-binary-stat-failed: {error}"))?;
     if !metadata.is_file() {
         return Err("engine-reexec-prior-binary-not-regular".into());
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|error| format!("engine-reexec-prior-binary-read-failed: {error}"))?;
-    if format!("{:x}", Sha256::digest(&bytes)) != prior_sha {
-        return Err("engine-reexec-prior-binary-digest-mismatch".into());
-    }
     let mode = witness.prior_mode.unwrap_or_else(|| metadata.mode()) & 0o7777;
-    let mut plan = rollback_process_plan(&installed, &first.join("replace-process.json"), Some(bytes), Some(mode));
+    let mut plan = rollback_process_plan(&installed, &first.join("replace-process.json"), Some(crate::place_file::BinaryPreimage {
+        path: backup, sha256: prior_sha.to_owned(), mode,
+    }));
     plan.promoted_identity = witness.promoted_identity;
     crate::tools::files::internal_rollback_installed(&plan, invocation)?;
     if install_bin_fingerprint(&installed).as_deref() != Some(prior_sha)
@@ -615,7 +726,11 @@ pub(super) fn rollback_after_install(
     preflight_dir: &Path,
     signal: &str,
 ) -> InstallRollbackReport {
-    let rollback = crate::tools::files::internal_rollback_installed(plan, invocation);
+    let rollback = if plan.promoted_identity.is_some() {
+        crate::tools::files::internal_rollback_installed(plan, invocation)
+    } else {
+        Ok(()) // No replacement was committed; there is nothing to restore.
+    };
     let preserved = rollback.is_ok();
     let mut reported = match rollback {
         Ok(()) => signal.to_string(),

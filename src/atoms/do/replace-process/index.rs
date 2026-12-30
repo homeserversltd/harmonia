@@ -12,8 +12,7 @@ pub(crate) struct Plan {
     pub guard_name: String,
     pub guard_value: String,
     pub receipt_path: PathBuf,
-    pub rollback_bytes: Option<Vec<u8>>,
-    pub rollback_mode: Option<u32>,
+    pub rollback: Option<crate::place_file::BinaryPreimage>,
     pub promoted_identity: Option<(u64, u64)>,
     pub handoff_env: Vec<(&'static str, std::ffi::OsString)>,
 }
@@ -164,14 +163,11 @@ pub(crate) fn rollback_installed(p: &Plan, authorization: &crate::atoms::compari
     if metadata.file_type().is_symlink() || !metadata.is_file() || (metadata.dev(), metadata.ino()) != expected {
         return Err("replace-process-rollback-incomplete: foreign-image refused".into());
     }
-    if let Some(bytes) = &p.rollback_bytes {
-        p.successor.parent().ok_or("replace-process-rollback-parent")?;
-        crate::atoms::r#do::write_file::atomic_write_bytes_with_ownership(
-            authorization, invocation, &p.successor, bytes, Some(p.rollback_mode.unwrap_or(0o644)),
-            Some(metadata.uid()), Some(metadata.gid()),
-        )
-    } else {
-        crate::atoms::r#do::remove_file::remove_file(authorization, invocation, &p.successor)
-            .map_err(|error| format!("replace-process-rollback-remove-failed: {error}"))
-    }
+    crate::place_file::restore_engine_binary(
+        authorization,
+        invocation,
+        &p.successor,
+        expected,
+        p.rollback.as_ref(),
+    )
 }

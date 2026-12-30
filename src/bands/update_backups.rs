@@ -7,10 +7,13 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}};
 use std::path::{Path, PathBuf};
 
-use crate::atoms::attest::{convergence_receipts::read_regular_json, engine_at_unlink};
+use crate::atoms::attest::{
+    convergence_receipts::{is_latest_convergence_slot, read_regular_json},
+    engine_at_unlink,
+};
 
 pub(super) fn retire_after_close(receipt_dir: &Path, clean_close: Option<&serde_json::Value>) -> Result<(), String> {
-    if receipt_dir.file_name() != Some(OsStr::new("update-latest"))
+    if !is_latest_convergence_slot(receipt_dir)
         || !clean_close.is_some_and(|receipt| {
             crate::receipts::is_current_run_receipt(receipt)
                 && receipt["ok"].as_bool() == Some(true)
