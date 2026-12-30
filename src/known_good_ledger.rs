@@ -108,62 +108,6 @@ fn default_stamp_signal() -> String {
     "none".into()
 }
 
-fn committed_transaction_evidence(
-    receipt_boundary: &Path,
-) -> (
-    Option<String>,
-    String,
-    Option<String>,
-    Option<String>,
-    String,
-) {
-    let carried = crate::receipts::update_set_for_boundary(receipt_boundary);
-    let mut directory = Some(receipt_boundary);
-    while let Some(dir) = directory {
-        let path = dir.join("update-set.json");
-        let value = carried.clone().or_else(|| crate::atoms::ask::bytes(&path).ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()));
-        if let Some(value) = value {
-                let sha = value.get("syzygy_sha").and_then(|v| v.as_str()).map(str::to_owned);
-                let signal = value
-                    .get("syzygy_signal")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(if sha.is_some() { "none" } else { "syzygy-sha-unresolved" })
-                    .to_owned();
-                let stamp_verdict = value
-                    .get("stamp_verdict")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned);
-                let stamp_sha = value
-                    .get("stamp_sha")
-                    .and_then(|value| value.as_str())
-                    .filter(|sha| valid_lower_hex(sha, 64))
-                    .map(str::to_owned);
-                let stamp_signal = value
-                    .get("stamp_signal")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(default_stamp_signal);
-                return (sha, signal, stamp_verdict, stamp_sha, stamp_signal);
-        }
-        directory = dir.parent();
-    }
-    (
-        None,
-        "syzygy-transaction-receipt-unresolved".into(),
-        None,
-        None,
-        default_stamp_signal(),
-    )
-}
-
-fn valid_lower_hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
 fn valid_surface(surface: &str) -> bool {
     !surface.is_empty()
         && surface.len() <= 200
@@ -228,8 +172,6 @@ pub(crate) fn prove_installed_state(
     }
     crate::atoms::attest::ensure_engine_dir(receipt_boundary).map_err(|e| e.to_string())?;
     let proof_time_unix_ms = now_ms();
-    let (syzygy_sha, syzygy_signal, stamp_verdict, stamp_sha, stamp_signal) =
-        committed_transaction_evidence(receipt_boundary);
     let reference = installed_path.to_string_lossy().into_owned();
     let aggregate = AggregateProofReceipt {
         schema: "harmonia.known_good.aggregate_proof.v1".into(),
@@ -253,11 +195,11 @@ pub(crate) fn prove_installed_state(
         surface: surface.into(),
         installed_path: reference,
         installed_sha: observed_sha,
-        syzygy_sha,
-        syzygy_signal,
-        stamp_verdict,
-        stamp_sha,
-        stamp_signal,
+        syzygy_sha: None,
+        syzygy_signal: "none".into(),
+        stamp_verdict: None,
+        stamp_sha: None,
+        stamp_signal: "none".into(),
         installed_version: installed_version.map(str::to_owned),
         proof_time_unix_ms,
         proof_battery,
@@ -522,8 +464,6 @@ pub(crate) fn prepare_pointer_move(
             }));
         }
         let same_proof = tail.installed_sha == proof.installed_sha
-            && tail.syzygy_sha == proof.syzygy_sha
-            && tail.syzygy_signal == proof.syzygy_signal
             && tail.installed_version == proof.installed_version
             && tail.proof_battery == proof.proof_battery
             && tail.aggregate_receipt_ref == proof.aggregate_receipt_ref;

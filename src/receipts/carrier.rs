@@ -65,14 +65,6 @@ pub(crate) fn sibling_receipt(kind: SiblingReceipt, path: &Path) -> Option<serde
     })
 }
 
-pub(crate) fn update_set_for_boundary(boundary: &Path) -> Option<serde_json::Value> {
-    active_receipt().and_then(|carrier| {
-        let carrier = carrier.borrow();
-        let parent = carrier.sibling_paths.get(&SiblingReceipt::UpdateSet)?.parent()?;
-        boundary.starts_with(parent).then(|| carrier.update_set_receipt.clone()).flatten()
-    })
-}
-
 pub(crate) fn write_sibling_receipt(path: &Path, value: &serde_json::Value, kind: SiblingReceipt) -> Result<(), String> {
     let stamped = crate::atoms::attest::write_json_atomic_stamped(path, value)?;
     if let Some(carrier) = active_receipt() {
