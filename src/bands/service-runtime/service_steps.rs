@@ -69,8 +69,7 @@ pub(crate) fn execute_routine_child(
         .ok_or_else(|| format!("routine-tool-no-permutation-{tool}"))?;
     crate::atoms::attest::prepare_receipt_parent(receipt_dir)?;
     let staff_socket = args.get("staff_socket").and_then(Value::as_bool) == Some(true);
-    let staff_socket_proof = manifest.id == "caduceus"
-        && args.get("staff_socket_health_proof").and_then(Value::as_bool) == Some(true);
+    let staff_socket_proof = args.get("staff_socket_health_proof").and_then(Value::as_bool) == Some(true);
     let caduceus_active = staff_socket_proof && tool == "systemd" && permutation.name == "is-active-probe";
     if (tool == "check-health" && staff_socket) || caduceus_active {
         let restarted = args.get("restart_changed").and_then(Value::as_bool)
