@@ -56,7 +56,6 @@
     "home": "The module root is derived as <profile-index-parent>/modules; source and policy defaults are resolved by the projection helpers."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs"
     ]

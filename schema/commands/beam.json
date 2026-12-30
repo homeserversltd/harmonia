@@ -82,7 +82,6 @@
     "home": "The default lock is the embedded locks/beam.json; the default door is derived from the declared Caduceus base URL."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs",
       "src/bands/compare/index.rs:392-413",

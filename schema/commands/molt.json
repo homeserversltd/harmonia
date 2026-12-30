@@ -119,7 +119,6 @@
     "home": "Default source root is /opt/harmonia/source; output is caller-selected; receipt root defaults to <out>/receipts; subscription defaults to /var/lib/harmonia/subscription.json."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs",
       "src/bands/stage-profile/molt/index.rs:16-30",

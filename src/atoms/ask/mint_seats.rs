@@ -195,9 +195,18 @@ impl Seat {
                         .get("fields")
                         .and_then(Value::as_object)
                         .and_then(|fields| fields.get(name))
-                        .and_then(|field| field.get("nullable"))
-                        .and_then(Value::as_bool)
-                        != Some(true),
+                        .is_none_or(|field| {
+                            let allows_null = field.get("nullable").and_then(Value::as_bool)
+                                == Some(true)
+                                || match field.get("type") {
+                                    Some(Value::String(kind)) => kind == "null",
+                                    Some(Value::Array(kinds)) => {
+                                        kinds.iter().any(|kind| kind.as_str() == Some("null"))
+                                    }
+                                    _ => false,
+                                };
+                            !allows_null
+                        }),
                     Some(_) => false,
                 };
                 if missing {

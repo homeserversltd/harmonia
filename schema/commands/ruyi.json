@@ -177,7 +177,6 @@
     "home": "Ruyi state defaults to /etc/appliance/ruyi.json; receipt root defaults to /var/lib/harmonia/receipts/ruyi-staff-start, with HARMONIA_RUYI_PATH and HARMONIA_RECEIPTS_ROOT overrides in test/facade builds."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs",
       "src/atoms/ask/ruyi.rs:19-21",

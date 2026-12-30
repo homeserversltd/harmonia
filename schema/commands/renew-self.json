@@ -113,7 +113,6 @@
     "home": "Receipt root is caller-selected; source root defaults to /var/lib/harmonia/engine-source and installed executable to /usr/local/bin/harmonia (test/facade overrides exist)."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs",
       "src/bands/renew-self/index.rs:13-25",

@@ -49,7 +49,6 @@
     "home": "The inventory comes from the compiled tools registry and declaration catalog, not a profile-selected target."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs"
     ]

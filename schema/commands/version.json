@@ -51,7 +51,6 @@
     "home": "The caller receives the build identity on stdout; no persistent receipt is written."
   },
   "source": {
-    "revision": "5293c7ee7540190f88a9c92e441d96537270a4f4",
     "references": ["src/lib.rs", "src/command_envelope.rs"]
   }
 }

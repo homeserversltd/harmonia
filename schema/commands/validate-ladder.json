@@ -68,7 +68,6 @@
     "home": "The supplied manifest controls the module; an optional profile index is used only as loading context."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs",
       "src/tools/ladder.rs:165-234",

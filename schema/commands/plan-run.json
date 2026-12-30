@@ -79,7 +79,6 @@
     "home": "Module root is <profile-index-parent>/modules; default receipt root is target/harmonia-receipts."
   },
   "source": {
-    "revision": "81de123209d45824d7fb478e1e1d63b8c434249f",
     "references": [
       "src/lib.rs",
       "src/receipts.rs:799-929"
