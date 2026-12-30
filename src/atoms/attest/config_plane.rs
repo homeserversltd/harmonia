@@ -17,6 +17,7 @@ pub(crate) enum ConfigPlaneDisposition {
     InteractableConverged,
     OwnerKept,
     RefusedUnrecognized,
+    AncestorUnnamed,
     InteractableExempt,
 }
 

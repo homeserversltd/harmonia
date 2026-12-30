@@ -125,6 +125,8 @@ fn config_plane_witness(
         crate::atoms::attest::ConfigPlaneDisposition::InteractableExempt
     } else if recognition.is_some_and(|record| record.config_state == "refused-unrecognized") {
         crate::atoms::attest::ConfigPlaneDisposition::RefusedUnrecognized
+    } else if recognition.is_some_and(|record| record.config_state == "ancestor-unnamed") {
+        crate::atoms::attest::ConfigPlaneDisposition::AncestorUnnamed
     } else if recognition.is_some_and(|record| record.config_state == "interactable") {
         crate::atoms::attest::ConfigPlaneDisposition::InteractableOffered
     } else if recognition.is_some_and(|record| record.config_state == "owner-kept") {
