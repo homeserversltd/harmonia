@@ -1,4 +1,4 @@
-//! Retirement of binary preimages from the fixed update receipt, not rollback shadows.
+//! Retirement of binary preimages from the fixed update receipts, not rollback shadows.
 
 use std::ffi::{CString, OsStr};
 use std::fs::{self, File, OpenOptions};
@@ -8,7 +8,8 @@ use std::os::unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}};
 use std::path::{Path, PathBuf};
 
 use crate::atoms::attest::{
-    convergence_receipts::{is_latest_convergence_slot, read_regular_json},
+    convergence_receipts::{is_latest_convergence_slot, read_regular_json, HOME_CONSOLE_UPDATE_RECEIPT_LATEST,
+        HOME_SERVER_UPDATE_RECEIPT_LATEST, HOMETV_UPDATE_RECEIPT_LATEST, UPDATE_RECEIPT_LATEST},
     engine_at_unlink,
 };
 
@@ -26,20 +27,49 @@ pub(super) fn retire_after_close(receipt_dir: &Path, clean_close: Option<&serde_
     if crate::ledger::rollback_read()?.is_some() {
         return Ok(());
     }
+    if !retire_slot(receipt_dir, true)? || crate::bands::renew_self::self_update_reexec_guard_active() {
+        return Ok(());
+    }
+    // The apply holds the engine lock and the current receipt lock. A sibling
+    // may still be in use by a reporting press; never block on its lock or
+    // use the current slot's handoff as evidence for it.
+    let mut first_error = None;
+    for sibling in [UPDATE_RECEIPT_LATEST, HOME_SERVER_UPDATE_RECEIPT_LATEST,
+        HOME_CONSOLE_UPDATE_RECEIPT_LATEST, HOMETV_UPDATE_RECEIPT_LATEST].map(Path::new)
+    {
+        if sibling != receipt_dir {
+            if let Err(error) = retire_slot(sibling, false) {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+fn retire_slot(receipt_dir: &Path, current: bool) -> Result<bool, String> {
     let io_error = |error: io::Error| format!("{}: {error}", receipt_dir.display());
-    if fs::canonicalize(receipt_dir).map_err(io_error)? != std::path::absolute(receipt_dir).map_err(io_error)? {
+    let canonical = match fs::canonicalize(receipt_dir) {
+        Ok(path) => path,
+        Err(error) if !current && error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(io_error(error)),
+    };
+    if canonical != receipt_dir {
         return Err("update receipt directory is not canonical".into());
     }
     let root = OpenOptions::new().read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(receipt_dir).map_err(io_error)?;
+    if !current && unsafe { libc::flock(root.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == ErrorKind::WouldBlock { Ok(false) } else { Err(io_error(error)) };
+    }
     let preflight_path = receipt_dir.join("engine-preflight");
     let preflight = child_dir(&root, OsStr::new("engine-preflight")).map_err(io_error)?;
     if read_regular_json(&preflight_path.join("run.json"))?
         .is_some_and(|receipt| receipt["old_engine_preserved"].as_bool() == Some(false))
-        || !crate::bands::renew_self::close_handoff_for_backup_retirement(&preflight_path)?
+        || !crate::bands::renew_self::close_handoff_for_backup_retirement(&preflight_path, !current)?
     {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(preflight) = preflight {
         retire_in(&preflight, &preflight_path).map_err(io_error)?;
@@ -56,7 +86,7 @@ pub(super) fn retire_after_close(receipt_dir: &Path, clean_close: Option<&serde_
             }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn fd_path(dir: &File) -> PathBuf {
@@ -83,10 +113,8 @@ fn retire_in(parent: &File, path: &Path) -> io::Result<()> {
     for entry in fs::read_dir(&held_path)? {
         let leaf = entry?.file_name();
         let bytes = leaf.as_bytes();
-        let digest_suffix = bytes.strip_prefix(b"prior-binary.").is_some_and(|suffix| {
-            suffix.len() == 12 && suffix.iter().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-        });
-        if bytes != b"prior-binary" && bytes != b"prior-staged-binary" && !digest_suffix {
+        let has_suffix = bytes.strip_prefix(b"prior-binary.").is_some_and(|suffix| !suffix.is_empty());
+        if bytes != b"prior-binary" && bytes != b"prior-staged-binary" && !has_suffix {
             continue;
         }
         match fs::symlink_metadata(held_path.join(&leaf)) {

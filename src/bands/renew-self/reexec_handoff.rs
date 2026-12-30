@@ -6,6 +6,7 @@ pub(super) const SELF_UPDATE_ROLLBACK_ENV: &str = "HARMONIA_SELF_UPDATE_REEXEC_R
 pub(super) const SELF_UPDATE_REEXEC_GENERATION: u64 = 1;
 const HANDOFF_RECORD: &str = "self-update-reexec.generation-1.json";
 const HANDOFF_V1: &str = "harmonia.engine.self_update_reexec_handoff.v1";
+const PRIOR_BINARY: &str = "prior-binary";
 pub(super) const PRESS_CONTINUATION_ENV: &str = "HARMONIA_SELF_UPDATE_PRESS_CONTINUATION";
 const PRESS_CONTINUATION_FILE: &str = "self-update-press.json";
 
@@ -165,9 +166,14 @@ pub(super) struct SelfUpdateBackupEvidence {
 
 fn backup_path_matches(preflight_dir: &Path, path: &Path, prior_sha256: Option<&str>) -> bool {
     let backups = preflight_dir.join("backups");
-    path.as_os_str() == backups.join("prior-binary").as_os_str() || prior_sha256
+    path.as_os_str() == backups.join(PRIOR_BINARY).as_os_str() || prior_sha256
         .filter(|sha| is_lower_hex_sha256(sha))
         .is_some_and(|sha| path.as_os_str() == backups.join(format!("prior-binary.{}", &sha[..12])).as_os_str())
+}
+
+fn backup_name_matches(name: &str, prior_sha256: &str) -> bool {
+    name == PRIOR_BINARY || (is_lower_hex_sha256(prior_sha256)
+        && name.strip_prefix("prior-binary.") == Some(&prior_sha256[..12]))
 }
 
 #[derive(Deserialize)]
@@ -461,7 +467,7 @@ pub(super) fn read_self_update_reexec_handoff(
 /// Called after the rolling press and its receipt marker close, under the press locks.
 /// A later clean press can close an interrupted handoff only when the running
 /// and installed binaries independently identify its promoted successor.
-pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path) -> Result<bool, String> {
+pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path, needs_handoff: bool) -> Result<bool, String> {
     use crate::atoms::attest::convergence_receipts::read_regular_json;
 
     let path = preflight_dir.join(HANDOFF_RECORD);
@@ -475,7 +481,8 @@ pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path) -> Resul
             return Ok(false);
         }
         let Some(mut record) = record else {
-            return Ok(read_regular_json(&preflight_dir.join("replace-process.json"))?.is_none());
+            // A sibling did not take part in this press; it needs its own evidence.
+            return Ok(!needs_handoff && read_regular_json(&preflight_dir.join("replace-process.json"))?.is_none());
         };
         let to_sha = record["to_sha"].as_str().filter(|sha| is_lower_hex_sha256(sha));
         if record["schema"].as_str() != Some(HANDOFF_V1)
@@ -486,9 +493,15 @@ pub(crate) fn close_handoff_for_backup_retirement(preflight_dir: &Path) -> Resul
         {
             return Ok(false);
         }
-        // retire_after_close already proved the current run converged and has
-        // no unresolved rollback while holding the press locks.
+        // The caller proved convergence and holds the press locks.
+        // Do not treat identity as authority for a foreign
+        // preimage, or write a closure marker while recovery is outstanding.
         if record["whole_press_closed"].as_bool() != Some(true) {
+            if !record["backup"]["path"].as_str().is_some_and(|backup| {
+                backup_path_matches(preflight_dir, Path::new(backup), record["backup"]["prior_sha256"].as_str())
+            }) || crate::ledger::rollback_read()?.is_some() {
+                return Ok(false);
+            }
             record["whole_press_closed"] = json!(true);
             crate::atoms::attest::write_json_atomic(&path, &record)?;
         }
@@ -623,6 +636,9 @@ struct RollbackWitness {
     prior_sha256: Option<String>,
     prior_mode: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    prior_backup_name: Option<String>,
+    // The previous reader used the full path; keep it during binary handoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     prior_path: Option<PathBuf>,
     #[serde(default)]
     continuation_sha256: Option<String>,
@@ -638,6 +654,7 @@ fn rollback_witness(plan: &crate::atoms::r#do::replace_process::Plan, handoff_pa
         promoted_identity: plan.promoted_identity,
         prior_sha256: plan.rollback.as_ref().map(|prior| prior.sha256.clone()),
         prior_mode: plan.rollback.as_ref().map(|prior| prior.mode),
+        prior_backup_name: plan.rollback.as_ref().and_then(|prior| prior.path.file_name()?.to_str()).map(str::to_owned),
         prior_path: plan.rollback.as_ref().map(|prior| prior.path.clone()),
         continuation_sha256: Some(digest),
     })
@@ -679,7 +696,8 @@ fn legacy_rollback_witness(preflight_dir: &Path, installed: &Path) -> Result<Rol
     Ok(RollbackWitness {
         pid: std::process::id(), preflight_dir: first, installed: installed.to_owned(),
         promoted_identity: Some((replace.successor_dev, replace.successor_ino)),
-        prior_sha256: Some(prior_sha256), prior_mode: None, prior_path: Some(prior_path), continuation_sha256: None,
+        prior_sha256: Some(prior_sha256), prior_mode: None, prior_backup_name: None,
+        prior_path: Some(prior_path), continuation_sha256: None,
     })
 }
 
@@ -706,10 +724,19 @@ fn restore_generation_one(
     if !crate::atoms::ask::nofollow_metadata(&backups).is_ok_and(|metadata| metadata.is_dir()) {
         return Err("engine-reexec-prior-binary-backups-directory-invalid".into());
     }
-    let backup = witness.prior_path.unwrap_or_else(|| backups.join("prior-binary"));
-    if !backup_path_matches(&first, &backup, Some(prior_sha)) {
-        return Err("engine-reexec-rollback-witness-foreign".into());
-    }
+    let foreign = "engine-reexec-rollback-witness-foreign";
+    let backup = match (witness.prior_backup_name.as_deref(), witness.prior_path) {
+        (Some(name), legacy_path) if backup_name_matches(name, prior_sha) => {
+            let backup = backups.join(name);
+            if legacy_path.is_some_and(|path| path.as_os_str() != backup.as_os_str()) {
+                return Err(foreign.into());
+            }
+            backup
+        }
+        (None, Some(path)) if backup_path_matches(&first, &path, Some(prior_sha)) => path,
+        (None, None) => backups.join(PRIOR_BINARY),
+        _ => return Err(foreign.into()),
+    };
     let metadata = crate::atoms::ask::nofollow_metadata(&backup)
         .map_err(|error| format!("engine-reexec-prior-binary-stat-failed: {error}"))?;
     if !metadata.is_file() {
