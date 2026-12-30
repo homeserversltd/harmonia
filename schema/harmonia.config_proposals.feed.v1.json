@@ -38,7 +38,6 @@
     "interactables",
     "receipts"
   ],
-  "optional": [],
   "types": {
     "Item": {
       "fields": {
@@ -178,6 +177,10 @@
           ]
         },
         "evidence": {
+          "type": [
+            "object",
+            "null"
+          ],
           "one_of": [
             {
               "type_ref": "RuyiBumpEvidence"
@@ -194,8 +197,7 @@
             {
               "type_ref": "HermesAppearanceEvidence"
             }
-          ],
-          "nullable": true
+          ]
         }
       },
       "required": [
@@ -207,27 +209,6 @@
         "refreshed_at",
         "has_run",
         "script"
-      ],
-      "optional": [
-        "description",
-        "target_path",
-        "reference_source_path",
-        "diff",
-        "drift",
-        "available_at",
-        "reference_changed_at",
-        "mode",
-        "owner",
-        "group",
-        "source_sha",
-        "target_sha",
-        "commits_behind",
-        "live_sha",
-        "reference_sha",
-        "recognition_score",
-        "show_only_if",
-        "completion_check",
-        "evidence"
       ]
     },
     "Drift": {
@@ -241,12 +222,7 @@
         "ownership": {
           "type": "boolean"
         }
-      },
-      "optional": [
-        "content",
-        "mode",
-        "ownership"
-      ]
+      }
     },
     "SeatTriplet": {
       "fields": {
@@ -268,12 +244,7 @@
             "null"
           ]
         }
-      },
-      "optional": [
-        "caduceus",
-        "sbin",
-        "face"
-      ]
+      }
     },
     "TermTriplet": {
       "fields": {
@@ -301,12 +272,7 @@
             "unknown"
           ]
         }
-      },
-      "optional": [
-        "caduceus",
-        "sbin",
-        "face"
-      ]
+      }
     },
     "RuyiBumpEvidence": {
       "fields": {
@@ -387,8 +353,7 @@
           ]
         },
         "perspective_path": {
-          "type": "string",
-          "const": "/etc/appliance/ruyi.json"
+          "type": "string"
         },
         "perspective_file_exists": {
           "type": "boolean",
@@ -469,15 +434,13 @@
           "type": [
             "string",
             "null"
-          ],
-          "nullable": true
+          ]
         },
         "skin_sha256": {
           "type": [
             "string",
             "null"
-          ],
-          "nullable": true
+          ]
         }
       },
       "required": [

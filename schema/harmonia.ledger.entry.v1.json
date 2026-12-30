@@ -108,12 +108,5 @@
     "first_missing_signal",
     "recorded_at"
   ],
-  "optional": [
-    "receipt_ref",
-    "ledger_sequence",
-    "profile_identity",
-    "step",
-    "error"
-  ],
   "canonical_bytes": "UTF-8 JSON, two-space indentation and one trailing LF. GET schema serves these exact file bytes."
 }

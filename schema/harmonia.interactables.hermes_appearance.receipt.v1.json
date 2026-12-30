@@ -57,9 +57,6 @@
     "skin_sha256",
     "homes"
   ],
-  "optional": [
-    "first_missing_signal"
-  ],
   "types": {
     "HermesAppearanceHomeReceipt": {
       "fields": {
@@ -76,15 +73,13 @@
           "type": [
             "string",
             "null"
-          ],
-          "nullable": true
+          ]
         },
         "after_skin": {
           "type": [
             "string",
             "null"
-          ],
-          "nullable": true
+          ]
         },
         "first_missing_signal": {
           "type": "string"
@@ -96,9 +91,6 @@
         "changed",
         "before_skin",
         "after_skin"
-      ],
-      "optional": [
-        "first_missing_signal"
       ]
     }
   },

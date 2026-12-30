@@ -46,10 +46,5 @@
     "mac",
     "at"
   ],
-  "optional": [
-    "hostname",
-    "seat_reply",
-    "first_missing_signal"
-  ],
   "canonical_bytes": "UTF-8 JSON, two-space indentation and one trailing LF. GET schema serves these exact file bytes."
 }

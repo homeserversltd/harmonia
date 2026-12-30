@@ -172,23 +172,5 @@
     "step_id",
     "authority"
   ],
-  "optional": [
-    "source_policy",
-    "mutation",
-    "network_access",
-    "certificate_path",
-    "certificate_schema",
-    "requested_ref",
-    "blessed_ref",
-    "ordered_candidate_identities",
-    "credential_selectors",
-    "blocker",
-    "resolution",
-    "authority_ref",
-    "resolved_revision",
-    "digest",
-    "mode",
-    "followed"
-  ],
   "canonical_bytes": "UTF-8 JSON, two-space indentation and one trailing LF. GET schema serves these exact file bytes."
 }

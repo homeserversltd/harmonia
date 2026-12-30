@@ -17,16 +17,6 @@
         "interactable"
       ]
     },
-    "onFailure": {
-      "enum": [
-        "stop",
-        "continue-optional"
-      ]
-    },
-    "opaqueMap": {
-      "type": "object",
-      "additionalProperties": true
-    },
     "stringArray": {
       "anyOf": [
         {
@@ -92,30 +82,6 @@
         "first_missing_signal",
         "name",
         "schema"
-      ]
-    },
-    "directory": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "path": {
-          "type": "string"
-        },
-        "owner": {
-          "type": "string"
-        },
-        "group": {
-          "type": "string"
-        },
-        "mode": {
-          "type": "integer"
-        }
-      },
-      "required": [
-        "path",
-        "owner",
-        "group",
-        "mode"
       ]
     },
     "profileSource": {
@@ -191,10 +157,6 @@
         "path",
         "content"
       ]
-    },
-    "expectedUnitProperties": {
-      "type": "object",
-      "additionalProperties": true
     },
     "routineChild": {
       "type": "object",

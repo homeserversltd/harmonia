@@ -102,17 +102,6 @@
     "members",
     "syzygy_signal"
   ],
-  "optional": [
-    "profile",
-    "member_flags",
-    "syzygy_sha",
-    "set_verdict",
-    "transaction_state",
-    "restored_paths",
-    "rollback_errors",
-    "failed_step",
-    "wukong_staff_member_sources"
-  ],
   "types": {
     "Member": {
       "fields": {

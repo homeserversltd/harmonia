@@ -28,9 +28,12 @@
       ]
     },
     "self": {
+      "type": [
+        "object",
+        "null"
+      ],
       "schema_ref": "caduceus.ruyi.v1",
       "form": "row",
-      "nullable": true,
       "description": "Null in pre-declaration"
     },
     "roster_count": {
@@ -74,11 +77,6 @@
     "roster_count",
     "roster",
     "first_missing_signal"
-  ],
-  "optional": [
-    "held_back_by",
-    "event",
-    "staff_start_wait_ms"
   ],
   "canonical_bytes": "UTF-8 JSON, two-space indentation and one trailing LF. GET schema serves these exact file bytes."
 }
