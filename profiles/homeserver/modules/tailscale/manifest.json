@@ -25,6 +25,16 @@
         "receipt_name": "tailscale-product-config"
       },
       "on_failure": "stop"
+    },
+    {
+      "step_id": "tailscale-service-restart",
+      "tool": "systemd",
+      "permutation": "restart",
+      "args": {
+        "service": "tailscaled.service",
+        "timeout_secs": 30
+      },
+      "on_failure": "stop"
     }
   ]
 }

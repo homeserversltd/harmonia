@@ -35,6 +35,28 @@
         "timeout_secs": 30
       },
       "on_failure": "stop"
+    },
+    {
+      "step_id": "filebrowser-nginx-config-valid",
+      "tool": "command",
+      "permutation": "act",
+      "args": {
+        "program": "/usr/sbin/nginx",
+        "args": ["-t"],
+        "timeout_secs": 30,
+        "observation": {"kind": "module_changed_before_step"}
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "filebrowser-nginx-service-reload",
+      "tool": "systemd",
+      "permutation": "reload",
+      "args": {
+        "service": "nginx.service",
+        "timeout_secs": 30
+      },
+      "on_failure": "stop"
     }
   ]
 }

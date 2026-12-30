@@ -14,6 +14,28 @@
   "files_root": "files_root",
   "ladder": [
     {"step_id": "cinny-managed-files", "tool": "files", "permutation": "managed-files", "args": {}},
-    {"step_id": "cinny-hestia-config", "tool": "files", "permutation": "converge", "args": {"source_root": "hestia_root", "target_root": "/", "files": ["etc/nginx/conf.d/agathodaimon-agora-home-arpa.conf", "etc/nginx/conf.d/agora-chat-redirect.conf"], "backup_existing": true, "owner": "root", "group": "root", "receipt_name": "cinny-hestia-config"}, "on_failure": "stop"}
+    {"step_id": "cinny-hestia-config", "tool": "files", "permutation": "converge", "args": {"source_root": "hestia_root", "target_root": "/", "files": ["etc/nginx/conf.d/agathodaimon-agora-home-arpa.conf", "etc/nginx/conf.d/agora-chat-redirect.conf"], "backup_existing": true, "owner": "root", "group": "root", "receipt_name": "cinny-hestia-config"}, "on_failure": "stop"},
+    {
+      "step_id": "cinny-nginx-config-valid",
+      "tool": "command",
+      "permutation": "act",
+      "args": {
+        "program": "/usr/sbin/nginx",
+        "args": ["-t"],
+        "timeout_secs": 30,
+        "observation": {"kind": "module_changed_before_step"}
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "cinny-nginx-service-reload",
+      "tool": "systemd",
+      "permutation": "reload",
+      "args": {
+        "service": "nginx.service",
+        "timeout_secs": 30
+      },
+      "on_failure": "stop"
+    }
   ]
 }

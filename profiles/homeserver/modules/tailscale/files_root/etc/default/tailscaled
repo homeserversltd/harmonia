@@ -1,9 +1,6 @@
 # Tailscale daemon configuration
 # See https://tailscale.com/kb/1080/cli/#daemon-configuration
 
-# Required Settings
-TS_NO_DNS_CONFIGURE=1           # Prevent Tailscale from managing DNS
-
 # State directory must exist
 TS_STATE_DIR=/var/lib/tailscale
 
