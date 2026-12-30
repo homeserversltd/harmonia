@@ -146,7 +146,7 @@ fn validate_fetch_artifact_exhaustion(receipt: &Value) -> Result<(), String> {
             || candidate.get("observed").and_then(|value| value.get("configured"))
                 .and_then(Value::as_bool)
                 != Some(true)
-            || candidate.get("could-change").and_then(Value::as_bool) != Some(false)
+            || could_change_to(candidate) != Some(false)
             || attempt.and_then(|value| value.get("operation")).and_then(Value::as_str)
                 != Some("inspect-and-validate-module-release")
             || attempt.and_then(|value| value.get("state")).and_then(Value::as_str)
@@ -197,7 +197,7 @@ fn validate_release_binary_exhaustion(receipt: &Value) -> Result<(), String> {
             routine_id.is_null() || nonempty_string(Some(routine_id))
         })
         || !nonempty_string(receipt.get("step_id"))
-        || receipt.get("could-change").and_then(Value::as_bool) != Some(false)
+        || could_change_to(receipt) != Some(false)
         || !receipt
             .get("first_missing_signal")
             .and_then(Value::as_str)
@@ -225,7 +225,7 @@ fn validate_release_binary_exhaustion(receipt: &Value) -> Result<(), String> {
             || candidate.get("observed").and_then(|value| value.get("configured"))
                 .and_then(Value::as_bool)
                 != Some(true)
-            || candidate.get("could-change").and_then(Value::as_bool) != Some(false)
+            || could_change_to(candidate) != Some(false)
             || attempt.and_then(|value| value.get("operation")).and_then(Value::as_str)
                 != Some("inspect-flag-and-digest-verified-binary")
             || !matches!(
@@ -294,6 +294,13 @@ fn validate_release_binary_exhaustion(receipt: &Value) -> Result<(), String> {
         _ => return Err(invalid("standing-artifact-state-unknown")),
     }
     Ok(())
+}
+
+fn could_change_to(value: &Value) -> Option<bool> {
+    value
+        .get("could_change_to")
+        .or_else(|| value.get("could-change"))
+        .and_then(Value::as_bool)
 }
 
 fn nonempty_string(value: Option<&Value>) -> bool {
