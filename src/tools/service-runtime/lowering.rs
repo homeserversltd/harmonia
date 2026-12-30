@@ -9,6 +9,7 @@ pub(crate) fn lower_service_runtime_steps(manifest: &mut LadderManifest) -> Resu
 }
 
 pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest) {
+    let caduceus_module = manifest.id == "caduceus";
     for step in &mut manifest.ladder {
         if step.tool != "service-runtime" || step.permutation != "converge" {
             continue;
@@ -16,6 +17,9 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
         let args = step.args.clone();
         // The guest adapter reshapes this routine and consumes its probes.
         let preserve_xenia_probes = args.contains_key("xenia_entry");
+        let staff_socket_proof = caduceus_module
+            && step.step_id == "caduceus-service-runtime"
+            && args.get("staff_socket_health_proof").and_then(Value::as_bool) == Some(true);
         let mut pull = BTreeMap::new();
         if let Some(v) = args.get("component") {
             pull.insert("component".into(), v.clone());
@@ -84,6 +88,7 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
             .filter(|(name, _, _)| {
                 (*name != "managed-files" || has_managed_files)
                     && (preserve_xenia_probes
+                        || (staff_socket_proof && matches!(*name, "service-active" | "health-proof"))
                         || !matches!(*name, "service-active" | "unit-authority-proof" | "health-proof"))
                     && (*name != "source-sha-record"
                         || args
@@ -296,6 +301,9 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                     | "service-active"
                     | "unit-authority-proof" => {
                         let mut c = args.clone();
+                        if staff_socket_proof && name == "service-active" {
+                            c.insert("restart_changed".into(), serde_json::json!({"from":"service-restart.changed"}));
+                        }
                         let managed_files_changed = if has_managed_files {
                             serde_json::json!({"from":"managed-files.truthful_changed","default":false})
                         } else {
@@ -343,6 +351,12 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
                         c.insert("xattrs".into(), Value::Object(serde_json::Map::new()));
                         c
                     }
+                    "health-proof" if staff_socket_proof => BTreeMap::from([
+                        ("url".into(), serde_json::json!("http://localhost/health")),
+                        ("staff_socket".into(), Value::Bool(true)),
+                        ("restart_changed".into(), serde_json::json!({"from":"service-restart.changed"})),
+                        ("expected_contains".into(), serde_json::json!({"from":"build.source_build_sha"})),
+                    ]),
                     _ => {
                         let mut c = args.clone();
                         let url = args.get("url").and_then(Value::as_str).unwrap_or("");

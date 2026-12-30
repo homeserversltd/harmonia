@@ -65,6 +65,7 @@
         "source_dir": "/opt/caduceus/source",
         "install_bin": "/usr/local/bin/caduceus",
         "service": "caduceus.service",
+        "staff_socket_health_proof": true,
         "binary_name": "caduceus",
         "op_prefix": "caduceus",
         "run_schema": "harmonia.caduceus.install.v1",

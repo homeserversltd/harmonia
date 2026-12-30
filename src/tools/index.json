@@ -327,7 +327,9 @@
               "kind": "integer",
               "required": false
             },
-            {"name": "xenia_health_read", "kind": "bool", "required": false}
+            {"name": "xenia_health_read", "kind": "bool", "required": false},
+            {"name": "staff_socket", "kind": "bool", "required": false},
+            {"name": "restart_changed", "kind": "bool", "required": false}
           ],
           "placement": "ServiceRuntime"
         },
@@ -1495,6 +1497,7 @@
             },
             {"name": "extra_source_sha_env", "kind": "string_array", "required": false},
             {"name": "health_path_suffix", "kind": "string", "required": false},
+            {"name": "staff_socket_health_proof", "kind": "bool", "required": false},
             {"name": "registry_base", "kind": "string", "required": false},
             {"name": "release_repo", "kind": "string", "required": false},
             {"name": "source_sha_file", "kind": "string", "required": false},
@@ -1715,6 +1718,7 @@
           "name": "restart",
           "description": "restart a system unit only when this module changed managed material",
           "args": [
+            {"name": "staff_socket_health_proof", "kind": "bool", "required": false},
             {
               "name": "upgrade_step",
               "kind": "string",
@@ -1765,6 +1769,8 @@
           "name": "is-active-probe",
           "description": "probe active state for a system unit",
           "args": [
+            {"name": "staff_socket_health_proof", "kind": "bool", "required": false},
+            {"name": "restart_changed", "kind": "bool", "required": false},
             {
               "name": "service",
               "kind": "string",

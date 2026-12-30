@@ -426,8 +426,20 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                                 }));
                             }
                         }
-                        if manifest.beam_convergence && outcome.ok
-                            && segment.iter().any(|child| child.name == "service-restart" && child.tool == "systemd") {
+                        // Do not finalize Beam at the preceding SystemdUnits segment
+                        // when this routine owes a staff-socket identity readback.
+                        let staff_socket_proof = children.iter().any(|child| {
+                            child.name == "health-proof" && child.tool == "check-health"
+                                && child.args.get("staff_socket").and_then(Value::as_bool) == Some(true)
+                        });
+                        let beam_proof_boundary = if staff_socket_proof {
+                            segment.iter().any(|child| child.name == "health-proof" && child.tool == "check-health")
+                                && self.routine_states.get(module_id).and_then(|states| states.get(&step.step_id))
+                                    .is_some_and(|state| state.context.get("service-restart.changed").and_then(Value::as_bool) == Some(true))
+                        } else {
+                            segment.iter().any(|child| child.name == "service-restart" && child.tool == "systemd")
+                        };
+                        if manifest.beam_convergence && outcome.ok && beam_proof_boundary {
                             if let Some(pending) = self.projection.beam_finalization.as_ref() {
                                 if let Err(error) = crate::bands::service_runtime::finalize_installed_state_proof(pending) {
                                     if self.stop_on_stage_error {
@@ -481,6 +493,15 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
                 if !receipt_parent_ready {
                     crate::atoms::attest::prepare_receipt_parent(&module_dir)?;
                     receipt_parent_ready = true;
+                }
+                if step.tool == "staff" && self.caduceus_restart_proof_failed() {
+                    let signal = "staff-blocked-by-caduceus-restart-proof";
+                    self.record_step_blocked(&mut execution, module_id, step, band, signal);
+                    self.record_execution_failure(module_id, &mut execution, band, signal,
+                        per_step_isolation, false, false, &mut first_error);
+                    if per_step_isolation { super::halt_step(self.halted_steps, module_id, &step.step_id, band); }
+                    else { stopped = true; }
+                    continue;
                 }
                 let precondition = crate::tools::routine::command_precondition(&step.args)?;
                 if let Some(precondition) = precondition {
@@ -694,6 +715,23 @@ impl<'a, 'mode> IntentWalk<'a, 'mode> {
             "step_id":step.step_id,"tool":step.tool,"permutation":step.permutation,"band":format!("{band:?}"),
             "status":"blocked","blocked_by":{"step_id":step.step_id,"origin_band":origin},"module":module_id,
         }));
+    }
+
+    fn caduceus_restart_proof_failed(&self) -> bool {
+        self.routine_states.get("caduceus").and_then(|states| states.get("caduceus-service-runtime"))
+            .is_some_and(|state| {
+                let restart_failed = state.children.iter().any(|row| {
+                    row.get("name").and_then(Value::as_str) == Some("service-restart")
+                        && row.get("ok").and_then(Value::as_bool) == Some(false)
+                });
+                let restarted = state.context.get("service-restart.changed").and_then(Value::as_bool) == Some(true);
+                let health_proven = state.children.iter().any(|row| {
+                    row.get("name").and_then(Value::as_str) == Some("health-proof")
+                        && row.get("ok").and_then(Value::as_bool) == Some(true)
+                        && row.get("skipped").and_then(Value::as_bool) == Some(false)
+                });
+                restart_failed || (restarted && !health_proven)
+            })
     }
 
     fn module_artifact_debt_signal(&self, module_id: &str) -> Option<String> {

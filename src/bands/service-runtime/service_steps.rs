@@ -42,6 +42,7 @@ pub(crate) fn health_probe_request<'a>(
             .and_then(Value::as_u64)
             .unwrap_or(3),
         expected_contains: args.get("expected_contains").and_then(Value::as_str),
+        staff_socket: args.get("staff_socket").and_then(Value::as_bool) == Some(true),
     }
 }
 
@@ -67,6 +68,20 @@ pub(crate) fn execute_routine_child(
         .or_else(|| contract.permutations.first())
         .ok_or_else(|| format!("routine-tool-no-permutation-{tool}"))?;
     crate::atoms::attest::prepare_receipt_parent(receipt_dir)?;
+    let staff_socket = args.get("staff_socket").and_then(Value::as_bool) == Some(true);
+    let staff_socket_proof = manifest.id == "caduceus"
+        && args.get("staff_socket_health_proof").and_then(Value::as_bool) == Some(true);
+    let caduceus_active = staff_socket_proof && tool == "systemd" && permutation.name == "is-active-probe";
+    if (tool == "check-health" && staff_socket) || caduceus_active {
+        let restarted = args.get("restart_changed").and_then(Value::as_bool)
+            .ok_or("caduceus-restart-proof-movement-missing")?;
+        if !apply || !restarted {
+            return Ok((OperationOutcome {
+                ok: true, changed: false, skipped: true,
+                message: "caduceus-restart-not-performed".into(), command: None,
+            }, BTreeMap::new()));
+        }
+    }
     let name = tool.to_string();
     match tool {
         "check-health" if args.get("xenia_health_read").and_then(Value::as_bool) == Some(true) => {
@@ -186,8 +201,11 @@ pub(crate) fn execute_routine_child(
                 return Err("xenia-restart-not-performed".into());
             }
 
+            if caduceus_active && o.ok && !o.command.as_ref().is_some_and(|probe| probe.ok) {
+                return Err("caduceus-service-active-unproven".into());
+            }
             let mut outputs = BTreeMap::from([("service".into(), serde_json::json!(service.unwrap_or("")))]);
-            if args.contains_key("xenia_id") && permutation.name == "restart" {
+            if (args.contains_key("xenia_id") || staff_socket_proof) && permutation.name == "restart" {
                 outputs.insert("changed".into(), Value::Bool(o.changed));
             }
             Ok((o, outputs))

@@ -13,6 +13,7 @@ pub(crate) struct ProbeRequest<'a> {
     pub retries: usize,
     pub timeout_secs: u64,
     pub expected_contains: Option<&'a str>,
+    pub staff_socket: bool,
 }
 
 impl<'a> ProbeRequest<'a> {
@@ -22,11 +23,20 @@ impl<'a> ProbeRequest<'a> {
             retries: DEFAULT_PROBE_RETRIES,
             timeout_secs: 3,
             expected_contains: None,
+            staff_socket: false,
         }
     }
 }
 
 pub(crate) fn curl_probe(request: &ProbeRequest<'_>) -> CmdResult {
+    if request.staff_socket && request.expected_contains.is_none_or(|sha| sha.trim().is_empty()) {
+        return CmdResult {
+            ok: false,
+            code: -1,
+            stdout: String::new(),
+            stderr: "health-staff-source-sha-missing".into(),
+        };
+    }
     let mut last = run_probe(request);
     for _ in 0..request.retries {
         if matches_expected(&last, request.expected_contains) {
@@ -39,7 +49,11 @@ pub(crate) fn curl_probe(request: &ProbeRequest<'_>) -> CmdResult {
         last.result.ok = false;
         last.result.stderr = request
             .expected_contains
-            .map(|needle| format!("health-expected-content-missing: {needle}"))
+            .map(|needle| if request.staff_socket {
+                format!("health-staff-source-sha-mismatch: expected {needle}")
+            } else {
+                format!("health-expected-content-missing: {needle}")
+            })
             .unwrap_or_else(|| last.result.stderr.clone());
     }
     last.result
@@ -93,7 +107,12 @@ fn run_probe(request: &ProbeRequest<'_>) -> ProbeRun {
     } else {
         curl_args.extend(["-o".into(), "/dev/null".into()]);
     }
-    curl_args.push(request.url.into());
+    let curl_args = if request.staff_socket {
+        crate::atoms::ask::caduceus_door::staff_curl_args("/health", curl_args)
+    } else {
+        curl_args.push(request.url.into());
+        curl_args
+    };
     let observed = crate::atoms::ask::read_only_command_with_timeout(
         "/usr/bin/curl",
         &curl_args,
@@ -104,7 +123,14 @@ fn run_probe(request: &ProbeRequest<'_>) -> ProbeRun {
         let _ = crate::atoms::attest::scratch_remove(&path);
         match body {
             Ok(body) => {
-                let expected_matched = body_contains(&body, request.expected_contains);
+                let expected_matched = if request.staff_socket {
+                    serde_json::from_slice::<serde_json::Value>(&body).ok().is_some_and(|reply| {
+                        reply.pointer("/build/source_build_sha")
+                            .and_then(serde_json::Value::as_str) == request.expected_contains
+                    })
+                } else {
+                    body_contains(&body, request.expected_contains)
+                };
                 (
                     body_excerpt(&body, request.expected_contains),
                     observed.stderr,
