@@ -405,7 +405,9 @@ fn lookup_release_metadata_with_tag_mode(
         .join(format!(".metadata-{}", unique_temp_suffix()));
     let own_forge = r.checked_own_forge_for_url(&url)?;
     let result = memo_curl(&url, &path, INSPECTION_MAX_BODY_BYTES, r.credential_for_url(&url), true, own_forge)?;
-    if result.stdout.trim() == "404" {
+    // Reserve absence for curl's HTTP error exit with an observed 404, as in
+    // the memo. A transport or local write failure may also report HTTP status.
+    if (result.code, result.stdout.trim()) == (22, "404") {
         let _ = attest::scratch_remove(&path);
         return Ok(None);
     }
