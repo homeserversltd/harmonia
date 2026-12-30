@@ -12,17 +12,12 @@ steps:
       - event: push
         branch: main
     environment:
-      KETHER_URL:
-        from_secret: KETHER_URL
+      CI_CONTROL_URL:
+        from_secret: CI_CONTROL_URL
     commands:
       - |
         set -eu
-        KETHER_ENDPOINT="${KETHER_URL:-}"
-        KETHER_ENDPOINT="${KETHER_ENDPOINT%/}"
-        if [ -z "$KETHER_ENDPOINT" ]; then
-          KETHER_ENDPOINT="http://192.168.123.1:7100"
-        fi
-        export KETHER_ENDPOINT
+        : "$${CI_CONTROL_URL:?CI_CONTROL_URL is required}"
         python3 - <<'PY'
         import http.client
         import json
@@ -74,7 +69,7 @@ steps:
             return last_status if last_status is not None else 0, last_raw
 
         child_repo = "harmonia"
-        endpoint = os.environ["KETHER_ENDPOINT"].rstrip("/")
+        endpoint = os.environ["CI_CONTROL_URL"].rstrip("/")
         payload = {
             "child_repo": child_repo,
             "new_head": os.environ.get("CI_COMMIT_SHA", ""),
@@ -88,8 +83,8 @@ steps:
             sys.stdout.write(raw[:4096].decode("utf-8", errors="replace"))
             print()
         if status < 200 or status >= 300:
-            raise SystemExit(f"{child_repo} registry-pen: Kether stamp failed with HTTP {status}")
-        print(f"{child_repo} registry-pen: stamped by Kether/Azoth blood lane")
+            raise SystemExit(f"{child_repo} registry-pen: stamp failed with HTTP {status}")
+        print(f"{child_repo} registry-pen: stamped")
         PY
 
   - name: build-harmonia-release
@@ -119,10 +114,20 @@ steps:
         from_secret: FORGEJO_TOKEN
       GITHUB_TOKEN:
         from_secret: github_token
+      CI_CONTROL_URL:
+        from_secret: CI_CONTROL_URL
+      CI_POOL_REPO_URL:
+        from_secret: CI_POOL_REPO_URL
+      CI_FORGE_ORIGIN:
+        from_secret: CI_FORGE_ORIGIN
       WUKONG_STAFF_SHA: a185cb4f13a4117857b45898c84d2e45c33825c6
     commands:
       - |
         set -eu
+        : "$${CI_CONTROL_URL:?CI_CONTROL_URL is required}"
+        : "$${CI_POOL_REPO_URL:?CI_POOL_REPO_URL is required}"
+        : "$${CI_FORGE_ORIGIN:?CI_FORGE_ORIGIN is required}"
+        export CI_POOL_REPO_URL
         apk add --no-cache git
         umask 077
         if [ -z "$${FORGEJO_TOKEN:-}" ]; then
@@ -130,10 +135,11 @@ steps:
           exit 1
         fi
         python3 - <<'PY'
+        import os
         import urllib.request
 
         request = urllib.request.Request(
-            "http://192.168.123.1:7100/v1/trust/ca-bundle", method="GET"
+            os.environ["CI_CONTROL_URL"].rstrip("/") + "/v1/trust/ca-bundle", method="GET"
         )
         with urllib.request.urlopen(request, timeout=30) as response:
             bundle = response.read()
@@ -147,7 +153,7 @@ steps:
         export GIT_SSL_CAINFO=/tmp/pool-publish-house-ca.pem
         export GIT_TERMINAL_PROMPT=0
         export GIT_CONFIG_COUNT=1
-        export GIT_CONFIG_KEY_0=credential.https://git.home.arpa.helper
+        export GIT_CONFIG_KEY_0="credential.$${CI_FORGE_ORIGIN%/}.helper"
         export GIT_CONFIG_VALUE_0='!f() { if [ "$${1}" = get ]; then printf "username=x-token\npassword=%s\n" "$${FORGEJO_TOKEN}"; fi; }; f'
         retry_budget="$${POOL_BOOTSTRAP_PROOF_SECONDS:-300}"
         retry_delay=5
@@ -166,9 +172,9 @@ steps:
             exit "$${git_status}"
           fi
           if attempt_output=$(timeout "$${retry_remaining}" sh -c '
-            git clone --depth 1 --no-checkout https://git.home.arpa/HOMESERVERSLTD/wukong-staff.git wukong-staff &&
-            git -C wukong-staff fetch --depth=1 origin "$${WUKONG_STAFF_SHA}" &&
-            git -C wukong-staff checkout --detach "$${WUKONG_STAFF_SHA}"
+            git clone --depth 1 --no-checkout "$${CI_POOL_REPO_URL}" .ci-pool &&
+            git -C .ci-pool fetch --depth=1 origin "$${WUKONG_STAFF_SHA}" &&
+            git -C .ci-pool checkout --detach "$${WUKONG_STAFF_SHA}"
           ' 2>&1); then
             break
           else
@@ -184,7 +190,7 @@ steps:
             fi
             exit "$${git_status}"
           fi
-          rm -rf wukong-staff
+          rm -rf .ci-pool
           if [ "$${retry_delay}" -gt "$${retry_remaining}" ]; then
             sleep "$${retry_remaining}"
           else
@@ -193,8 +199,8 @@ steps:
           retry_delay=$(( retry_delay * 2 ))
           if [ "$${retry_delay}" -gt 30 ]; then retry_delay=30; fi
         done
-        test "$(git -C wukong-staff rev-parse HEAD)" = "$${WUKONG_STAFF_SHA}"
-        exec sh wukong-staff/ci/harmonia/pipeline.sh
+        test "$(git -C .ci-pool rev-parse HEAD)" = "$${WUKONG_STAFF_SHA}"
+        exec sh .ci-pool/ci/harmonia/pipeline.sh
 
   - name: ci-outcome-harmonia
     image: python:3.12-alpine
@@ -208,19 +214,24 @@ steps:
         event: push
         branch: main
     environment:
-      KETHER_URL:
-        from_secret: KETHER_URL
+      CI_CONTROL_URL:
+        from_secret: CI_CONTROL_URL
+      CI_OUTCOME_SCHEMA_URL:
+        from_secret: CI_OUTCOME_SCHEMA_URL
+      CI_OUTCOME_SCHEMA_ID:
+        from_secret: CI_OUTCOME_SCHEMA_ID
+      CI_FORGE_ORIGIN:
+        from_secret: CI_FORGE_ORIGIN
       FORGEJO_TOKEN:
         from_secret: FORGEJO_TOKEN
     commands:
       - |
         set -eu
-        KETHER_ENDPOINT="${KETHER_URL:-}"
-        KETHER_ENDPOINT="${KETHER_ENDPOINT%/}"
-        if [ -z "$KETHER_ENDPOINT" ]; then
-          KETHER_ENDPOINT="http://192.168.123.1:7100"
-        fi
-        export KETHER_ENDPOINT
+        : "$${CI_CONTROL_URL:?CI_CONTROL_URL is required}"
+        : "$${CI_OUTCOME_SCHEMA_URL:?CI_OUTCOME_SCHEMA_URL is required}"
+        : "$${CI_OUTCOME_SCHEMA_ID:?CI_OUTCOME_SCHEMA_ID is required}"
+        : "$${CI_FORGE_ORIGIN:?CI_FORGE_ORIGIN is required}"
+        : "$${FORGEJO_TOKEN:?FORGEJO_TOKEN is required}"
         python3 - <<'PY'
         import json
         import os
@@ -228,11 +239,14 @@ steps:
         import sys
         import tempfile
         import urllib.error
+        import urllib.parse
         import urllib.request
         from datetime import datetime, timezone
 
-        CA_URL = "http://192.168.123.1:7100/v1/trust/ca-bundle"
-        SEAT_URL = "https://git.home.arpa/HOMESERVERSLTD/fulcrum/raw/branch/main/schema/kether.ci_pipeline_outcome.v1.json"
+        CONTROL_URL = os.environ["CI_CONTROL_URL"].rstrip("/")
+        CA_URL = CONTROL_URL + "/v1/trust/ca-bundle"
+        SEAT_URL = os.environ["CI_OUTCOME_SCHEMA_URL"]
+        SEAT_SCHEMA = os.environ["CI_OUTCOME_SCHEMA_ID"]
         OUTCOME_PATH = "/v1/ci/pipeline-outcome"
 
         class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -240,8 +254,14 @@ steps:
                 raise urllib.error.URLError("redirect refused")
 
         def load_seat():
-            token = os.environ.get("FORGEJO_TOKEN", "")
-            with tempfile.NamedTemporaryFile(prefix="kether-ca-", suffix=".pem") as ca_file:
+            schema_url = urllib.parse.urlsplit(SEAT_URL)
+            forge_origin = urllib.parse.urlsplit(os.environ["CI_FORGE_ORIGIN"])
+            if (schema_url.scheme != "https" or forge_origin.scheme != "https"
+                    or not schema_url.hostname or schema_url.username is not None
+                    or schema_url.netloc != forge_origin.netloc):
+                raise RuntimeError("schema URL must use the configured HTTPS forge origin")
+            token = os.environ["FORGEJO_TOKEN"]
+            with tempfile.NamedTemporaryFile(prefix="ci-ca-", suffix=".pem") as ca_file:
                 ca_request = urllib.request.Request(CA_URL, method="GET")
                 ca_opener = urllib.request.build_opener(NoRedirect())
                 with ca_opener.open(ca_request, timeout=15) as response:
@@ -270,8 +290,8 @@ steps:
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise RuntimeError("seat invalid JSON") from exc
 
-            if not isinstance(seat, dict) or seat.get("schema") != "kether.ci_pipeline_outcome.v1":
-                raise RuntimeError("seat schema != kether.ci_pipeline_outcome.v1")
+            if not isinstance(seat, dict) or seat.get("schema") != SEAT_SCHEMA:
+                raise RuntimeError("seat schema does not match CI_OUTCOME_SCHEMA_ID")
             report = seat.get("report")
             if not isinstance(report, dict):
                 raise RuntimeError("seat report is invalid")
@@ -324,7 +344,7 @@ steps:
             return payload
 
         def post_outcome(opener, payload):
-            endpoint = os.environ["KETHER_ENDPOINT"].rstrip("/") + OUTCOME_PATH
+            endpoint = CONTROL_URL + OUTCOME_PATH
             request = urllib.request.Request(
                 endpoint,
                 data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
