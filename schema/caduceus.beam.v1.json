@@ -1,0 +1,96 @@
+{
+  "schema": "caduceus.beam.v1",
+  "schema_version": "1.3.0",
+  "role": "Public compiled BeamPair and locally registered syzygy",
+  "authority": {
+    "owner": "caduceus",
+    "path": "schema/caduceus.beam.v1.json"
+  },
+  "evolution": {
+    "law": "additive-only",
+    "missing_field_semantics": "Absent optional fields select null primitive behavior",
+    "unknown_fields_preserved": true
+  },
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "caduceus.beam.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "service": {
+      "type": "string",
+      "const": "caduceus"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "hostname": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Trimmed raw /etc/hostname when readable and non-empty; omitted otherwise"
+    },
+    "caduceus_sha": {
+      "type": "string",
+      "description": "Compiled 40-hex release identity, or unset for an unlabelled build"
+    },
+    "env_sha": {
+      "type": "string",
+      "description": "Compiled 64-hex toolchain identity, or unset for an unlabelled build"
+    },
+    "rustc_version": {
+      "type": "string",
+      "description": "Rust compiler release version from rustc -Vv, or unset when unavailable"
+    },
+    "gui_face": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "syzygy_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Stored local-MAC Ruyi row syzygy, null when absent"
+    },
+    "seats": {
+      "type": "object",
+      "description": "Startup census of shared seats from the device-logical folder",
+      "fields": {
+        "folder": {"type": "string"},
+        "loaded": {"type": "array", "items": {"type": "object", "fields": {"id": {"type": "string"}, "schema_version": {"type": ["string", "null"]}}}},
+        "absent": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "stamp_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Stored local-MAC Ruyi row stamp, null when absent"
+    }
+  },
+  "required": [
+    "schema",
+    "ok",
+    "service",
+    "profile",
+    "caduceus_sha",
+    "env_sha"
+  ],
+  "optional": [
+    "gui_face",
+    "syzygy_sha",
+    "stamp_sha",
+    "rustc_version",
+    "hostname",
+    "seats"
+  ],
+  "canonical_bytes": "UTF-8 JSON, two-space indentation and one trailing LF. GET schema serves these exact file bytes."
+}

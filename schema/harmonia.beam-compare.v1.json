@@ -1,0 +1,127 @@
+{
+  "schema": "harmonia.beam-compare.v1",
+  "schema_version": "1.0.0",
+  "role": "Comparison of the declared beam lock and the Caduceus beam door.",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.beam-compare.v1.json"
+  },
+  "required": [
+    "schema",
+    "state",
+    "converged",
+    "lock",
+    "lock_source",
+    "malformed_flags",
+    "credential",
+    "door",
+    "first_divergent_member",
+    "first_missing_signal",
+    "authorization"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.beam-compare.v1"
+    },
+    "state": {
+      "type": "string"
+    },
+    "converged": {
+      "type": "boolean"
+    },
+    "lock": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "caduceus_sha": {
+          "type": "string"
+        },
+        "env_sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "caduceus_sha",
+        "env_sha"
+      ]
+    },
+    "lock_source": {
+      "type": "string"
+    },
+    "resolved_from": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "flagged_at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "flagged_at"
+      ]
+    },
+    "malformed_flags": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "credential": {
+      "type": "string"
+    },
+    "door": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "caduceus_sha": {
+          "type": "string"
+        },
+        "env_sha": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "gui_face": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "caduceus_sha",
+        "env_sha",
+        "profile",
+        "gui_face"
+      ]
+    },
+    "first_divergent_member": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "first_missing_signal": {
+      "type": "string"
+    },
+    "authorization": {
+      "type": "string",
+      "enum": [
+        "none",
+        "triple-ladder",
+        "held-developer-mode"
+      ]
+    },
+    "wukong_staff_stamp": {
+      "type": "object",
+      "description": "Collective stamp observation added to the persisted beam receipt."
+    }
+  }
+}

@@ -1,0 +1,180 @@
+{
+  "schema": "harmonia.molt.v1",
+  "schema_version": "1.0.0",
+  "role": "Profile export result and artifact evidence.",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.molt.v1.json"
+  },
+  "required": [
+    "schema",
+    "ok",
+    "profile_id",
+    "identity",
+    "harmonia_root",
+    "source_kind",
+    "source_profile_path",
+    "output_dir",
+    "mode",
+    "artifacts",
+    "refreshed_modules",
+    "untouched_modules",
+    "pruned_modules",
+    "pruned_paths",
+    "subscription_path",
+    "subscription_modules",
+    "subscription_updated",
+    "first_missing_signal"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.molt.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "profile_id": {
+      "type": "string"
+    },
+    "identity": {
+      "type": "string"
+    },
+    "extends": {
+      "type": "string"
+    },
+    "base_profile_id": {
+      "type": "string"
+    },
+    "union_module_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "excluded_module_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "harmonia_root": {
+      "type": "string"
+    },
+    "source_kind": {
+      "type": "string"
+    },
+    "source_profile_path": {
+      "type": "string"
+    },
+    "output_dir": {
+      "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "link_text": {
+            "type": "string"
+          },
+          "replaced_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source",
+          "output",
+          "mode"
+        ]
+      }
+    },
+    "refreshed_modules": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "untouched_modules": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pruned_modules": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pruned_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subscription_path": {
+      "type": "string"
+    },
+    "subscription_modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "record_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capsule_version": {
+            "type": "string"
+          },
+          "record_tree_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capsule_tree_sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "record_version",
+          "capsule_version",
+          "record_tree_sha256",
+          "capsule_tree_sha256"
+        ]
+      }
+    },
+    "subscription_updated": {
+      "type": "boolean"
+    },
+    "first_missing_signal": {
+      "type": "string"
+    }
+  }
+}

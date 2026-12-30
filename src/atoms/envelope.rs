@@ -51,13 +51,9 @@ pub(crate) struct AtomEnvelope {
     #[serde(default)]
     pub movement: Value,
     #[serde(default)]
-    pub outputs: Value,
-    #[serde(default)]
     pub stamps: Vec<AtomStamp>,
     #[serde(skip)]
     pub(crate) stamp_template: Option<AtomStamp>,
-    #[serde(default)]
-    pub touch: Value,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -68,8 +64,8 @@ impl AtomEnvelope {
             schema: "harmonia.atom-envelope.v1".into(), kernel,
             routine: Value::Null, target: Value::Null, flags: Value::Null,
             observed: Value::Null, diff: Value::Null, acquire: Value::Null,
-            preimage: Value::Null, movement: Value::Null, outputs: Value::Null,
-            stamps: Vec::new(), stamp_template: None, touch: Value::Null, extra: BTreeMap::new(),
+            preimage: Value::Null, movement: Value::Null,
+            stamps: Vec::new(), stamp_template: None, extra: BTreeMap::new(),
         }
     }
 

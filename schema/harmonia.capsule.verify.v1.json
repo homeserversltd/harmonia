@@ -1,0 +1,81 @@
+{
+  "schema": "harmonia.capsule.verify.v1",
+  "schema_version": "1.0.0",
+  "role": "Capsule verification result and module evidence.",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.capsule.verify.v1.json"
+  },
+  "required": [
+    "schema",
+    "ok",
+    "profile_id",
+    "identity",
+    "capsule_dir",
+    "modules",
+    "lock_count",
+    "first_missing_signal"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.capsule.verify.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "profile_id": {
+      "type": "string"
+    },
+    "identity": {
+      "type": "string"
+    },
+    "capsule_dir": {
+      "type": "string"
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "expected_tree_sha256": {
+            "type": "string"
+          },
+          "actual_tree_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "first_missing_signal": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "expected_tree_sha256",
+          "actual_tree_sha256",
+          "ok",
+          "first_missing_signal"
+        ]
+      }
+    },
+    "lock_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "first_missing_signal": {
+      "type": "string"
+    }
+  }
+}

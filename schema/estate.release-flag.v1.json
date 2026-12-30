@@ -3,7 +3,7 @@
   "schema_version": "1.0.1",
   "role": "Immutable component release verification flag",
   "authority": {
-    "owner": "harmonia",
+    "owner": "caduceus",
     "path": "schema/estate.release-flag.v1.json",
     "producer": "ci/release-flag.py",
     "consumers": [

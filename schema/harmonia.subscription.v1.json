@@ -1,0 +1,100 @@
+{
+  "schema": "harmonia.subscription.v1",
+  "schema_version": "1.0.0",
+  "role": "Subscription record and the CLI projection that displays it.",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.subscription.v1.json"
+  },
+  "required": [
+    "schema"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.subscription.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "path": {
+      "type": "string"
+    },
+    "record": {
+      "type": [
+        "object",
+        "array",
+        "boolean",
+        "string",
+        "number",
+        "null"
+      ],
+      "description": "Original parsed subscription JSON, or null when absent."
+    },
+    "first_missing_signal": {
+      "type": "string"
+    },
+    "lane": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "selected_profile": {
+      "type": "string"
+    },
+    "engine_version_received": {
+      "type": "string"
+    },
+    "modules": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "tree_sha256": {
+            "type": "string"
+          },
+          "received_at_run_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "tree_sha256",
+          "received_at_run_id"
+        ]
+      }
+    },
+    "updated_at_unix_ms": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "ok",
+        "path",
+        "record",
+        "first_missing_signal"
+      ]
+    },
+    {
+      "required": [
+        "lane",
+        "source",
+        "ref",
+        "selected_profile",
+        "engine_version_received",
+        "modules",
+        "updated_at_unix_ms"
+      ]
+    }
+  ]
+}

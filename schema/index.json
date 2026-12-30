@@ -124,6 +124,42 @@
     "commands/": {
       "folder": "schema/commands",
       "schema_version": null
+    },
+    "harmonia.toolbelt.v1": {
+      "file": "schema/harmonia.toolbelt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.beam-compare.v1": {
+      "file": "schema/harmonia.beam-compare.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.capsule.pack.v1": {
+      "file": "schema/harmonia.capsule.pack.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.capsule.verify.v1": {
+      "file": "schema/harmonia.capsule.verify.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.capsule.install.v1": {
+      "file": "schema/harmonia.capsule.install.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.molt.v1": {
+      "file": "schema/harmonia.molt.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "harmonia.subscription.v1": {
+      "file": "schema/harmonia.subscription.v1.json",
+      "schema_version": "1.0.0"
+    },
+    "caduceus.ruyi.v1": {
+      "file": "schema/caduceus.ruyi.v1.json",
+      "schema_version": "1.8.0"
+    },
+    "caduceus.beam.v1": {
+      "file": "schema/caduceus.beam.v1.json",
+      "schema_version": "1.3.0"
     }
   }
 }

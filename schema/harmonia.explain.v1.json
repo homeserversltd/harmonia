@@ -31,13 +31,6 @@
     "profiles",
     "homeconsole_identity"
   ],
-  "optional": [
-    "schema_version",
-    "wukong_fire_seal_profile",
-    "wukong_fire_seal_status",
-    "wukong_fire_seal_band",
-    "wukong_fire_seal_signal"
-  ],
   "fields": {
     "schema": {
       "type": "string",
@@ -56,7 +49,10 @@
       "type": "string"
     },
     "update_interval": {
-      "type": "string"
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "update_interval_source": {
       "type": "string"
@@ -113,6 +109,33 @@
     "effective_target_<member>": {
       "type": "string",
       "description": "Dynamically named when fire seal is present"
+    },
+    "self_update_press_continuation": {
+      "type": "integer"
+    },
+    "update_interval_signal": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "privilege_hint": {
+      "type": "string"
+    },
+    "wukong_safe_modules_list_unreadable": {
+      "type": "string"
+    },
+    "wukong_safe_modules_unrecognized": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "wukong_fire_seal_source": {
+      "type": "string"
+    },
+    "wukong_fire_seal_issued": {
+      "type": "string"
     }
   }
 }

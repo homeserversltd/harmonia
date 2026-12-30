@@ -1,0 +1,66 @@
+{
+  "schema": "harmonia.capsule.pack.v1",
+  "schema_version": "1.0.0",
+  "role": "Capsule pack result.",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.capsule.pack.v1.json"
+  },
+  "required": [
+    "schema",
+    "ok",
+    "profile_id",
+    "identity",
+    "engine_version",
+    "capsule_dir",
+    "created_from",
+    "module_count",
+    "lock_count",
+    "first_missing_signal"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.capsule.pack.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "profile_id": {
+      "type": "string"
+    },
+    "identity": {
+      "type": "string"
+    },
+    "engine_version": {
+      "type": "string"
+    },
+    "capsule_dir": {
+      "type": "string"
+    },
+    "created_from": {
+      "type": "string"
+    },
+    "module_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "union_module_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "excluded_module_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "lock_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "first_missing_signal": {
+      "type": "string"
+    }
+  }
+}

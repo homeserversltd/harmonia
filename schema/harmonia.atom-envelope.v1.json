@@ -18,18 +18,6 @@
     "observed",
     "stamps"
   ],
-  "optional": [
-    "schema_version",
-    "routine",
-    "target",
-    "flags",
-    "diff",
-    "acquire",
-    "preimage",
-    "movement",
-    "outputs",
-    "touch"
-  ],
   "fields": {
     "schema": {
       "type": "string",
@@ -40,6 +28,14 @@
       "description": "Frozen command kernel"
     },
     "observed": {
+      "type": [
+        "object",
+        "array",
+        "boolean",
+        "string",
+        "number",
+        "null"
+      ],
       "description": "Cheap pre-action identity and state"
     },
     "stamps": {
@@ -68,22 +64,41 @@
       ]
     },
     "diff": {
+      "type": [
+        "object",
+        "string",
+        "null"
+      ],
       "description": "Compare result"
     },
     "acquire": {
+      "type": [
+        "object",
+        "array",
+        "boolean",
+        "string",
+        "number",
+        "null"
+      ],
       "description": "Acquired inputs when different and applied"
     },
     "preimage": {
+      "type": [
+        "object",
+        "array",
+        "boolean",
+        "string",
+        "number",
+        "null"
+      ],
       "description": "Optional rollback preimage"
     },
     "movement": {
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "Act and verification outcome"
-    },
-    "outputs": {
-      "description": "Typed inter-step outputs"
-    },
-    "touch": {
-      "description": "Declared and actual touches"
     }
   },
   "stages": {

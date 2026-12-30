@@ -1,0 +1,707 @@
+{
+  "schema": "caduceus.ruyi.v1",
+  "schema_version": "1.8.0",
+  "role": "Public Ruyi row, roster and removal envelope",
+  "authority": {
+    "owner": "caduceus",
+    "path": "schema/caduceus.ruyi.v1.json"
+  },
+  "evolution": {
+    "law": "additive-only",
+    "missing_field_semantics": "Absent optional fields select null primitive behavior",
+    "unknown_fields_preserved": true,
+    "form_kernel_semantics": "The envelope required kernel applies to every form. Each forms.<name>.required declares that form's additional frozen required kernel; fields required by a form are not optional in that form."
+  },
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "caduceus.ruyi.v1"
+    },
+    "mac": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2}:){5}[0-9a-f]{2}$"
+    },
+    "hostname": {
+      "type": "string",
+      "description": "Self-declared lowercase hostname, 1 through 63 bytes"
+    },
+    "canonical_name": {
+      "type": "string",
+      "description": "home maps to the home.arpa apex; every other hostname maps to <hostname>.home.arpa"
+    },
+    "ipv4": {
+      "type": "string",
+      "format": "ipv4"
+    },
+    "caduceus_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "TCP port on the row ipv4 where this body Caduceus serves public LAN doors"
+    },
+    "ipv4_source": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "dns",
+        "declared",
+        null
+      ],
+      "description": "Seat-written address source; absent or null on older rows"
+    },
+    "services": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "fields": {
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^/"
+          },
+          "model": {
+            "type": ["string", "null"],
+            "description": "Absent model is normalized to null"
+          },
+          "protocol": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+          }
+        },
+        "required": ["kind", "port", "path", "protocol"],
+        "optional": ["model"]
+      },
+      "description": "Optional services announced by this stave, stored in its existing row JSON and served only while it answers the ordinary Caduceus probe. Missing, null, non-array or empty means none; malformed entries are dropped without refusing the row or perspective.self. Accepted entries preserve unknown additive fields. A face service may carry names: an ordered list of requested *.home.arpa names (portal first, aliases after), preserved for household notifications. Empty results are omitted, and discovered-only staves have no services."
+    },
+    "profile": {
+      "type": "string"
+    },
+    "gui_face": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "Hyprland",
+        "Arcadia",
+        "Coronatio",
+        "Sway",
+        "Noesis",
+        null
+      ]
+    },
+    "caduceus_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "env_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rustc_version": {
+      "type": "string",
+      "description": "Rust compiler release version from rustc -Vv, or unset when unavailable"
+    },
+    "harmonia_rustc_version": {
+      "type": "string",
+      "description": "rustc release version compiled into the body's Harmonia engine"
+    },
+    "rustc_installed": {
+      "type": "string",
+      "description": "rustc release version on the body's own system PATH; absent when the body carries no toolchain"
+    },
+    "harmonia_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "syzygy_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "stamp_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Optional externally attested stamp for this row; Caduceus only carries and compares it"
+    },
+    "fire_seal": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "fields": {
+        "band": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "licensee": {
+          "type": "string"
+        },
+        "issued": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "band",
+        "licensee",
+        "issued"
+      ],
+      "description": "Optional fire-seal projection; unknown additive fields are preserved by readers"
+    },
+    "release_identity": {
+      "type": ["object", "null"],
+      "fields": {
+        "fire_seal_verified": {"type": "boolean"},
+        "all_aligned": {"type": "boolean"},
+        "profile": {"type": "string"},
+        "binaries": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "fields": {
+              "component": {"type": "string"},
+              "status": {"type": "string"}
+            },
+            "required": ["component", "status"]
+          }
+        }
+      },
+      "required": ["fire_seal_verified", "all_aligned", "binaries"],
+      "optional": ["profile"],
+      "description": "Optional announced release identity; unknown additive fields are preserved. Discovered-only staves omit it."
+    },
+    "last_seen": {
+      "type": "integer",
+      "description": "Unix acceptance time written by the seat"
+    },
+    "last_update": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "fields": {
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "converged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "run_id",
+        "converged"
+      ]
+    },
+    "perspective": {
+      "schema_ref": "harmonia.ruyi-perspective.v1",
+      "nullable": true
+    },
+    "stats": {
+      "schema_ref": "caduceus.appliance.stats.sample.v1",
+      "nullable": true,
+      "alternatives": [
+        {
+          "schema_ref": "caduceus.staff.receipt.v1",
+          "fields": {
+            "stop": {
+              "type": "object",
+              "required": ["noun", "verb"],
+              "fields": {
+                "noun": {"type": "string", "const": "appliance"},
+                "verb": {"type": "string", "const": "stats"}
+              }
+            }
+          },
+          "required": ["stop"]
+        }
+      ],
+      "description": "A nullable stats slot may carry the former sample or the staff receipt bound to appliance/stats; schema_ref remains the legacy declaration."
+    },
+    "stats_signal": {
+      "type": ["string", "null"],
+      "pattern": "^(timeout|refused-[1-5][0-9]{2}|malformed|too-large|unreachable)$"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "service": {
+      "type": "string",
+      "const": "caduceus"
+    },
+    "seat": {
+      "type": "object",
+      "fields": {
+        "mac": {
+          "type": "string"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "ipv4": {
+          "type": "string",
+          "format": "ipv4"
+        },
+        "ipv4_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "dns",
+            "bind-lan-fallback",
+            null
+          ],
+          "description": "Address selected from the DNS answer or declared LAN bind fallback"
+        },
+        "stats": {
+          "schema_ref": "caduceus.appliance.stats.sample.v1",
+          "nullable": true,
+          "alternatives": [
+            {
+              "schema_ref": "caduceus.staff.receipt.v1",
+              "fields": {
+                "stop": {
+                  "type": "object",
+                  "required": ["noun", "verb"],
+                  "fields": {
+                    "noun": {"type": "string", "const": "appliance"},
+                    "verb": {"type": "string", "const": "stats"}
+                  }
+                }
+              },
+              "required": ["stop"]
+            }
+          ],
+          "description": "A nullable stats slot may carry the former sample or the staff receipt bound to appliance/stats; schema_ref remains the legacy declaration."
+        },
+        "stats_signal": {
+          "type": ["string", "null"],
+          "pattern": "^(timeout|refused-[1-5][0-9]{2}|malformed|too-large|unreachable)$"
+        }
+      }
+    },
+    "staves": {
+      "type": "array",
+      "items": {
+        "schema_ref": "caduceus.ruyi.v1",
+        "form": "roster-staff"
+      }
+    },
+    "perspectives": {
+      "type": "object",
+      "values": {
+        "schema_ref": "harmonia.ruyi-perspective.v1"
+      }
+    },
+    "trust": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "fields": {
+          "mac": {
+            "type": "string"
+          },
+          "syzygy_sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "const": "stamp",
+            "description": "Present only on an additional stamp trust projection; absent rows retain legacy syzygy/BeamPair meaning"
+          },
+          "stamp_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "beam_pair": {
+            "type": "object",
+            "fields": {
+              "caduceus_sha": {
+                "type": "string"
+              },
+              "env_sha": {
+                "type": "string"
+              }
+            }
+          },
+          "witnesses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Distinct sorted registered MACs attesting the target"
+          },
+          "agree": {
+            "type": "integer"
+          },
+          "of": {
+            "type": "integer"
+          },
+          "first_seen": {
+            "type": "integer",
+            "description": "Earliest retained agreeing event for this target"
+          },
+          "last_seen": {
+            "type": "integer",
+            "description": "Latest retained agreeing event for this target"
+          },
+          "last_event": {
+            "type": "integer",
+            "description": "Latest retained event concerning this target, including divergence"
+          }
+        }
+      }
+    },
+    "removed": {
+      "type": "string"
+    },
+    "dns_unresolved": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "fields": {
+          "mac": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "canonical_name": {
+            "type": "string"
+          },
+          "ipv4": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        }
+      },
+      "description": "Stored rows marked declared while the DNS view has records; empty without a DNS view"
+    },
+    "discovered_via": {
+      "type": "string",
+      "const": "lease-sweep"
+    },
+    "target": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2}:){5}[0-9a-f]{2}$"
+    },
+    "flags": {
+      "type": "object",
+      "fields": {
+        "exousia": {
+          "type": "object",
+          "fields": {
+            "pin": {"type": ["string", "null"], "secret": true, "writeOnly": true}
+          },
+          "optional": ["pin"]
+        }
+      },
+      "optional": ["exousia"],
+      "description": "The optional flags.exousia.pin carries the target's PIN; it is never echoed."
+    },
+    "thing": {
+      "type": "string",
+      "declared_names": ["stats", "update-now", "backup-drive", "backup-pull", "box-sync-push", "pin-check", "backup-enroll", "backup-drive-eject", "backup-drive-verify"],
+      "description": "The list of things grows by addition in this seat; road.rs keeps the map. An undeclared name answers thing-undeclared."
+    },
+    "payload": {
+      "type": "object",
+      "maxBytes": 1024,
+      "alternatives": [
+        {
+          "thing": "backup-enroll",
+          "type": "object",
+          "fields": {
+            "home": {
+              "type": "object",
+              "fields": {
+                "mac": {"type": "string", "pattern": "^[0-9a-f]{2}(:[0-9a-f]{2}){5}$"}
+              },
+              "required": ["mac"]
+            }
+          },
+          "required": ["home"]
+        },
+        {
+          "thing": "box-sync-push",
+          "type": "object",
+          "fields": {
+            "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 240000}
+          },
+          "required": ["timeout_ms"],
+          "description": "Remaining duration for this ACT, not a clock shared across boxes. The road reduces it before forwarding; it never becomes staff payload. Without a payload the duration limit is 240000 ms."
+        }
+      ],
+      "description": "Optional act payload, at most 1024 bytes as canonical JSON. backup-enroll carries the paired HomeServer's lower-case MAC; box-sync-push may carry a shorter road budget. Neither carries a PIN, a path or a credential."
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "fields": {
+          "mac": {"type": "string"},
+          "hostname": {"type": "string"},
+          "proven": {"type": "boolean"},
+          "signal": {"type": ["string", "null"]},
+          "peerStatus": {"type": ["integer", "null"], "description": "The target's HTTP status for an act."},
+          "answer": {
+            "type": ["object", "null"],
+            "alternatives": [
+              {"schema_ref": "caduceus.appliance.stats.sample.v1"},
+              {
+                "type": "object",
+                "fields": {"schema": {"type": "string", "const": "caduceus.harmonia.invoke.v1"}},
+                "required": ["schema"],
+                "description": "The update-now invocation answer, carried whole."
+              },
+              {"schema_ref": "caduceus.ruyi.v1", "form": "road"},
+              {
+                "schema_ref": "caduceus.staff.receipt.v1",
+                "fields": {
+                  "stop": {
+                    "type": "object",
+                    "required": ["noun", "verb"],
+                    "fields": {
+                      "noun": {"type": "string", "const": "ruyi"},
+                      "verb": {"type": "string", "const": "road"}
+                    }
+                  }
+                },
+                "required": ["stop"]
+              },
+              {
+                "schema_ref": "caduceus.staff.receipt.v1",
+                "fields": {
+                  "stop": {
+                    "type": "object",
+                    "required": ["noun", "verb"],
+                    "fields": {
+                      "noun": {"type": "string", "const": "appliance"},
+                      "verb": {"type": "string", "const": "stats"}
+                    }
+                  }
+                },
+                "required": ["stop"]
+              },
+              {
+                "schema_ref": "caduceus.staff.receipt.v1",
+                "fields": {
+                  "stop": {
+                    "type": "object",
+                    "required": ["noun", "verb"],
+                    "fields": {
+                      "noun": {"type": "string", "const": "storage/backup/drive"},
+                      "verb": {"type": "string", "const": "card"}
+                    }
+                  }
+                },
+                "required": ["stop"]
+              },
+              {
+                "schema_ref": "caduceus.staff.receipt.v1",
+                "fields": {
+                  "stop": {
+                    "type": "object",
+                    "required": ["noun", "verb"],
+                    "fields": {
+                      "noun": {"type": "string", "const": "storage/backup/box-sync"},
+                      "verb": {"type": "string", "const": "push"}
+                    }
+                  }
+                },
+                "required": ["stop"]
+              }
+            ],
+            "description": "For stats, the self answer is the sample and a peer answer is the staff receipt bound to appliance/stats. For an act, the self answer is the whole invocation and a peer answer is its whole road response or road-bound staff receipt."
+          }
+        },
+        "required": ["mac", "hostname", "proven", "signal", "answer"],
+        "optional": ["peerStatus"]
+      }
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "optional": [
+    "services",
+    "gui_face",
+    "ipv4_source",
+    "dns_unresolved",
+    "syzygy_sha",
+    "stamp_sha",
+    "fire_seal",
+    "release_identity",
+    "last_seen",
+    "perspective",
+    "perspectives",
+    "trust",
+    "rustc_version",
+    "harmonia_rustc_version",
+    "rustc_installed",
+    "stats",
+    "stats_signal"
+  ],
+  "forms": {
+    "road-act": {
+      "required": ["schema", "target", "thing"],
+      "optional": ["flags", "payload"],
+      "description": "backup-pull queues the paired drive pull; box-sync-push verifies the target's PIN, crosses the seated storage/backup/box-sync/push stop on profiles with backups, and carries that stop's bound receipt as the local answer.",
+      "signals": ["road-act-body-invalid", "road-act-pin-carrier-duplicated", "exousia-pin-required", "exousia-pin-wrong", "exousia-pin-not-yet-provisioned", "thing-undeclared", "target-unknown", "act-door-absent", "seat-mac-unknown", "seat-mac-mismatch", "unreachable", "timeout", "harmonia-update-busy", "harmonia-update-start-unconfirmed", "caduceus-update-launch-handoff-unconfirmed", "caduceus-harmonia-update-argv-invalid", "caduceus-harmonia-route-missing:update_now", "harmonia-update-lock-unreadable", "harmonia-update-lock-invalid", "harmonia-update-lock-pid-unavailable", "caduceus-update-handoff-lock-unavailable", "caduceus-update-handoff-lock-invalid", "caduceus-update-cgroup-unavailable", "payload-invalid", "box-sync-unavailable", "box-sync-receipt-invalid"]
+    },
+    "road": {
+      "required": ["schema", "ok", "service", "seat", "thing", "answers"],
+      "optional": [],
+      "alternatives": [
+        {
+          "schema_ref": "caduceus.staff.receipt.v1",
+          "fields": {
+            "stop": {
+              "type": "object",
+              "required": ["noun", "verb"],
+              "fields": {
+                "noun": {"type": "string", "const": "ruyi"},
+                "verb": {"type": "string", "const": "road"}
+              }
+            }
+          },
+          "required": ["stop"]
+        }
+      ]
+    },
+    "row": {
+      "required": [
+        "schema",
+        "mac",
+        "hostname",
+        "canonical_name",
+        "ipv4",
+        "profile",
+        "caduceus_sha",
+        "env_sha",
+        "harmonia_sha",
+        "last_update"
+      ],
+      "optional": [
+        "gui_face",
+        "ipv4_source",
+        "caduceus_port",
+        "services",
+        "syzygy_sha",
+        "stamp_sha",
+        "fire_seal",
+        "release_identity",
+        "rustc_version",
+        "harmonia_rustc_version",
+        "rustc_installed",
+        "last_seen",
+        "perspective"
+      ]
+    },
+    "roster": {
+      "required": [
+        "schema",
+        "ok",
+        "service",
+        "seat",
+        "staves"
+      ],
+      "optional": [
+        "perspectives",
+        "dns_unresolved",
+        "trust"
+      ]
+    },
+    "removed": {
+      "required": [
+        "schema",
+        "ok",
+        "removed"
+      ],
+      "optional": []
+    },
+    "discovered": {
+      "required": [
+        "schema",
+        "mac",
+        "hostname",
+        "canonical_name",
+        "ipv4",
+        "ipv4_source",
+        "profile",
+        "caduceus_sha",
+        "env_sha",
+        "last_seen",
+        "discovered_via"
+      ],
+      "optional": [
+        "gui_face",
+        "rustc_version",
+        "harmonia_sha",
+        "syzygy_sha",
+        "stamp_sha",
+        "fire_seal",
+        "last_update",
+        "stats",
+        "stats_signal"
+      ]
+    },
+    "roster-staff": {
+      "required": [
+        "schema",
+        "mac",
+        "hostname",
+        "canonical_name",
+        "ipv4"
+      ],
+      "optional": [
+        "ipv4_source",
+        "caduceus_port",
+        "services",
+        "profile",
+        "gui_face",
+        "caduceus_sha",
+        "env_sha",
+        "rustc_version",
+        "harmonia_rustc_version",
+        "rustc_installed",
+        "harmonia_sha",
+        "syzygy_sha",
+        "stamp_sha",
+        "fire_seal",
+        "release_identity",
+        "last_seen",
+        "last_update",
+        "discovered_via",
+        "stats",
+        "stats_signal"
+      ]
+    }
+  },
+  "canonical_bytes": "UTF-8 JSON, two-space indentation and one trailing LF. GET schema serves these exact file bytes."
+}

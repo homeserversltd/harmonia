@@ -1,0 +1,158 @@
+{
+  "schema": "harmonia.capsule.install.v1",
+  "schema_version": "1.0.0",
+  "role": "Capsule installation or dry-run result.",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.capsule.install.v1.json"
+  },
+  "required": [
+    "schema",
+    "ok",
+    "apply",
+    "profile_id",
+    "identity",
+    "capsule_dir",
+    "target_config_dir",
+    "lane",
+    "changes",
+    "prunes",
+    "untouched_modules",
+    "subscription_path",
+    "subscription_modules",
+    "subscription_updated",
+    "first_missing_signal"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.capsule.install.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "apply": {
+      "type": "boolean"
+    },
+    "profile_id": {
+      "type": "string"
+    },
+    "identity": {
+      "type": "string"
+    },
+    "capsule_dir": {
+      "type": "string"
+    },
+    "target_config_dir": {
+      "type": "string"
+    },
+    "lane": {
+      "type": "string"
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "module_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "module_id"
+        ]
+      }
+    },
+    "prunes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "module_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "path",
+          "module_id"
+        ]
+      }
+    },
+    "untouched_modules": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subscription_path": {
+      "type": "string"
+    },
+    "subscription_modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "record_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capsule_version": {
+            "type": "string"
+          },
+          "record_tree_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "capsule_tree_sha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "record_version",
+          "capsule_version",
+          "record_tree_sha256",
+          "capsule_tree_sha256"
+        ]
+      }
+    },
+    "subscription_updated": {
+      "type": "boolean"
+    },
+    "first_missing_signal": {
+      "type": "string"
+    }
+  }
+}

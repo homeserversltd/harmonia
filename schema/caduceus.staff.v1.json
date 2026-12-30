@@ -90,8 +90,8 @@
         "carriers": "HTTP request body to a door or stdin envelope to cli.py; never a command line",
         "door": "verify against global.admin.pin and remove or redact before a stop, log, receipt or reply",
         "law": [
-          "Carry the appliance PIN only in the request body or stdin envelope, never as a command-line argument.",
-          "Verify the appliance PIN at the upload entry point without exposing it in logs, receipts, or replies."
+          "Carry the PIN only in the HTTP request body or stdin envelope, never in command-line arguments.",
+          "When an upload start request carries a PIN, verify and strip it before processing the request."
         ]
       },
       "no_clobber": {
@@ -100,7 +100,7 @@
         "declared_by": "the intent seat's no_clobber: true",
         "undeclared": "ok false, firstMissingSignal no-clobber-undeclared, before the intent acts",
         "law": [
-          "Reject a no-clobber request before taking action unless the intent declares support."
+          "No-clobber is available only for intents that explicitly declare support."
         ]
       }
     }
@@ -113,7 +113,7 @@
     "timestamp"
   ],
   "authority": {
-    "owner": "harmonia",
+    "owner": "caduceus",
     "path": "schema/caduceus.staff.v1.json"
   }
 }

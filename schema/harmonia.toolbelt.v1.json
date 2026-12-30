@@ -1,0 +1,131 @@
+{
+  "schema": "harmonia.toolbelt.v1",
+  "schema_version": "1.0.0",
+  "role": "Tool declarations and available permutations.",
+  "authority": {
+    "owner": "harmonia",
+    "path": "schema/harmonia.toolbelt.v1.json"
+  },
+  "required": [
+    "schema",
+    "ok",
+    "tool_count",
+    "declarations",
+    "tools"
+  ],
+  "fields": {
+    "schema": {
+      "type": "string",
+      "const": "harmonia.toolbelt.v1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "tool_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "declarations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string"
+          },
+          "deed": {
+            "type": "string"
+          },
+          "comparison": {
+            "type": "string"
+          },
+          "attest": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "tool",
+          "deed",
+          "comparison",
+          "attest",
+          "inputs"
+        ]
+      }
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "permutations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "band": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string"
+                      },
+                      "required": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "kind",
+                      "required"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "band",
+                "args"
+              ]
+            }
+          },
+          "placements": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "act_rung": {
+            "type": "string"
+          },
+          "primitive_family": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "permutations",
+          "placements",
+          "act_rung",
+          "primitive_family"
+        ]
+      }
+    }
+  }
+}
