@@ -8,7 +8,7 @@ Type=simple
 User=owner
 Group=owner
 Environment=HOME=/home/owner
-ExecStart=/usr/local/sbin/agathodaimon/cli.py local-ai slot run %i
+ExecStart=/usr/local/sbin/agathodaimon/cli.py local-ai slot run --slot %i
 LogFilterPatterns=~^[0-9.]+ I[ ]
 Restart=on-failure
 RestartSec=10
