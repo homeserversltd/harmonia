@@ -684,6 +684,7 @@ fn execute_for_release_staging_inner(
             manifest,
             bytes,
             identity: identity.into(),
+            content_release: None,
         }
     } else {
         registry_download.ok_or("fetch-artifact-registry-download-missing")?

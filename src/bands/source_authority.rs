@@ -478,6 +478,11 @@ fn validate_receipt_against_seat(
     }
 }
 
+pub(super) fn device_source_policy() -> Result<String, String> {
+    let certificate = parse_certificate(&crate::device_profile::device_profile_certificate_path())?;
+    validate_source_policy(certificate.source_policy.as_deref())
+}
+
 fn parse_certificate(path: &Path) -> Result<Certificate, String> {
     let text = crate::atoms::ask::raw_text(path)
         .map_err(|err| format!("source-certificate-read-failed {}: {err}", path.display()))?;

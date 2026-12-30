@@ -344,12 +344,79 @@ struct ReleaseMetadata {
 pub(crate) struct ReleaseObservation {
     pub source_sha: String,
     pub digest: String,
+    pub content_release: Option<ContentRelease>,
     tag: String,
     metadata: ReleaseMetadata,
     flag: Vec<u8>,
     sidecar_name: String,
     sidecar: Vec<u8>,
     releases: Option<Vec<PublishedRelease>>,
+}
+
+const CONTENT_ASSET: &str = "harmonia-content.tar.gz";
+const CONTENT_SIDECAR: &str = "harmonia-content.tar.gz.sha256";
+
+/// Companion URLs and digest from the same metadata/flag pair as the binary.
+#[derive(Clone, Debug)]
+pub(crate) struct ContentRelease {
+    digest: Result<String, &'static str>,
+    asset: Option<String>,
+    sidecar: Option<String>,
+    kind: String,
+    base_url: String,
+}
+
+impl ContentRelease {
+    fn from_metadata(request: &ReleaseRequest, metadata: &ReleaseMetadata, flag: &Value) -> Option<Self> {
+        if !matches!(flag.get("component").and_then(Value::as_str), Some("harmonia" | "harmonia-monad")) {
+            return None;
+        }
+        let digest = match flag.get("content_sha256") {
+            None => Err("engine-content-digest-missing"),
+            Some(Value::String(digest)) if digest.len() == 64 && digest.bytes().all(|byte|
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) => Ok(digest.clone()),
+            Some(_) => Err("engine-content-digest-malformed"),
+        };
+        Some(Self {
+            digest,
+            asset: optional_release_asset_url(metadata, CONTENT_ASSET),
+            sidecar: optional_release_asset_url(metadata, CONTENT_SIDECAR),
+            kind: request.kind.clone(),
+            base_url: request.base_url.clone(),
+        })
+    }
+
+    pub(crate) fn download_verified(&self) -> Result<Vec<u8>, String> {
+        let digest = self.digest.as_ref().map_err(|error| *error)?;
+        let asset = self.asset.as_deref().ok_or("engine-content-asset-missing")?;
+        let sidecar = self.sidecar.as_deref().ok_or("engine-content-sidecar-missing")?;
+        let stage = FetchStage::release("harmonia-content-release-")?;
+        let credential = if self.kind == "forgejo-release" {
+            crate::atoms::forge_credential::credential_for_url(&self.base_url)?
+        } else { None };
+        let request = ReleaseRequest {
+            own_forge: false,
+            kind: self.kind.clone(),
+            base_url: self.base_url.clone(),
+            owner: String::new(),
+            repo: String::new(),
+            credential_host: crate::atoms::forge_credential::url_host(&self.base_url),
+            credential_scope_found: credential.is_some(),
+            credential,
+            cache_dir: stage.0.clone(),
+        };
+        let sidecar = download_release_identity(&request, sidecar, CONTENT_SIDECAR, true)
+            .map_err(|err| format!("engine-content-sidecar-fetch-failed: {err}"))?;
+        if sidecar != format!("{digest}  {CONTENT_ASSET}\n").as_bytes() {
+            return Err("engine-content-sidecar-mismatch".into());
+        }
+        let bytes = download_release_asset_with_role(&request, asset, CONTENT_ASSET, true, ReleaseBody::Content)
+            .map_err(|err| format!("engine-content-asset-fetch-failed: {err}"))?;
+        if &crate::atoms::file_sha256(&bytes) != digest {
+            return Err("engine-content-digest-mismatch".into());
+        }
+        Ok(bytes)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -502,7 +569,7 @@ fn download_release_identity(
 }
 
 #[derive(Clone, Copy)]
-enum ReleaseBody { Artifact, Metadata, Identity }
+enum ReleaseBody { Artifact, Content, Metadata, Identity }
 
 fn download_release_asset_with_role(
     r: &ReleaseRequest,
@@ -512,8 +579,12 @@ fn download_release_asset_with_role(
     role: ReleaseBody,
 ) -> Result<Vec<u8>, String> {
     let p = r.cache_dir.join(format!(".asset-{}", unique_temp_suffix()));
-    let metadata = !matches!(role, ReleaseBody::Artifact);
-    let max_bytes = if metadata { INSPECTION_MAX_BODY_BYTES } else { ARTIFACT_MAX_BODY_BYTES };
+    let metadata = matches!(role, ReleaseBody::Metadata | ReleaseBody::Identity);
+    let max_bytes = match role {
+        ReleaseBody::Artifact => ARTIFACT_MAX_BODY_BYTES,
+        ReleaseBody::Content => MAX_ARCHIVE_MEMBER_BYTES,
+        _ => INSPECTION_MAX_BODY_BYTES,
+    };
     let own_forge = r.checked_own_forge_for_url(url)?;
     let x = if matches!(role, ReleaseBody::Identity) && (name == "release.flag" || name.ends_with(".sha256")) {
         memo_curl(url, &p, max_bytes, r.credential_for_url(url), true, own_forge)?
@@ -893,6 +964,8 @@ fn fetch_release_asset_set_from_metadata(
     let release_flag = if let Some(seen) = observation { seen.flag.clone() } else {
         download_release_identity(request, &flag_url, "release.flag", true)?
     };
+    let content_release = serde_json::from_slice::<Value>(&release_flag).ok()
+        .and_then(|flag| ContentRelease::from_metadata(request, metadata, &flag));
     let mut releases = Vec::with_capacity(asset_names.len());
     for (asset_name, sidecar_name) in asset_names {
         let artifact_url = release_asset_url(&metadata, tag, asset_name)?;
@@ -905,6 +978,7 @@ fn fetch_release_asset_set_from_metadata(
             release_flag: Some(release_flag.clone()),
             metadata_url: metadata.url.clone(),
             target_commitish: metadata.target_commitish.clone(),
+            content_release: content_release.clone(),
         });
     }
     Ok((releases, created_at))
@@ -1312,6 +1386,7 @@ pub(crate) struct Download {
     pub manifest: Manifest,
     pub bytes: Vec<u8>,
     pub identity: String,
+    pub content_release: Option<ContentRelease>,
 }
 
 #[derive(Debug, Clone)]
@@ -1500,7 +1575,7 @@ fn download_with_credential_source(
     )?;
     let bytes = fs::read(&artifact_path)
         .map_err(|e| format!("fetch-artifact-download-read-failed: {e}"))?;
-    Ok(Download { manifest, bytes, identity: "liveness-marker".into() })
+    Ok(Download { manifest, bytes, identity: "liveness-marker".into(), content_release: None })
 }
 fn release_source_revision(
     release: &ReleaseAssets,
@@ -1730,7 +1805,7 @@ pub(crate) fn download_xenia_release(
         Ok(Download { manifest: Manifest { schema: MANIFEST_SCHEMA.into(), component: component.into(),
             source_sha: inspected.resolved_revision, target: std::env::consts::ARCH.into(),
             sha256: inspected.digest, built_at: tag.into(), pipeline_url: metadata.url,
-            env_sha: None, rustc_version: None }, bytes, identity: identity.into() })
+            env_sha: None, rustc_version: None }, bytes, identity: identity.into(), content_release: None })
     })();
     result
 }
@@ -1805,6 +1880,7 @@ fn fetch_exact_pinned_asset_set(
             release_flag: Some(flag.clone()),
             metadata_url: metadata.url.clone(),
             target_commitish: metadata.target_commitish.clone(),
+            content_release: ContentRelease::from_metadata(request, &metadata, &flag_value),
         });
     }
     Ok(Some((assets, metadata.created_at)))
@@ -1889,6 +1965,7 @@ fn verify_exact_pinned_module_release(
         },
         bytes: releases[selected_index].artifact.clone(),
         identity: identity.into(),
+        content_release: releases[selected_index].content_release.clone(),
     };
     Ok((download, flag))
 }
@@ -2052,7 +2129,8 @@ pub(crate) fn observe_module_release_identity(
         }
         let digest = digest.to_owned();
         let tag = tag.to_owned();
-        Ok(Some(ReleaseObservation { source_sha, digest, tag, metadata, flag,
+        let content_release = ContentRelease::from_metadata(&request, &metadata, &flag_value);
+        Ok(Some(ReleaseObservation { source_sha, digest, content_release, tag, metadata, flag,
             sidecar_name: sidecar_name.to_owned(), sidecar, releases: observed_releases }))
     })();
     result
@@ -2372,6 +2450,7 @@ fn verify_module_release_assets(
         },
         bytes: selected.artifact.clone(),
         identity: "engine-release".into(),
+        content_release: selected.content_release.clone(),
     })
 }
 

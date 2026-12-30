@@ -122,17 +122,6 @@ pub(crate) fn engine_artifact_exhaustion_debt(
     })
 }
 
-fn engine_content_seat_absent(path: &Path) -> Result<bool, String> {
-    match crate::atoms::ask::nofollow_metadata(path) {
-        Ok(_) => Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(format!(
-            "engine-content-seat-observation-failed {}: {error}",
-            path.display()
-        )),
-    }
-}
-
 pub(crate) fn halt_step(
     halted_steps: &mut HaltedSteps,
     module_id: &str,
@@ -508,8 +497,22 @@ pub(crate) fn walk_breath(
                 .ok_or_else(|| {
                     "stage-profile-installed-module-root-parent-missing".to_string()
                 })?;
-            let use_standing_profile = standing_profile_debt_validated
-                && engine_content_seat_absent(&engine_source_root)?;
+            let artifact_mode = crate::bands::source_authority::device_source_policy()? == "artifact";
+            let content_seat_missing = if artifact_mode {
+                crate::bands::stage_profile::read_artifact_content_head(&engine_source_root)?.is_none()
+            } else if standing_profile_debt_validated {
+                match crate::atoms::ask::nofollow_metadata(&engine_source_root) {
+                    Ok(_) => false,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(error) => return Err(format!("engine-content-seat-observation-failed {}: {error}", engine_source_root.display())),
+                }
+            } else {
+                false
+            };
+            let use_standing_profile = standing_profile_debt_validated && content_seat_missing;
+            if artifact_mode && content_seat_missing && !use_standing_profile {
+                return Err("engine-content-marker-missing".into());
+            }
             if use_standing_profile {
                 if let Some(source_root) = standing_profile_root.parent().and_then(Path::parent) {
                     touch_root = source_root.to_path_buf();
@@ -618,7 +621,13 @@ pub(crate) fn walk_breath(
     }
     // A renew-self re-exec starts a new press; earlier writes are not
     // present in this process's collector. Load only after staging.
-    crate::atoms::touch::attach(crate::atoms::touch::load(&touch_root, &active_profile.id));
+    // The release content includes only profiles/shared. Its touch policy is
+    // embedded in the engine; do not probe the artifact seat as a Git checkout.
+    let touch = match crate::bands::source_authority::device_source_policy().as_deref() {
+        Ok("developer") => crate::atoms::touch::load(&touch_root, &active_profile.id),
+        _ => crate::atoms::touch::load_cooked(&active_profile.id),
+    };
+    crate::atoms::touch::attach(touch);
     let beam_result = crate::bands::beam::evaluate_global_beam_gate(
         &active_profile,
         receipt_dir,

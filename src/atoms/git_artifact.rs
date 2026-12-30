@@ -52,6 +52,7 @@ pub(crate) struct ReleaseAssets {
     pub release_flag: Option<Vec<u8>>,
     pub metadata_url: String,
     pub target_commitish: String,
+    pub content_release: Option<crate::atoms::ask::fetch_artifact::ContentRelease>,
 }
 
 const DEFAULT_BEARER: &str = "owner";

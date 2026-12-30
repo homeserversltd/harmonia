@@ -559,6 +559,31 @@ pub(crate) fn materialize_standing_profile(
     )
 }
 
+pub(crate) const ARTIFACT_CONTENT_HEAD: &str = ".harmonia-content-sha";
+
+pub(crate) fn read_artifact_content_head(root: &Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = root.join(ARTIFACT_CONTENT_HEAD);
+    let file = match std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("engine-content-marker-read-failed: {error}")),
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err("engine-content-marker-not-regular".into());
+    }
+    let mut text = String::new();
+    file.take(42).read_to_string(&mut text)
+        .map_err(|error| format!("engine-content-marker-read-failed: {error}"))?;
+    let head = text.strip_suffix('\n').unwrap_or(&text);
+    if !crate::atoms::git_artifact::is_lower_hex_sha(head) {
+        return Err("engine-content-marker-invalid".into());
+    }
+    Ok(Some(head.to_owned()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn materialize_from_source(
     source_root: &Path,
@@ -581,7 +606,9 @@ fn materialize_from_source(
     refreshed.syzygy_declaration = syzygy_declaration;
     let source_modules_root = source_root.join(format!("profiles/{}/modules", refreshed.id));
     let source_head = match source_kind {
-        MaterializationSource::EngineSource => {
+        MaterializationSource::EngineSource => if let Some(head) = read_artifact_content_head(source_root)? {
+            head
+        } else {
             let git_bearer =
                 git_bearer.ok_or_else(|| format!("{profile_id}-source-git-bearer-missing"))?;
             let head = tools::command::capture_with_cwd_as_bearer(
@@ -598,7 +625,7 @@ fn materialize_from_source(
                 return Err(format!("{profile_id}-source-head-empty"));
             }
             source_head
-        }
+        },
         // Standing profiles have no Git identity. Keep the sealed transaction's
         // source_head empty and receipt the source kind/path separately.
         MaterializationSource::StandingProfile => String::new(),

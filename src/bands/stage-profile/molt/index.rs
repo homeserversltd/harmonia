@@ -252,12 +252,26 @@ fn molt_from_source_kind_inner(
     key: &crate::tools::files::InvocationKey,
     link_rollback_journal: &mut Vec<LinkExportRollback>,
 ) -> Result<MoltReceipt, String> {
-    match source_kind {
-        MoltSourceKind::EngineSource => validate_harmonia_config_root(harmonia_root)?,
-        MoltSourceKind::StandingProfile => {
-            validate_standing_profile_root(harmonia_root, profile_id)?
+    let artifact_head = match source_kind {
+        MoltSourceKind::EngineSource => {
+            let head = super::read_artifact_content_head(harmonia_root)?;
+            if head.is_some() {
+                for directory in ["profiles", "shared"] {
+                    if !crate::atoms::ask::nofollow_metadata(&harmonia_root.join(directory))
+                        .is_ok_and(|metadata| metadata.is_dir()) {
+                        return Err(format!("molt-content-root-rejected missing={directory} root={}", harmonia_root.display()));
+                    }
+                }
+            } else {
+                validate_harmonia_config_root(harmonia_root)?;
+            }
+            head
         }
-    }
+        MoltSourceKind::StandingProfile => {
+            validate_standing_profile_root(harmonia_root, profile_id)?;
+            None
+        }
+    };
     let profile_path = harmonia_root
         .join("profiles")
         .join(profile_id)
@@ -559,7 +573,9 @@ fn molt_from_source_kind_inner(
 
     let lane = preserve_existing_lane_or_default(&subscription_path);
     let ref_name = match source_kind {
-        MoltSourceKind::EngineSource => {
+        MoltSourceKind::EngineSource => if let Some(head) = artifact_head {
+            head
+        } else {
             let head = crate::atoms::ask::pull_repo::source_head(harmonia_root, "owner");
             if !head.ok {
                 return Err(format!("molt-source-head-failed {}", head.stderr));
@@ -569,7 +585,7 @@ fn molt_from_source_kind_inner(
                 return Err("molt-source-head-empty".to_string());
             }
             head
-        }
+        },
         MoltSourceKind::StandingProfile => source_kind.ref_name().to_string(),
     };
     update_subscription_record_with_invocation(

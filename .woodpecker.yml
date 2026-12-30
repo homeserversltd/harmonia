@@ -103,6 +103,58 @@ steps:
         env_sha=$(printf '%s\n%s\n%s\n' "$rustc_info" "$(cargo -V)" x86_64-unknown-linux-gnu | sha256sum | cut -d' ' -f1)
         printf "%s\n" "$env_sha" > .release/env-sha
         HARMONIA_COMPONENT="$${CI_REPO_NAME}" HARMONIA_BUILD_SHA="$${CI_COMMIT_SHA}" HARMONIA_BUILD_ENV_SHA="$env_sha" HARMONIA_SOURCE_SHA="$${CI_COMMIT_SHA}" cargo build --release --locked
+      - |
+        set -eu
+        python3 - <<'PY'
+        import gzip
+        import io
+        import posixpath
+        import subprocess
+        import tarfile
+
+        tree = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD", "--", "profiles", "shared"])
+        files = {}
+        directories = {"profiles", "shared"}
+        for entry in tree.split(b"\0")[:-1]:
+            header, name = entry.split(b"\t", 1)
+            mode, kind, oid = header.decode("ascii").split()
+            path = name.decode("utf-8")
+            if kind != "blob" or mode not in ("100644", "100755", "120000"):
+                raise SystemExit(f"unsupported content entry: {path}")
+            files[path] = (mode, oid)
+            parent = posixpath.dirname(path)
+            while parent:
+                directories.add(parent)
+                parent = posixpath.dirname(parent)
+        if not all(any(path.startswith(root + "/") for path in files) for root in ("profiles", "shared")):
+            raise SystemExit("both content roots must be nonempty")
+
+        def read_blob(oid):
+            return subprocess.check_output(["git", "cat-file", "blob", oid])
+
+        with open(".release/harmonia-content.tar.gz", "wb") as output:
+            with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
+                with tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as archive:
+                    for path in sorted(directories | files.keys()):
+                        member = tarfile.TarInfo(path)
+                        if path in directories:
+                            member.type = tarfile.DIRTYPE
+                            member.mode = 0o755
+                            archive.addfile(member)
+                            continue
+                        mode, oid = files[path]
+                        if mode == "120000":
+                            link = read_blob(oid).decode("utf-8")
+                            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), link))
+                            mode, oid = files.get(target, (None, None))
+                            if mode not in ("100644", "100755"):
+                                raise SystemExit(f"content link does not target a tracked regular file: {path}")
+                        data = read_blob(oid)
+                        member.mode = 0o755 if mode == "100755" else 0o644
+                        member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+        PY
+        test -s .release/harmonia-content.tar.gz
 
   - name: pool-publish-harmonia
     image: python:3.12-alpine
@@ -120,7 +172,7 @@ steps:
         from_secret: CI_POOL_REPO_URL
       CI_FORGE_ORIGIN:
         from_secret: CI_FORGE_ORIGIN
-      WUKONG_STAFF_SHA: a16f83a797bd35c28ad9b6362a4299b5e103ae9e
+      WUKONG_STAFF_SHA: ce1fd1a9f57c3b2685e78521aa677a78626ac661
     commands:
       - |
         set -eu

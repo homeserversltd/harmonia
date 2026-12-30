@@ -127,15 +127,6 @@ pub(super) fn source_fallback_plan(
     )
 }
 
-pub(super) fn exact_source_fallback_plan(
-    resolution: &crate::bands::source_authority::SourceResolution,
-    expected_commit: &str,
-) -> crate::tools::git_artifact::SourcePlan {
-    let mut pinned_resolution = resolution.clone();
-    pinned_resolution.requested_ref = expected_commit.to_owned();
-    source_fallback_plan(&pinned_resolution, expected_commit)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ContentSeatObservation {
     pub(super) observed_head: Option<String>,
@@ -153,6 +144,27 @@ pub(super) fn clear_content_prior_head() {
 }
 
 pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::SourcePlan, preflight_dir: &Path) -> Result<(), String> {
+    capture_content_prior_head_with(preflight_dir, || {
+        let observed = crate::atoms::ask::pull_repo::source_head(&plan.destination, &plan.bearer);
+        let head = observed
+            .ok
+            .then(|| observed.stdout.trim().to_owned())
+            .filter(|head| crate::atoms::git_artifact::is_lower_hex_sha(head));
+        if head.is_none() {
+            match crate::atoms::ask::nofollow_metadata(&plan.destination.join(".git")) {
+                Ok(_) => return Err("engine-content-prior-head-unobservable".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("engine-content-prior-head-check-failed: {error}")),
+            }
+        }
+        Ok(head)
+    })
+}
+
+fn capture_content_prior_head_with(
+    preflight_dir: &Path,
+    observe_prior: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<(), String> {
     // Outer Some marks a capture, including an absent destination head.
     let already_captured = crate::receipts::captured_content_prior_head().is_some();
     if already_captured {
@@ -181,19 +193,7 @@ pub(super) fn capture_content_prior_head(plan: &crate::tools::git_artifact::Sour
             .filter(|head| crate::atoms::git_artifact::is_lower_hex_sha(head))
             .map(str::to_owned)
     } else {
-        let observed = crate::atoms::ask::pull_repo::source_head(&plan.destination, &plan.bearer);
-        let head = observed
-            .ok
-            .then(|| observed.stdout.trim().to_owned())
-            .filter(|head| crate::atoms::git_artifact::is_lower_hex_sha(head));
-        if head.is_none() {
-            match crate::atoms::ask::nofollow_metadata(&plan.destination.join(".git")) {
-                Ok(_) => return Err("engine-content-prior-head-unobservable".into()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("engine-content-prior-head-check-failed: {error}")),
-            }
-        }
-        head
+        observe_prior()?
     };
     crate::receipts::set_content_prior_head(Some(prior));
     Ok(())
@@ -249,17 +249,204 @@ pub(super) fn write_content_seat_observation(
     })
 }
 
-pub(super) fn observe_or_acquire_content_seat(
-    resolution: &crate::bands::source_authority::SourceResolution,
+fn legacy_content_head(root: &Path) -> Option<String> {
+    use crate::atoms::{ask::raw_text, git_artifact::is_lower_hex_sha};
+    let git = root.join(".git");
+    let text = raw_text(&git.join("HEAD")).ok()?;
+    let head = text.trim();
+    if is_lower_hex_sha(head) {
+        return Some(head.to_owned());
+    }
+    let reference = head.strip_prefix("ref: ")?;
+    if !reference.starts_with("refs/") || !reference.split('/').all(|part|
+        !part.is_empty() && part != "." && part != "..") {
+        return None;
+    }
+    if let Ok(loose) = raw_text(&git.join(reference)) {
+        let loose = loose.trim();
+        return is_lower_hex_sha(loose).then(|| loose.to_owned());
+    }
+    raw_text(&git.join("packed-refs")).ok()?.lines().find_map(|line| {
+        let (head, name) = line.split_once(' ')?;
+        (name == reference && is_lower_hex_sha(head)).then(|| head.to_owned())
+    })
+}
+
+fn content_roots_present(root: &Path) -> bool {
+    crate::atoms::ask::nofollow_metadata(root).is_ok_and(|meta| meta.is_dir())
+        && ["profiles", "shared"].into_iter().all(|name|
+            crate::atoms::ask::nofollow_metadata(&root.join(name)).is_ok_and(|meta| meta.is_dir()))
+}
+
+fn validate_content_listing(listing: &[u8]) -> Result<(), String> {
+    let invalid = "engine-content-archive-member-refused";
+    let listing = std::str::from_utf8(listing).map_err(|_| invalid)?;
+    let mut entries = std::collections::BTreeSet::new();
+    let mut size = 0u64;
+    for line in listing.lines() {
+        // GNU tar --quoting-style=escape uses backslash for both escaped
+        // bytes and literal backslashes. Reject the entire escaped form;
+        // only printable names that tar displayed unchanged are admitted.
+        // The filename follows five --numeric-owner --full-time fields.
+        let mut rest = line;
+        let mut fields = [""; 5];
+        for field in &mut fields {
+            (*field, rest) = rest.split_once(' ').ok_or(invalid)?;
+            rest = rest.trim_start_matches(' ');
+        }
+        let mode = fields[0].as_bytes();
+        if mode.len() != 10 || !matches!(mode[0], b'-' | b'd')
+            || !mode[1..].iter().all(|byte| matches!(byte, b'r' | b'w' | b'x' | b'-')) {
+            return Err(invalid.into());
+        }
+        size = size.checked_add(fields[2].parse().map_err(|_| invalid)?).ok_or(invalid)?;
+        if size > 256 * 1024 * 1024 {
+            return Err("engine-content-archive-expanded-size-refused".into());
+        }
+        let name = if mode[0] == b'd' { rest.strip_suffix('/').unwrap_or(rest) } else { rest };
+        let mut parts = name.split('/');
+        if !matches!(parts.next(), Some("profiles" | "shared"))
+            || parts.any(|part| part.is_empty() || part == "." || part == "..")
+            || !name.bytes().all(|byte| byte.is_ascii_graphic() && byte != b'\\' || byte == b' ')
+            || (!name.contains('/') && mode[0] != b'd') || !entries.insert(name) {
+            return Err(invalid.into());
+        }
+    }
+    if !entries.contains("profiles") || !entries.contains("shared") {
+        return Err("engine-content-archive-roots-missing".into());
+    }
+    Ok(())
+}
+
+fn replace_artifact_content_seat(root: &Path, expected_head: &str, archive: &[u8]) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::DirBuilderExt;
+    use crate::atoms::attest::{scratch_remove_tree, scratch_temp_dir, scratch_write_new};
+
+    let parent = root.parent().ok_or("engine-content-seat-parent-missing")?;
+    let stage = scratch_temp_dir(parent, std::ffi::OsStr::new(".engine-content-"))
+        .map_err(|err| format!("engine-content-stage-create-failed: {err}"))?;
+    let result = (|| {
+        let tarball = stage.join("archive.tar.gz");
+        scratch_write_new(&tarball, archive, 0o600)
+            .map_err(|err| format!("engine-content-archive-stage-failed: {err}"))?;
+        let candidate = stage.join("content");
+        std::fs::DirBuilder::new().mode(0o755).create(&candidate)
+            .map_err(|err| format!("engine-content-stage-create-failed: {err}"))?;
+        let archive_path = tarball.to_str().ok_or("engine-content-stage-path-invalid")?;
+        let directory = candidate.to_str().ok_or("engine-content-stage-path-invalid")?;
+        let tar = |args: &[&str], limit| crate::atoms::ask::capture_bounded_bytes(
+            "/usr/bin/tar", args, &["TAR_OPTIONS", "GZIP", "LC_ALL", "LC_TIME", "LANG", "LANGUAGE"], limit,
+        );
+        let listing = tar(&["--list", "--verbose", "--gzip", "--absolute-names", "--numeric-owner",
+            "--full-time", "--quoting-style=escape", "--file", archive_path], 4 * 1024 * 1024)
+            .map_err(|_| "engine-content-archive-list-failed")?;
+        validate_content_listing(&listing)?;
+        tar(&["--extract", "--gzip", "--no-same-owner", "--no-same-permissions", "--keep-old-files",
+            "--file", archive_path, "--directory", directory], 1024)
+            .map_err(|_| "engine-content-archive-extract-failed")?;
+        if !content_roots_present(&candidate) {
+            return Err("engine-content-archive-roots-missing".to_owned());
+        }
+        scratch_write_new(&candidate.join(crate::bands::stage_profile::ARTIFACT_CONTENT_HEAD),
+            format!("{expected_head}\n").as_bytes(), 0o644)
+            .map_err(|err| format!("engine-content-marker-write-failed: {err}"))?;
+
+        let flags = match crate::atoms::ask::nofollow_metadata(root) {
+            Ok(meta) if meta.is_dir() => {
+                let managed = crate::bands::stage_profile::read_artifact_content_head(root)?.is_some()
+                    || legacy_content_head(root).is_some();
+                if !managed {
+                    let mut entries = std::fs::read_dir(root)
+                        .map_err(|err| format!("engine-content-seat-read-failed: {err}"))?;
+                    if entries.next().is_some() {
+                        return Err("engine-content-seat-unrecognized".into());
+                    }
+                }
+                libc::RENAME_EXCHANGE
+            }
+            Ok(_) => return Err("engine-content-seat-not-directory".into()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => libc::RENAME_NOREPLACE,
+            Err(err) => return Err(format!("engine-content-seat-read-failed: {err}")),
+        };
+        let from = std::ffi::CString::new(candidate.as_os_str().as_bytes()).map_err(|_| "engine-content-stage-path-invalid")?;
+        let to = std::ffi::CString::new(root.as_os_str().as_bytes()).map_err(|_| "engine-content-seat-path-invalid")?;
+        // The complete directory and marker become visible in one syscall.
+        // On failure the old seat stays put; after exchange it sits in stage.
+        if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), flags) } != 0 {
+            return Err(format!("engine-content-seat-rename-failed: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    })();
+    let cleanup = scratch_remove_tree(&stage);
+    if let Err(err) = cleanup {
+        eprintln!("engine-content-stage-cleanup-failed path={}: {err}", stage.display());
+    }
+    result
+}
+
+fn observe_or_acquire_content_seat(
+    release: Option<&crate::atoms::ask::fetch_artifact::ContentRelease>,
     expected_head: &str,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     preflight_dir: &Path,
 ) -> Result<ContentSeatObservation, String> {
-    let plan = exact_source_fallback_plan(resolution, expected_head);
-    capture_content_prior_head(&plan, preflight_dir)?;
-    let outcome = crate::bands::service_runtime::source_steps::execute_source(&plan, apply, invocation);
-    write_content_seat_observation(&plan, expected_head, apply, &outcome, preflight_dir)
+    use crate::bands::stage_profile::read_artifact_content_head;
+    let root = engine_source_root();
+    let marker = read_artifact_content_head(&root);
+    let (mut head, mut failure) = match marker {
+        Ok(head) => (head, None),
+        Err(error) => (None, Some(error)),
+    };
+    if failure.is_none() {
+        capture_content_prior_head_with(preflight_dir, || {
+            Ok(head.clone().or_else(|| legacy_content_head(&root)))
+        })?;
+    }
+    let mut matches = head.as_deref() == Some(expected_head) && content_roots_present(&root);
+    let could_change = apply && !matches && failure.is_none();
+    let mut changed = false;
+    if could_change {
+        let result = (|| {
+            invocation.ok_or("engine-content-acquisition-invocation-missing")?;
+            if !crate::atoms::git_artifact::is_lower_hex_sha(expected_head) {
+                return Err("engine-content-release-head-invalid".into());
+            }
+            let archive = release.ok_or("engine-content-release-identity-missing")?.download_verified()?;
+            replace_artifact_content_seat(&root, expected_head, &archive)
+        })();
+        match result {
+            Ok(()) => {
+                changed = true;
+                match read_artifact_content_head(&root) {
+                    Ok(observed) => {
+                        head = observed;
+                        matches = content_roots_present(&root) && head.as_deref() == Some(expected_head);
+                    }
+                    Err(error) => failure = Some(error),
+                }
+            }
+            Err(error) => failure = Some(error),
+        }
+    }
+    let move_ok = failure.is_none();
+    let signal = if !move_ok { Some("engine-content-seat-move-failed") }
+        else if !matches { Some("engine-content-seat-head-mismatch") } else { None };
+    crate::receipts::write_sibling_receipt(
+        &preflight_dir.join("content-seat.json"),
+        &json!({
+            "schema": "harmonia.engine.content_seat.v1",
+            "expected_head": expected_head, "requested_ref": expected_head, "expected_commit": expected_head,
+            "prior_head": content_prior_head(), "observed_head": head, "observed": true,
+            "matches": matches, "could_change": could_change, "source_mutation": changed,
+            "attempt": if could_change { "acquire-release-content" } else { "observe-only" },
+            "final": if matches { "paired" } else { "different" },
+            "first_missing_signal": signal, "detail": failure, "promotion_allowed": matches,
+        }),
+        crate::receipts::SiblingReceipt::ContentSeat,
+    )?;
+    Ok(ContentSeatObservation { observed_head: head, matches, move_ok, changed })
 }
 
 pub(super) fn ignored_engine_component(certificate_path: &Path, compiled_component: &str) -> Option<String> {
@@ -435,7 +622,7 @@ pub(crate) fn run_engine_preflight(
                                 let desired = seen.digest.clone();
                                 if desired == installed {
                                     let seat = observe_or_acquire_content_seat(
-                                        &resolution, &observed_head, apply, invocation, &preflight_dir,
+                                        seen.content_release.as_ref(), &observed_head, apply, invocation, &preflight_dir,
                                     )?;
                                     operation_count += 1;
                                     // The release and content-seat reads can take time.
@@ -522,7 +709,7 @@ pub(crate) fn run_engine_preflight(
                 source_head = Some(selected_sha.clone());
                 resolved_sha = Some(selected_sha.clone());
                 let content_seat = observe_or_acquire_content_seat(
-                    &resolution,
+                    download.content_release.as_ref(),
                     &selected_sha,
                     apply,
                     invocation,
