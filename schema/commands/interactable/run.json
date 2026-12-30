@@ -7,7 +7,28 @@
     "interactable",
     "run"
   ],
-  "aliases": [["config-proposal", "run"]],
+  "aliases": [
+    [
+      "config-proposal",
+      "run"
+    ],
+    [
+      "interactable",
+      "accept"
+    ],
+    [
+      "interactable",
+      "swap"
+    ],
+    [
+      "config-proposal",
+      "accept"
+    ],
+    [
+      "config-proposal",
+      "swap"
+    ]
+  ],
   "mutation_allowed": true,
   "target": {
     "required": [
@@ -45,9 +66,9 @@
     "declared": "Tier 1 path commands/interactable/run (no .json); exact canonical tokens are harmonia interactable run <id>; the dispatcher also accepts accept/swap verbs; global --debug is stripped anywhere.",
     "admitted": "Public owner-action route guarded by the current profile invocation key and unarmed-act policy; the selected proposal kind determines the actuator.",
     "struck": "Mutation is allowed only through the existing proposal-specific guards. This is not a generic arbitrary command runner; unsupported kinds and unknown IDs refuse.",
-    "done": "Imports the feed before lookup, dispatches supported clock, timezone, file, command, DNS, toolchain, Ruyi, or trust actions, and best-effort writes a touch receipt to /var/lib/harmonia/receipts/interactable-latest/touch.json.",
+    "done": "Imports the feed before lookup, dispatches supported clock, timezone, file, command, DNS, toolchain, Ruyi, or trust actions, and best-effort writes a touch receipt to the command’s receipt location.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the proposal result.",
-    "home": "Public harmonia. File schema/commands/interactable/run.json; source src/bands/config-propose/catalog.rs; src/command_envelope/dispatch.rs."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

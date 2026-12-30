@@ -167,8 +167,8 @@ pub(crate) fn at_start() -> &'static Seats {
     static SEATS: OnceLock<Seats> = OnceLock::new();
     SEATS.get_or_init(|| {
         Seats {
-            perspective: crate::atoms::ask::mint_seats::Seat::load_ruyi(PERSPECTIVE, None),
-            register: crate::atoms::ask::mint_seats::Seat::load_optional(REGISTER, None).map_err(|error| {
+            perspective: crate::atoms::ask::mint_seats::Seat::load_ruyi(PERSPECTIVE),
+            register: crate::atoms::ask::mint_seats::Seat::load(REGISTER).map_err(|error| {
                 eprintln!("schema-seat-unreachable schema={REGISTER}: {error}");
                 if error.starts_with("schema-seat-unreachable") {
                     "ruyi-schema-seat-unreachable".to_string()

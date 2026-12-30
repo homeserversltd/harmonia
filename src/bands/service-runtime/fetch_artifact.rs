@@ -245,7 +245,6 @@ fn execute_for_release_staging_inner(
     let mut release_digest = None;
     let mut native_download = None;
     let mut effective_source_sha = source_sha.to_owned();
-    let mut module_release_candidates: Option<Vec<Value>> = None;
     if xenia_artifact {
         if !native_release {
             return Err("fetch-artifact-xenia-release-repo-missing".into());
@@ -305,7 +304,6 @@ fn execute_for_release_staging_inner(
             module_id,
             "module-release-artifact",
             None,
-            None,
         );
         if !source_receipt.ok {
             return Err(format!(
@@ -351,7 +349,6 @@ fn execute_for_release_staging_inner(
                 &sidecar_name,
                 resolved_profile_segment.as_deref(),
                 pinned_release_sha.as_deref(),
-                None,
                 installed_digest.as_deref(),
             )?;
         if let Some((source_sha, desired)) = current_identity {
@@ -385,7 +382,6 @@ fn execute_for_release_staging_inner(
             }),
         )
         .map_err(|error| format!("fetch-artifact-candidate-receipt-write: {error}"))?;
-        module_release_candidates = Some(candidate_receipts);
         if let Some(mut download) = download {
             if !crate::atoms::ask::fetch_artifact::validate_source_sha(
                 &download.manifest.source_sha,
@@ -403,9 +399,7 @@ fn execute_for_release_staging_inner(
             download.identity = identity.to_owned();
             native_download = Some(download);
         } else {
-            let candidate_count = module_release_candidates
-                .as_ref()
-                .map_or(0, Vec::len);
+            let candidate_count = candidate_receipts.len();
             let exhaustion_signal = format!(
                 "module-artifact-candidates-exhausted module={} component={} candidate_count={candidate_count}",
                 module_id,
@@ -445,7 +439,7 @@ fn execute_for_release_staging_inner(
                 "step_id": "fetch-artifact",
                 "first_missing_signal": exhaustion_signal,
                 "candidate_count": candidate_count,
-                "candidates": module_release_candidates.as_ref().unwrap(),
+                "candidates": candidate_receipts,
                 "standing_artifact": witness,
                 "changed": false,
                 "installed_artifact_preserved": true,
@@ -626,7 +620,6 @@ fn execute_for_release_staging_inner(
             component,
             &effective_source_sha,
         )?;
-        let mut environment = environment;
         let mut fallback_receipt = serde_json::json!({
             "schema": "harmonia.fetch-artifact.fallback.v1",
             "fallback_reason": fallback_reason,

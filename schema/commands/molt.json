@@ -40,7 +40,6 @@
           "--harmonia-root",
           "<path>"
         ],
-        "default": "/opt/harmonia/source",
         "meaning": "Source root containing profiles/<profile-id>/index.json and modules."
       }
     }
@@ -91,7 +90,7 @@
     "struck": "Always runs as an apply through an internally minted invocation: copies or symlinks artifacts into the selected output tree, prunes eligible retired staged modules, and updates subscription state; there is no dry-run flag.",
     "done": "Emits harmonia.molt.v1 evidence with output, artifacts, mode, prunes, subscription status, and first_missing_signal=molt-none on success.",
     "received": "Emits a harmonia.receipt.v1 wrapper; writes <receipt-dir>/molt.json and may update the configured subscription record.",
-    "home": "Default source root is /opt/harmonia/source; output is caller-selected; receipt root defaults to <out>/receipts; subscription defaults to /var/lib/harmonia/subscription.json."
+    "home": "Output is caller-selected; the receipt directory defaults to receipts under that output."
   },
   "command": "molt"
 }

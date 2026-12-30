@@ -692,7 +692,6 @@ pub(super) fn probe_engine_release_candidates(
     sidecar_name: &str,
     profile: Option<&str>,
     pinned_release_sha: Option<&str>,
-    release_schema_base: Option<&str>,
     mode: ReleaseCandidateReceiptMode,
     member_flag_seat: Option<&crate::atoms::ask::mint_seats::Seat>,
     observation: Option<&crate::atoms::ask::fetch_artifact::ReleaseObservation>,
@@ -955,7 +954,6 @@ pub(super) fn probe_engine_release_candidates(
                                         sidecar_name,
                                         profile,
                                         effective_pinned_sha,
-                                        release_schema_base,
                                         observation,
                                     )
                                 }
@@ -968,12 +966,10 @@ pub(super) fn probe_engine_release_candidates(
                                         sidecar_name,
                                         profile,
                                         effective_pinned_sha,
-                                        release_schema_base,
                                         observation,
                                         Some(&mut target),
                                     )
                                 }
-                                _ => unreachable!("release provider enum is exhaustive"),
                             },
                             ReleaseCandidateReceiptMode::MemberFlag
                             | ReleaseCandidateReceiptMode::MemberFlagBinary => {
@@ -1150,7 +1146,6 @@ pub(crate) fn probe_member_release_candidates(
         &sidecar_name,
         None,
         None,
-        None,
         if asset.is_some() {
             ReleaseCandidateReceiptMode::MemberFlagBinary
         } else {
@@ -1177,7 +1172,6 @@ pub(crate) fn download_module_release_candidates(
     sidecar_name: &str,
     profile: Option<&str>,
     pinned_release_sha: Option<&str>,
-    release_schema_base: Option<&str>,
     installed_digest: Option<&str>,
 ) -> Result<(
     Option<crate::atoms::ask::fetch_artifact::Download>,
@@ -1203,7 +1197,7 @@ pub(crate) fn download_module_release_candidates(
                 let pin = stamp_target.or(pinned_release_sha);
                 if let Ok(Some(seen)) = crate::atoms::ask::fetch_artifact::observe_module_release_identity(
                     source.provider.name(), component, &source.repository, &source.api_root,
-                    asset_name, sidecar_name, profile, pin, release_schema_base,
+                    asset_name, sidecar_name, profile, pin,
                 ) {
                     if installed == seen.digest {
                         return Ok((None, Vec::new(), Some((seen.source_sha, seen.digest))));
@@ -1220,7 +1214,6 @@ pub(crate) fn download_module_release_candidates(
         sidecar_name,
         profile,
         pinned_release_sha,
-        release_schema_base,
         ReleaseCandidateReceiptMode::Module,
         None,
         observation.as_ref(),
@@ -1242,7 +1235,6 @@ fn download_engine_release_for_preflight(
             &source.repository,
             &source.api_root,
             source_sha,
-            None,
             observation,
             (source.provider == EngineReleaseProvider::GitHub).then_some(attempted_target),
         )?;
@@ -1256,7 +1248,6 @@ fn download_engine_release_for_preflight(
                 component,
                 &source.repository,
                 &source.api_root,
-                None,
                 observation,
             )
         }
@@ -1265,7 +1256,6 @@ fn download_engine_release_for_preflight(
                 component,
                 &source.repository,
                 &source.api_root,
-                None,
                 observation,
             )
         }

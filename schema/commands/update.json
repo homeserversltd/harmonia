@@ -33,7 +33,6 @@
       "--json",
       "--intent-id",
       "--require-categories",
-      "--help",
       "--debug"
     ],
     "fields": {
@@ -45,7 +44,7 @@
       "--receipt-dir": {
         "type": "path",
         "value": "<path>",
-        "meaning": "Receipt directory; omitted canonical default is /var/lib/harmonia/receipts/update-latest."
+        "meaning": "Output receipt directory; defaults to the command’s receipt location."
       },
       "--json": {
         "type": "boolean",
@@ -71,13 +70,6 @@
         ],
         "meaning": "Require managed-file categories when running the profile alias."
       },
-      "--help": {
-        "type": "boolean",
-        "applies_to": [
-          "tv-update"
-        ],
-        "meaning": "Prints canonical update help without running an update."
-      },
       "--debug": {
         "type": "boolean",
         "scope": "global",
@@ -98,7 +90,7 @@
     "struck": "Report-only by default. Authorized --apply can update software and reconcile timer cadence.",
     "done": "Resolves the active profile from the appliance certificate and reports or applies its update. Use update --check for the read-only pending-update query.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the run receipt; persisted run receipts use harmonia.run_profile.v1.",
-    "home": "Public harmonia. File schema/commands/update.json; source src/command_envelope/dispatch.rs; src/bands/update_dispatch.rs; src/bands/renew-self/schedule.rs."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
   "legacy_aliases": [

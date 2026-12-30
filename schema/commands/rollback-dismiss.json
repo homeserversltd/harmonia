@@ -49,7 +49,7 @@
     "struck": "Dismisses dead shadow roots and deletes the matching rollback press only; it refuses a live owner or mismatched run ID and does not perform rollback restoration.",
     "done": "Checks owner liveness, acquires the ledger cleanup lock, re-reads the press to bind PID/start ticks, removes shadow roots, deletes the press, and records a transaction dismissal deed.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the dismissal result.",
-    "home": "Public harmonia. File schema/commands/rollback-dismiss.json; source src/command_envelope/dispatch.rs; src/atoms/do/ritual.rs:351-417."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

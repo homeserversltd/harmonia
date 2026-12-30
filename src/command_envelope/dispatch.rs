@@ -403,8 +403,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
         }
         "xenia/plan" => {
             let register = plain!(required_target("register"));
-            let base = plain!(field("schema_base", "--schema-base"));
-            let value = plain!(crate::xenia_plan_value(Path::new(register), base));
+            let value = plain!(crate::xenia_plan_value(Path::new(register)));
             Ok(plain!(serde_json::to_value(value)))
         }
         "validate-ladder" => {
@@ -437,6 +436,9 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>, pretty: bool) ->
     });
     let _kernel = crate::receipts::KernelGuard::enter(Some(projected_kernel));
     let transition = envelope["transition"].as_str().expect("accepted kernel").to_owned();
+    if let Err(error) = crate::schema::accepts_command(&transition, &envelope) {
+        return print_receipt(envelope, Err(error), false, pretty);
+    }
     let _press = (matches!(transition.as_str(), "update" | "update-module" | "renew-self")
         && flag(&envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true))
         .then(|| super::PressGuard::enter(&envelope, cli_face, pretty));

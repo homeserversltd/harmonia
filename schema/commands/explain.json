@@ -38,7 +38,7 @@
     "struck": "Read-only: no update dispatch, package operation, timer write, or interactable action is performed.",
     "done": "Reads device update cadence and the collective stamp/fire seal, then reports build identity, version, modes, effective targets, and explanatory covenant fields.",
     "received": "Emits a harmonia.receipt.v1 wrapper containing the harmonia.explain.v1 payload.",
-    "home": "Public harmonia. File schema/commands/explain.json; source src/command_envelope/dispatch.rs."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

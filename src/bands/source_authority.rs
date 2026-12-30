@@ -644,13 +644,8 @@ pub(crate) fn resolve_source(
     component: &str,
     owning_module: &str,
     step_id: &str,
-    schema_base: Option<&str>,
     xenia_probe: Option<XeniaReleaseProbe<'_>>,
 ) -> SourceResolutionReceipt {
-    let load_source_seat = || match schema_base {
-        Some(base) => crate::atoms::ask::mint_seats::Seat::load(SOURCE_RECEIPT_SCHEMA, base),
-        None => crate::atoms::ask::mint_seats::source_resolution(),
-    };
     match authority {
         SourceAuthority::ApplianceConfig {
             config_path,
@@ -664,7 +659,7 @@ pub(crate) fn resolve_source(
                 owning_module,
                 step_id,
             );
-            match load_source_seat() {
+            match crate::atoms::ask::mint_seats::source_resolution() {
                 Ok(seat) => {
                     validate_receipt_against_seat(&mut receipt, &seat);
                 }
@@ -684,7 +679,7 @@ pub(crate) fn resolve_source(
             receipt
         }
         SourceAuthority::XeniaEntry { entry_id, entry } => {
-            let source_seat = match load_source_seat() {
+            let source_seat = match crate::atoms::ask::mint_seats::source_resolution() {
                 Ok(seat) => seat,
                 Err(blocker) => {
                     return blocker_receipt(
@@ -705,7 +700,6 @@ pub(crate) fn resolve_source(
                 component,
                 owning_module,
                 step_id,
-                schema_base,
                 xenia_probe,
             );
             validate_receipt_against_seat(&mut receipt, &source_seat);
@@ -946,14 +940,9 @@ fn resolve_xenia_source(
     component: &str,
     owning_module: &str,
     step_id: &str,
-    schema_base: Option<&str>,
     probe: Option<XeniaReleaseProbe<'_>>,
 ) -> SourceResolutionReceipt {
-    let xenia_seat = match schema_base {
-        Some(base) => crate::atoms::ask::mint_seats::Seat::load(XENIA_SCHEMA, base),
-        None => crate::atoms::ask::mint_seats::xenia(),
-    };
-    let xenia_seat = match xenia_seat {
+    let xenia_seat = match crate::atoms::ask::mint_seats::xenia() {
         Ok(seat) => seat,
         Err(blocker) => {
             return blocker_receipt(
@@ -1114,7 +1103,6 @@ fn resolve_xenia_source(
         forge_base,
         &asset,
         &sidecar,
-        schema_base,
         &candidates,
     ) {
         Ok(Some(evidence)) => {
@@ -1217,7 +1205,6 @@ pub(crate) fn validate_declared_sources(
             &component,
             "engine-plane",
             "appliance-config-source-validation",
-            None,
             None,
         );
         if let Some(blocker) = resolution.blocker.clone() {

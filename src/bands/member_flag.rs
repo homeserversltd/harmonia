@@ -44,7 +44,6 @@ fn resolve_configured_component(
             "release-flag-observation"
         },
         None,
-        None,
     );
     let Some(source_resolution) = resolution.resolution else {
         let blocker = resolution

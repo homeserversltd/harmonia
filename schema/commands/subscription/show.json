@@ -45,7 +45,7 @@
     "struck": "Reads and parses the configured record if present; malformed content is an error, and absence is reported as subscription-record-absent.",
     "done": "Prints harmonia.subscription.v1 JSON containing the original record or null and its path.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
-    "home": "The path is HARMONIA_SUBSCRIPTION_PATH when configured, else /var/lib/harmonia/subscription.json."
+    "home": "Reads the configured subscription record or the installed default."
   },
   "command": "subscription/show"
 }

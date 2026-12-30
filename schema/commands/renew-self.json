@@ -24,7 +24,6 @@
     "optional": [
       "--apply",
       "--module-root",
-      "--help",
       "--debug"
     ],
     "fields": {
@@ -42,11 +41,6 @@
         "type": "path",
         "value": "<path>",
         "meaning": "Optional module root passed to engine preflight. When omitted, the profile observation uses its primitive default and no module root is surveyed."
-      },
-      "--help": {
-        "type": "boolean",
-        "accepted_when": "the only renew-self argument",
-        "meaning": "Prints usage and exits without entering preflight."
       },
       "--debug": {
         "type": "boolean",
@@ -75,7 +69,7 @@
     "struck": "Without --apply it observes/plans; with --apply it can build or promote the engine executable and re-exec under the preflight's guards.",
     "done": "Returns a harmonia.engine.preflight.v1 payload with status, change, operation-count, and first-missing-signal evidence.",
     "received": "Emits a harmonia.receipt.v1 wrapper; writes engine-preflight/run.json and conditional stage evidence under the selected receipt tree; apply may store prior binary bytes at backups/prior-binary.",
-    "home": "Receipt root is caller-selected; source root defaults to /var/lib/harmonia/engine-source and installed executable to /usr/local/bin/harmonia (test/facade overrides exist)."
+    "home": "The caller selects the receipt directory."
   },
   "command": "renew-self"
 }

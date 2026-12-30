@@ -14,22 +14,18 @@ pub(crate) struct Seat {
 }
 
 impl Seat {
-    fn load_declaration(id: &'static str, _base: Option<&str>) -> Result<Value, String> {
+    fn load_declaration(id: &'static str) -> Result<Value, String> {
         crate::schema::seat(id)
             .cloned()
             .ok_or_else(|| format!("schema-seat-unreachable {id}"))
     }
 
-    pub(crate) fn load(id: &'static str, base: &str) -> Result<Self, String> {
-        Self::load_optional(id, Some(base))
-    }
-
-    pub(crate) fn load_optional(id: &'static str, base: Option<&str>) -> Result<Self, String> {
-        Self::from_declaration(id, Self::load_declaration(id, base)?)
+    pub(crate) fn load(id: &'static str) -> Result<Self, String> {
+        Self::from_declaration(id, Self::load_declaration(id)?)
     }
 
     /// Optional reporting seats may be absent from the cooked registry.
-    pub(crate) fn load_if_present(id: &'static str, _base: Option<&str>) -> Result<Option<Self>, String> {
+    pub(crate) fn load_if_present(id: &'static str) -> Result<Option<Self>, String> {
         Ok(crate::schema::seat(id).map(|raw| Self { id, raw: raw.clone() }))
     }
 
@@ -52,8 +48,8 @@ impl Seat {
 
     /// Ruyi keeps usable declarations even when they declare no kernel.
     /// Only an explicitly foreign seat ID is a refusal, not unavailability.
-    pub(crate) fn load_ruyi(id: &'static str, base: Option<&str>) -> Result<Self, String> {
-        let raw = Self::load_declaration(id, base)
+    pub(crate) fn load_ruyi(id: &'static str) -> Result<Self, String> {
+        let raw = Self::load_declaration(id)
             .map_err(|_| "ruyi-schema-seat-unreachable".to_string())?;
         match raw.get("schema").and_then(Value::as_str) {
             Some(declared) if declared != id => {
@@ -154,7 +150,7 @@ impl Seat {
 pub(crate) const INTERACTABLE_FEED: &str = "harmonia.config_proposals.feed.v1";
 pub(crate) fn feed_if_present() -> Result<&'static Option<Seat>, String> {
     static FEED: OnceLock<Result<Option<Seat>, String>> = OnceLock::new();
-    FEED.get_or_init(|| Seat::load_if_present(INTERACTABLE_FEED, None))
+    FEED.get_or_init(|| Seat::load_if_present(INTERACTABLE_FEED))
         .as_ref().map_err(Clone::clone)
 }
 pub(crate) const RUYI_BUMP_RECEIPT: &str = "harmonia.interactables.ruyi_bump.receipt.v1";
@@ -188,7 +184,7 @@ static SOURCE_RESOLUTION_SEAT: OnceLock<Seat> = OnceLock::new();
 static XENIA_SEAT: OnceLock<Seat> = OnceLock::new();
 
 fn load_local(id: &'static str) -> Result<Seat, String> {
-    Seat::load_optional(id, None)
+    Seat::load(id)
 }
 
 fn retryable_seat(cell: &'static OnceLock<Seat>, id: &'static str) -> Result<Seat, String> {

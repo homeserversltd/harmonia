@@ -40,8 +40,7 @@
         "argv": [
           "--harmonia-root",
           "<path>"
-        ],
-        "default": "/opt/harmonia/source"
+        ]
       },
       "capsule_dir": {
         "type": "path",
@@ -54,7 +53,6 @@
           "--config-dir",
           "<dir>"
         ],
-        "default": "/etc/harmonia",
         "meaning": "Configuration tree targeted by apply."
       }
     },
@@ -131,8 +129,7 @@
             "argv": [
               "--harmonia-root",
               "<path>"
-            ],
-            "default": "/opt/harmonia/source"
+            ]
           }
         }
       },
@@ -212,7 +209,6 @@
               "--config-dir",
               "<dir>"
             ],
-            "default": "/etc/harmonia",
             "meaning": "Configuration tree targeted by apply."
           }
         }
@@ -243,10 +239,10 @@
   "six_lines": {
     "declared": "Tier 2 family for creating, verifying, or installing a capsule; each action has distinct mutation and receipt behavior.",
     "admitted": "Select pack, verify, or install and supply the action-specific operands. Bare capsule is a CLI usage refusal; the parent envelope transition refuses without a variant.",
-    "struck": "pack writes/replaces a capsule artifact tree; verify writes evidence without changing appliance configuration; install applies to /etc/harmonia by default only when --apply is present and may update subscription metadata.",
+    "struck": "pack writes/replaces a capsule artifact tree; verify writes evidence without changing appliance configuration; install applies to the installed configuration tree by default only when --apply is present and may update subscription metadata.",
     "done": "Native payloads are harmonia.capsule.pack.v1, harmonia.capsule.verify.v1, and harmonia.capsule.install.v1.",
     "received": "Both invocation forms emit harmonia.receipt.v1 on stdout. Each action writes its named native receipt at the declared paths; install --apply also changes profile/lock state and may update subscription.",
-    "home": "Pack defaults source root to /opt/harmonia/source; install defaults target to /etc/harmonia; subscription path is HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json."
+    "home": "Uses installed defaults unless the caller supplies source or configuration coordinates."
   },
   "command": "capsule"
 }

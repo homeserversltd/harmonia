@@ -26,14 +26,16 @@ fn touch_cli(args: &[String]) -> Result<(Value, Value), String> {
     Ok((Value::Object(target), Value::Object(flags)))
 }
 
-fn timer_cli(args: &[String]) -> Result<(Value, Value), String> {
+fn timer_cli(args: &[String], installing: bool) -> Result<(Value, Value), String> {
     let mut target = Map::new();
     let mut flags = Map::new();
     let mut iter = args.iter().skip(1).map(String::as_str);
     while let Some(arg) = iter.next() {
         let (key, inline) = arg.split_once('=').map_or((arg, None), |(k, v)| (k, Some(v)));
+        if !installing && matches!(key, "--calendar" | "--config" | "--no-enable") {
+            return Err(format!("timer-option-invalid:{key}"));
+        }
         match key {
-            "--help" | "-h" if inline.is_none() => { flags.insert("help".into(), json!(true)); break; },
             "--systemd-root" | "--calendar" | "--config" => {
                 let value = inline.or_else(|| iter.next().filter(|v| !v.starts_with('-')))
                     .filter(|v| !v.is_empty()).ok_or_else(|| format!("timer-option-value-missing:{key}"))?;
@@ -55,7 +57,7 @@ fn timer_cli(args: &[String]) -> Result<(Value, Value), String> {
 pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), String> {
     let first = args[0].as_str();
     if route == "touch/check" { return touch_cli(args); }
-    if matches!(route, "timer/install" | "timer/uninstall") { return timer_cli(args); }
+    if matches!(route, "timer/install" | "timer/uninstall") { return timer_cli(args, route == "timer/install"); }
     let mut target = Map::new();
     let mut flags = Map::new();
     let mut start = if matches!(first, "interactable" | "config-proposal" | "touch" | "xenia" | "subscription") { 2 }
@@ -99,29 +101,31 @@ pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), 
             ("beam", "--lock") => ("lock_path", true, false),
             ("beam", "--door-url") => ("door_url", true, false),
             ("xenia/plan", "--register") => ("register", true, false),
-            ("xenia/plan", "--schema-base") => ("schema_base", true, false),
             ("validate-ladder", "--profile-index") => ("profile_index", true, false),
             ("capsule/pack" | "molt", "--out") => ("output_dir", true, false),
             ("capsule/pack" | "molt", "--harmonia-root") => ("harmonia_root", true, false),
             ("capsule/install", "--config-dir") => ("config_dir", true, false),
             ("molt", "--mode") => ("mode", true, false),
             ("renew-self", "--module-root") => ("module_root", false, false),
-            ("renew-self", "--help") | ("update", "--help") if first == "tv-update" || first == "renew-self" => ("help", false, true),
             _ => return Err(format!("unexpected-option:{arg}")),
         };
         let value = if boolean { json!(true) } else {
             index += 1;
             let value = args.get(index).filter(|v| !v.is_empty() && !v.starts_with('-'))
                 .ok_or_else(|| format!("option-value-missing:{arg}"))?;
-            json!(value)
+            if matches!(arg, "--page" | "--per-page") {
+                value.parse::<u64>().ok().filter(|number| *number > 0)
+                    .map_or_else(|| json!(value), |number| json!(number))
+            } else {
+                json!(value)
+            }
         };
         let map = if value_field { &mut target } else { &mut flags };
         if map.insert(key.into(), value).is_some() { return Err(format!("duplicate-option:{arg}")); }
         index += 1;
     }
     if route == "update-check" && check_count != 1 { return Err("update-check-arguments-invalid".into()); }
-    if route == "update" && first != "update" && !target.contains_key("profile_index_json")
-        && !(first == "tv-update" && flags.get("help") == Some(&json!(true))) {
+    if route == "update" && first != "update" && !target.contains_key("profile_index_json") {
         return Err(format!("{first}-profile-index-missing"));
     }
     if first == "homeconsole-sync" && !flags.contains_key("module") {

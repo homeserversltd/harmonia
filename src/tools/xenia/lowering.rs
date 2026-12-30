@@ -147,8 +147,8 @@ pub(crate) fn lower_xenia_steps(
         return Err("xenia-isolation-must-be-per-step".into());
     }
     let register = match source {
-        Some(source) => load_register(source.path, source.schema_base)?,
-        None => load_register(&register_path(), None)?,
+        Some(source) => load_register(source.path)?,
+        None => load_register(&register_path())?,
     };
     let mut entries: Vec<(String, Value)> = register.xenoi.clone().into_iter().collect();
     entries.sort_by(|(a_id, a), (b_id, b)| {

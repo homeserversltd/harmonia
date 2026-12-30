@@ -17,30 +17,32 @@
     "required": [
       "path"
     ],
-    "optional": [],
+    "optional": [
+      "profile_id"
+    ],
     "fields": {
       "path": {
         "type": "absolute-path",
         "position": "first positional after touch check",
         "meaning": "Path checked against the selected profile's resolved touch declaration; invalid or relative paths are denied by the checker."
+      },
+      "profile_id": {
+        "type": "string",
+        "argv": [
+          "--profile",
+          "<id>"
+        ],
+        "meaning": "Selects the profile declaration to load."
       }
     }
   },
   "flags": {
     "required": [],
     "optional": [
-      "--profile",
       "--root",
       "--debug"
     ],
     "fields": {
-      "--profile": {
-        "type": "string",
-        "value": "<id>",
-        "default": "certificate profile",
-        "unique": true,
-        "meaning": "Selects the profile declaration to load."
-      },
       "--root": {
         "type": "path",
         "value": "<dir>",

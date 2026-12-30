@@ -14,28 +14,11 @@
     "fields": {}
   },
   "flags": {
-    "required": [
-      "--check"
-    ],
+    "required": [],
     "optional": [
       "--debug"
     ],
     "fields": {
-      "--check": {
-        "type": "boolean",
-        "exactly_once": true,
-        "meaning": "Selects the observer interception before apply dispatch."
-      },
-      "--apply": {
-        "type": "boolean",
-        "accepted": false,
-        "meaning": "The parser recognizes it only to reject the request; update-check refuses apply."
-      },
-      "--receipt-dir": {
-        "type": "path",
-        "accepted": false,
-        "meaning": "Explicitly unsupported by this no-write update-check query."
-      },
       "--debug": {
         "type": "boolean",
         "scope": "global",
@@ -62,7 +45,7 @@
     "struck": "Checks without applying updates. It may refresh apt lists on Debian or a temporary package database on Arch.",
     "done": "Observes readable module steps and package candidates; when package updates need comparison it refreshes apt lists or an Arch scratch database, removes Arch scratch state, and never installs/upgrades packages or writes appliance configuration.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.update.check.v1 payload.",
-    "home": "Public harmonia. File schema/commands/update-check.json; source src/bands/update_check.rs; src/command_envelope/dispatch.rs."
+    "home": "Returns through the public Harmonia command door."
   },
   "index_refresh": "apt-lists-or-pacman-scratch",
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

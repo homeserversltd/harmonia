@@ -231,7 +231,6 @@ fn routine_source_plan_with_blessed_ref(
         &manifest.id,
         &step.step_id,
         None,
-        None,
     );
     // Carry the exact validated value from this receipt before resolution is
     // reduced to the acquisition plan. Do not re-read or infer it later.
@@ -387,7 +386,6 @@ pub(crate) fn execute_routine_child(
                     entry_id,
                     &manifest.id,
                     &name,
-                    args.get("schema_base").and_then(Value::as_str),
                     Some(XeniaReleaseProbe {
                         forge_base: crate::atoms::ask::fetch_artifact::DEFAULT_FORGE_API_ROOT,
                         artifact_name,

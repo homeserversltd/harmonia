@@ -153,9 +153,6 @@ fn flag<'a>(envelope: &'a Value, plain: &str, cli: &str) -> Option<&'a Value> {
 fn cli_route(args: &[String]) -> Option<&'static str> {
     if args.first().is_some_and(|v| v == "update") && args.iter().skip(1).any(|v| v == "--check") {
         Some("update-check")
-    } else if matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)),
-        (Some("interactable" | "config-proposal"), Some("accept" | "swap"))) {
-        Some("interactable/run")
     } else { crate::schema::route_for_cli(args) }
 }
 

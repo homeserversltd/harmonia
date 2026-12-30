@@ -190,6 +190,105 @@ pub fn accepts(id: &str, value: &Value) -> bool {
     !declares_kernel || accepts_kernel(value)
 }
 
+fn matches_command_type(kind: &Value, value: &Value) -> bool {
+    if let Some(kinds) = kind.as_array() {
+        return kinds.iter().any(|kind| matches_command_type(kind, value));
+    }
+    match kind.as_str() {
+        Some("boolean") => value.is_boolean(),
+        Some("string" | "path" | "url" | "absolute-path") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        // v1 ledger envelopes may carry a positive integer as text.
+        Some("positive-integer") => value.as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            .is_some_and(|number| number > 0),
+        Some("array") => value.is_array(),
+        Some("object") => value.is_object(),
+        Some("null") => value.is_null(),
+        _ => false,
+    }
+}
+
+fn flag_spellings(name: &str) -> (String, String) {
+    let stem = name.strip_prefix("--").unwrap_or(name);
+    (stem.replace('-', "_"), format!("--{}", stem.replace('_', "-")))
+}
+
+// Keep this list aligned with diagnostic_required's v1 flag fallback. A
+// target-only operand (e.g. capsule/pack output_dir) has no such fallback.
+fn legacy_target_flag(transition: &str, name: &str) -> bool {
+    matches!((transition, name),
+        ("capsule/pack" | "molt", "profile_id") |
+        ("capsule/verify" | "capsule/install", "capsule_dir") |
+        ("validate-ladder", "manifest") |
+        ("inspect-profile" | "plan-run", "profile_index"))
+}
+
+/// Validate command inputs after the transport kernel, without rewriting them.
+pub fn accepts_command(transition: &str, envelope: &Value) -> Result<(), String> {
+    let seat = command(transition).ok_or_else(|| format!("command-unknown:{transition}"))?;
+    for room in ["target", "flags"] {
+        if envelope.get(room).is_some_and(|value| !value.is_null() && !value.is_object()) {
+            return Err(format!("command-room-invalid:{room}"));
+        }
+    }
+    let flags = envelope.get("flags");
+    for room in ["target", "flags"] {
+        let Some(declaration) = seat.get(room) else { continue; };
+        let required = declaration.get("required").and_then(Value::as_array)
+            .ok_or_else(|| format!("command-seat-invalid:{transition}:{room}.required"))?;
+        let fields = declaration.get("fields").and_then(Value::as_object)
+            .ok_or_else(|| format!("command-seat-invalid:{transition}:{room}.fields"))?;
+        let inputs = envelope.get(room);
+        // applies_to describes CLI help visibility, not raw envelope admission.
+        for (name, field) in fields {
+            let Some(kind) = field.get("type") else {
+                return Err(format!("command-seat-invalid:{transition}:{room}.{name}.type"));
+            };
+            let check = |key: &str, value: Option<&Value>| {
+                if value.is_some_and(|value| !value.is_null() && !matches_command_type(kind, value)) {
+                    return Err(format!("command-field-type-invalid:{room}.{key}"));
+                }
+                Ok(())
+            };
+            if room == "flags" {
+                let (plain, cli) = flag_spellings(name);
+                check(&plain, flags.and_then(|flags| flags.get(&plain)))?;
+                check(&cli, flags.and_then(|flags| flags.get(&cli)))?;
+            } else {
+                check(name, inputs.and_then(|inputs| inputs.get(name)))?;
+            }
+        }
+        for name in required {
+            let name = name.as_str().ok_or_else(|| format!("command-seat-invalid:{transition}:{room}.required"))?;
+            let kind = fields.get(name).and_then(|field| field.get("type"))
+                .ok_or_else(|| format!("command-seat-invalid:{transition}:{room}.{name}.type"))?;
+            let allow_null = matches_command_type(kind, &Value::Null);
+            let present = |value: Option<&Value>| value.is_some_and(|value| !value.is_null() || allow_null);
+            let current = inputs.and_then(|inputs| inputs.get(name));
+            if room == "target" && present(current) {
+                continue;
+            }
+            if room == "flags" || legacy_target_flag(transition, name) {
+                let (plain, cli) = flag_spellings(name);
+                let plain_value = flags.and_then(|flags| flags.get(&plain));
+                let cli_value = flags.and_then(|flags| flags.get(&cli));
+                let compat = plain_value.filter(|value| !value.is_null())
+                    .or_else(|| cli_value.filter(|value| !value.is_null()))
+                    .or(plain_value).or(cli_value);
+                if present(compat) {
+                    if !compat.is_some_and(|value| matches_command_type(kind, value)) {
+                        return Err(format!("command-field-type-invalid:{room}.{name}"));
+                    }
+                    continue;
+                }
+            }
+            return Err(format!("command-field-missing:{room}.{name}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn counts() -> (usize, usize, usize, usize) {
     (embedded::EMBEDDED_SEATS.len(), embedded::EMBEDDED_COMMANDS.len(),
      embedded::EMBEDDED_INTENTS.len(), embedded::EMBEDDED_TOUCH_RESOLVED.len())

@@ -32,17 +32,9 @@
   "flags": {
     "required": [],
     "optional": [
-      "--schema-base",
       "--debug"
     ],
     "fields": {
-      "--schema-base": {
-        "type": "url",
-        "value": "<url>",
-        "default": "unset",
-        "validation": "when supplied, must begin with http:// and contain no CR/LF; trailing slashes are removed",
-        "meaning": "Optional schema base used to validate this plan's register."
-      },
       "--debug": {
         "type": "boolean",
         "scope": "global",
@@ -60,8 +52,8 @@
   },
   "six_lines": {
     "declared": "Tier 2 Xenia plan inspection route; it prints the built-in Xenia ladder manifest, not an execution plan receipt.",
-    "admitted": "Requires xenia plan and --register <path>; --schema-base <url> is optional. Value lookup takes the first matching pair and unrelated trailing tokens are not explicitly rejected.",
-    "struck": "Loads the built-in homeserver Xenia manifest with the supplied register and optional schema base, then serializes the resulting ladder; it does not converge Xenia guests.",
+    "admitted": "Requires xenia plan and --register <path>; unexpected options and operands are refused.",
+    "struck": "Loads the built-in homeserver Xenia manifest with the supplied register and cooked schema, then serializes the resulting ladder without converging guests.",
     "done": "Prints the manifest using the harmonia.module.ladder.v1 schema.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no command receipt file is written.",
     "home": "Manifest bytes are embedded from profiles/homeserver/modules/xenia/manifest.json; register defaults are not substituted because --register is mandatory."

@@ -39,7 +39,7 @@
     "struck": "No profile override and no direct timezone change. This observes system/peer timezone state and may create, refresh, or remove proposals in the ledger only.",
     "done": "Reads HomeServer timezone with timedatectl and reconciles the homeserver-clock-utc proposal; also reconciles household-zone resolver/set proposals for the current face when applicable, even if the first reconciliation reports a refusal.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the reconciliation result.",
-    "home": "Public harmonia. File schema/commands/interactable/reconcile.json; source src/interactables.rs:381-396; src/interactables/homeserver_clock_utc.rs:223-296; src/interactables/household_zone.rs:127-148, 184-186."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

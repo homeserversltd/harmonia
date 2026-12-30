@@ -54,7 +54,7 @@
     "struck": "Reads the ledger without writing; excludes proposals whose JSON key is already satisfied.",
     "done": "Lists active proposals by default. Use --silenced for silenced only or --all for both; the flags cannot be combined.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.config_proposals.feed.v1 payload.",
-    "home": "Public harmonia. File schema/commands/interactable/list.json; source src/bands/config-propose/catalog.rs; src/command_envelope/dispatch.rs."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

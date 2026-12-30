@@ -32,9 +32,7 @@ pub(crate) mod set_clock;
 #[path = "tools/index.rs"]
 pub mod tools;
 
-use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +43,7 @@ pub(crate) const SOURCE_ROOT: &str = "/opt/harmonia/source";
 pub(crate) mod model;
 pub use model::CmdResult;
 pub(crate) use model::{Profile, SyzygyDeclaration, PackageAuthority, PackageBackend,
-    ManagedFileManifest, TemplateFileManifest, ModuleManifest, OperationOutcome};
+    ManagedFileManifest, ModuleManifest, OperationOutcome};
 
 #[path = "bands/index.rs"]
 mod bands;
@@ -66,7 +64,7 @@ pub(crate) use bands::stage_profile::capsule::*;
 pub(crate) use bands::stage_profile::groups::*;
 pub(crate) use bands::stage_profile::molt::*;
 pub(crate) use bands::stage_profile::projection::*;
-pub(crate) use bands::{run_profile_engine, run_profile_engine_with_preflight};
+pub(crate) use bands::run_profile_engine;
 pub(crate) use device_profile::*;
 
 pub(crate) use bands::update_dispatch::{UpdateModuleArgs, update_module_typed, plan_run_value};
@@ -242,15 +240,8 @@ pub(crate) use bands::report_home::diagnostics::{
     ruyi_announce_value, beam_value,
 };
 
-pub(crate) fn xenia_plan_value(register: &Path, schema_base: Option<&str>) -> Result<crate::tools::ladder::LadderManifest, String> {
-    let schema_base = schema_base.map(|base| {
-        let base = base.trim_end_matches('/');
-        if !base.starts_with("http://") || base.contains(['\n', '\r']) {
-            return Err("xenia-schema-base-invalid".to_owned());
-        }
-        Ok(base)
-    }).transpose()?;
-    crate::tools::ladder::load_xenia_plan(crate::tools::xenia::RegisterSource { path: register, schema_base })
+pub(crate) fn xenia_plan_value(register: &Path) -> Result<crate::tools::ladder::LadderManifest, String> {
+    crate::tools::ladder::load_xenia_plan(crate::tools::xenia::RegisterSource { path: register })
 }
 
 pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, String> {

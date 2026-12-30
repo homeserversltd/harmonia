@@ -47,7 +47,7 @@
     "struck": "Changes only the proposal's silenced state and clears silenced_at; it does not run or accept the proposal.",
     "done": "Uses a proposal transaction to set silenced=false and silenced_at=null, then prints the shared silence receipt payload.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the unsilence result.",
-    "home": "Public harmonia. File schema/commands/interactable/unsilence.json; source src/interactables.rs:381-399, 452-481."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

@@ -52,7 +52,7 @@
     "struck": "Reads an existing diff-backed or non-diff proposal without writing to the ledger or executing it.",
     "done": "Returns the full proposal as the receipt payload (diff is null when absent); rejects unknown IDs.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the inspect payload.",
-    "home": "Public harmonia. File schema/commands/interactable/inspect.json; source src/bands/config-propose/catalog.rs; src/command_envelope/dispatch.rs."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

@@ -15,27 +15,22 @@
     "fields": {
       "systemd_root": {
         "type": "path",
-        "default": "/etc/systemd/system",
-        "meaning": "Selected by --systemd-root or, as a fallback, HARMONIA_SYSTEMD_ROOT."
+        "meaning": "Selected by --systemd-root or, as a fallback, HARMONIA_SYSTEMD_ROOT.",
+        "argv": [
+          "--systemd-root",
+          "<path>"
+        ]
       }
     }
   },
   "flags": {
     "required": [],
     "optional": [
-      "--systemd-root",
       "--apply",
       "--no-reload",
-      "-h",
-      "--help",
       "--debug"
     ],
     "fields": {
-      "--systemd-root": {
-        "type": "path",
-        "value": "<dir>",
-        "meaning": "Alternate unit directory; accepts --flag=value form."
-      },
       "--apply": {
         "type": "boolean",
         "meaning": "Apply changes; without --apply the command reports only."
@@ -43,14 +38,6 @@
       "--no-reload": {
         "type": "boolean",
         "meaning": "Suppress systemctl daemon-reload at the host root."
-      },
-      "-h": {
-        "type": "boolean",
-        "alias_of": "--help"
-      },
-      "--help": {
-        "type": "boolean",
-        "meaning": "Prints usage and returns without mutation."
       },
       "--debug": {
         "type": "boolean",
@@ -71,7 +58,7 @@
     "struck": "Removes only harmonia.timer and harmonia.service. At the host root it may disable --now the timer and daemon-reload; it does not roll back profile or package state.",
     "done": "Comparison-checks unit presence, disables the host timer when needed, removes timer and service files, verifies their absence, and reloads systemd when requested and needed; alternate roots are files-only.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.installer.timer_plan.v1 payload.",
-    "home": "Public harmonia. File schema/commands/timer/uninstall.json; source src/command_envelope/dispatch.rs; src/bands/renew-self/schedule.rs:164-241, 497-567."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

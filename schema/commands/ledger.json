@@ -70,7 +70,7 @@
     "struck": "Opens the ledger database through the read path, counts and pages records, and validates returned entries/page against any declared Ruyi seats; it does not write the ledger.",
     "done": "Prints caduceus.receipts.ledger.v1 JSON; an empty page is still ok=true and carries firstMissingSignal=caduceus-ledger-empty.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the ledger page; no command receipt file is written.",
-    "home": "Ledger storage defaults to /var/lib/harmonia/harmonia.sqlite3; paging defaults to page 1 and 25 rows."
+    "home": "Paging defaults to page 1 and 25 rows."
   },
   "command": "ledger"
 }

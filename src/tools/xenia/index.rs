@@ -1,7 +1,7 @@
 mod lowering;
 pub(crate) use lowering::{lower_xenia_steps, reshape_routines};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,11 +10,9 @@ const REGISTER_PATH: &str = "/etc/appliance/xenia.json";
 const UNIT_ROOT: &str = "/etc/systemd/system";
 pub(crate) struct RegisterSource<'a> {
     pub(crate) path: &'a Path,
-    pub(crate) schema_base: Option<&'a str>,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Register {
-    pub raw: Value,
     pub xenoi: BTreeMap<String, Value>,
     pub entry_refusals: BTreeMap<String, String>,
 }
@@ -31,10 +29,9 @@ pub(crate) fn unit_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(UNIT_ROOT))
 }
 
-pub(crate) fn load_register(path: &Path, schema_base: Option<&str>) -> Result<Register, String> {
+pub(crate) fn load_register(path: &Path) -> Result<Register, String> {
     if !path.exists() {
         return Ok(Register {
-            raw: json!({"schema":"appliance.xenia.v1","xenoi":{}}),
             xenoi: BTreeMap::new(),
             entry_refusals: BTreeMap::new(),
         });
@@ -43,7 +40,6 @@ pub(crate) fn load_register(path: &Path, schema_base: Option<&str>) -> Result<Re
         .map_err(|e| format!("xenia-register-read-failed {}: {e}", path.display()))?;
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(Register {
-            raw: json!({"schema":"appliance.xenia.v1","xenoi":{}}),
             xenoi: BTreeMap::new(),
             entry_refusals: BTreeMap::new(),
         });
@@ -53,11 +49,8 @@ pub(crate) fn load_register(path: &Path, schema_base: Option<&str>) -> Result<Re
     if raw.get("schema").and_then(Value::as_str) != Some("appliance.xenia.v1") {
         return Err("xenia-register-foreign-schema".into());
     }
-    let seat = (match schema_base {
-        Some(base) => crate::atoms::ask::mint_seats::Seat::load("appliance.xenia.v1", base),
-        None => crate::atoms::ask::mint_seats::xenia(),
-    })
-    .map_err(|raw| format!("xenia-seat-unreachable reason={raw}"))?;
+    let seat = crate::atoms::ask::mint_seats::xenia()
+        .map_err(|raw| format!("xenia-seat-unreachable reason={raw}"))?;
     seat.validate(&raw)?;
     let xenoi = match raw.get("xenoi") {
         None | Some(Value::Null) => BTreeMap::new(),
@@ -81,7 +74,6 @@ pub(crate) fn load_register(path: &Path, schema_base: Option<&str>) -> Result<Re
         })
         .collect();
     Ok(Register {
-        raw,
         xenoi,
         entry_refusals,
     })

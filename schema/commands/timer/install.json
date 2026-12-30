@@ -15,30 +15,25 @@
     "fields": {
       "systemd_root": {
         "type": "path",
-        "default": "/etc/systemd/system",
-        "meaning": "Selected by --systemd-root or, as a fallback, HARMONIA_SYSTEMD_ROOT."
+        "meaning": "Selected by --systemd-root or, as a fallback, HARMONIA_SYSTEMD_ROOT.",
+        "argv": [
+          "--systemd-root",
+          "<path>"
+        ]
       }
     }
   },
   "flags": {
     "required": [],
     "optional": [
-      "--systemd-root",
       "--config",
       "--calendar",
       "--apply",
       "--no-enable",
       "--no-reload",
-      "-h",
-      "--help",
       "--debug"
     ],
     "fields": {
-      "--systemd-root": {
-        "type": "path",
-        "value": "<dir>",
-        "meaning": "Alternate unit directory; accepts --flag=value form."
-      },
       "--config": {
         "type": "path",
         "value": "<path>",
@@ -61,14 +56,6 @@
         "type": "boolean",
         "meaning": "Suppress systemctl daemon-reload at the host root."
       },
-      "-h": {
-        "type": "boolean",
-        "alias_of": "--help"
-      },
-      "--help": {
-        "type": "boolean",
-        "meaning": "Prints usage and returns without mutation."
-      },
       "--debug": {
         "type": "boolean",
         "scope": "global",
@@ -88,7 +75,7 @@
     "struck": "File writes are limited to harmonia.service and harmonia.timer. At the host root it may also enable harmonia.timer and daemon-reload; it never starts the timer or runs an update immediately.",
     "done": "Renders the timer calendar from --calendar, --config harmonia.update_interval, or device cadence; comparison-gates service/timer writes, optionally enables harmonia.timer, then reloads systemd when requested and needed.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the harmonia.installer.timer_plan.v1 payload.",
-    "home": "Public harmonia. File schema/commands/timer/install.json; source src/command_envelope/dispatch.rs; src/bands/renew-self/schedule.rs:164-273, 410-494."
+    "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

@@ -182,7 +182,7 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
             config_path: &config_path,
             profile_path: &profile_path,
         },
-        component, "update-check", "release-check", None, None,
+        component, "update-check", "release-check", None,
     );
     let Some(source_resolution) = resolution.resolution else {
         return Err(resolution.blocker.unwrap_or_else(|| "update-check-source-unavailable".into()));
@@ -193,7 +193,7 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
     } else {
         None
     };
-    let seat = crate::atoms::ask::mint_seats::Seat::load_optional(crate::atoms::ask::mint_seats::RELEASE_FLAG, None)
+    let seat = crate::atoms::ask::mint_seats::Seat::load(crate::atoms::ask::mint_seats::RELEASE_FLAG)
         .map_err(|_| "update-check-release-schema-unavailable")?;
     let sold_pin_profile = pinned_sha.and_then(|_| crate::device_profile::own_sold_profile());
     let mut last_error = "update-check-source-unavailable".to_owned();

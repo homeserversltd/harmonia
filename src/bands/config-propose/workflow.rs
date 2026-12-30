@@ -611,7 +611,7 @@ pub(crate) fn run_trust(
         .and_then(crate::Invocation::key)
         .ok_or_else(|| "household-trust-renew-invocation-key-absent".to_string())?;
     let receipt_seat =
-        crate::atoms::ask::mint_seats::Seat::load_optional(p.receipt_schema, None).map_err(
+        crate::atoms::ask::mint_seats::Seat::load(p.receipt_schema).map_err(
             |signal| format!("{}: {signal}", p.seat_unavailable),
         )?;
     let before_fingerprint = item

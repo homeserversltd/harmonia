@@ -95,7 +95,6 @@ pub(super) fn engine_source_gate_for_component_at(
         "engine-plane",
         "source-acquisition",
         None,
-        None,
     );
     if let Some(blocker) = resolution_receipt.blocker {
         if blocker == format!("source-component-undeclared component={component}") {
@@ -424,7 +423,7 @@ pub(crate) fn run_engine_preflight(
                                 crate::atoms::ask::fetch_artifact::observe_module_release_identity(
                                     source.provider.name(), &component, &source.repository,
                                     &source.api_root, "harmonia-x86_64", "harmonia-x86_64.sha256",
-                                    None, pin, None,
+                                    None, pin,
                                 )
                                 .ok()
                                 .flatten()
@@ -511,7 +510,6 @@ pub(crate) fn run_engine_preflight(
                 &source_plan.candidates,
                 "harmonia-x86_64",
                 "harmonia-x86_64.sha256",
-                None,
                 None,
                 None,
                 ReleaseCandidateReceiptMode::Engine,

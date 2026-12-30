@@ -80,14 +80,8 @@
       "mutation_allowed": true,
       "target": {
         "required": [],
-        "optional": [
-          "declared_caduceus_service"
-        ],
-        "fields": {
-          "declared_caduceus_service": {
-            "meaning": "staff-start observation and Ruyi exchange destination"
-          }
-        }
+        "optional": [],
+        "fields": {}
       },
       "flags": {
         "required": [],
@@ -108,10 +102,10 @@
   "six_lines": {
     "declared": "Tier 2 family with a pure local perspective read and a distinct staff-start announce event.",
     "admitted": "Bare ruyi and the parent envelope transition select show; explicit show and announce select their respective variants.",
-    "struck": "show only reads perspective. announce probes local identity/staff readiness, may seed/update /etc/appliance/ruyi.json, exchanges with declared Caduceus, writes household-trust evidence, and conditionally amends an existing update-set receipt.",
+    "struck": "show only reads perspective. announce probes local identity/staff readiness, may seed/update the local Ruyi record, exchanges with declared Caduceus, writes household-trust evidence, and conditionally amends an existing update-set receipt.",
     "done": "show returns a harmonia.ruyi-perspective.v1 payload; announce returns filtered deed JSON, not the internal full register receipt.",
     "received": "Both invocation forms emit harmonia.receipt.v1 on stdout. Announce also writes harmonia.ruyi-register.v1 plus untagged household-trust.json and may amend an existing update-set.json.",
-    "home": "Ruyi state defaults to /etc/appliance/ruyi.json; receipt root defaults to /var/lib/harmonia/receipts/ruyi-staff-start, with HARMONIA_RUYI_PATH and HARMONIA_RECEIPTS_ROOT overrides in test/facade builds."
+    "home": "Returns the local perspective or the staff-start event receipt."
   },
   "command": "ruyi"
 }

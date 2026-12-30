@@ -1505,12 +1505,11 @@ fn download_with_credential_source(
 fn release_source_revision(
     release: &ReleaseAssets,
     component: &str,
-    schema_base: Option<&str>,
 ) -> Result<(String, Option<Value>), String> {
     let Some(flag_bytes) = release.release_flag.as_deref() else {
         return Err("fetch-artifact-release-flag-missing".into());
     };
-    let (source_sha, version) = release_flag_source_revision(flag_bytes, component, schema_base)?;
+    let (source_sha, version) = release_flag_source_revision(flag_bytes, component)?;
     if release.target_commitish != source_sha {
         return Err("fetch-artifact-release-commit-mismatch".into());
     }
@@ -1520,23 +1519,14 @@ fn release_source_revision(
 fn release_flag_source_revision(
     flag_bytes: &[u8],
     component: &str,
-    schema_base: Option<&str>,
 ) -> Result<(String, Option<Value>), String> {
     let flag: Value = serde_json::from_slice(flag_bytes)
         .map_err(|_| "fetch-artifact-release-flag-malformed".to_string())?;
-    if let Some(base) = schema_base {
-        let seat = crate::atoms::ask::mint_seats::Seat::load(
-            crate::atoms::ask::mint_seats::RELEASE_FLAG,
-            base,
-        )?;
-        seat.validate(&flag)?;
-    } else {
-        let seat = crate::atoms::ask::mint_seats::at_start()
-            .release_flag
-            .as_ref()
-            .map_err(|reason| reason.clone())?;
-        seat.validate(&flag)?;
-    }
+    let seat = crate::atoms::ask::mint_seats::at_start()
+        .release_flag
+        .as_ref()
+        .map_err(Clone::clone)?;
+    seat.validate(&flag)?;
     if flag.get("component").and_then(Value::as_str) != Some(component) {
         return Err("fetch-artifact-release-flag-component-mismatch".into());
     }
@@ -1604,7 +1594,7 @@ fn xenia_release_metadata(request: &ReleaseRequest, reference: &str) -> Result<O
 
 fn inspect_xenia_metadata(
     request: &ReleaseRequest, metadata: &ReleaseMetadata, reference: &str,
-    asset: &str, schema_base: Option<&str>, flag_component: &str, candidate_url: Option<&str>,
+    asset: &str, flag_component: &str, candidate_url: Option<&str>,
 ) -> Result<ReleaseInspection, String> {
     let tag = metadata.tag_name.as_deref().filter(|tag| safe_release_segment(tag))
         .ok_or("xenia-release-tag-invalid")?;
@@ -1613,7 +1603,7 @@ fn inspect_xenia_metadata(
     }
     let url = optional_release_asset_url(metadata, "release.flag").ok_or("xenia-release-unverified")?;
     let flag_bytes = download_release_identity(request, &url, "release.flag", true)?;
-    let (resolved_revision, version) = release_flag_source_revision(&flag_bytes, flag_component, schema_base)?;
+    let (resolved_revision, version) = release_flag_source_revision(&flag_bytes, flag_component)?;
     let valid_tag = if candidate_url.is_some() { tag == "latest" } else { tag == resolved_revision || tag == format!("sha-{resolved_revision}") };
     if metadata.target_commitish != resolved_revision || !valid_tag {
         return Err("xenia-release-source-mismatch".into());
@@ -1630,7 +1620,7 @@ fn inspect_xenia_metadata(
 
 pub(crate) fn inspect_release(
     _component: &str, release_repo: &str, reference: &str, api_root: &str,
-    asset: &str, _sidecar: &str, release_schema_base: Option<&str>, candidates: &[String],
+    asset: &str, _sidecar: &str, candidates: &[String],
 ) -> Result<Option<ReleaseInspection>, String> {
     let (owner, repo) = release_repo.split_once('/').ok_or("fetch-artifact-release-repo-invalid")?;
     if owner.is_empty() || repo.is_empty() || repo.contains('/') { return Err("fetch-artifact-release-repo-invalid".into()); }
@@ -1644,7 +1634,7 @@ pub(crate) fn inspect_release(
     let result = (|| {
         if candidates.is_empty() {
             let Some(metadata) = xenia_release_metadata(&request, reference)? else { return Ok(None); };
-            return inspect_xenia_metadata(&request, &metadata, reference, asset, release_schema_base, repo, None).map(Some);
+            return inspect_xenia_metadata(&request, &metadata, reference, asset, repo, None).map(Some);
         }
         if !validate_source_sha(reference) && (reference.is_empty() || reference.starts_with('/') || reference.contains("..")
             || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-'))) {
@@ -1679,7 +1669,7 @@ pub(crate) fn inspect_release(
             };
             for sha in &commits {
                 if let Some(metadata) = xenia_release_metadata(&request, sha)? {
-                    return inspect_xenia_metadata(&request, &metadata, sha, asset, release_schema_base, repo, None).map(Some);
+                    return inspect_xenia_metadata(&request, &metadata, sha, asset, repo, None).map(Some);
                 }
                 for (url, candidate, cached) in &mut candidate_requests {
                     if cached.is_none() {
@@ -1687,7 +1677,7 @@ pub(crate) fn inspect_release(
                     }
                     if let Some(metadata) = cached.as_ref().and_then(Option::as_ref) {
                         if metadata.target_commitish.eq_ignore_ascii_case(sha) {
-                            return inspect_xenia_metadata(candidate, metadata, sha, asset, release_schema_base, repo, Some(url)).map(Some);
+                            return inspect_xenia_metadata(candidate, metadata, sha, asset, repo, Some(url)).map(Some);
                         }
                     }
                 }
@@ -1721,7 +1711,7 @@ pub(crate) fn download_xenia_release(
     let result = (|| {
         let metadata = lookup_release_metadata_with_tag_mode(&request, tag, true, candidate_url.is_some())?.ok_or("xenia-release-unavailable")?;
         if metadata.tag_name.as_deref() != Some(tag) { return Err("xenia-release-tag-changed".into()); }
-        let inspected = inspect_xenia_metadata(&request, &metadata, expected_sha, asset, None, repo, candidate_url)?;
+        let inspected = inspect_xenia_metadata(&request, &metadata, expected_sha, asset, repo, candidate_url)?;
         if inspected.resolved_revision != expected_sha || inspected.digest != expected_digest {
             return Err("xenia-release-changed-during-update".into());
         }
@@ -1827,7 +1817,6 @@ fn verify_exact_pinned_module_release(
     releases: &[ReleaseAssets],
     source_sha: &str,
     created_at: Option<&str>,
-    release_schema_base: Option<&str>,
     strict_engine_flag: bool,
     identity: &str,
 ) -> Result<(Download, Value), String> {
@@ -1847,7 +1836,7 @@ fn verify_exact_pinned_module_release(
     if flag.get("sha256").and_then(Value::as_str).is_none() {
         return Err("fetch-artifact-release-flag-digest-mismatch".into());
     }
-    let (flag_sha, _) = release_flag_source_revision(flag_bytes, component, release_schema_base)?;
+    let (flag_sha, _) = release_flag_source_revision(flag_bytes, component)?;
     if flag_sha != source_sha
         || releases.iter().any(|release| {
             release.target_commitish != source_sha
@@ -1910,7 +1899,6 @@ pub(crate) fn download_pinned_engine_release_for_provider(
     release_repo: &str,
     api_root: &str,
     source_sha: &str,
-    release_schema_base: Option<&str>,
     observation: Option<&ReleaseObservation>,
     attempted_target: Option<&mut Option<String>>,
 ) -> Result<Option<Download>, String> {
@@ -1953,7 +1941,6 @@ pub(crate) fn download_pinned_engine_release_for_provider(
             &assets,
             source_sha,
             created_at.as_deref(),
-            release_schema_base,
             true,
             "engine-release",
         )?;
@@ -1974,7 +1961,6 @@ pub(crate) fn observe_module_release_identity(
     sidecar_name: &str,
     profile: Option<&str>,
     pin: Option<&str>,
-    schema_base: Option<&str>,
 ) -> Result<Option<ReleaseObservation>, String> {
     let (owner, repo) = release_repo.split_once('/').ok_or("release-repository-invalid")?;
     validate_segment(owner, "release-owner")?;
@@ -2037,7 +2023,7 @@ pub(crate) fn observe_module_release_identity(
         }
         let flag_url = release_asset_url(&metadata, tag, "release.flag")?;
         let flag = download_release_identity(&request, &flag_url, "release.flag", true)?;
-        let (source_sha, _) = release_flag_source_revision(&flag, component, schema_base)?;
+        let (source_sha, _) = release_flag_source_revision(&flag, component)?;
         if pin.is_some_and(|sha| sha != source_sha) || metadata.target_commitish != source_sha
             || (provider == "forgejo" && pin.is_none() && source_sha_from_release_tag(tag) != Some(source_sha.as_str())) {
             return Err("release-source-mismatch".into());
@@ -2082,7 +2068,6 @@ pub(crate) fn download_latest_engine_release_for_assets(
     sidecar_name: &str,
     profile: Option<&str>,
     pinned_release_sha: Option<&str>,
-    release_schema_base: Option<&str>,
     observation: Option<&ReleaseObservation>,
 ) -> Result<Option<Download>, String> {
     if let Some(source_sha) = pinned_release_sha {
@@ -2127,7 +2112,6 @@ pub(crate) fn download_latest_engine_release_for_assets(
                 &assets,
                 source_sha,
                 created_at.as_deref(),
-                release_schema_base,
                 false,
                 component,
             )?;
@@ -2182,7 +2166,6 @@ pub(crate) fn download_latest_engine_release_for_assets(
                 Some(expected_source_sha),
                 Some(candidate.created_at.as_str()),
                 profile,
-                release_schema_base,
             ) {
                 Ok(download) => return Ok(Some(download)),
                 Err(error) if module_release_candidate_refusal(&error) => continue,
@@ -2213,7 +2196,6 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
     sidecar_name: &str,
     profile: Option<&str>,
     pinned_release_sha: Option<&str>,
-    release_schema_base: Option<&str>,
     observation: Option<&ReleaseObservation>,
     attempted_target: Option<&mut Option<String>>,
 ) -> Result<Option<Download>, String> {
@@ -2257,7 +2239,6 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
                 &assets,
                 source_sha,
                 created_at.as_deref(),
-                release_schema_base,
                 false,
                 component,
             )?;
@@ -2286,7 +2267,6 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
             None,
             Some(&created_at),
             profile,
-            release_schema_base,
         )
         .map(Some)
     })();
@@ -2320,7 +2300,6 @@ fn verify_module_release_assets(
     expected_source_sha: Option<&str>,
     created_at: Option<&str>,
     _profile: Option<&str>,
-    release_schema_base: Option<&str>,
 ) -> Result<Download, String> {
     if releases.len() != asset_set.len() || releases.is_empty() {
         return Err("fetch-artifact-release-assets-incomplete".into());
@@ -2339,7 +2318,7 @@ fn verify_module_release_assets(
     if flag.get("sha256").and_then(Value::as_str).is_none() {
         return Err("fetch-artifact-release-flag-digest-mismatch".into());
     }
-    let (source_sha, _) = release_source_revision(selected, component, release_schema_base)?;
+    let (source_sha, _) = release_source_revision(selected, component)?;
     if expected_source_sha.is_some_and(|expected| expected != source_sha)
         || releases.iter().any(|release| {
             release.target_commitish != selected.target_commitish
@@ -2411,7 +2390,6 @@ fn verify_module_release_assets_with_flag(
         releases,
         Some(expected_source_sha),
         created_at,
-        None,
         None,
     )?;
     let selected_index = asset_set
@@ -2507,7 +2485,6 @@ pub(crate) fn download_member_release_binary(
                 &assets,
                 expected_source_sha,
                 created_at.as_deref(),
-                None,
                 false,
                 "engine-release",
             )?;
@@ -2671,7 +2648,6 @@ pub(crate) fn download_latest_engine_release(
     component: &str,
     release_repo: &str,
     api_root: &str,
-    release_schema_base: Option<&str>,
     observation: Option<&ReleaseObservation>,
 ) -> Result<Option<Download>, String> {
     download_latest_engine_release_for_assets(
@@ -2682,7 +2658,6 @@ pub(crate) fn download_latest_engine_release(
         "harmonia-x86_64.sha256",
         None,
         None,
-        release_schema_base,
         observation,
     )
 }
@@ -2694,7 +2669,6 @@ pub(crate) fn download_github_latest_engine_release(
     component: &str,
     release_repo: &str,
     api_root: &str,
-    release_schema_base: Option<&str>,
     observation: Option<&ReleaseObservation>,
 ) -> Result<Option<Download>, String> {
     download_github_latest_engine_release_for_assets(
@@ -2705,7 +2679,6 @@ pub(crate) fn download_github_latest_engine_release(
         "harmonia-x86_64.sha256",
         None,
         None,
-        release_schema_base,
         observation,
         None,
     )

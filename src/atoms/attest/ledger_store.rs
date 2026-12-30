@@ -363,8 +363,8 @@ fn seats() -> Result<&'static LedgerSeats, String> {
     static SEATS: OnceLock<Result<LedgerSeats, String>> = OnceLock::new();
     SEATS.get_or_init(|| {
         Ok(LedgerSeats {
-            entry: crate::atoms::ask::mint_seats::Seat::load_if_present(ENTRY, None)?,
-            page: crate::atoms::ask::mint_seats::Seat::load_if_present(PAGE, None)?,
+            entry: crate::atoms::ask::mint_seats::Seat::load_if_present(ENTRY)?,
+            page: crate::atoms::ask::mint_seats::Seat::load_if_present(PAGE)?,
         })
     }).as_ref().map_err(Clone::clone)
 }
