@@ -339,7 +339,9 @@ pub(crate) fn reconcile(
         (flag_watermark, installed_version)
     {
         if let Some(installed_parsed) = crate::interactables::parse_toolchain_version(&installed_version) {
-            if installed_parsed < watermark && lane == p.toolchain_lane {
+            if installed_parsed < watermark && lane == p.toolchain_lane
+                && super::toolchain_ratchet::shims_ready()
+            {
                 let id = "toolchain-ratchet".to_string();
                 let witness = serde_json::json!({
                     "component": component,
@@ -406,6 +408,9 @@ pub(crate) fn reconcile(
                     continue;
                 }
                 let record = format!("local-data: \"{canonical} IN A {ipv4}\"");
+                if !super::dns_record::offerable(&record) {
+                    continue;
+                }
                 let id = format!("dns-record-{hostname}");
                 feed.interactables.push(Interactable {
                     id: id.clone(),
@@ -446,7 +451,7 @@ pub(crate) fn reconcile(
             }
         }
     }
-    if let Some(evidence) = household_trust_renewal {
+    if let Some(evidence) = household_trust_renewal.filter(|evidence| parse_gateway_seat(p, evidence).is_ok()) {
         let id = p.trust_kind.to_string();
         let recorded = evidence
             .get("recorded_fingerprint")
@@ -585,6 +590,17 @@ fn persist_household_trust_renew_receipt(
     ActionOutcome::receipt(receipt, true, error)
 }
 
+fn parse_gateway_seat(p: &Policy, evidence: &Value) -> Result<std::net::SocketAddrV4, &'static str> {
+    let seat = evidence.get("gateway_seat").filter(|seat| seat.is_object())
+        .ok_or(p.gateway_absent)?;
+    let ip = seat.get("ipv4").and_then(Value::as_str)
+        .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok()).ok_or(p.gateway_invalid_ip)?;
+    let port = seat.get(p.gateway_port_key).and_then(Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0)
+        .ok_or(p.gateway_invalid_port)?;
+    Ok(std::net::SocketAddrV4::new(ip, port))
+}
+
 pub(crate) fn run_trust(
     p: &Policy,
     path: &Path,
@@ -603,13 +619,9 @@ pub(crate) fn run_trust(
         .get("recorded_fingerprint")
         .cloned()
         .unwrap_or(Value::Null);
-    let gateway_seat = match item
-        .evidence
-        .get("gateway_seat")
-        .filter(|seat| seat.is_object())
-    {
-        Some(seat) => seat,
-        None => {
+    let server = match parse_gateway_seat(p, &item.evidence) {
+        Ok(server) => server.to_string(),
+        Err(reason) => {
             return persist_household_trust_renew_receipt(
                 p, path,
                 item,
@@ -617,51 +629,11 @@ pub(crate) fn run_trust(
                 before_fingerprint,
                 Value::Null,
                 "refused".into(),
-                p.gateway_absent.into(),
+                reason.into(),
                 false,
             )
         }
     };
-    let gateway_ip = match gateway_seat
-        .get("ipv4")
-        .and_then(Value::as_str)
-        .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
-    {
-        Some(ip) => ip,
-        None => {
-            return persist_household_trust_renew_receipt(
-                p, path,
-                item,
-                &receipt_seat,
-                before_fingerprint,
-                Value::Null,
-                "refused".into(),
-                p.gateway_invalid_ip.into(),
-                false,
-            )
-        }
-    };
-    let gateway_port = match gateway_seat
-        .get(p.gateway_port_key)
-        .and_then(Value::as_u64)
-        .and_then(|port| u16::try_from(port).ok())
-        .filter(|port| *port != 0)
-    {
-        Some(port) => port,
-        None => {
-            return persist_household_trust_renew_receipt(
-                p, path,
-                item,
-                &receipt_seat,
-                before_fingerprint,
-                Value::Null,
-                "refused".into(),
-                p.gateway_invalid_port.into(),
-                false,
-            )
-        }
-    };
-    let server = format!("{gateway_ip}:{gateway_port}");
     let mut envelope = crate::atoms::envelope::AtomEnvelope::for_active_press(
         "household-trust-renew",
         serde_json::json!({"server": server, "fetch": true}),

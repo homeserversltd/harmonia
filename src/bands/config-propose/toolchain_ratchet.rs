@@ -613,10 +613,21 @@ fn original_tool_sentence(commands: &[Value], error: &str) -> Value {
         .map(|stderr| serde_json::json!(stderr)).unwrap_or_else(|| serde_json::json!(error))
 }
 
+pub(crate) const SHIM_DIR: &str = "/usr/local/bin";
+pub(crate) const SHIM_NAMES: &[&str] = &["rustc", "cargo", "rustup"];
+
+pub(crate) fn shims_ready() -> bool {
+    missing_shims_at(Path::new(SHIM_DIR), SHIM_NAMES).is_empty()
+}
+
 fn missing_shims(policy: &ToolchainRatchetPolicy<'_>) -> Vec<String> {
+    missing_shims_at(policy.shim_dir, policy.shim_names)
+}
+
+fn missing_shims_at(shim_dir: &Path, shim_names: &[&str]) -> Vec<String> {
     use std::os::unix::fs::PermissionsExt;
-    policy.shim_names.iter().filter_map(|name| {
-        let path = policy.shim_dir.join(name);
+    shim_names.iter().filter_map(|name| {
+        let path = shim_dir.join(name);
         match crate::atoms::ask::nofollow_metadata(&path) {
             Ok(metadata) if metadata.is_file() && metadata.permissions().mode() & 0o111 != 0 => None,
             _ => Some(path.display().to_string()),

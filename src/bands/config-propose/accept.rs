@@ -248,6 +248,9 @@ pub(crate) fn run_validated_symlink_proposal(
         {
             return Err("validated-symlink-proposal-binding-stale".into());
         }
+        if observed["link_target"] != observed["source"] {
+            preflight_symlink_validator(step)?;
+        }
         let returned = std::cell::RefCell::new(None);
         let execution = crate::bands::managed_files::validated_symlink_step_with_receipt(
             step, Path::new("."), true, Some(key), Some(&returned),
@@ -280,10 +283,35 @@ pub(crate) fn run_validated_symlink_proposal(
     }
 }
 
-struct ConfigActContinuation {
+pub(super) struct ConfigActContinuation {
     manifest: crate::tools::ladder::LadderManifest,
     steps: Vec<crate::tools::ladder::ValidatedStep>,
     active_lane: Option<String>,
+}
+
+pub(super) fn preflight_symlink_validator(step: &crate::tools::ladder::ValidatedStep) -> Result<(), String> {
+    let Some(program) = step.args.get("validator_program").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    // Match Command's path lookup without executing the validator during an offer.
+    let executable = |path: &Path| std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0);
+    let available = if program.contains('/') {
+        executable(Path::new(program))
+    } else {
+        !program.is_empty() && std::env::var_os("PATH").is_some_and(|path|
+            std::env::split_paths(&path).any(|dir| executable(&dir.join(program))))
+    };
+    if !available {
+        return Err("validated-symlink-validator-not-executable".into());
+    }
+    Ok(())
+}
+
+pub(super) fn resolve_config_ownership(item: &Interactable) -> Result<(Option<u32>, Option<u32>), String> {
+    let uid = item.owner.as_deref().map(crate::atoms::files::resolve_uid).transpose()?;
+    let gid = item.group.as_deref().map(crate::atoms::files::resolve_gid).transpose()?;
+    Ok((uid, gid))
 }
 
 pub(super) struct ConfigFileRollback {
@@ -502,7 +530,7 @@ fn restore_config_systemd(
         }).collect()
 }
 
-fn prepare_config_act_continuation(
+pub(super) fn prepare_config_act_continuation(
     item: &Interactable,
 ) -> Result<Option<ConfigActContinuation>, String> {
     let binding = item
@@ -1047,18 +1075,9 @@ fn accept_config_file_locked(
                 target_path.display()
             ));
         }
-        let desired_uid = item
-            .owner
-            .as_deref()
-            .map(crate::atoms::files::resolve_uid)
-            .transpose()?
-            .unwrap_or_else(|| target_metadata.uid());
-        let desired_gid = item
-            .group
-            .as_deref()
-            .map(crate::atoms::files::resolve_gid)
-            .transpose()?
-            .unwrap_or_else(|| target_metadata.gid());
+        let (owner, group) = resolve_config_ownership(item)?;
+        let desired_uid = owner.unwrap_or_else(|| target_metadata.uid());
+        let desired_gid = group.unwrap_or_else(|| target_metadata.gid());
         let desired_mode = item
             .mode
             .unwrap_or(reference_mode);

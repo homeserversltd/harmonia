@@ -349,6 +349,9 @@ fn observe_face(policy: &ZonePolicy) -> Result<FaceFact, String> {
     if zone.split('/').any(|part| part == "." || part == "..") {
         return Err(policy.signal("peer-invalid").into());
     }
+    if !Path::new(policy.zoneinfo_path).join(&zone).is_file() {
+        return Err(policy.signal("zoneinfo-not-regular-file").into());
+    }
     let value: Value = serde_json::from_str(&remote.stdout).map_err(|_| policy.signal("peer-invalid"))?;
     let state = value.get("state").unwrap_or(&value);
     let until = state.get("valid_until").cloned().unwrap_or(Value::Null);

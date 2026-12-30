@@ -3,6 +3,58 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+pub(crate) const TARGET: &str = "/etc/unbound/unbound.conf";
+pub(crate) const CHECK_PROGRAM: &str = "/usr/sbin/unbound-checkconf";
+
+struct CheckedCandidate {
+    metadata: std::fs::Metadata,
+    bytes: Vec<u8>,
+    check: crate::atoms::CommandObservation,
+}
+
+pub(crate) fn offerable(record: &str) -> bool {
+    matches!(preflight_dns_record(Path::new(TARGET), record, CHECK_PROGRAM),
+        Ok(Some(candidate)) if candidate.check.ok)
+}
+
+// None means the record is already present. Do not touch the live config or
+// ledger here: the only write is a private candidate for the parser.
+fn preflight_dns_record(
+    target: &Path,
+    record: &str,
+    check_program: &str,
+) -> Result<Option<CheckedCandidate>, String> {
+    let metadata = crate::atoms::ask::nofollow_metadata(target)
+        .map_err(|error| format!("dns-record-target-stat-failed: {error}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("dns-record-target-not-regular-file".into());
+    }
+    let original = crate::atoms::ask::bytes(target)
+        .map_err(|error| format!("dns-record-target-read-failed: {error}"))?;
+    let bytes = insert_dns_record(&original, record)?;
+    if bytes == original {
+        return Ok(None);
+    }
+
+    let scratch = crate::atoms::attest::scratch_temp_dir(
+        &std::env::temp_dir(), std::ffi::OsStr::new("harmonia-dns-record-"),
+    ).map_err(|error| format!("dns-record-candidate-write-failed: {error}"))?;
+    let candidate = scratch.join("unbound.conf");
+    let checked = crate::atoms::attest::scratch_write_new(&candidate, &bytes, 0o600)
+        .map_err(|error| format!("dns-record-candidate-write-failed: {error}"))
+        .and_then(|()| {
+            let path = candidate.to_str().ok_or("dns-record-candidate-path-not-utf8")?;
+            Ok(crate::atoms::ask::read_only_command_with_timeout(
+                check_program, &[path.to_owned()], Duration::from_secs(10),
+            ))
+        });
+    // Cleanup also runs after a partial write, parser refusal, spawn error or timeout.
+    crate::atoms::attest::scratch_remove_tree(&scratch)
+        .map_err(|error| format!("dns-record-candidate-cleanup-failed: {error}"))?;
+    let check = checked?;
+    Ok(Some(CheckedCandidate { metadata, bytes, check }))
+}
+
 fn now_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_secs()).unwrap_or(0)
 }
@@ -88,15 +140,8 @@ pub(crate) fn run_dns_record(
         .get("record")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "dns-record-evidence-invalid".to_string())?;
-    let metadata = crate::atoms::ask::nofollow_metadata(&target)
-        .map_err(|error| format!("dns-record-target-stat-failed: {error}"))?;
-    if !metadata.file_type().is_file() {
-        return Err("dns-record-target-not-regular-file".into());
-    }
-    let original =
-        crate::atoms::ask::bytes(&target).map_err(|error| format!("dns-record-target-read-failed: {error}"))?;
-    let candidate = insert_dns_record(&original, record)?;
-    if candidate.as_slice() == original.as_slice() {
+    let Some(CheckedCandidate { metadata, bytes: candidate, check }) =
+        preflight_dns_record(target, record, check_program)? else {
         let receipt = serde_json::json!({
             "schema": crate::atoms::ask::mint_seats::DNS_RECORD_RECEIPT,
             "ok": true,
@@ -122,31 +167,7 @@ pub(crate) fn run_dns_record(
             },
         )?;
         return ActionOutcome::receipt(receipt, true, None);
-    }
-    let scratch = path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("interactable-candidates")
-        .join(format!("{}.conf", item.id));
-    crate::atoms::attest::ensure_engine_dir(scratch.parent().unwrap())
-        .map_err(|e| e.to_string())?;
-    match crate::atoms::attest::scratch_remove(&scratch) {
-        Ok(()) => (),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!("dns-record-candidate-write-failed: {e}")),
-    }
-    crate::atoms::attest::scratch_write_new(&scratch, &candidate, 0o644)
-        .map_err(|e| format!("dns-record-candidate-write-failed: {e}"))?;
-    let check = crate::atoms::ask::read_only_command_with_timeout(
-        check_program,
-        &[scratch.to_string_lossy().into_owned()],
-        Duration::from_secs(10),
-    );
-    match crate::atoms::attest::scratch_remove(&scratch) {
-        Ok(()) => (),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(format!("dns-record-candidate-write-failed: {e}")),
-    }
+    };
     let mut receipt = serde_json::json!({
         "schema": crate::atoms::ask::mint_seats::DNS_RECORD_RECEIPT,
         "ok": false, "id": item.id, "hostname": item.evidence.get("hostname"),

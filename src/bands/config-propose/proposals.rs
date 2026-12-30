@@ -982,9 +982,6 @@ fn refresh_interactables_at_path_with_policy_and_step(
                 continue;
             }
         }
-        let config_act_binding = step_id
-            .map(|step_id| config_act_binding(manifest, step_id))
-            .transpose()?;
         let generated_config = matches!(resolved, ConfigAncestor::Generated);
         let (proposal_bytes, slice) = match resolved {
             ConfigAncestor::Named { oid, bytes } => {
@@ -1004,13 +1001,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             recognitions.push(owner_kept());
             continue;
         }
-        crate::receipts::with_config_state_recognitions(|state| {
-            state.insert(id.clone(), config_state.clone());
-        });
         let proposal_diff_text = proposal_diff(&entry.target, &live_bytes, &proposal_bytes);
-        config.push(crate::ledger::ConfigProposal {
-            id: id.clone(), state: config_state, source: proposal_bytes,
-        });
         let interactable_id = id.clone();
         let mut refreshed = Interactable {
             id: id.clone(),
@@ -1069,11 +1060,27 @@ fn refresh_interactables_at_path_with_policy_and_step(
         }
         refreshed.extra.remove("compiled_target_absent");
         refreshed.extra.remove("config_act_binding");
-        if let Some(binding) = &config_act_binding {
-            refreshed
-                .extra
-                .insert("config_act_binding".into(), binding.clone());
+        let preflight = (|| -> Result<(), String> {
+            super::accept::resolve_config_ownership(&refreshed)?;
+            if let Some(step_id) = step_id {
+                let binding = config_act_binding(manifest, step_id)?;
+                refreshed.extra.insert("config_act_binding".into(), binding);
+            }
+            super::accept::prepare_config_act_continuation(&refreshed)?;
+            Ok(())
+        })();
+        if let Err(reason) = preflight {
+            eprintln!("actor=harmonia verb=offer id={id} outcome=refused signal={reason:?}");
+            remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
+            feed.interactables.retain(|item| !is_own_config(item));
+            continue;
         }
+        crate::receipts::with_config_state_recognitions(|state| {
+            state.insert(id.clone(), config_state.clone());
+        });
+        config.push(crate::ledger::ConfigProposal {
+            id: id.clone(), state: config_state, source: proposal_bytes,
+        });
         let unchanged = prior_same_id.as_ref().is_some_and(|prior| {
             serde_json::to_value(prior).ok() == serde_json::to_value(&refreshed).ok()
         });
@@ -1193,7 +1200,6 @@ pub(crate) fn refresh_validated_symlink(
     let path = crate::ledger::database_path();
     crate::ledger::with_proposal_transaction(|connection| {
         let observed = validated_symlink_observation(step)?;
-        let binding = config_act_binding(manifest, &step.step_id)?;
         let feed = crate::ledger::load_proposals_on(connection)?;
         let target = PathBuf::from(observed["target"].as_str()
             .ok_or("validated-symlink-target-unresolved")?);
@@ -1202,15 +1208,25 @@ pub(crate) fn refresh_validated_symlink(
                 && item.target_path.as_ref() == Some(&target)
                 && item.extra.get("validated_symlink").is_some_and(|value| !value.is_null()))
             .map(|item| item.id.clone()).collect::<BTreeSet<_>>();
-        if observed["link_target"] == observed["source"] {
+        let retire = |feed, matching_ids: BTreeSet<String>| -> Result<bool, String> {
             if !matching_ids.is_empty() {
                 let feed = compose_feed(connection, feed, &FeedPersistenceIntent::Upsert {
                     entries: Vec::new(), remove_ids: matching_ids, sort_by_id: true,
                 })?;
                 crate::ledger::save_proposals_on(connection, &feed, &[])?;
             }
-            return Ok(false);
+            Ok(false)
+        };
+        if observed["link_target"] == observed["source"] {
+            return retire(feed, matching_ids);
         }
+        let binding = match config_act_binding(manifest, &step.step_id) {
+            Ok(binding) => binding,
+            Err(reason) => {
+                eprintln!("actor=harmonia verb=offer kind=validated-symlink outcome=refused signal={reason:?}");
+                return retire(feed, matching_ids);
+            }
+        };
         let id = validated_symlink_proposal_id(&manifest.id, &binding, &observed)?;
         let source_text = observed["source"].as_str()
             .ok_or("validated-symlink-source-unresolved")?;
@@ -1237,19 +1253,14 @@ pub(crate) fn refresh_validated_symlink(
         });
         let prior = feed.interactables.iter().find(|item| item.id == id);
         let prior_state = crate::ledger::config_state(&path, &id)?;
-        if prior.is_some_and(|item| {
+        let unchanged = prior.is_some_and(|item| {
             item.extra.get("validated_symlink") == Some(&observed)
                 && item.extra.get("config_act_binding") == Some(&binding)
                 && item.diff == diff
         }) && prior_state.as_ref().is_some_and(|state| {
             state.get("validated_symlink") == Some(&observed)
                 && state.get("config_act_binding") == Some(&binding)
-        }) {
-            crate::receipts::with_config_state_recognitions(|state| {
-                state.insert(id.clone(), recognition.clone());
-            });
-            return Ok(true);
-        }
+        });
         let now = iso8601_now();
         let mut extra = prior.map(|item| item.extra.clone()).unwrap_or_default();
         extra.insert("validated_symlink".into(), observed.clone());
@@ -1280,6 +1291,19 @@ pub(crate) fn refresh_validated_symlink(
             completion_check: format!("symlink:{}", source.display()),
             evidence: Value::Null, extra,
         };
+        let preflight = super::accept::prepare_config_act_continuation(&item)
+            .and_then(|bound| bound.ok_or_else(|| "validated-symlink-manifest-binding-stale".into()))
+            .and_then(|_| super::accept::preflight_symlink_validator(step));
+        if let Err(reason) = preflight {
+            eprintln!("actor=harmonia verb=offer id={id} outcome=refused signal={reason:?}");
+            return retire(feed, matching_ids);
+        }
+        if unchanged {
+            crate::receipts::with_config_state_recognitions(|state| {
+                state.insert(id, recognition);
+            });
+            return Ok(true);
+        }
         let mut state = prior_state.unwrap_or_else(|| serde_json::json!({}));
         let object = state.as_object_mut().ok_or("validated-symlink-state-not-object")?;
         object.insert("validated_symlink".into(), observed);

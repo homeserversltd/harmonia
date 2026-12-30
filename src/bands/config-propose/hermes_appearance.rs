@@ -49,6 +49,20 @@ enum AssetChange {
     },
 }
 
+fn receipt_seat() -> Result<&'static crate::atoms::ask::mint_seats::Seat, String> {
+    crate::atoms::ask::mint_seats::interactables_at_start()
+        .hermes_appearance_receipt
+        .as_ref()
+        .map_err(|_| "hermes-appearance-receipt-seat-unavailable".to_string())
+}
+
+fn preflight_home_backup(home: &Home, selected_skin: Option<&str>) -> Result<(), &'static str> {
+    if selected_skin != Some(SKIN_NAME) {
+        preflight_config_backup(home).map_err(|_| "hermes-appearance-config-backup-path-unsafe")?;
+    }
+    Ok(())
+}
+
 pub(crate) fn execute_validated_step(
     step: &ValidatedStep,
     manifest: &LadderManifest,
@@ -72,23 +86,28 @@ pub(crate) fn execute_validated_step(
             command: None,
         });
     };
-    let homes = enumerate_homes(&runtime, true)?;
     let state_path = crate::ledger::database_path();
     let feed = crate::interactables::load_feed(&state_path)?;
     let adopted = adopted_homes(&feed, MODULE_ID)?;
+    let mut blocker = receipt_seat().err();
+    let homes = if blocker.is_none() { enumerate_homes(&runtime, true)? } else { Vec::new() };
     let mut snapshots = Vec::new();
     for home in homes {
         if adopted.contains(home.path.to_string_lossy().as_ref()) {
             continue;
         }
         let before = observe_home(&runtime, &home)?;
+        if let Err(reason) = preflight_home_backup(&home, before.selected_skin.as_deref()) {
+            blocker = Some(reason.to_owned());
+            break;
+        }
         snapshots.push(HomeEvidence {
             home: home.path.to_string_lossy().into_owned(),
             selected_skin: before.selected_skin,
             skin_sha256: before.skin_sha256,
         });
     }
-    let entry = if snapshots.is_empty() {
+    let entry = if snapshots.is_empty() || blocker.is_some() {
         None
     } else {
         Some(make_offer(&asset, &snapshots)?)
@@ -101,7 +120,9 @@ pub(crate) fn execute_validated_step(
             entry,
         },
     )?;
-    let message = if snapshots.is_empty() || !requested_offer {
+    let message = if let Some(reason) = blocker.as_deref() {
+        reason
+    } else if snapshots.is_empty() {
         "hermes-appearance-no-unadopted-homes"
     } else if writes == 0 {
         "hermes-appearance-offer-current"
@@ -112,7 +133,7 @@ pub(crate) fn execute_validated_step(
     Ok(OperationOutcome {
         ok: true,
         changed: writes > 0,
-        skipped: snapshots.is_empty() || writes == 0,
+        skipped: !requested_offer || writes == 0,
         message: message.into(),
         command: None,
     })
@@ -145,10 +166,7 @@ fn run_interactable_value_inner(
         || item.id != offer_id(&evidence.homes)? {
         return Err("hermes-appearance-evidence-identity-invalid".into());
     }
-    let seat = crate::atoms::ask::mint_seats::interactables_at_start()
-        .hermes_appearance_receipt
-        .as_ref()
-        .map_err(|_| "hermes-appearance-receipt-seat-unavailable".to_string())?;
+    let seat = receipt_seat()?;
     let source = item.reference_source_path.as_deref()
         .ok_or_else(|| "hermes-appearance-source-absent".to_string())?;
     let asset_bytes = read_source_asset(source)?;
@@ -248,10 +266,8 @@ fn run_interactable_value_inner(
             first_missing.get_or_insert("hermes-appearance-stale-skin-asset");
             continue;
         }
-        if current.selected_skin.as_deref() != Some(SKIN_NAME)
-            && preflight_config_backup(&home).is_err()
-        {
-            first_missing.get_or_insert("hermes-appearance-config-backup-path-unsafe");
+        if let Err(reason) = preflight_home_backup(&home, current.selected_skin.as_deref()) {
+            first_missing.get_or_insert(reason);
             continue;
         }
         plans.push(HomePlan {

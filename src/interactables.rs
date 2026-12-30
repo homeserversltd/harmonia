@@ -177,12 +177,13 @@ pub(crate) fn dispatch_item(path: &Path, feed: &mut InteractablesFeed, position:
             "household-trust-renew" => return run_household_trust_renew(path, item, invocation),
             "hermes-appearance" => return Ok(crate::bands::config_propose::hermes_appearance::run_interactable_value(path, item, invocation.and_then(crate::Invocation::key))),
             "toolchain-ratchet" => {
-                let policy = crate::bands::config_propose::toolchain_ratchet::ToolchainRatchetPolicy {
+                use crate::bands::config_propose::toolchain_ratchet::{ToolchainRatchetPolicy, SHIM_DIR, SHIM_NAMES};
+                let policy = ToolchainRatchetPolicy {
                     rustup_bin: "/usr/local/bin/rustup", rustup_probe_bin: "/opt/cargo/bin/rustup",
                     rustc_bin: "/usr/local/bin/rustc", comparator_bin: "rustc",
                     rustup_home: "/opt/rustup", cargo_home: "/opt/cargo",
                     rustup_home_key: "RUSTUP_HOME", cargo_home_key: "CARGO_HOME",
-                    shim_dir: Path::new("/usr/local/bin"), shim_names: &["rustc", "cargo", "rustup"],
+                    shim_dir: Path::new(SHIM_DIR), shim_names: SHIM_NAMES,
                     handoff_env_key: "HARMONIA_TOOLCHAIN_RATCHET_HANDOFF",
                     apply_receipt_dir: Path::new("/var/lib/harmonia/receipts/toolchain-ratchet-latest"),
                     module_id: "rust-build-toolchain",
@@ -192,18 +193,16 @@ pub(crate) fn dispatch_item(path: &Path, feed: &mut InteractablesFeed, position:
                     &policy, path, feed, position, item, invocation)
             }
             "dns-record" => {
-                let default_target = Path::new("/etc/unbound/unbound.conf");
-                let target = default_target.to_path_buf();
-                let check_program = "/usr/sbin/unbound-checkconf".to_string();
-                return crate::bands::config_propose::dns_record::run_dns_record(
+                use crate::bands::config_propose::dns_record::{run_dns_record, CHECK_PROGRAM, TARGET};
+                return run_dns_record(
                     path,
                     feed,
                     position,
                     item,
                     invocation.and_then(crate::Invocation::key),
-                    &target,
+                    Path::new(TARGET),
                     "unbound.service",
-                    &check_program,
+                    CHECK_PROGRAM,
                     "unbound.conf",
                 )
             }
