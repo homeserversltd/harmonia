@@ -16,13 +16,7 @@
   "target": {
     "required": [],
     "optional": [],
-    "fields": {
-      "subscription_record": {
-        "type": "path",
-        "source": "HARMONIA_SUBSCRIPTION_PATH when set; otherwise /var/lib/harmonia/subscription.json",
-        "meaning": "Local subscription record read by show."
-      }
-    }
+    "fields": {}
   },
   "flags": {
     "required": [],

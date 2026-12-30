@@ -14,20 +14,8 @@
   "mutation_allowed": true,
   "target": {
     "required": [],
-    "optional": [
-      "module_root"
-    ],
-    "fields": {
-      "module_root": {
-        "type": "path",
-        "argv": [
-          "--module-root",
-          "<path>"
-        ],
-        "default": "empty path",
-        "meaning": "Module root passed to the engine preflight for profile-runtime observations."
-      }
-    }
+    "optional": [],
+    "fields": {}
   },
   "flags": {
     "required": [
@@ -55,7 +43,7 @@
         "type": "path",
         "value": "<path>",
         "default": "empty path",
-        "meaning": "Passed to renew-self; no CLI-level path validation is performed."
+        "meaning": "Module root passed to the engine preflight for profile-runtime observations. No CLI-level path validation is performed."
       },
       "--help": {
         "type": "boolean",

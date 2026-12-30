@@ -252,9 +252,17 @@ fn dispatch_update(envelope: Value, command: &str, cli_face: Option<&str>, prett
 
 fn diagnostic_field<'a>(envelope: &'a Value, name: &str, cli: &str) -> Result<Option<&'a str>, String> {
     let cli_name = cli.trim_start_matches('-').replace('-', "_");
-    let value = envelope.get("target").and_then(|target| target.get(name)).filter(|v| !v.is_null())
+    let value = target_field(envelope, name)
         .or_else(|| flag(envelope, name, cli))
         .or_else(|| envelope.get("flags").and_then(|flags| flags.get(&cli_name)).filter(|v| !v.is_null()));
+    diagnostic_text(value, name)
+}
+
+fn target_field<'a>(envelope: &'a Value, name: &str) -> Option<&'a Value> {
+    envelope.get("target").and_then(|target| target.get(name)).filter(|v| !v.is_null())
+}
+
+fn diagnostic_text<'a>(value: Option<&'a Value>, name: &str) -> Result<Option<&'a str>, String> {
     value.map(|v| v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| format!("diagnostic-{name}-invalid"))).transpose()
 }
 
@@ -263,8 +271,7 @@ fn diagnostic_required<'a>(envelope: &'a Value, name: &str, cli: &str) -> Result
 }
 
 pub(super) fn command_apply(envelope: &Value) -> Result<bool, String> {
-    match envelope.pointer("/target/apply").filter(|v| !v.is_null())
-        .or_else(|| flag(envelope, "apply", "--apply")) {
+    match flag(envelope, "apply", "--apply") {
         None => Ok(false),
         Some(value) => value.as_bool().ok_or_else(|| "capsule-apply-invalid".into()),
     }
@@ -289,6 +296,8 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
     }
     let field = |name, cli| diagnostic_field(envelope, name, cli);
     let required = |name, cli| diagnostic_required(envelope, name, cli);
+    let target = |name| diagnostic_text(target_field(envelope, name), name);
+    let required_target = |name| target(name)?.ok_or_else(|| format!("diagnostic-{name}-missing"));
     let categories = if matches!(command, "validate-ladder" | "plan-run") {
         match flag(envelope, "require_categories", "--require-categories") {
             None => false,
@@ -300,8 +309,8 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
     match command {
         "capsule/pack" => {
             let profile = plain!(required("profile_id", "--profile-id"));
-            let out = plain!(required("output_dir", "--out"));
-            let root = plain!(field("harmonia_root", "--harmonia-root")).unwrap_or(crate::SOURCE_ROOT);
+            let out = plain!(required_target("output_dir"));
+            let root = plain!(target("harmonia_root")).unwrap_or(crate::SOURCE_ROOT);
             let invocation = crate::invocation_face::mint(&["capsule".into(), "pack".into()]);
             let key = invocation.key().ok_or_else(|| ("capsule-pack-invocation-key-missing".into(), None))?;
             Ok(plain!(crate::capsule_pack_value(profile, Path::new(out), Path::new(root), key)))
@@ -312,7 +321,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
         }
         "capsule/install" => {
             let dir = plain!(required("capsule_dir", "--capsule-dir"));
-            let config = plain!(field("config_dir", "--config-dir")).unwrap_or("/etc/harmonia");
+            let config = plain!(target("config_dir")).unwrap_or("/etc/harmonia");
             let apply = plain!(command_apply(envelope));
             let invocation = if apply {
                 Some(crate::invocation_face::mint(&["capsule".into(), "install".into(), "--apply".into()]))
@@ -322,8 +331,8 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
         }
         "molt" => {
             let profile = plain!(required("profile_id", "--profile-id"));
-            let out = PathBuf::from(plain!(required("output_dir", "--out")));
-            let root = plain!(field("harmonia_root", "--harmonia-root")).unwrap_or(crate::SOURCE_ROOT);
+            let out = PathBuf::from(plain!(required_target("output_dir")));
+            let root = plain!(target("harmonia_root")).unwrap_or(crate::SOURCE_ROOT);
             let receipt_dir = plain!(field("receipt_dir", "--receipt-dir"))
                 .map(PathBuf::from).unwrap_or_else(|| out.join("receipts"));
             let mode = plain!(crate::MoltMode::parse(plain!(field("mode", "--mode")).map(str::to_owned)));
@@ -333,7 +342,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
             let dir = flag(envelope, "receipt_dir", "--receipt-dir")
                 .and_then(Value::as_str).filter(|s| !s.is_empty())
                 .ok_or_else(|| ("renew-self-receipt-dir-missing-or-invalid".into(), None))?;
-            let root = plain!(field("module_root", "--module-root")).unwrap_or("");
+            let root = plain!(diagnostic_text(flag(envelope, "module_root", "--module-root"), "module_root")).unwrap_or("");
             let apply = match flag(envelope, "apply", "--apply") {
                 None => false,
                 Some(value) => value.as_bool().ok_or_else(|| ("renew-self-apply-invalid".into(), None))?,
@@ -344,7 +353,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
             crate::renew_self_value(Path::new(dir), Path::new(root), apply, &invocation)
         }
         "ledger" => {
-            let module = plain!(field("module", "--module"));
+            let module = plain!(target("module"));
             let page = plain!(diagnostic_number(envelope, "page", "--page", 1));
             let per_page = plain!(diagnostic_number(envelope, "per_page", "--per-page", 25));
             Ok(plain!(crate::ledger::ledger_value(module, page, per_page)))
@@ -358,14 +367,14 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
             if ok { Ok(payload) } else { Err(("subscription-record-absent".into(), Some(payload))) }
         }
         "beam" => {
-            let lock = plain!(field("lock_path", "--lock"));
-            let url = plain!(field("door_url", "--door-url"));
+            let lock = plain!(target("lock_path"));
+            let url = plain!(target("door_url"));
             let (value, result) = plain!(crate::beam_value(lock.map(Path::new), url));
             let payload = plain!(serde_json::to_value(value));
             result.map(|_| payload.clone()).map_err(|error| (error, Some(payload)))
         }
         "xenia/plan" => {
-            let register = plain!(required("register", "--register"));
+            let register = plain!(required_target("register"));
             let base = plain!(field("schema_base", "--schema-base"));
             let value = plain!(crate::xenia_plan_value(Path::new(register), base));
             Ok(plain!(serde_json::to_value(value)))

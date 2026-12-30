@@ -46,26 +46,13 @@
     }
   },
   "flags": {
-    "required": [
-      "--out"
-    ],
+    "required": [],
     "optional": [
-      "--harmonia-root",
       "--mode",
       "--receipt-dir",
       "--debug"
     ],
     "fields": {
-      "--out": {
-        "type": "path",
-        "value": "<path>",
-        "required": true
-      },
-      "--harmonia-root": {
-        "type": "path",
-        "value": "<path>",
-        "default": "/opt/harmonia/source"
-      },
       "--mode": {
         "type": "string",
         "value": "copy|symlink|link",

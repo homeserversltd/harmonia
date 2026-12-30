@@ -30,19 +30,12 @@
     }
   },
   "flags": {
-    "required": [
-      "--register"
-    ],
+    "required": [],
     "optional": [
       "--schema-base",
       "--debug"
     ],
     "fields": {
-      "--register": {
-        "type": "path",
-        "value": "<path>",
-        "required": true
-      },
       "--schema-base": {
         "type": "url",
         "value": "<url>",

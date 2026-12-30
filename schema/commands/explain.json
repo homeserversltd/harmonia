@@ -10,12 +10,7 @@
   "target": {
     "required": [],
     "optional": [],
-    "fields": {
-      "profile_context": {
-        "type": "object",
-        "source": "current device cadence and collective stamp; no CLI target"
-      }
-    }
+    "fields": {}
   },
   "flags": {
     "required": [],

@@ -67,15 +67,27 @@ fn children_from_routes(prefix: &[String], routes: &[(&[&str], &str)]) -> Vec<St
     children.into_iter().collect()
 }
 
+fn cli_option_visible(field: &Value, face: &str) -> bool {
+    field.get("accepted").and_then(Value::as_bool) != Some(false)
+        && field.get("applies_to").and_then(Value::as_array)
+            .is_none_or(|faces| faces.iter().any(|v| v.as_str() == Some(face)))
+}
+
 pub fn cli_options(route: &str, face: &str) -> Vec<String> {
     let mut options = std::collections::BTreeSet::new();
-    if let Some(flags) = command(route).and_then(|v| v.pointer("/flags/fields")).and_then(Value::as_object) {
-        for (name, field) in flags {
-            if field.get("accepted").and_then(Value::as_bool) == Some(false) { continue; }
-            if let Some(faces) = field.get("applies_to").and_then(Value::as_array) {
-                if !faces.iter().any(|v| v.as_str() == Some(face)) { continue; }
+    if let Some(seat) = command(route) {
+        if let Some(flags) = seat.pointer("/flags/fields").and_then(Value::as_object) {
+            for (name, field) in flags {
+                if cli_option_visible(field, face) { options.insert(name.clone()); }
             }
-            options.insert(name.clone());
+        }
+        if let Some(targets) = seat.pointer("/target/fields").and_then(Value::as_object) {
+            for field in targets.values().filter(|field| cli_option_visible(field, face)) {
+                if let Some(option) = field.pointer("/argv/0").and_then(Value::as_str)
+                    .filter(|token| token.starts_with("--")) {
+                    options.insert(option.to_owned());
+                }
+            }
         }
     }
     for (tokens, _) in commands::CANONICAL_ROUTES {

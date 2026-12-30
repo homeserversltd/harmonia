@@ -11,12 +11,7 @@
   "target": {
     "required": [],
     "optional": [],
-    "fields": {
-      "certificate_profile": {
-        "type": "string",
-        "source": "active appliance certificate; no profile target is supplied on the CLI"
-      }
-    }
+    "fields": {}
   },
   "flags": {
     "required": [

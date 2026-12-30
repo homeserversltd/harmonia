@@ -17,14 +17,6 @@
         "type": "path",
         "default": "/etc/systemd/system",
         "meaning": "Selected by --systemd-root or, as a fallback, HARMONIA_SYSTEMD_ROOT."
-      },
-      "units": {
-        "type": "array",
-        "const": [
-          "harmonia.service",
-          "harmonia.timer"
-        ],
-        "meaning": "Files installed beneath the selected systemd root."
       }
     }
   },

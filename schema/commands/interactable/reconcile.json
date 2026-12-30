@@ -12,12 +12,7 @@
   "target": {
     "required": [],
     "optional": [],
-    "fields": {
-      "profile": {
-        "type": "string",
-        "source": "active certificate; explicit profile arguments are refused"
-      }
-    }
+    "fields": {}
   },
   "flags": {
     "required": [],

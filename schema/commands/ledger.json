@@ -31,17 +31,11 @@
   "flags": {
     "required": [],
     "optional": [
-      "--module",
       "--page",
       "--per-page",
       "--debug"
     ],
     "fields": {
-      "--module": {
-        "type": "string",
-        "value": "<id>",
-        "meaning": "Filter by module id."
-      },
       "--page": {
         "type": "positive-integer",
         "value": "<N>",

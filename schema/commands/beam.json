@@ -25,6 +25,7 @@
           "--lock",
           "<path>"
         ],
+        "unique": true,
         "default": "embedded locks/beam.json",
         "meaning": "Optional beam lock override; accepts the supported legacy lock or slot declaration."
       },
@@ -34,6 +35,7 @@
           "--door-url",
           "<url>"
         ],
+        "unique": true,
         "default": "declared Caduceus base URL plus /api/v1/beam",
         "meaning": "Observation endpoint; an undeclared base produces an undeclared-door receipt."
       }
@@ -42,21 +44,9 @@
   "flags": {
     "required": [],
     "optional": [
-      "--lock",
-      "--door-url",
       "--debug"
     ],
     "fields": {
-      "--lock": {
-        "type": "path",
-        "value": "<path>",
-        "unique": true
-      },
-      "--door-url": {
-        "type": "url",
-        "value": "<url>",
-        "unique": true
-      },
       "--debug": {
         "type": "boolean",
         "scope": "global",

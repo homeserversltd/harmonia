@@ -10,12 +10,7 @@
   "target": {
     "required": [],
     "optional": [],
-    "fields": {
-      "rollback_press": {
-        "type": "string",
-        "source": "existing rollback ledger press selected by required --run-id"
-      }
-    }
+    "fields": {}
   },
   "flags": {
     "required": [

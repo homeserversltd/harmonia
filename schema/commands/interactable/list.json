@@ -12,12 +12,7 @@
   "target": {
     "required": [],
     "optional": [],
-    "fields": {
-      "proposal_feed": {
-        "type": "string",
-        "source": "ledger database path selected by crate::ledger::database_path()"
-      }
-    }
+    "fields": {}
   },
   "flags": {
     "required": [],

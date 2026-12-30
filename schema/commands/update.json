@@ -22,10 +22,6 @@
           "tv-update"
         ],
         "meaning": "Positional profile index used by these aliases; canonical update resolves the active profile from its appliance certificate."
-      },
-      "active_profile": {
-        "type": "string",
-        "source": "appliance profile certificate for canonical update"
       }
     }
   },

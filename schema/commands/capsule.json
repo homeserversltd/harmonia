@@ -64,10 +64,7 @@
     "required": [],
     "optional": [
       "--debug",
-      "--out",
-      "--harmonia-root",
-      "--apply",
-      "--config-dir"
+      "--apply"
     ],
     "fields": {
       "--debug": {
@@ -77,25 +74,10 @@
         "repeatable": true,
         "meaning": "Stripped before command dispatch by take_debug_flag."
       },
-      "--out": {
-        "type": "path",
-        "value": "<dir>",
-        "required": true
-      },
-      "--harmonia-root": {
-        "type": "path",
-        "value": "<path>",
-        "default": "/opt/harmonia/source"
-      },
       "--apply": {
         "type": "boolean",
         "default": false,
         "meaning": "Without this flag, computes and writes a plan receipt only; with it, applies capsule contents."
-      },
-      "--config-dir": {
-        "type": "path",
-        "value": "<dir>",
-        "default": "/etc/harmonia"
       }
     },
     "conditional_requirements": "Per-action requirements and effects are declared in variants."
@@ -187,24 +169,9 @@
         }
       },
       "flags": {
-        "required": [
-          "--out"
-        ],
-        "optional": [
-          "--harmonia-root"
-        ],
-        "fields": {
-          "--out": {
-            "type": "path",
-            "value": "<dir>",
-            "required": true
-          },
-          "--harmonia-root": {
-            "type": "path",
-            "value": "<path>",
-            "default": "/opt/harmonia/source"
-          }
-        }
+        "required": [],
+        "optional": [],
+        "fields": {}
       },
       "returns": {
         "receipt_schema": "harmonia.receipt.v1",
@@ -298,19 +265,13 @@
       "flags": {
         "required": [],
         "optional": [
-          "--apply",
-          "--config-dir"
+          "--apply"
         ],
         "fields": {
           "--apply": {
             "type": "boolean",
             "default": false,
             "meaning": "Without this flag, computes and writes a plan receipt only; with it, applies capsule contents."
-          },
-          "--config-dir": {
-            "type": "path",
-            "value": "<dir>",
-            "default": "/etc/harmonia"
           }
         }
       },
