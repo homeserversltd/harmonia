@@ -1311,7 +1311,7 @@
             }
           ],
           "placement": "ServiceRuntime",
-          "touches": {"paths": [{"arg": "state_path"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}]}
+          "touches": {"paths": [{"arg": "state_path"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}, {"kind": "command", "fixed": "/usr/bin/curl"}]}
         },
         {
           "name": "set-timezone",
@@ -1339,7 +1339,7 @@
             }
           ],
           "placement": "ServiceRuntime",
-          "touches": {"paths": [{"arg": "state_path"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}]}
+          "touches": {"paths": [{"arg": "state_path"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}, {"kind": "command", "fixed": "/usr/bin/curl"}]}
         },
         {
           "name": "watch-and-set",
@@ -1367,7 +1367,7 @@
             }
           ],
           "placement": "ServiceRuntime",
-          "touches": {"paths": [{"arg": "state_path"}, {"fixed": "/etc/localtime"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}]}
+          "touches": {"paths": [{"arg": "state_path"}, {"fixed": "/etc/localtime"}], "operations": [{"kind": "command", "fixed": "/usr/local/bin/caduceus"}, {"kind": "command", "fixed": "/usr/bin/env"}, {"kind": "command", "fixed": "/usr/bin/curl"}]}
         }
       ]
     },

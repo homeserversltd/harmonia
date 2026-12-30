@@ -9,7 +9,6 @@ pub(crate) fn lower_service_runtime_steps(manifest: &mut LadderManifest) -> Resu
 }
 
 pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest) {
-    let caduceus_module = manifest.id == "caduceus";
     for step in &mut manifest.ladder {
         if step.tool != "service-runtime" || step.permutation != "converge" {
             continue;
@@ -17,9 +16,7 @@ pub(crate) fn lower_service_runtime_converge_steps(manifest: &mut LadderManifest
         let args = step.args.clone();
         // The guest adapter reshapes this routine and consumes its probes.
         let preserve_xenia_probes = args.contains_key("xenia_entry");
-        let staff_socket_proof = caduceus_module
-            && step.step_id == "caduceus-service-runtime"
-            && args.get("staff_socket_health_proof").and_then(Value::as_bool) == Some(true);
+        let staff_socket_proof = args.get("staff_socket_health_proof").and_then(Value::as_bool) == Some(true);
         let mut pull = BTreeMap::new();
         if let Some(v) = args.get("component") {
             pull.insert("component".into(), v.clone());

@@ -19,6 +19,9 @@ RUNUSER = "/usr/sbin/runuser"
 SWAYMSG = "/usr/bin/swaymsg"
 GUI = Path(os.environ.get("HARMONIA_SETTINGS_GUI_DIR", "/usr/local/sbin/agathodaimon/gui"))
 PROC = Path("/proc")
+STAFF_SOCKET = "/run/caduceus/staff.sock"
+SETTINGS_URL = ("http://localhost/api/v1/settings/gtk-settings-shell/"
+                "open-the-full-settings-shell-window-with-no-plug-selected")
 
 
 def command(pid):
@@ -130,6 +133,22 @@ def sway(sock, *args, timeout=10):
     return json.loads(result.stdout)
 
 
+def open_settings():
+    staff_socket = os.environ.get("CADUCEUS_STAFF_SOCKET", STAFF_SOCKET)
+    result = subprocess.run(
+        ["/usr/bin/curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "10",
+         "--unix-socket", staff_socket, "-X", "POST", "-H", "Content-Type: application/json",
+         "--data-raw", "{}", "--write-out", "\n%{http_code}", SETTINGS_URL],
+        check=True, stdout=subprocess.PIPE, timeout=11,
+    )
+    body, _, status = result.stdout.rpartition(b"\n")
+    if not status.startswith(b"2"):
+        raise RuntimeError("settings-relaunch-http-status-invalid")
+    reply = json.loads(body)
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        raise RuntimeError("settings-relaunch-rejected")
+
+
 def window_pids(sock, timeout=10):
     tree = sway(sock, "-t", "get_tree", timeout=timeout)
     if not isinstance(tree, dict):
@@ -188,10 +207,7 @@ def relaunch(uid):
                 # Snapshot the real compositor tree before stopping the old window.
                 previous = window_pids(sock)
                 stop(fd)
-                replies = sway(sock, "exec", CLI + " gui settings")
-                if (not isinstance(replies, list) or not replies or
-                        any(not isinstance(row, dict) or row.get("success") is not True for row in replies)):
-                    raise RuntimeError("settings-relaunch-rejected")
+                open_settings()
                 wait_for_window(sock, previous, uid)
             finally:
                 os.close(fd)
