@@ -1,0 +1,75 @@
+#!/bin/sh
+set -eu
+
+size_mib() {
+    if ! mem_kb=$(LC_ALL=C awk '
+        $1 == "MemTotal:" {
+            if (++seen != 1 || NF != 3 || $2 !~ /^[0-9]+$/ || $3 != "kB")
+                exit 1
+            total = $2
+            sub(/^0+/, "", total)
+        }
+        END {
+            if (seen != 1 || total == "") exit 1
+            print total
+        }
+    ' < "${SOVEREIGN_ZRAM_MEMINFO:-/proc/meminfo}") || ! [ "$mem_kb" -gt 0 ] 2>/dev/null; then
+        printf '%s\n' 'sovereign-zram: invalid or missing MemTotal' >&2
+        return 1
+    fi
+
+    mib=$((mem_kb / 2048))
+    if [ "$mib" -le 0 ]; then
+        printf '%s\n' 'sovereign-zram: MemTotal is too small for 1 MiB of swap' >&2
+        return 1
+    fi
+    printf '%s\n' "$mib"
+}
+
+configure_zram() {
+    attempt=1
+    while :; do
+        if output=$(LC_ALL=C zramctl --algorithm zstd --size "${1}M" /dev/zram0 2>&1); then
+            [ -z "$output" ] || printf '%s\n' "$output"
+            return 0
+        else
+            status=$?
+        fi
+        # udev may still have the device open even after settle.
+        case $output in
+            *'Device or resource busy'*) ;;
+            *) break ;;
+        esac
+        [ "$attempt" -lt 5 ] || break
+        sleep 0.2
+        attempt=$((attempt + 1))
+    done
+    [ -z "$output" ] || printf '%s\n' "$output" >&2
+    return "$status"
+}
+
+case ${1-} in
+    --print-size-mib)
+        size_mib
+        ;;
+    start)
+        active=$(awk '$1 == "/dev/zram0" { active = 1 } END { print active + 0 }' /proc/swaps)
+        [ "$active" != 1 ] || exit 0
+        mib=$(size_mib)
+        modprobe zram
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm settle --timeout=10 2>/dev/null || true
+        fi
+        configure_zram "$mib"
+        mkswap --label sovereign-zram /dev/zram0
+        swapon --priority 500 /dev/zram0
+        ;;
+    stop)
+        swapoff /dev/zram0 2>/dev/null || true
+        zramctl --reset /dev/zram0 2>/dev/null || true
+        ;;
+    *)
+        printf '%s\n' 'usage: sovereign-zram {start|stop|--print-size-mib}' >&2
+        exit 2
+        ;;
+esac

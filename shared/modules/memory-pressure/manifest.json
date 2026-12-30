@@ -27,6 +27,24 @@
         "receipt_name": "memory-pressure-config"
       },
       "on_failure": "stop"
+    },
+    {
+      "step_id": "memory-pressure-helper",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "usr/local/libexec/sovereign-zram"
+        ],
+        "mode": 493,
+        "backup_existing": true,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "memory-pressure-helper"
+      },
+      "on_failure": "stop"
     }
   ]
 }

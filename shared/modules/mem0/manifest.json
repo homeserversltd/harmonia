@@ -6,7 +6,7 @@
   "category": "interactable",
   "version": "1.0.0",
   "description": "Offer configuration for the Mem0 plugin placed at birth.",
-  "optional": false,
+  "optional": true,
   "config_deploy": "interactable",
   "constants": {},
   "files_root": "files_root",

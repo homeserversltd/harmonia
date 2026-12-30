@@ -5,7 +5,7 @@
   "summary": "Updates your e-book library, including automatic import of new books, and its web address.",
   "category": "interactable",
   "version": "1.0.4",
-  "description": "Quarry-lifted HOMESERVER Calibre-Web service configuration: assert birth-provided application and watcher executables, converge product-owned units with backups, validate both units.",
+  "description": "Converge the Calibre-Web service unit and its Nginx configuration with backups, then reload systemd.",
   "constants": {},
   "files_root": "files_root",
   "ladder": [
@@ -18,7 +18,6 @@
         "target_root": "/",
         "files": [
           "etc/systemd/system/calibre-web.service",
-          "etc/systemd/system/calibre-simple-watch.service",
           "etc/nginx/conf.d/agathodaimon-books-home-arpa.conf"
         ],
         "backup_existing": true,
