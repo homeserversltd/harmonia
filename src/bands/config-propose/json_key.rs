@@ -69,6 +69,7 @@ fn target_allowed(target: &Path) -> Result<(), String> {
     {
         return Err("json-key-target-path-invalid".into());
     }
+    super::backups::refuse_household_config(target, None)?;
     crate::atoms::files::validate_interactable_target(target)?;
     if !matches!(
         crate::atoms::files::classify_target(target),
@@ -540,6 +541,7 @@ pub(super) fn accept_locked(
     if changed {
         let bytes = document.edit(&marker.key, step.args.get("value"))?;
         let (reread, current_metadata) = read_regular(target, "json-key-target")?;
+        super::backups::refuse_household_config(target, Some(&current_metadata))?;
         let (source_reread, _) = read_regular(source_path, "json-key-manifest")?;
         if reread != document.bytes
             || current_metadata.ino() != metadata.ino()

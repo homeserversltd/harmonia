@@ -268,6 +268,46 @@ fn run_interactable_value_inner(
         observed.insert(snapshot.home.clone(), current.clone());
         snapshot_states.push(Ok((home, current)));
     }
+    let all_snapshots_observed = snapshot_states.len() == evidence.homes.len()
+        && snapshot_states.iter().all(|state| state.is_ok());
+    let snapshot_drifted = all_snapshots_observed
+        && snapshot_states.iter().zip(&evidence.homes).any(|(state, snapshot)| match state {
+            Ok((_, current)) => current.selected_skin.as_ref() != snapshot.selected_skin.as_ref()
+                || current.skin_sha256.as_ref() != snapshot.skin_sha256.as_ref(),
+            Err(_) => false,
+        });
+    if snapshot_drifted {
+        let homes = evidence.homes.iter().map(|snapshot| {
+            let current = observed.get(&snapshot.home)
+                .ok_or_else(|| "hermes-appearance-snapshot-readback-absent".to_string())?;
+            Ok(json!({
+                "home": snapshot.home,
+                "ok": true,
+                "changed": false,
+                "before_skin": snapshot.selected_skin,
+                "after_skin": current.selected_skin,
+                "skin_sha256_before": snapshot.skin_sha256,
+                "skin_sha256_after": current.skin_sha256,
+                "config_backup_path": Value::Null,
+                "asset_backup_path": Value::Null,
+            }))
+        }).collect::<Result<Vec<_>, String>>()?;
+        let receipt = json!({
+            "schema": RECEIPT_SCHEMA, "ok": true, "id": item.id, "kind": KIND,
+            "changed": false, "superseded": true, "skin_name": evidence.skin_name,
+            "skin_sha256": evidence.skin_sha256, "module_id": MODULE_ID, "homes": homes,
+            "first_missing_signal": "hermes-appearance-snapshot-superseded",
+        });
+        seat.validate(&receipt).map_err(|_| "hermes-appearance-receipt-seat-desync".to_string())?;
+        persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
+            module_id: MODULE_ID.into(),
+            item_id: item.id.clone(),
+            disposition: Some(crate::ledger::CompletionDisposition::Superseded),
+            changed: false,
+            receipt: receipt.clone(),
+        })?;
+        return crate::interactables::ActionOutcome::receipt(receipt, true, None);
+    }
     let already_true = snapshot_states.len() == evidence.homes.len()
         && snapshot_states.iter().all(|state| match state {
             Ok((_, current)) => current.selected_skin.as_deref() == Some(SKIN_NAME)
@@ -439,8 +479,24 @@ fn run_interactable_value_inner(
     apply_actual_rows(&mut receipt, &plans, &actual, true);
     let changed = receipt.get("homes").and_then(Value::as_array).is_some_and(|rows| rows.iter().any(|row| row.get("changed").and_then(Value::as_bool) == Some(true)));
     receipt["changed"] = json!(changed);
-    let disposition = (receipt.get("ok").and_then(Value::as_bool) == Some(true))
-        .then_some(crate::ledger::CompletionDisposition::Applied);
+    if receipt.get("ok").and_then(Value::as_bool) != Some(true) {
+        let signal = "hermes-appearance-final-readback-failed";
+        let rollback_signal = rollback(&witness, &runtime, &mut plans, &mut asset_changes, &asset_bytes, item, state_path, invocation);
+        let actual = observe_final_homes(&runtime, &plans);
+        let mut failed = build_receipt(item, false, false, &evidence, &plans, Some(signal));
+        apply_actual_rows(&mut failed, &plans, &actual, false);
+        if let Some(rollback_signal) = rollback_signal { failed["rollback_signal"] = json!(rollback_signal); }
+        seat.validate(&failed).map_err(|_| "hermes-appearance-receipt-seat-desync".to_string())?;
+        persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
+            module_id: MODULE_ID.into(),
+            item_id: item.id.clone(),
+            disposition: None,
+            changed: failed.get("changed").and_then(Value::as_bool).unwrap_or(false),
+            receipt: failed.clone(),
+        })?;
+        return crate::interactables::ActionOutcome::receipt(failed, true, Some(signal.into()));
+    }
+    let disposition = Some(crate::ledger::CompletionDisposition::Applied);
     seat.validate(&receipt).map_err(|_| "hermes-appearance-receipt-seat-desync".to_string())?;
     if let Err(error) = persist_feed_with_intent(state_path, FeedPersistenceIntent::CompleteHermesAppearance {
         module_id: MODULE_ID.into(),
@@ -462,6 +518,9 @@ fn run_interactable_value_inner(
             receipt: failed,
         });
         return Err(format!("hermes-appearance-completion-persist-failed: {error}"));
+    }
+    if changed {
+        super::backups::retire_completed(state_path, &item.id)?;
     }
     crate::interactables::ActionOutcome::receipt(receipt, true, None)
 }

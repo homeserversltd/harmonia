@@ -18,6 +18,8 @@ struct Binding {
     step_id: String,
     manifest_sha256: String,
     arguments_sha256: String,
+    #[serde(default)]
+    execution_sha256: String,
     selected_profile_index: Option<PathBuf>,
 }
 
@@ -35,7 +37,15 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
 
 impl Binding {
     fn id(&self, module_id: &str, path: &Path) -> Result<String, String> {
-        let identity = serde_json::to_vec(&(MARKER, module_id, path, self)).map_err(|e| e.to_string())?;
+        let identity = serde_json::json!({
+            "marker": MARKER,
+            "module_id": module_id,
+            "manifest_path": path,
+            "step_id": self.step_id,
+            "selected_profile_index": self.selected_profile_index,
+            "execution_sha256": self.execution_sha256,
+        });
+        let identity = serde_json::to_vec(&identity).map_err(|e| e.to_string())?;
         Ok(format!("config-proposal-{}", digest(&identity)))
     }
 
@@ -46,7 +56,7 @@ impl Binding {
         {
             return Err("staff-proposal-manifest-binding-invalid".into());
         }
-        self.check_bytes(path)?;
+        let before = read_config_act_manifest(path)?;
         let manifest = load_ladder_manifest_with_context(path, false, self.selected_profile_index.as_deref())?;
         if manifest.id != module_id || manifest.category.as_deref() != Some("interactable") {
             return Err("staff-proposal-module-binding-invalid".into());
@@ -58,15 +68,17 @@ impl Binding {
         if arguments_digest(&step)? != self.arguments_sha256 {
             return Err("staff-proposal-arguments-stale".into());
         }
-        self.check_bytes(path)?;
-        Ok(step)
-    }
-
-    fn check_bytes(&self, path: &Path) -> Result<(), String> {
-        if digest(&read_config_act_manifest(path)?) != self.manifest_sha256 {
-            return Err("staff-proposal-manifest-digest-stale".into());
+        let execution_sha = super::proposals::canonical_offer_digest(
+            module_id, self.selected_profile_index.as_deref(),
+            std::slice::from_ref(&step), &[], &serde_json::Value::Null,
+        )?;
+        if self.execution_sha256.is_empty() || execution_sha != self.execution_sha256 {
+            return Err("staff-proposal-execution-binding-stale".into());
         }
-        Ok(())
+        if read_config_act_manifest(path)? != before {
+            return Err("staff-proposal-manifest-changed-during-validation".into());
+        }
+        Ok(step)
     }
 }
 
@@ -77,11 +89,17 @@ fn arguments_digest(step: &ValidatedStep) -> Result<String, String> {
 /// Update has no invocation or apply capability at this seam.
 pub(crate) fn observe_step(manifest: &LadderManifest, step: &ValidatedStep) -> Result<OperationOutcome, String> {
     let path = absolute(&manifest.base_dir.join("manifest.json"))?;
+    let selected_profile_index = manifest.selected_profile_index.as_deref().map(absolute).transpose()?;
+    let execution_sha256 = super::proposals::canonical_offer_digest(
+        &manifest.id, selected_profile_index.as_deref(),
+        std::slice::from_ref(step), &[], &serde_json::Value::Null,
+    )?;
     let binding = Binding {
         step_id: step.step_id.clone(),
         manifest_sha256: digest(&read_config_act_manifest(&path)?),
         arguments_sha256: arguments_digest(step)?,
-        selected_profile_index: manifest.selected_profile_index.as_deref().map(absolute).transpose()?,
+        execution_sha256,
+        selected_profile_index,
     };
     let checked = binding.check_step(&manifest.id, &path)?;
     let intent = Proposal::from_args(&checked.args)?;
@@ -164,7 +182,18 @@ pub(crate) fn run(
         "schema": "harmonia.interactables.hard_stamp.receipt.v1",
         "ok": true, "id": item.id, "kind": "hard-stamp",
         "staff_proposal": {"step_id": binding.step_id, "manifest_sha256": binding.manifest_sha256,
+            "execution_sha256": binding.execution_sha256,
             "accepted": true, "observe_intent": intent.observe_intent, "act_intent": intent.act_intent,
             "outcome": outcome},
     }), true, None)
+}
+
+pub(crate) fn offer_is_current(item: &Interactable) -> bool {
+    let Some(value) = item.extra.get(MARKER) else { return false; };
+    let Ok(binding) = serde_json::from_value::<Binding>(value.clone()) else { return false; };
+    let Some(path) = item.reference_source_path.as_deref() else { return false; };
+    !item.has_run && item.target_path.is_none()
+        && item.reference_sha.as_deref() == Some(binding.manifest_sha256.as_str())
+        && binding.id(&item.module_id, path).is_ok_and(|expected| expected == item.id)
+        && binding.check_step(&item.module_id, path).is_ok()
 }

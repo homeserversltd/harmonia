@@ -17,7 +17,9 @@ const PAGE: &str = "caduceus.receipts.ledger.v1";
 const PROPOSAL_IDENTITY_MIGRATION: &str = "proposal-product-identity-v1";
 const PROPOSAL_DOCUMENT_MIGRATION: &str = "proposal-documents-v1";
 const PROPOSAL_SCRUB_PENDING: &str = "proposal-identity-scrub-pending-v1";
-const SCHEMA_VERSION: i64 = 1;
+const PROPOSAL_CONFIG_FK_MIGRATION: &str = "proposal-config-fk-cascade-v1";
+const LOGICAL_DEED_KEY_MIGRATION: &str = "completion-deed-logical-key-v1";
+const SCHEMA_VERSION: i64 = 2;
 const PROPOSAL_FEED: &str = "harmonia";
 const PROPOSALS_TABLE: &str = "CREATE TABLE IF NOT EXISTS proposals (
     feed_id TEXT NOT NULL, id TEXT NOT NULL, module_id TEXT NOT NULL,
@@ -26,7 +28,8 @@ const PROPOSALS_TABLE: &str = "CREATE TABLE IF NOT EXISTS proposals (
     has_run INTEGER NOT NULL, PRIMARY KEY(feed_id,id));";
 const CONFIG_PROPOSALS_TABLE: &str = "CREATE TABLE IF NOT EXISTS proposal_config (
     feed_id TEXT NOT NULL, id TEXT NOT NULL, config_state TEXT NOT NULL,
-    source BLOB NOT NULL, PRIMARY KEY(feed_id,id));";
+    source BLOB NOT NULL, PRIMARY KEY(feed_id,id),
+    FOREIGN KEY(feed_id,id) REFERENCES proposals(feed_id,id) ON DELETE CASCADE);";
 
 fn database_error(error: rusqlite::Error) -> String {
     format!("harmonia-state-database-failed: {error}")
@@ -38,10 +41,84 @@ fn missing_schema(error: &rusqlite::Error) -> bool {
             && (message.starts_with("no such table: ") || message.starts_with("no such column: ")))
 }
 
+fn enable_foreign_keys(connection: &Connection) -> Result<(), String> {
+    connection.pragma_update(None, "foreign_keys", "ON").map_err(database_error)?;
+    let enabled: bool = connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .map_err(database_error)?;
+    if enabled { Ok(()) } else { Err("harmonia-state-foreign-keys-disabled".into()) }
+}
+
+fn enable_wal(connection: &Connection) -> Result<(), String> {
+    let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .map_err(database_error)?;
+    if mode.eq_ignore_ascii_case("wal") { Ok(()) }
+    else { Err(format!("harmonia-state-wal-unavailable mode={mode}")) }
+}
+
+fn persist_wal_files(connection: &Connection) -> Result<(), String> {
+    // SQLite documents that this setting keeps both -wal and -shm after the
+    // last close; read-only clients need those files when they cannot create
+    // directory entries. It cannot repair missing or unreadable sidecars.
+    let mut enabled = 1i32;
+    // The live connection owns the handle throughout these synchronous calls.
+    let handle = unsafe { connection.handle() };
+    let result = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            handle,
+            b"main\0".as_ptr().cast(),
+            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
+            (&mut enabled as *mut i32).cast(),
+        )
+    };
+    if result != rusqlite::ffi::SQLITE_OK || enabled != 1 {
+        let detail = unsafe {
+            let message = rusqlite::ffi::sqlite3_errmsg(handle);
+            if message.is_null() { "SQLite returned no error detail".to_owned() }
+            else { std::ffi::CStr::from_ptr(message).to_string_lossy().into_owned() }
+        };
+        return Err(format!("harmonia-state-wal-persist-failed code={result} enabled={enabled}: {detail}"));
+    }
+    Ok(())
+}
+
+fn public_wal_sidecar_modes(database: &Path) -> Result<(), String> {
+    for suffix in ["-wal", "-shm"] {
+        let mut name = database.as_os_str().to_owned();
+        name.push(suffix);
+        let path = PathBuf::from(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => public_mode(&path, 0o644)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(format!("harmonia-state-sidecar-observe-failed: {error}")),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn database_path() -> PathBuf {
     std::env::var_os("HARMONIA_STATE_DATABASE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DATABASE))
+}
+
+fn read_only_database_uri(database: &Path) -> Result<String, String> {
+    use std::fmt::Write as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    let absolute = std::path::absolute(database)
+        .map_err(|error| format!("harmonia-state-path-failed: {error}"))?;
+    let mut uri = String::from("file:");
+    for byte in absolute.as_os_str().as_bytes().iter().copied() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").map_err(|error| error.to_string())?;
+        }
+    }
+    // READ_ONLY alone can still open and write WAL shared memory on a writable
+    // mount. The Unix VFS can read that index or recover it in private memory;
+    // do not use immutable=1, which would bypass concurrent WAL changes.
+    uri.push_str("?mode=ro&readonly_shm=1");
+    Ok(uri)
 }
 
 pub(crate) fn reader() -> Result<Option<Connection>, String> {
@@ -53,9 +130,11 @@ pub(crate) fn reader() -> Result<Option<Connection>, String> {
         Ok(Some(_)) => return Err("harmonia-state-not-regular".into()),
     }
     let connection = Connection::open_with_flags(
-        &database, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        read_only_database_uri(&database)?, OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI,
     ).map_err(database_error)?;
     connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
+    enable_foreign_keys(&connection)?;
     // An incomplete store is absence, not a failed convergence run.
     for query in [
         "SELECT ledger_sequence,run_id,module_id,profile_id,module_version,ok,changed,operation_count,first_missing_signal,recorded_at,receipt_ref,profile_identity,step,error FROM ledger LIMIT 0",
@@ -126,25 +205,34 @@ pub(crate) fn writer() -> Result<Connection, String> {
         &database, OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     ).map_err(database_error)?;
     connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
+    enable_foreign_keys(&connection)?;
     connection.pragma_update(None, "secure_delete", "ON").map_err(database_error)?;
     public_mode(&database, 0o644)?;
     let identity = database_identity(&database)?.ok_or("harmonia-state-missing-after-open")?;
     if before.is_some_and(|before| before != identity) {
         return Err("harmonia-state-replaced-during-open".into());
     }
-    if !initialized.contains_key(&database) {
+    let needs_init = !initialized.contains_key(&database);
+    let pin = if needs_init {
         let pin = OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
             .open(&database).map_err(|error| format!("harmonia-state-pin-failed: {error}"))?;
         let pinned = pin.metadata().map_err(|error| format!("harmonia-state-pin-stat-failed: {error}"))?;
         if DatabaseIdentity::from_metadata(&pinned)? != identity {
             return Err("harmonia-state-replaced-during-open".into());
         }
+        Some(pin)
+    } else { None };
+    enable_wal(&connection)?;
+    persist_wal_files(&connection)?;
+    public_wal_sidecar_modes(&database)?;
+    if let Some(pin) = pin {
         initialize_schema(&mut connection, &database)?;
         if database_identity(&database)? != Some(identity) {
             return Err("harmonia-state-replaced-during-init".into());
         }
-        initialized.insert(database, InitializedDatabase { identity, _pin: pin });
+        initialized.insert(database.clone(), InitializedDatabase { identity, _pin: pin });
     }
+    public_wal_sidecar_modes(&database)?;
     Ok(connection)
 }
 
@@ -159,9 +247,88 @@ fn schema_current(connection: &Connection) -> Result<bool, String> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(database_error)?;
     if version > SCHEMA_VERSION { return Err(format!("harmonia-state-schema-newer version={version}")); }
-    Ok(version == SCHEMA_VERSION
-        && migration_recorded(connection, PROPOSAL_IDENTITY_MIGRATION)?
-        && migration_recorded(connection, PROPOSAL_DOCUMENT_MIGRATION)?)
+    if version != SCHEMA_VERSION
+        || !migration_recorded(connection, PROPOSAL_IDENTITY_MIGRATION)?
+        || !migration_recorded(connection, PROPOSAL_DOCUMENT_MIGRATION)?
+        || !migration_recorded(connection, PROPOSAL_CONFIG_FK_MIGRATION)?
+        || !migration_recorded(connection, LOGICAL_DEED_KEY_MIGRATION)? {
+        return Ok(false);
+    }
+    if !proposal_config_foreign_key_current(connection)? || proposal_config_has_orphans(connection)? {
+        return Ok(false);
+    }
+    table_has_column(connection, "interactable_completion_deeds", "logical_key")
+}
+
+fn table_has_column(connection: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        params![table,column], |row| row.get(0),
+    ).map_err(database_error)
+}
+
+fn proposal_config_foreign_key_current(connection: &Connection) -> Result<bool, String> {
+    let mut query = connection.prepare("PRAGMA foreign_key_list(proposal_config)").map_err(database_error)?;
+    let rows = query.query_map([], |row| Ok((
+        row.get::<_,i64>(0)?, row.get::<_,i64>(1)?, row.get::<_,String>(2)?,
+        row.get::<_,String>(3)?, row.get::<_,String>(4)?, row.get::<_,String>(6)?,
+    ))).map_err(database_error)?.collect::<Result<Vec<_>,_>>().map_err(database_error)?;
+    if rows.len() != 2 || rows[0].0 != rows[1].0 { return Ok(false); }
+    let mut pairs = BTreeSet::new();
+    for (_, sequence, table, from, to, on_delete) in rows {
+        if table != "proposals" || !on_delete.eq_ignore_ascii_case("CASCADE") { return Ok(false); }
+        pairs.insert((sequence,from,to));
+    }
+    Ok(pairs == BTreeSet::from([
+        (0,"feed_id".to_owned(),"feed_id".to_owned()),
+        (1,"id".to_owned(),"id".to_owned()),
+    ]))
+}
+
+fn proposal_config_has_orphans(connection: &Connection) -> Result<bool, String> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM proposal_config WHERE NOT EXISTS(
+            SELECT 1 FROM proposals WHERE proposals.feed_id=proposal_config.feed_id
+              AND proposals.id=proposal_config.id))",
+        [], |row| row.get(0),
+    ).map_err(database_error)
+}
+
+fn migrate_proposal_config_foreign_key(connection: &Connection) -> Result<(), String> {
+    connection.execute(
+        "DELETE FROM proposal_config WHERE NOT EXISTS(
+            SELECT 1 FROM proposals WHERE proposals.feed_id=proposal_config.feed_id
+              AND proposals.id=proposal_config.id)", [],
+    ).map_err(database_error)?;
+    if !proposal_config_foreign_key_current(connection)? {
+        connection.execute_batch(
+            "ALTER TABLE proposal_config RENAME TO proposal_config_legacy;
+             CREATE TABLE proposal_config (
+                feed_id TEXT NOT NULL, id TEXT NOT NULL, config_state TEXT NOT NULL,
+                source BLOB NOT NULL, PRIMARY KEY(feed_id,id),
+                FOREIGN KEY(feed_id,id) REFERENCES proposals(feed_id,id) ON DELETE CASCADE);
+             INSERT INTO proposal_config(feed_id,id,config_state,source)
+                SELECT feed_id,id,config_state,source FROM proposal_config_legacy;
+             DROP TABLE proposal_config_legacy;",
+        ).map_err(database_error)?;
+    }
+    connection.execute("INSERT OR IGNORE INTO migrations(id) VALUES(?1)", [PROPOSAL_CONFIG_FK_MIGRATION])
+        .map_err(database_error)?;
+    Ok(())
+}
+
+fn migrate_logical_deed_key(connection: &Connection) -> Result<(), String> {
+    if !table_has_column(connection, "interactable_completion_deeds", "logical_key")? {
+        connection.execute("ALTER TABLE interactable_completion_deeds ADD COLUMN logical_key TEXT", [])
+            .map_err(database_error)?;
+    }
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS completion_deed_logical_key
+         ON interactable_completion_deeds(logical_key) WHERE logical_key IS NOT NULL;",
+    ).map_err(database_error)?;
+    connection.execute("INSERT OR IGNORE INTO migrations(id) VALUES(?1)", [LOGICAL_DEED_KEY_MIGRATION])
+        .map_err(database_error)?;
+    Ok(())
 }
 
 fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(), String> {
@@ -195,12 +362,15 @@ fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(),
             kind TEXT NOT NULL,
             disposition TEXT NOT NULL CHECK(disposition IN ('applied','already-true','superseded')),
             changed INTEGER NOT NULL CHECK(changed IN (0,1) AND (disposition='applied' OR changed=0)),
-            resolved_at TEXT NOT NULL
+            resolved_at TEXT NOT NULL,
+            logical_key TEXT
          );
          DROP TABLE IF EXISTS deed_outbox;"
     ).map_err(database_error)?;
     transaction.execute_batch(PROPOSALS_TABLE).map_err(database_error)?;
     transaction.execute_batch(CONFIG_PROPOSALS_TABLE).map_err(database_error)?;
+    migrate_proposal_config_foreign_key(&transaction)?;
+    migrate_logical_deed_key(&transaction)?;
     transaction.execute_batch(
         "CREATE TABLE IF NOT EXISTS config_ancestors (
             target_path BLOB PRIMARY KEY NOT NULL, module_id TEXT NOT NULL, blob_oid TEXT NOT NULL
@@ -296,6 +466,36 @@ fn quarantine_colliding_rows(connection: &Connection) -> Result<BTreeSet<String>
     Ok(collisions)
 }
 
+fn move_proposal_feed(connection: &Connection, old: &str) -> Result<(), String> {
+    connection.execute(
+        "INSERT INTO proposals(feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run,document,position)
+         SELECT ?1,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run,document,position
+         FROM proposals WHERE feed_id=?2",
+        params![PROPOSAL_FEED,old],
+    ).map_err(database_error)?;
+    connection.execute(
+        "INSERT INTO proposal_config(feed_id,id,config_state,source)
+         SELECT ?1,id,config_state,source FROM proposal_config WHERE feed_id=?2",
+        params![PROPOSAL_FEED,old],
+    ).map_err(database_error)?;
+    connection.execute("DELETE FROM proposal_config WHERE feed_id=?1", [old]).map_err(database_error)?;
+    connection.execute("DELETE FROM proposals WHERE feed_id=?1", [old]).map_err(database_error)?;
+    Ok(())
+}
+
+fn normalize_proposal_feed_ids(connection: &Connection) -> Result<(), String> {
+    let old_feeds = {
+        let mut query = connection.prepare(
+            "SELECT feed_id FROM (SELECT feed_id FROM proposals UNION SELECT feed_id FROM proposal_config)
+             WHERE feed_id<>?1 ORDER BY feed_id",
+        ).map_err(database_error)?;
+        let rows = query.query_map([PROPOSAL_FEED], |row| row.get::<_,String>(0)).map_err(database_error)?;
+        rows.collect::<Result<Vec<_>,_>>().map_err(database_error)?
+    };
+    for old in old_feeds { move_proposal_feed(connection, &old)?; }
+    Ok(())
+}
+
 fn migrate_proposal_documents(connection: &Connection, imported: Option<InteractablesFeed>, collisions: &BTreeSet<String>) -> Result<usize, String> {
     let has_document: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proposals') WHERE name='document')",
@@ -317,8 +517,7 @@ fn migrate_proposal_documents(connection: &Connection, imported: Option<Interact
          CREATE TABLE IF NOT EXISTS appearance_completion (
              module_id TEXT PRIMARY KEY, id TEXT NOT NULL, ok INTEGER NOT NULL);"
     ).map_err(database_error)?;
-    connection.execute("UPDATE proposals SET feed_id=?1 WHERE feed_id<>?1", [PROPOSAL_FEED]).map_err(database_error)?;
-    connection.execute("UPDATE proposal_config SET feed_id=?1 WHERE feed_id<>?1", [PROPOSAL_FEED]).map_err(database_error)?;
+    normalize_proposal_feed_ids(connection)?;
     let mut duplicates = BTreeSet::new();
     if let Some(feed) = imported {
         let mut seen = BTreeSet::new();
@@ -753,6 +952,81 @@ pub(crate) fn load_completion_deed_on(connection: &Connection, id: &str) -> Resu
     Ok(Some(CompletionDeed { id: id.into(), kind, disposition, changed, resolved_at }))
 }
 
+fn key_json(value: Value) -> Result<String, String> {
+    serde_json::to_string(&value).map_err(|error| format!("interactable-completion-logical-key-serialize-failed: {error}"))
+}
+
+fn dns_record_type(record: &str) -> Option<String> {
+    let record = record.strip_prefix("local-data:").unwrap_or(record).trim().trim_matches('"');
+    let fields = record.split_whitespace().collect::<Vec<_>>();
+    (fields.len() >= 4 && fields[1].eq_ignore_ascii_case("IN"))
+        .then(|| fields[2].to_ascii_uppercase())
+}
+
+fn pending_logical_key(
+    kind: &str, module_id: &str, target_path: Option<&str>, document: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(document) = document else { return Ok(None); };
+    let document: Value = serde_json::from_str(document)
+        .map_err(|error| format!("interactable-document-invalid: {error}"))?;
+    let evidence = document.get("evidence");
+    // Interactable's extension fields are serialized inline, not under `extra`.
+    if let Some(marker) = document.get("json_key_proposal") {
+        let key = marker.get("key").and_then(Value::as_str)
+            .ok_or("interactable-completion-json-key-identity-invalid")?;
+        let target = target_path.ok_or("interactable-completion-json-key-target-absent")?;
+        return key_json(json!(["json-key",target,key])).map(Some);
+    }
+    for marker_name in ["staff_proposal", "command_proposal", "command"] {
+        if let Some(step) = document.get(marker_name)
+            .and_then(|value| value.get("step_id")).and_then(Value::as_str) {
+            return key_json(json!(["module-step",kind,module_id,step])).map(Some);
+        }
+    }
+    if kind == "dns-record" {
+        let record = evidence.and_then(|value| value.get("record")).and_then(Value::as_str);
+        let owner = evidence.and_then(|value| value.get("canonical_name")).and_then(Value::as_str)
+            .or_else(|| evidence.and_then(|value| value.get("hostname")).and_then(Value::as_str));
+        let rr_type = evidence.and_then(|value| value.get("record_type")).and_then(Value::as_str)
+            .map(str::to_ascii_uppercase).or_else(|| record.and_then(dns_record_type));
+        if let (Some(owner), Some(rr_type)) = (owner, rr_type) {
+            let config_target = target_path.or_else(|| evidence.and_then(|value| value.get("target_path")).and_then(Value::as_str))
+                .or_else(|| evidence.and_then(|value| value.get("target")).and_then(Value::as_str))
+                .or(Some(crate::bands::config_propose::dns_record::TARGET));
+            let normalized_owner = if owner == "." { "." } else { owner.trim_end_matches('.') };
+            return key_json(json!(["dns-record",normalized_owner.to_ascii_lowercase(),rr_type,config_target]))
+                .map(Some);
+        }
+    }
+    if kind == "toolchain-ratchet" {
+        let component = evidence.and_then(|value| value.get("component")).and_then(Value::as_str)
+            .or_else(|| evidence.and_then(|value| value.pointer("/witness/component")).and_then(Value::as_str));
+        let lane = evidence.and_then(|value| value.get("lane")).and_then(Value::as_str);
+        if let (Some(component), Some(lane)) = (component, lane) {
+            return key_json(json!(["ratchet",module_id,component,lane])).map(Some);
+        }
+    }
+    if kind == "hermes-appearance" {
+        let skin = evidence.and_then(|value| value.get("skin_name")).and_then(Value::as_str);
+        let homes = evidence.and_then(|value| value.get("homes")).and_then(Value::as_array)
+            .map(|homes| homes.iter().filter_map(|home| home.get("home").and_then(Value::as_str))
+                .map(str::to_owned).collect::<BTreeSet<_>>());
+        if let (Some(skin), Some(homes)) = (skin, homes) {
+            if !homes.is_empty() {
+                return key_json(json!(["appearance",module_id,skin,homes])).map(Some);
+            }
+        }
+    }
+    if let Some(target) = target_path {
+        return key_json(json!(["file",kind,target])).map(Some);
+    }
+    let step = evidence.and_then(|value| value.get("step_id")).and_then(Value::as_str);
+    if matches!(kind, "staff" | "command") {
+        if let Some(step) = step { return key_json(json!(["module-step",kind,module_id,step])).map(Some); }
+    }
+    Ok(None)
+}
+
 /// The caller owns the proposal transaction. No command or reply Value crosses
 /// this boundary; only the settled proposal identity and proven disposition do.
 pub(crate) fn complete_proposal_on(
@@ -762,17 +1036,25 @@ pub(crate) fn complete_proposal_on(
     if serde_json::to_vec(&(id, kind)).map_err(|error| error.to_string())?.len() > 512 {
         return Err("interactable-completion-identity-too-long".into());
     }
-    let pending_kind: Option<String> = connection.query_row(
-        "SELECT kind FROM proposals WHERE feed_id=?1 AND id=?2", params![PROPOSAL_FEED,id],
-        |row| row.get(0),
+    let pending: Option<(String,String,Option<String>,Option<String>)> = connection.query_row(
+        "SELECT kind,module_id,target_path,document FROM proposals WHERE feed_id=?1 AND id=?2",
+        params![PROPOSAL_FEED,id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).optional().map_err(database_error)?;
-    if pending_kind.as_deref() != Some(kind) || !remove_proposal_on(connection, id)? {
-        return Ok(false);
+    let Some((pending_kind,module_id,target_path,document)) = pending else { return Ok(false); };
+    if pending_kind != kind { return Ok(false); }
+    let logical_key = pending_logical_key(kind,&module_id,target_path.as_deref(),document.as_deref())?;
+    if !remove_proposal_on(connection, id)? { return Ok(false); }
+    if let Some(logical_key) = logical_key.as_deref() {
+        connection.execute(
+            "UPDATE interactable_completion_deeds SET disposition='superseded',changed=0
+             WHERE logical_key=?1 AND id<>?2 AND disposition<>'superseded'",
+            params![logical_key,id],
+        ).map_err(database_error)?;
     }
     connection.execute(
-        "INSERT INTO interactable_completion_deeds(id,kind,disposition,changed,resolved_at)
-         VALUES(?1,?2,?3,?4,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-        params![id,kind,disposition.as_str(),changed],
+        "INSERT INTO interactable_completion_deeds(id,kind,disposition,changed,resolved_at,logical_key)
+         VALUES(?1,?2,?3,?4,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?5)",
+        params![id,kind,disposition.as_str(),changed,logical_key],
     ).map_err(database_error)?;
     Ok(true)
 }

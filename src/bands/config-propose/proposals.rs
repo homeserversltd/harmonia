@@ -291,10 +291,46 @@ fn proposal_diff(target: &Path, live: &[u8], proposed: &[u8]) -> Option<String> 
         .to_string())
 }
 
-fn stable_id(surface: &Path, live_sha: &str, reference_sha: &str) -> String {
-    let digest =
-        Sha256::digest(format!("{}:{live_sha}:{reference_sha}", surface.display()).as_bytes());
+fn stable_id(surface: &Path, live_sha: &str, reference_sha: &str, execution_sha: Option<&str>) -> String {
+    let identity = match execution_sha {
+        Some(execution_sha) => format!("{}:{live_sha}:{reference_sha}:{execution_sha}", surface.display()),
+        None => format!("{}:{live_sha}:{reference_sha}", surface.display()),
+    };
+    let digest = Sha256::digest(identity.as_bytes());
     format!("config-proposal-{}", &format!("{digest:x}")[..16])
+}
+
+fn semantic_step(step: &ValidatedStep) -> Result<Value, String> {
+    Ok(serde_json::json!({
+        "step_id": step.step_id,
+        "tool": step.tool,
+        "permutation": step.permutation,
+        "args": step.args,
+        "on_failure": serde_json::to_value(step.on_failure).map_err(|error| error.to_string())?,
+    }))
+}
+
+/// Hash only execution-bearing declaration. Descriptions, version labels and
+/// unrelated manifest fields do not change an offer's identity.
+pub(crate) fn canonical_offer_digest(
+    module_id: &str,
+    profile_index: Option<&Path>,
+    execution_steps: &[ValidatedStep],
+    continuation_steps: &[ValidatedStep],
+    semantics: &Value,
+) -> Result<String, String> {
+    let execution = execution_steps.iter().map(semantic_step).collect::<Result<Vec<_>, _>>()?;
+    let continuation = continuation_steps.iter().map(semantic_step).collect::<Result<Vec<_>, _>>()?;
+    let identity = serde_json::json!({
+        "schema": "harmonia.canonical_offer_binding.v1",
+        "module_id": module_id,
+        "profile_index": profile_index.map(|path| path.to_string_lossy().into_owned()),
+        "execution": execution,
+        "continuation": continuation,
+        "semantics": semantics,
+    });
+    let bytes = serde_json::to_vec(&identity).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 fn is_config_proposal_id(id: &str) -> bool {
@@ -728,6 +764,25 @@ fn module_declares_target(
     if unknown { None } else { Some(false) }
 }
 
+fn proposal_step_is_declared(
+    projection: &ProfileProjection,
+    module: &str,
+    marker: &str,
+    step_id: &str,
+) -> Option<bool> {
+    let projected = projection.modules.get(module)?;
+    let LoadedModule::Ladder(_) = &projected.loaded;
+    let expected = match marker {
+        "staff_proposal" => ("staff", "propose"),
+        "command_proposal" => ("command", "propose"),
+        _ => return None,
+    };
+    let top_level = projected.steps.iter().any(|step| {
+        step.step_id == step_id && step.tool == expected.0 && step.permutation == expected.1
+    });
+    Some(top_level)
+}
+
 pub(crate) fn prune_stale_interactables(
     profile: &Profile,
     observed_modules: &BTreeSet<String>,
@@ -762,6 +817,9 @@ fn prune_stale_interactables_with_observations(
     // Classify against the same write-locked snapshot that is persisted: a
     // producer may have refreshed the row after an earlier observation.
     let retired = crate::ledger::with_proposal_transaction(|connection| {
+        if projection.is_some() {
+            super::backups::sweep_settled(path, connection)?;
+        }
         let mut feed = crate::ledger::load_proposals_on(connection)?;
         let mut retained = Vec::with_capacity(feed.interactables.len());
         let mut undeclared = Vec::new();
@@ -784,6 +842,26 @@ fn prune_stale_interactables_with_observations(
                 });
             if target_undeclared {
                 undeclared.push((entry.module_id.clone(), entry.id.clone()));
+                continue;
+            }
+            let step_marker = ["staff_proposal", "command_proposal"].iter()
+                .find(|marker| entry.extra.contains_key(**marker));
+            if let Some(marker) = step_marker {
+                let step_id = entry.extra.get(*marker)
+                    .and_then(|payload| payload.get("step_id"))
+                    .and_then(Value::as_str);
+                // Keep these rows unless this module was observed and its
+                // successfully validated ladder proves the exact step absent.
+                let removed = step_id.is_some_and(|step_id| observed_modules.contains(&entry.module_id)
+                    && projection.and_then(|view| proposal_step_is_declared(
+                        view, &entry.module_id, marker, step_id,
+                    )) == Some(false));
+                if removed {
+                    eprintln!("harmonia verb=retire-step-proposal module={} id={} outcome=success reason=step-undeclared",
+                        entry.module_id, entry.id);
+                } else {
+                    retained.push(entry);
+                }
                 continue;
             }
             let row_backed = crate::ledger::has_proposal_source_on(connection, &entry.id)?;
@@ -980,14 +1058,26 @@ fn refresh_interactables_at_path_with_policy_and_step(
             feed.interactables.retain(|item| !is_own_config(item));
             continue;
         }
-        let id = stable_id(&entry.target, &live_sha, &reference_sha);
+        let semantic_binding = match step_id {
+            Some(step_id) => match config_act_offer_binding(manifest, step_id, &entry.target) {
+                Ok(binding) => Some(binding),
+                Err(reason) => {
+                    eprintln!("actor=harmonia verb=offer target={} outcome=refused signal={reason:?}", entry.target.display());
+                    remove_ids.extend(feed.interactables.iter().filter(|item| is_own_config(item)).map(|item| item.id.clone()));
+                    feed.interactables.retain(|item| !is_own_config(item));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let execution_sha = semantic_binding.as_ref()
+            .and_then(|binding| binding.get("execution_sha256").and_then(Value::as_str));
+        let id = stable_id(&entry.target, &live_sha, &reference_sha, execution_sha);
         let reference_source = proposal_reference(&id)?;
-        let prior_for_target = feed.interactables.iter().find(|item| is_own_config(item)).cloned();
-        let prior_silence = prior_for_target
-            .as_ref()
-            .map(|e| (e.silenced, e.silenced_at.clone()))
-            .unwrap_or((false, None));
         let prior_same_id = feed.interactables.iter().find(|item| item.id == id).cloned();
+        let prior_silence = prior_same_id.as_ref()
+            .map(|item| (item.silenced, item.silenced_at.clone()))
+            .unwrap_or((false, None));
         if prior_same_id.as_ref().is_some_and(|item| !is_own_config(item)) {
             // A feed key cannot replace another owner's row.
             continue;
@@ -1143,12 +1233,11 @@ fn refresh_interactables_at_path_with_policy_and_step(
             refreshed.extra.insert("slice".into(), details);
         }
         refreshed.extra.remove("config_act_binding");
+        if let Some(binding) = &semantic_binding {
+            refreshed.extra.insert("config_act_binding".into(), binding.clone());
+        }
         let preflight = (|| -> Result<(), String> {
             super::accept::resolve_config_ownership(&refreshed)?;
-            if let Some(step_id) = step_id {
-                let binding = config_act_binding(manifest, step_id)?;
-                refreshed.extra.insert("config_act_binding".into(), binding);
-            }
             super::accept::prepare_config_act_continuation(&refreshed)?;
             Ok(())
         })();
@@ -1255,7 +1344,7 @@ pub(crate) fn validated_symlink_proposal_id(
     let identity = serde_json::json!({
         "module_id": module_id,
         "manifest_path": binding.get("manifest_path"),
-        "manifest_sha256": binding.get("manifest_sha256"),
+        "execution_sha256": binding.get("execution_sha256").or_else(|| binding.get("manifest_sha256")),
         "target_step_id": binding.get("target_step_id"),
         "source": observed.get("source"), "target": observed.get("target"),
         "link_target": observed.get("link_target"),
@@ -1294,7 +1383,7 @@ pub(crate) fn refresh_validated_symlink(
         if observed["link_target"] == observed["source"] {
             return retire(feed, matching_ids);
         }
-        let binding = match config_act_binding(manifest, &step.step_id) {
+        let binding = match config_act_offer_binding(manifest, &step.step_id, &target) {
             Ok(binding) => binding,
             Err(reason) => {
                 eprintln!("actor=harmonia verb=offer kind=validated-symlink outcome=refused signal={reason:?}");
@@ -1405,6 +1494,44 @@ pub(crate) fn config_act_binding(
     manifest: &LadderManifest,
     step_id: &str,
 ) -> Result<Value, String> {
+    let manifest_path = if manifest.base_dir.is_absolute() { manifest.base_dir.join("manifest.json") }
+        else { std::env::current_dir().map_err(|error| format!("config-act-manifest-cwd-failed: {error}"))?.join(&manifest.base_dir).join("manifest.json") };
+    if manifest_path.file_name().and_then(|name| name.to_str()) != Some("manifest.json")
+        || manifest_path.parent().and_then(Path::file_name).and_then(|name| name.to_str()) != Some(manifest.id.as_str())
+    {
+        return Err("config-act-manifest-binding-invalid".into());
+    }
+    let metadata = crate::atoms::ask::nofollow_metadata(&manifest_path).map_err(|error| {
+        format!("config-act-manifest-stat-failed {}: {error}", manifest_path.display())
+    })?;
+    if !metadata.file_type().is_file() || metadata.len() > 256 * 1024 {
+        return Err("config-act-manifest-not-regular-or-too-large".into());
+    }
+    let bytes = read_regular_file_no_follow(&manifest_path, "config-act-manifest")?;
+    let source_step_id = crate::receipts::config_source_step().unwrap_or_else(|| step_id.to_owned());
+    if !manifest.ladder.iter().any(|step| step.step_id == source_step_id) {
+        return Err("config-act-source-step-binding-invalid".into());
+    }
+    let selected_profile_index = manifest.selected_profile_index.as_ref().map(|path| {
+        if path.is_absolute() { Ok(path.clone()) } else {
+            std::env::current_dir().map(|cwd| cwd.join(path))
+                .map_err(|error| format!("config-act-profile-cwd-failed: {error}"))
+        }
+    }).transpose()?;
+    Ok(serde_json::json!({
+        "manifest_path": manifest_path,
+        "manifest_sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "target_step_id": source_step_id,
+        "active_lane": crate::receipts::config_active_lane(),
+        "selected_profile_index": selected_profile_index,
+    }))
+}
+
+pub(crate) fn config_act_offer_binding(
+    manifest: &LadderManifest,
+    step_id: &str,
+    target: &Path,
+) -> Result<Value, String> {
     let manifest_path = manifest.base_dir.join("manifest.json");
     let manifest_path = if manifest_path.is_absolute() {
         manifest_path
@@ -1414,10 +1541,7 @@ pub(crate) fn config_act_binding(
             .join(manifest_path)
     };
     if manifest_path.file_name().and_then(|name| name.to_str()) != Some("manifest.json")
-        || manifest_path
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
+        || manifest_path.parent().and_then(Path::file_name).and_then(|name| name.to_str())
             != Some(manifest.id.as_str())
     {
         return Err("config-act-manifest-binding-invalid".into());
@@ -1429,25 +1553,32 @@ pub(crate) fn config_act_binding(
         return Err("config-act-manifest-not-regular-or-too-large".into());
     }
     let bytes = read_regular_file_no_follow(&manifest_path, "config-act-manifest")?;
-    let source_step_id = crate::receipts::config_source_step()
-        .unwrap_or_else(|| step_id.to_owned());
-    if !manifest.ladder.iter().any(|step| step.step_id == source_step_id) {
-        return Err("config-act-source-step-binding-invalid".into());
-    }
     let selected_profile_index = manifest.selected_profile_index.as_ref().map(|path| {
-        if path.is_absolute() {
-            Ok(path.clone())
-        } else {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(path))
+        if path.is_absolute() { Ok(path.clone()) } else {
+            std::env::current_dir().map(|cwd| cwd.join(path))
                 .map_err(|error| format!("config-act-profile-cwd-failed: {error}"))
         }
     }).transpose()?;
+    let current = crate::tools::ladder::load_ladder_manifest_with_context(
+        &manifest_path, false, selected_profile_index.as_deref(),
+    )?;
+    if current.id != manifest.id {
+        return Err("config-act-module-binding-stale".into());
+    }
+    let source_step_id = crate::receipts::config_source_step().unwrap_or_else(|| step_id.to_owned());
+    let active_lane = crate::receipts::config_active_lane();
+    let execution_sha = super::accept::config_act_execution_digest(
+        &current, &source_step_id, target, active_lane.as_deref(),
+    )?;
+    if read_regular_file_no_follow(&manifest_path, "config-act-manifest")? != bytes {
+        return Err("config-act-manifest-changed-during-binding".into());
+    }
     Ok(serde_json::json!({
         "manifest_path": manifest_path,
         "manifest_sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "execution_sha256": execution_sha,
         "target_step_id": source_step_id,
-        "active_lane": crate::receipts::config_active_lane(),
+        "active_lane": active_lane,
         "selected_profile_index": selected_profile_index,
     }))
 }

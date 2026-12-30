@@ -539,6 +539,39 @@ fn household_trust_reason(value: &Value) -> Option<String> {
         .find_map(|key| value.get(*key).and_then(Value::as_str).map(str::to_owned))
 }
 
+const HOUSEHOLD_TRUST_RENEW_MAX_BYTES: usize = 16 * 1024;
+
+fn is_legacy_household_trust_receipt(name: &str, trust_kind: &str) -> bool {
+    let Some(timestamp) = name
+        .strip_prefix(&format!("{trust_kind}-"))
+        .and_then(|name| name.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    !timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn remove_legacy_household_trust_receipts(directory: &Path, trust_kind: &str) -> Result<(), String> {
+    let entries = std::fs::read_dir(directory)
+        .map_err(|error| format!("household-trust-renew-receipt-list-failed: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("household-trust-renew-receipt-list-failed: {error}"))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if !is_legacy_household_trust_receipt(name, trust_kind) {
+            continue;
+        }
+        let candidate = entry.path();
+        let metadata = std::fs::symlink_metadata(&candidate)
+            .map_err(|error| format!("household-trust-renew-receipt-stat-failed: {error}"))?;
+        if metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
+            std::fs::remove_file(&candidate)
+                .map_err(|error| format!("household-trust-renew-receipt-retire-failed: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 fn persist_household_trust_renew_receipt(
     p: &Policy,
     path: &Path,
@@ -559,16 +592,25 @@ fn persist_household_trust_renew_receipt(
         "ok": ok,
     });
     receipt_seat.validate(&receipt)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let receipt_path = path
+    let receipt_dir = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("receipts")
-        .join(format!("{}-{stamp}.json", p.trust_kind));
-    crate::atoms::attest::write_json_atomic(&receipt_path, &receipt)?;
+        .join("receipts");
+    let receipt_path = receipt_dir.join(format!("{}-latest.json", p.trust_kind));
+    let mut bounded_receipt = receipt.clone();
+    if let Some(run_id) = crate::receipts::receipt_run_id(&receipt_path) {
+        if let Some(object) = bounded_receipt.as_object_mut() {
+            object.insert("run_id".into(), serde_json::json!(run_id));
+        }
+    }
+    let mut bytes = serde_json::to_vec_pretty(&bounded_receipt)
+        .map_err(|error| format!("household-trust-renew-receipt-serialize-failed: {error}"))?;
+    bytes.push(b'\n');
+    if bytes.len() > HOUSEHOLD_TRUST_RENEW_MAX_BYTES {
+        return Err("household-trust-renew-receipt-too-large".into());
+    }
+    // Keep the offer retryable if the latest receipt cannot be written.
+    crate::atoms::attest::write_bytes_atomic(&receipt_path, &bytes)?;
     let intent = if ok {
         let changed = before_fingerprint.is_null() || after_fingerprint.is_null()
             || before_fingerprint != after_fingerprint;
@@ -581,6 +623,8 @@ fn persist_household_trust_renew_receipt(
         crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
     };
     crate::bands::config_propose::persist_feed_with_intent(path, intent)?;
+    // Do not retire historical receipts until the ledger records this attempt.
+    remove_legacy_household_trust_receipts(&receipt_dir, p.trust_kind)?;
     let error = (!ok).then(|| format!(
         "{}; item-retained",
         receipt["reason"]

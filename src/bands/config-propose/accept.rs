@@ -8,24 +8,65 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn command_execution_digest(
+    module_id: &str,
+    profile_index: Option<&Path>,
+    step: &crate::tools::ladder::ValidatedStep,
+) -> Result<String, String> {
+    let mut act = step.clone();
+    act.permutation = "act".into();
+    super::proposals::canonical_offer_digest(
+        module_id, profile_index, &[step.clone(), act], &[], &Value::Null,
+    )
+}
+
+fn command_proposal_definition(
+    manifest_path: &Path,
+    module_id: &str,
+    step_id: &str,
+    profile_index: Option<&Path>,
+) -> Result<(crate::tools::ladder::LadderManifest, crate::tools::ladder::ValidatedStep, String, String), String> {
+    let before = read_config_act_manifest(manifest_path)?;
+    let manifest = crate::tools::ladder::load_ladder_manifest_with_context(
+        manifest_path, false, profile_index,
+    )?;
+    if manifest.id != module_id {
+        return Err("command-proposal-module-binding-stale".into());
+    }
+    let step = crate::tools::ladder::validate_ladder(&manifest)
+        .map_err(|error| format!("command-proposal-manifest-invalid {}", error.first_missing_signal()))?
+        .into_iter().find(|step| step.step_id == step_id)
+        .ok_or("command-proposal-step-binding-stale")?;
+    if step.tool != "command" || step.permutation != "propose" {
+        return Err("command-proposal-step-permutation-stale".into());
+    }
+    let execution_sha = command_execution_digest(module_id, profile_index, &step)?;
+    let after = read_config_act_manifest(manifest_path)?;
+    if after != before {
+        return Err("command-proposal-manifest-changed-during-validation".into());
+    }
+    Ok((manifest, step, format!("{:x}", Sha256::digest(before)), execution_sha))
+}
+
 pub(crate) fn project_command_proposal(
     observation: crate::atoms::command::ProposalObservation<'_>,
 ) -> Result<(), String> {
     let crate::atoms::command::ProposalObservation {
-        source_module_dir, module_id, step, probe, expected_stdout, observation_ok,
+        source_module_dir, profile_index, module_id, step, probe, expected_stdout, observation_ok,
     } = observation;
     if !observation_ok {
-        retire_command_proposal(
-            module_id,
-            &step.step_id,
-        )?;
+        // A failed probe is not evidence that a pending proposal is obsolete.
+        return Ok(());
     } else {
+        let profile_index = profile_index.map(std::path::absolute).transpose()
+            .map_err(|error| format!("command-proposal-profile-path-failed: {error}"))?;
         refresh_command_proposal(
             &crate::ledger::database_path(),
             &source_module_dir.join("manifest.json"),
             module_id,
-            &step.step_id,
+            step,
             &step.args,
+            profile_index.as_deref(),
             probe.code,
             &probe.stdout,
             expected_stdout,
@@ -34,61 +75,36 @@ pub(crate) fn project_command_proposal(
     Ok(())
 }
 
-fn retire_command_proposal(module_id: &str, step_id: &str) -> Result<(), String> {
-    let path = crate::ledger::database_path();
-    let feed = load_feed(&path)?;
-    let remove_ids = feed
-        .interactables
-        .iter()
-        .filter(|item| item.module_id == module_id)
-        .filter(|item| {
-            item.extra
-                .get("command_proposal")
-                .and_then(|value| value.get("step_id"))
-                .and_then(Value::as_str)
-                == Some(step_id)
-        })
-        .map(|item| item.id.clone())
-        .collect::<BTreeSet<_>>();
-    if remove_ids.is_empty() {
-        return Ok(());
-    }
-    crate::bands::config_propose::persist_feed_with_intent(
-        &path,
-        crate::bands::config_propose::FeedPersistenceIntent::Upsert {
-            entries: Vec::new(),
-            remove_ids,
-            sort_by_id: true,
-        },
-    )?;
-    Ok(())
-}
-
 fn refresh_command_proposal(
     path: &Path,
     manifest_path: &Path,
     module_id: &str,
-    step_id: &str,
+    step: &crate::tools::ladder::ValidatedStep,
     arguments: &BTreeMap<String, Value>,
+    profile_index: Option<&Path>,
     observed_exit_code: i32,
     observed_stdout: &str,
     desired_stdout: &str,
 ) -> Result<Option<String>, String> {
-    let manifest_metadata = crate::atoms::ask::metadata(manifest_path).map_err(|error| {
-        format!("command-proposal-manifest-stat-failed {}: {error}", manifest_path.display())
-    })?;
-    if manifest_metadata.len() > 256 * 1024 {
-        return Err("command-proposal-manifest-too-large".to_string());
+    let step_id = step.step_id.as_str();
+    let (_, declared_step, manifest_sha, execution_sha) = command_proposal_definition(
+        manifest_path, module_id, step_id, profile_index,
+    )?;
+    let observed_execution_sha = command_execution_digest(module_id, profile_index, step)?;
+    if observed_execution_sha != execution_sha || declared_step.args != *arguments {
+        return Err("command-proposal-execution-binding-stale".into());
     }
-    let manifest_bytes = crate::atoms::ask::bytes(manifest_path).map_err(|error| {
-        format!("command-proposal-manifest-read-failed {}: {error}", manifest_path.display())
-    })?;
-    let manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
     let observed_sha = format!("{:x}", Sha256::digest(observed_stdout.as_bytes()));
     let desired_sha = format!("{:x}", Sha256::digest(desired_stdout.as_bytes()));
-    let id_material = format!("{module_id}\0{step_id}\0{}", manifest_path.display());
-    let id = format!("config-proposal-{:x}", Sha256::digest(id_material.as_bytes()));
-    let mut feed = load_feed(path)?;
+    let id_material = serde_json::json!({
+        "module_id": module_id,
+        "step_id": step_id,
+        "manifest_path": manifest_path,
+        "execution_sha256": execution_sha,
+    });
+    let id_bytes = serde_json::to_vec(&id_material).map_err(|error| error.to_string())?;
+    let id = format!("config-proposal-{:x}", Sha256::digest(id_bytes));
+    let feed = load_feed(path)?;
     let matching_ids = feed
         .interactables
         .iter()
@@ -120,6 +136,8 @@ fn refresh_command_proposal(
     let payload = serde_json::json!({
         "step_id": step_id,
         "manifest_sha256": manifest_sha,
+        "execution_sha256": execution_sha,
+        "selected_profile_index": profile_index,
         "arguments": arguments,
         "preimage": {
             "exit_code": observed_exit_code,
@@ -281,6 +299,117 @@ pub(crate) fn run_validated_symlink_proposal(
     } else {
         result.map(|()| ActionOutcome::no_output())
     }
+}
+
+pub(crate) fn command_offer_is_current(item: &Interactable) -> bool {
+    let Some(payload) = item.extra.get("command_proposal").and_then(Value::as_object) else { return false; };
+    let Some(step_id) = payload.get("step_id").and_then(Value::as_str) else { return false; };
+    let Some(path) = item.reference_source_path.as_deref() else { return false; };
+    if item.has_run || item.target_path.is_some() || !path.is_absolute()
+        || path.file_name().and_then(|name| name.to_str()) != Some("manifest.json")
+        || path.parent().and_then(Path::file_name).and_then(|name| name.to_str()) != Some(item.module_id.as_str())
+        || payload.get("manifest_sha256").and_then(Value::as_str) != item.reference_sha.as_deref()
+    {
+        return false;
+    }
+    let profile_index = payload.get("selected_profile_index")
+        .filter(|value| !value.is_null()).and_then(Value::as_str).map(PathBuf::from);
+    if profile_index.as_ref().is_some_and(|index| !index.is_absolute()) { return false; }
+    let Ok((_, step, _, execution_sha)) = command_proposal_definition(
+        path, &item.module_id, step_id, profile_index.as_deref(),
+    ) else { return false; };
+    let Some(stored_sha) = payload.get("execution_sha256").and_then(Value::as_str) else { return false; };
+    let args_match = payload.get("arguments").is_some_and(|args| {
+        serde_json::to_value(&step.args).is_ok_and(|current| current == *args)
+    });
+    if stored_sha != execution_sha || !args_match { return false; }
+    let identity = serde_json::json!({
+        "module_id": item.module_id,
+        "step_id": step_id,
+        "manifest_path": path,
+        "execution_sha256": execution_sha,
+    });
+    serde_json::to_vec(&identity).is_ok_and(|bytes| {
+        item.id == format!("config-proposal-{:x}", Sha256::digest(bytes))
+    })
+}
+
+fn project_config_act_steps(
+    manifest: &crate::tools::ladder::LadderManifest,
+    steps: &[crate::tools::ladder::ValidatedStep],
+    target_step_id: &str,
+    target: &Path,
+) -> Result<(Vec<crate::tools::ladder::ValidatedStep>, Vec<crate::tools::ladder::ValidatedStep>), String> {
+    let target_index = steps.iter().position(|step| step.step_id == target_step_id)
+        .ok_or("config-act-target-step-binding-stale")?;
+    let source_step = steps[target_index].clone();
+    let direct_symlink = source_step.tool == "files" && source_step.permutation == "validated-symlink";
+    let mut execution_steps = vec![source_step.clone()];
+    if direct_symlink { return Ok((execution_steps, Vec::new())); }
+
+    let routines = crate::tools::routine::project_manifest_routines(manifest, steps)?;
+    let mut after_target = Vec::new();
+    for (index, step) in steps.iter().cloned().enumerate().skip(target_index) {
+        if let Some(projected_children) = routines.get(&step.step_id) {
+            let children: Vec<_> = projected_children.iter().map(|child| crate::tools::ladder::ValidatedStep {
+                step_id: child.name.clone(), tool: child.tool.clone(),
+                permutation: child.permutation.clone(), args: child.args.clone(),
+                on_failure: child.on_failure,
+            }).collect();
+            let (start, owner_names) = if index == target_index {
+                let mut owners = Vec::new();
+                for (child_index, child) in children.iter().enumerate() {
+                    if config_step_owns_target(child, manifest, target)? { owners.push(child_index); }
+                }
+                if owners.len() != 1 { return Err("config-act-target-owner-unresolved".into()); }
+                let owner_index = owners[0];
+                let owner = &projected_children[owner_index];
+                execution_steps.push(children[owner_index].clone());
+                let managed_place = owner.tool == "place-file" && owner.permutation == "place"
+                    && owner.name.starts_with("managed-place-");
+                (owner_index + 1, [Some(owner.name.as_str()), managed_place.then_some("managed-files")])
+            } else { (0, [None, None]) };
+            after_target.extend(children.into_iter().skip(start).map(|step| (step, owner_names)));
+        } else if index > target_index {
+            after_target.push((step, [None, None]));
+        }
+    }
+    let mut continuation_steps = Vec::new();
+    for (mut step, owner_names) in after_target.into_iter().filter(|(step, _)| {
+        (step.tool == "systemd" && matches!(step.permutation.as_str(),
+            "daemon-reload" | "restart" | "reload" | "user-daemon-reload" | "user-restart" | "user-try-restart"))
+        || (step.tool == "command" && step.permutation == "act"
+            && step.args.get("observation").and_then(Value::as_object)
+                .and_then(|observation| observation.get("kind"))
+                .and_then(Value::as_str) == Some("module_changed_before_step"))
+        || (step.tool == "staff" && step.permutation == "ask")
+    }) {
+        resolve_post_accept_routine_args(&mut step, &owner_names);
+        if step.args.values().any(config_act_has_routine_reference) {
+            return Err("config-act-routine-context-unavailable".into());
+        }
+        continuation_steps.push(step);
+    }
+    Ok((execution_steps, continuation_steps))
+}
+
+pub(super) fn config_act_execution_digest(
+    manifest: &crate::tools::ladder::LadderManifest,
+    target_step_id: &str,
+    target: &Path,
+    active_lane: Option<&str>,
+) -> Result<String, String> {
+    let steps = crate::tools::ladder::validate_ladder(manifest)
+        .map_err(|error| format!("config-act-manifest-invalid {}", error.first_missing_signal()))?;
+    let (execution, continuation) = project_config_act_steps(manifest, &steps, target_step_id, target)?;
+    let semantics = serde_json::json!({
+        "isolation": manifest.isolation,
+        "active_lane": active_lane,
+        "target": target,
+    });
+    super::proposals::canonical_offer_digest(
+        &manifest.id, manifest.selected_profile_index.as_deref(), &execution, &continuation, &semantics,
+    )
 }
 
 pub(super) struct ConfigActContinuation {
@@ -501,6 +630,9 @@ pub(crate) fn run_file_config_proposal(
         receipt["first_missing_signal"] = serde_json::json!(error);
         return ActionOutcome::receipt(receipt, true, Some(error));
     }
+    if receipt["backup_path"].is_string() {
+        super::backups::retire_completed(path, proposal_id)?;
+    }
     ActionOutcome::receipt(receipt, true, None)
 }
 
@@ -563,11 +695,15 @@ pub(super) fn prepare_config_act_continuation(
     }
     let manifest_bytes = read_config_act_manifest(&manifest_path)?;
     let observed_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
-    if observed_sha != manifest_sha {
+    let expected_execution_sha = binding.get("execution_sha256").and_then(Value::as_str);
+    if expected_execution_sha.is_none() && observed_sha != manifest_sha {
         return Err("config-act-manifest-binding-stale".into());
     }
     let profile_index = binding.get("selected_profile_index")
         .and_then(Value::as_str).map(PathBuf::from);
+    if profile_index.as_ref().is_some_and(|path| !path.is_absolute()) {
+        return Err("config-act-profile-binding-invalid".into());
+    }
     let manifest = crate::tools::ladder::load_ladder_manifest_with_context(
         &manifest_path, false, profile_index.as_deref(),
     )?;
@@ -576,68 +712,46 @@ pub(super) fn prepare_config_act_continuation(
     }
     let steps = crate::tools::ladder::validate_ladder(&manifest)
         .map_err(|error| format!("config-act-manifest-invalid {}", error.first_missing_signal()))?;
-    let final_manifest_bytes = read_config_act_manifest(&manifest_path)?;
-    if format!("{:x}", Sha256::digest(&final_manifest_bytes)) != manifest_sha {
-        return Err("config-act-manifest-binding-stale".into());
+    let active_lane = binding.get("active_lane").and_then(Value::as_str).map(str::to_owned);
+    let target = item.target_path.as_deref().ok_or("hard-stamp-target-missing")?;
+    let (execution_steps, continuation_steps) = project_config_act_steps(
+        &manifest, &steps, target_step_id, target,
+    )?;
+    let semantics = serde_json::json!({
+        "isolation": manifest.isolation,
+        "active_lane": active_lane,
+        "target": target,
+    });
+    let execution_sha = super::proposals::canonical_offer_digest(
+        &manifest.id, profile_index.as_deref(), &execution_steps, &continuation_steps, &semantics,
+    )?;
+    if expected_execution_sha.is_some_and(|expected| expected != execution_sha.as_str()) {
+        return Err("config-act-execution-binding-stale".into());
     }
-    let target_index = steps
-        .iter()
-        .position(|step| step.step_id == target_step_id)
-        .ok_or("config-act-target-step-binding-stale")?;
-    let routines = crate::tools::routine::project_manifest_routines(&manifest, &steps)?;
-    let mut after_target = Vec::new();
-    for (index, step) in steps.into_iter().enumerate().skip(target_index) {
-        if let Some(projected_children) = routines.get(&step.step_id) {
-            let children: Vec<_> = projected_children.iter().map(|child| crate::tools::ladder::ValidatedStep {
-                step_id: child.name.clone(), tool: child.tool.clone(),
-                permutation: child.permutation.clone(), args: child.args.clone(),
-                on_failure: child.on_failure,
-            }).collect();
-            let (start, owner_names) = if index == target_index {
-                let target = item.target_path.as_deref().ok_or("hard-stamp-target-missing")?;
-                let mut owners = Vec::new();
-                for (child_index, child) in children.iter().enumerate() {
-                    if config_step_owns_target(child, &manifest, target)? {
-                        owners.push(child_index);
-                    }
-                }
-                if owners.len() != 1 { return Err("config-act-target-owner-unresolved".into()); }
-                let owner_index = owners[0];
-                let owner = &projected_children[owner_index];
-                // Service-runtime splits known-good placements into numbered children,
-                // while its systemd epilogue still names the managed-files producer.
-                let managed_place = owner.tool == "place-file" && owner.permutation == "place"
-                    && owner.name.starts_with("managed-place-");
-                (owner_index + 1, [Some(owner.name.as_str()), managed_place.then_some("managed-files")])
-            } else { (0, [None, None]) };
-            // Child names are local to their routine, not to the manifest.
-            after_target.extend(children.into_iter().skip(start).map(|step| (step, owner_names)));
-        } else if index > target_index {
-            after_target.push((step, [None, None]));
-        }
-    }
-    let mut continuation_steps = Vec::new();
-    for (mut step, owner_names) in after_target.into_iter().filter(|(step, _)| {
-        (step.tool == "systemd" && matches!(step.permutation.as_str(),
-            "daemon-reload" | "restart" | "reload" | "user-daemon-reload" | "user-restart" | "user-try-restart"))
-        || (step.tool == "command"
-            && step.permutation == "act"
-            && step.args.get("observation").and_then(Value::as_object)
-                .and_then(|observation| observation.get("kind"))
-                .and_then(Value::as_str) == Some("module_changed_before_step"))
-        || (step.tool == "staff" && step.permutation == "ask")
-    }) {
-        resolve_post_accept_routine_args(&mut step, &owner_names);
-        if step.args.values().any(config_act_has_routine_reference) {
-            return Err("config-act-routine-context-unavailable".into());
-        }
-        continuation_steps.push(step);
+    if read_config_act_manifest(&manifest_path)? != manifest_bytes {
+        return Err("config-act-manifest-changed-during-validation".into());
     }
     Ok(Some(ConfigActContinuation {
         manifest,
         steps: continuation_steps,
-        active_lane: binding.get("active_lane").and_then(Value::as_str).map(str::to_owned),
+        active_lane,
     }))
+}
+
+pub(crate) fn config_act_binding_is_current(item: &Interactable) -> bool {
+    let Some(binding) = item.extra.get("config_act_binding").filter(|value| !value.is_null()) else {
+        return false;
+    };
+    if binding.get("execution_sha256").and_then(Value::as_str).is_none() {
+        let current = binding.get("manifest_path").and_then(Value::as_str).map(Path::new);
+        let expected = binding.get("manifest_sha256").and_then(Value::as_str);
+        if !current.zip(expected).is_some_and(|(path, expected)| {
+            read_config_act_manifest(path).is_ok_and(|bytes| format!("{:x}", Sha256::digest(bytes)) == expected)
+        }) {
+            return false;
+        }
+    }
+    prepare_config_act_continuation(item).is_ok()
 }
 
 fn resolve_post_accept_routine_args(
@@ -935,6 +1049,7 @@ fn accept_config_file_locked(
         .target_path
         .as_deref()
         .ok_or_else(|| "interactable-target-path-absent".to_string())?;
+    super::backups::refuse_household_config(target_path, None)?;
     item.reference_source_path
         .as_deref()
         .ok_or_else(|| "interactable-reference-source-absent".to_string())?;
@@ -981,6 +1096,7 @@ fn accept_config_file_locked(
     {
         return Err("interactable-live-preimage-changed".into());
     }
+    super::backups::refuse_household_config(target_path, Some(&preimage_metadata))?;
     let mut preimage = Vec::new();
     target_file.read_to_end(&mut preimage).map_err(|error| error.to_string())?;
     if live_sha != format!("{:x}", Sha256::digest(&preimage)) {
@@ -1036,49 +1152,41 @@ pub(crate) fn run_command_proposal(
         .ok_or("command-proposal-manifest-binding-missing")?;
     if !manifest_path.is_absolute()
         || manifest_path.file_name().and_then(|name| name.to_str()) != Some("manifest.json")
-        || manifest_path
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
+        || manifest_path.parent().and_then(Path::file_name).and_then(|name| name.to_str())
             != Some(item.module_id.as_str())
     {
         return Err("command-proposal-manifest-binding-invalid".to_string());
     }
-    let metadata = crate::atoms::ask::nofollow_metadata(manifest_path).map_err(|error| {
-        format!("command-proposal-manifest-stat-failed {}: {error}", manifest_path.display())
-    })?;
-    if !metadata.file_type().is_file() || metadata.len() > 256 * 1024 {
-        return Err("command-proposal-manifest-not-regular-or-too-large".to_string());
+    let profile_index = payload.get("selected_profile_index")
+        .filter(|value| !value.is_null())
+        .and_then(Value::as_str).map(PathBuf::from);
+    if profile_index.as_ref().is_some_and(|path| !path.is_absolute()) {
+        return Err("command-proposal-profile-binding-invalid".into());
     }
-    let manifest_bytes = crate::atoms::ask::bytes(manifest_path).map_err(|error| {
-        format!("command-proposal-manifest-read-failed {}: {error}", manifest_path.display())
-    })?;
-    let manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
-    if payload.get("manifest_sha256").and_then(Value::as_str) != Some(manifest_sha.as_str())
-        || item.reference_sha.as_deref() != Some(manifest_sha.as_str())
-    {
-        return Err("command-proposal-manifest-digest-stale".to_string());
+    let (manifest, step, manifest_sha, execution_sha) = command_proposal_definition(
+        manifest_path, &item.module_id, step_id, profile_index.as_deref(),
+    )?;
+    let stored_execution_sha = payload.get("execution_sha256").and_then(Value::as_str)
+        .ok_or("command-proposal-execution-binding-missing")?;
+    if stored_execution_sha != execution_sha.as_str() {
+        return Err("command-proposal-execution-binding-stale".into());
     }
-    let id_material = format!("{}\0{step_id}\0{}", item.module_id, manifest_path.display());
-    let expected_id = format!("config-proposal-{:x}", Sha256::digest(id_material.as_bytes()));
+    if payload.get("manifest_sha256").and_then(Value::as_str) != item.reference_sha.as_deref() {
+        return Err("command-proposal-manifest-binding-invalid".into());
+    }
+    let id_material = serde_json::json!({
+        "module_id": item.module_id,
+        "step_id": step_id,
+        "manifest_path": manifest_path,
+        "execution_sha256": execution_sha,
+    });
+    let id_bytes = serde_json::to_vec(&id_material).map_err(|error| error.to_string())?;
+    let expected_id = format!("config-proposal-{:x}", Sha256::digest(id_bytes));
     if item.id != expected_id {
         return Err("command-proposal-id-binding-invalid".to_string());
     }
-    let manifest = crate::tools::ladder::load_ladder_manifest(manifest_path)?;
-    if manifest.id != item.module_id {
-        return Err("command-proposal-module-binding-stale".to_string());
-    }
-    let step = manifest
-        .ladder
-        .iter()
-        .find(|step| step.step_id == step_id)
-        .ok_or("command-proposal-step-binding-stale")?;
-    if step.tool != "command" || step.permutation != "propose" {
-        return Err("command-proposal-step-permutation-stale".to_string());
-    }
-    let resolved_args = crate::tools::routine::resolve_args(&step.args, &manifest.constants)?;
-    let stored_args = payload
-        .get("arguments")
+    let resolved_args = step.args.clone();
+    let stored_args = payload.get("arguments")
         .ok_or("command-proposal-arguments-missing")?;
     if serde_json::to_value(&resolved_args).map_err(|error| error.to_string())? != *stored_args {
         return Err("command-proposal-arguments-stale".to_string());
@@ -1142,10 +1250,12 @@ pub(crate) fn run_command_proposal(
         .map_err(|error| format!("command-proposal-act-invalid {}", error.defect))?;
     crate::tools::routine::validate_command_precondition(step_id, "command", "act", &args)
         .map_err(|error| format!("command-proposal-act-invalid {}", error.defect))?;
-    let current_bytes = crate::atoms::ask::bytes(manifest_path).map_err(|error| {
-        format!("command-proposal-manifest-reread-failed {}: {error}", manifest_path.display())
-    })?;
-    if format!("{:x}", Sha256::digest(&current_bytes)) != manifest_sha {
+    let (_, final_step, _, final_execution_sha) = command_proposal_definition(
+        manifest_path, &item.module_id, step_id, profile_index.as_deref(),
+    )?;
+    if final_execution_sha != execution_sha || final_step.args != step.args
+        || final_step.on_failure != step.on_failure
+    {
         return Err("command-proposal-manifest-changed-before-act".to_string());
     }
     let invocation_key = invocation

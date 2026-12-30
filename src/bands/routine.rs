@@ -284,6 +284,7 @@ pub(crate) fn execute_validated_step_with_source(
                 module_changed_before_step,
                 invocation,
                 crate::bands::config_propose::accept::project_command_proposal,
+                manifest.selected_profile_index.as_deref(),
             )
         }
         ("artifact-lock", "verify") => {

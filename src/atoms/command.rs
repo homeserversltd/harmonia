@@ -1083,6 +1083,7 @@ fn redact(text: &str, redactions: &BTreeSet<String>) -> String {
 /// Evidence delivered to proposal policy before recording the command receipt.
 pub(crate) struct ProposalObservation<'a> {
     pub(crate) source_module_dir: &'a Path,
+    pub(crate) profile_index: Option<&'a Path>,
     pub(crate) module_id: &'a str,
     pub(crate) step: &'a crate::tools::ladder::ValidatedStep,
     pub(crate) probe: &'a CmdResult,
@@ -1091,6 +1092,23 @@ pub(crate) struct ProposalObservation<'a> {
 }
 
 type ProjectProposal = fn(ProposalObservation<'_>) -> Result<(), String>;
+
+fn capture_bound_proposal_stdout(
+    program: &str, args: &[&str], cwd: Option<&str>, timeout: u64, bearer: &CommandBearer,
+) -> CmdResult {
+    let mut probe = capture_with_command_bearer_and_limit(
+        program, args, cwd, timeout, bearer, Some(PROPOSAL_OBSERVATION_LIMIT),
+    );
+    if probe.stdout.contains(&format!("[output truncated after first {PROPOSAL_OBSERVATION_LIMIT} bytes]")) {
+        probe.ok = false;
+        probe.code = -1;
+        probe.stderr = "command-proposal-observation-output-truncated".into();
+    } else {
+        // Compare on the same normalized output at offer, Yes, and readback.
+        probe.stdout = probe.stdout.trim().to_owned();
+    }
+    probe
+}
 
 fn execute_command_proposal(
     step: &crate::tools::ladder::ValidatedStep,
@@ -1101,6 +1119,7 @@ fn execute_command_proposal(
     active_lane: Option<&str>,
     step_bearer: &CommandBearer,
     project_proposal: ProjectProposal,
+    profile_index: Option<&Path>,
 ) -> Result<crate::OperationOutcome, String> {
     let observation = step
         .args
@@ -1140,40 +1159,17 @@ fn execute_command_proposal(
         .map(|name| resolve_command_bearer(Some(name)))
         .unwrap_or_else(|| step_bearer.clone());
     let bearer_actual = observation_bearer.actual().to_string();
-    let mut probe = if let Some(failure) = observation_bearer.failure.as_ref() {
-        crate::CmdResult {
-            ok: false,
-            code: -1,
-            stdout: String::new(),
-            stderr: format!("command-proposal-observation-bearer-unavailable: {failure}"),
-        }
-    } else {
-        capture_with_options(
-            &observe_program,
-            &observe_args.iter().map(String::as_str).collect::<Vec<_>>(),
-            CaptureOptions::new()
-                .cwd(observe_cwd.as_deref())
-                .timeout_secs(timeout)
-                .output_limit(PROPOSAL_OBSERVATION_LIMIT)
-                .command_bearer(&observation_bearer),
-        )
-    };
-    let output_truncated = probe
-        .stdout
-        .contains(&format!("[output truncated after first {PROPOSAL_OBSERVATION_LIMIT} bytes]"));
-    if output_truncated {
-        probe.ok = false;
-        probe.stderr = "command-proposal-observation-output-truncated".to_string();
-    }
+    let probe = capture_bound_proposal_stdout(
+        &observe_program, &observe_args.iter().map(String::as_str).collect::<Vec<_>>(),
+        observe_cwd.as_deref(), timeout, &observation_bearer,
+    );
     let module_id = source_module_dir
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("command-proposal-module-id-unavailable")?;
-    let observation_ok = probe.ok
-        && probe.code == expected_code
-        && !output_truncated;
+    let observation_ok = probe.ok && probe.code == expected_code;
     project_proposal(ProposalObservation {
-        source_module_dir, module_id, step, probe: &probe, expected_stdout, observation_ok,
+        source_module_dir, profile_index, module_id, step, probe: &probe, expected_stdout, observation_ok,
     })?;
     crate::receipts::write_command_receipt_with_policy_and_bearer(
         module_dir,
@@ -1189,7 +1185,7 @@ fn execute_command_proposal(
         false,
         &bearer_actual,
     )?;
-    let signal = if output_truncated {
+    let signal = if probe.code == -1 && probe.stderr == "command-proposal-observation-output-truncated" {
         Some("command-proposal-observation-output-truncated".to_string())
     } else if probe.code != expected_code {
         Some(format!("command-proposal-observation-failed exit_code={}", probe.code))
@@ -1222,10 +1218,11 @@ pub(crate) fn execute_validated_step(
     module_changed_before_step: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     project_proposal: ProjectProposal,
+    profile_index: Option<&Path>,
 ) -> Result<crate::OperationOutcome, String> {
     execute_validated_step_inner(
         step, module_dir, source_module_dir, apply, active_lane,
-        module_changed_before_step, invocation, true, None, Some(project_proposal),
+        module_changed_before_step, invocation, true, None, Some((project_proposal, profile_index)),
     )
 }
 
@@ -1279,7 +1276,7 @@ fn execute_validated_step_inner(
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     persist_receipt_files: bool,
     receipt_reply: Option<&mut serde_json::Value>,
-    project_proposal: Option<ProjectProposal>,
+    project_proposal: Option<(ProjectProposal, Option<&Path>)>,
 ) -> Result<crate::OperationOutcome, String> {
     if step.permutation == "act" {
         if let Some(path) = crate::tools::routine::command_skip_if_absent(&step.args)? {
@@ -1306,6 +1303,7 @@ fn execute_validated_step_inner(
     let program = expand_module_dir(program, source_module_dir);
     let argv = argv.iter().map(|value| expand_module_dir(value, source_module_dir)).collect::<Vec<_>>();
     if step.permutation == "propose" {
+        let (project_proposal, profile_index) = project_proposal.ok_or("command-proposal-policy-unavailable")?;
         return execute_command_proposal(
             step,
             module_dir,
@@ -1314,7 +1312,8 @@ fn execute_validated_step_inner(
             requested_lane,
             active_lane,
             &step_bearer,
-            project_proposal.ok_or("command-proposal-policy-unavailable")?,
+            project_proposal,
+            profile_index,
         );
     }
     let is_act = step.permutation == "act";
@@ -1344,7 +1343,12 @@ fn execute_validated_step_inner(
             .unwrap_or_else(|| step_bearer.clone());
         observation_bearer_actual = Some(observation_bearer.actual().to_string());
         resolved_observation_bearer = Some(observation_bearer.clone());
-        let probe = if observation_bearer.is_explicit() {
+        let probe = if observation.get("preimage").is_some() {
+            capture_bound_proposal_stdout(
+                &observation_program, &observation_args.iter().map(String::as_str).collect::<Vec<_>>(),
+                observation_cwd.as_deref(), timeout, &observation_bearer,
+            )
+        } else if observation_bearer.is_explicit() {
             capture_with_command_bearer(
                 &observation_program,
                 &observation_args.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -1578,7 +1582,9 @@ fn observe_after_command(
     let cwd = observation.get("cwd").and_then(serde_json::Value::as_str).map(|value| expand_module_dir(value, module_dir));
     let expected_code = observation.get("expected_exit_code").and_then(serde_json::Value::as_i64).ok_or("observation-expected-exit-code-missing")? as i32;
     let expected_stdout = observation.get("expected_stdout").and_then(serde_json::Value::as_str);
-    let probe = if let Some(bearer) = bearer.filter(|bearer| bearer.is_explicit()) {
+    let probe = if let Some(bearer) = bearer.filter(|_| observation.get("preimage").is_some()) {
+        capture_bound_proposal_stdout(&program, &args.iter().map(String::as_str).collect::<Vec<_>>(), cwd.as_deref(), timeout, bearer)
+    } else if let Some(bearer) = bearer.filter(|bearer| bearer.is_explicit()) {
         capture_with_command_bearer(
             &program,
             &args.iter().map(String::as_str).collect::<Vec<_>>(),

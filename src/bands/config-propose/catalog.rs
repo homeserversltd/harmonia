@@ -258,7 +258,16 @@ fn is_currently_listable(path: &Path, item: &Interactable) -> bool {
         | "hermes-appearance" | "toolchain-ratchet" | "dns-record" | "hard-stamp" => {}
         _ => return false,
     }
-    if item.extra.get("config_act_binding").is_some_and(|binding| !manifest_binding_is_current(binding)) {
+    if item.extra.contains_key("command_proposal") {
+        return super::accept::command_offer_is_current(item);
+    }
+    if item.extra.contains_key("staff_proposal") {
+        return super::staff::offer_is_current(item);
+    }
+    if !item.extra.contains_key("json_key_proposal")
+        && item.extra.contains_key("config_act_binding")
+        && !super::accept::config_act_binding_is_current(item)
+    {
         return false;
     }
     match item.kind.as_str() {
@@ -447,6 +456,9 @@ pub(crate) fn interactable_run_args_value(
         // Run is a mutation: import a pre-molt feed before the first keyed lookup.
         let connection = crate::ledger::writer()?;
         let path = crate::ledger::database_path();
+        if run_lock.is_some() {
+            super::backups::sweep_settled(&path, &connection)?;
+        }
         let Some(item) = crate::ledger::load_proposal_on(&connection, id)? else {
             if let Some(deed) = crate::ledger::load_completion_deed_on(&connection, id)? {
                 replayed = true;
