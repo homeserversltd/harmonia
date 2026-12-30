@@ -224,11 +224,8 @@ pub(crate) fn prepare_register_promoted(
         "harmonia_sha": HARMONIA_BUILD_SHA,
         "harmonia_rustc_version": compiled_rustc_version(),
         "rustc_installed": installed_rustc_version(),
-        "syzygy_sha": if evidence.mint.signal == "none" {
-            evidence.mint.syzygy_sha.clone()
-        } else {
-            None
-        },
+        "syzygy_sha": evidence.mint.syzygy_sha.as_deref()
+            .filter(|sha| crate::atoms::attest::valid_lower_hex(sha, 64)),
         "syzygy_signal": evidence.mint.signal,
         "stamp_verdict": evidence.stamp_verdict,
         "stamp_sha": evidence.matched_stamp_sha(),

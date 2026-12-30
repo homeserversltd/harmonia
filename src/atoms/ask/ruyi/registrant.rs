@@ -409,6 +409,11 @@ fn refresh_self_row_from_beam_observation(
     let Some(last_seen) = observed.get("last_seen").filter(|value| !value.is_null()) else {
         return row;
     };
+    let prior_caduceus_sha = row.get("caduceus_sha").and_then(Value::as_str);
+    let beam_drifted = prior_caduceus_sha
+        .filter(|prior| !prior.is_empty())
+        .zip(observed.get("caduceus_sha").and_then(Value::as_str))
+        .is_some_and(|(prior, current)| prior != current);
     let mut refreshed = row;
     for field in [
         "caduceus_sha",
@@ -422,11 +427,18 @@ fn refresh_self_row_from_beam_observation(
         };
         refreshed[field] = value.clone();
     }
-    refreshed["stamp_sha"] = observed
+    if let Some(stamp_sha) = observed
         .get("stamp_sha")
         .filter(|value| value.as_str().is_some_and(|sha| valid_hex(sha, 64)))
-        .cloned()
-        .unwrap_or(Value::Null);
+    {
+        refreshed["stamp_sha"] = stamp_sha.clone();
+    }
+    if beam_drifted && observed.get("syzygy_sha").is_none_or(Value::is_null) {
+        refreshed["syzygy_sha"] = Value::Null;
+        refreshed["fire_seal"] = Value::Null;
+        refreshed["stamp_sha"] = Value::Null;
+        refreshed["syzygy_signal"] = json!("ruyi-beam-drifted-since-update");
+    }
     for field in ["harmonia_rustc_version", "rustc_installed"] {
         match observed.get(field).filter(|value| !value.is_null()) {
             Some(value) => refreshed[field] = value.clone(),

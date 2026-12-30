@@ -83,6 +83,7 @@ fn watch_git_path(name: &str) {
 }
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=HARMONIA_BUILD_SHA");
     println!("cargo:rerun-if-env-changed=HARMONIA_SOURCE_SHA");
     println!("cargo:rerun-if-env-changed=CI_COMMIT_SHA");
     watch_git_path("HEAD");
@@ -92,16 +93,18 @@ fn main() {
     {
         watch_git_path(&head_ref);
     }
-    let sha = env::var("HARMONIA_SOURCE_SHA")
-        .ok()
-        .filter(|value| valid_source_sha(value))
-        .or_else(|| env::var("CI_COMMIT_SHA").ok().filter(|value| valid_source_sha(value)))
+    let sha = ["HARMONIA_BUILD_SHA", "HARMONIA_SOURCE_SHA", "CI_COMMIT_SHA"]
+        .into_iter()
+        .find_map(|name| env::var(name).ok().filter(|value| valid_source_sha(value)))
         .or_else(|| {
             command_stdout("git", &["rev-parse", "HEAD"])
                 .and_then(|output| String::from_utf8(output).ok())
                 .filter(|value| valid_source_sha(value))
         })
         .unwrap_or_else(|| "unknown".to_string());
+    if sha != "unknown" {
+        println!("cargo:rustc-env=HARMONIA_BUILD_SHA={sha}");
+    }
     println!("cargo:rustc-env=HARMONIA_SOURCE_SHA={sha}");
     println!("cargo:rustc-env=HARMONIA_LIVENESS_MARKER=harmonia.liveness.v1{sha}");
 

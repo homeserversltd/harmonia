@@ -33,6 +33,7 @@ fn committed_routine_source_sha(
     output_name: &str,
 ) -> Option<String> {
     let modules = receipt.member_modules.get(member)?;
+    let run_id = crate::receipts::active_run_id()?;
     let mut observed = BTreeSet::new();
     for module in modules {
         let mut components = Path::new(module).components();
@@ -61,7 +62,8 @@ fn committed_routine_source_sha(
                     Err(_) => return None,
                 };
                 let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-                if value.get("schema").and_then(serde_json::Value::as_str)
+                if value.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str())
+                    || value.get("schema").and_then(serde_json::Value::as_str)
                     != Some("harmonia.routine.child-receipt.v1")
                     || value.get("state").and_then(serde_json::Value::as_str) != Some("completed")
                     || value.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
@@ -99,6 +101,7 @@ fn committed_documentation_source_sha(
     if modules.len() != 1 || modules[0] != "documentation" {
         return None;
     }
+    let run_id = crate::receipts::active_run_id()?;
     let module_dir = dir.join("modules").join("documentation");
     let source: serde_json::Value =
         serde_json::from_slice(&fs::read(module_dir.join("documentation-source-sync.json")).ok()?)
@@ -107,7 +110,9 @@ fn committed_documentation_source_sha(
         &fs::read(module_dir.join("documentation-source-sync.command.json")).ok()?,
     )
     .ok()?;
-    if command.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+    if source.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str())
+        || command.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str())
+        || command.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
         || command.get("code").and_then(serde_json::Value::as_i64) != Some(0)
     {
         return None;
@@ -124,39 +129,40 @@ fn committed_sbin_source_sha(
     dir: &Path,
     receipt: &crate::atoms::r#do::transaction::TransactionReceipt,
 ) -> Option<Option<String>> {
-    let read = || -> Result<Option<String>, std::io::Error> {
-        let modules = match receipt.member_modules.get("sbin") {
-            Some(modules) if modules.len() == 1 && modules[0] == "sbin" => modules,
-            _ => return Ok(None),
-        };
-        let module_dir = dir.join("modules").join(&modules[0]);
-        let bytes = fs::read(module_dir.join("sbin-source-sync.json"))?;
-        let source: serde_json::Value = match serde_json::from_slice(&bytes) {
-            Ok(value) => value,
-            Err(_) => return Ok(None),
-        };
-        let command: serde_json::Value = match fs::read(module_dir.join("sbin-source-sync.command.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        {
-            Some(value) => value,
-            None => return Ok(None),
-        };
-        if command.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
-            || command.get("code").and_then(serde_json::Value::as_i64) != Some(0)
-        {
-            return Ok(None);
-        }
-        Ok(source.get("resolved_commit")
-            .and_then(serde_json::Value::as_str)
-            .filter(|sha| valid_lower_hex(sha, 40))
-            .map(str::to_owned))
+    let run_id = crate::receipts::active_run_id()?;
+    let modules = match receipt.member_modules.get("sbin") {
+        Some(modules) if modules.len() == 1 && modules[0] == "sbin" => modules,
+        _ => return Some(None),
     };
-    match read() {
-        Ok(sha) => Some(sha),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => Some(None),
+    let module_dir = dir.join("modules").join(&modules[0]);
+    let bytes = match fs::read(module_dir.join("sbin-source-sync.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(None),
+    };
+    let Ok(source) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Some(None);
+    };
+    if source.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str()) {
+        return None;
     }
+    let command: serde_json::Value = match fs::read(module_dir.join("sbin-source-sync.command.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    {
+        Some(value) => value,
+        None => return Some(None),
+    };
+    if command.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id.as_str())
+        || command.get("ok").and_then(serde_json::Value::as_bool) != Some(true)
+        || command.get("code").and_then(serde_json::Value::as_i64) != Some(0)
+    {
+        return Some(None);
+    }
+    Some(source.get("resolved_commit")
+        .and_then(serde_json::Value::as_str)
+        .filter(|sha| valid_lower_hex(sha, 40))
+        .map(str::to_owned))
 }
 
 /// Read Keyman's worn source from this run's committed step receipt.
@@ -590,7 +596,6 @@ pub(crate) fn committed_syzygy_mint_with_sudoers(
             crate::atoms::ask::collective_stamp::FireSealObservation::as_json(fire_seal);
         fire_seal_members_match = stamp.list_unreadable().is_none()
             && stamp.has_safe_member()
-            && stamp.verdict.as_deref() == Some("VALID")
             && fire_seal.status == "VALID";
     }
     let stamp_valid = stamp.verdict.as_deref() == Some("VALID");

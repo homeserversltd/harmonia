@@ -5,6 +5,7 @@ pub(crate) use crate::bands::source_authority::engine_source_root;
 
 pub(super) const HARMONIA_BUILD_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub(super) const HARMONIA_BUILD_SHA_ENV: &str = "HARMONIA_BUILD_SHA";
+pub(super) const HARMONIA_SOURCE_SHA_ENV: &str = "HARMONIA_SOURCE_SHA";
 pub(super) const HARMONIA_BUILD_ENV_SHA_ENV: &str = "HARMONIA_BUILD_ENV_SHA";
 pub(super) const HARMONIA_COMPONENT_ENV: &str = "HARMONIA_COMPONENT";
 
@@ -26,7 +27,6 @@ pub(super) fn build_environment_sha(
     rustc_version: &str,
     cargo_version: &str,
     target_triple: &str,
-    component: &str,
 ) -> String {
     let mut digest = Sha256::new();
     digest.update(rustc_version.as_bytes());
@@ -34,8 +34,6 @@ pub(super) fn build_environment_sha(
     digest.update(cargo_version.as_bytes());
     digest.update(b"\n");
     digest.update(target_triple.as_bytes());
-    digest.update(b"\n");
-    digest.update(component.as_bytes());
     digest.update(b"\n");
     format!("{:x}", digest.finalize())
 }
@@ -56,11 +54,11 @@ pub(super) fn build_environment_for_source_head(
         trim_trailing_crlf(rustc_version),
         trim_trailing_crlf(cargo_version),
         target_triple,
-        crate::COMPILED_COMPONENT,
     );
     BuildEnvironmentIdentity {
         environment: vec![
             (HARMONIA_BUILD_SHA_ENV.into(), source_sha.into()),
+            (HARMONIA_SOURCE_SHA_ENV.into(), source_sha.into()),
             (HARMONIA_BUILD_ENV_SHA_ENV.into(), env_sha.clone()),
             (
                 HARMONIA_COMPONENT_ENV.into(),
