@@ -1,11 +1,11 @@
 use crate::*;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MoltMode {
@@ -446,6 +446,7 @@ fn molt_from_source_kind_inner(
                 &module_dir,
                 &module_output_dir,
                 "module-forced-root",
+                None,
                 mode,
                 &mut artifacts,
                 &mut pruned_paths,
@@ -474,12 +475,44 @@ fn molt_from_source_kind_inner(
                 &mut artifacts,
                 link_rollback_journal,
             )?;
-            if let Some(files_root) = ladder.files_root.as_deref() {
+            let files_source = ladder.files_root.as_deref().map(|root| module_dir.join(root));
+            for root in declared_source_roots(&ladder)? {
+                // A nested root needs its enclosing directories, not their other
+                // contents. Require each path component to be a real directory.
+                let mut prefix = PathBuf::new();
+                for component in root.components() {
+                    prefix.push(component.as_os_str());
+                    let source = module_dir.join(&prefix);
+                    let metadata = crate::atoms::ask::nofollow_metadata(&source)
+                        .map_err(|error| format!("molt-source-root {}: {error}", source.display()))?;
+                    if !metadata.is_dir() {
+                        return Err(format!("molt-source-root-not-directory {}", source.display()));
+                    }
+                    if prefix != root {
+                        ensure_dir(key, &source, &module_output_dir.join(&prefix))?;
+                    }
+                }
                 export_tree(
                     key,
-                    &module_dir.join(files_root),
+                    &module_dir.join(&root),
+                    &module_output_dir.join(&root),
+                    "module-ladder-source-root",
+                    files_source.as_deref(),
+                    mode,
+                    &mut artifacts,
+                    &mut pruned_paths,
+                    link_rollback_journal,
+                )?;
+            }
+            if let (Some(files_root), Some(files_source)) =
+                (ladder.files_root.as_deref(), files_source.as_deref())
+            {
+                export_tree(
+                    key,
+                    files_source,
                     &module_output_dir.join(files_root),
                     "module-ladder-files-root",
+                    None,
                     mode,
                     &mut artifacts,
                     &mut pruned_paths,
@@ -1760,11 +1793,53 @@ fn export_module_sibling_files(
     Ok(())
 }
 
+fn declared_source_roots(
+    ladder: &crate::tools::ladder::LadderManifest,
+) -> Result<Vec<PathBuf>, String> {
+    let mut roots = BTreeSet::new();
+    for step in &ladder.ladder {
+        let Some(source_root) = step.args.get("source_root") else {
+            continue;
+        };
+        let args = BTreeMap::from([("source_root".to_owned(), source_root.clone())]);
+        let resolved = crate::tools::routine::resolve_args(&args, &ladder.constants)?;
+        let root = resolved["source_root"]
+            .as_str()
+            .ok_or_else(|| format!("molt-source-root-not-string {}", step.step_id))?;
+        let path = Path::new(root);
+        if path.is_absolute() {
+            continue;
+        }
+        if root.contains('\0') || path.components().any(|part| part == Component::ParentDir) {
+            return Err(format!("molt-source-root-invalid {}", step.step_id));
+        }
+        let path: PathBuf = path
+            .components()
+            .filter_map(|part| match part {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        if path.as_os_str().is_empty() {
+            return Err(format!("molt-source-root-invalid {}", step.step_id));
+        }
+        if !ladder.files_root.as_deref().is_some_and(|files_root| path.starts_with(files_root)) {
+            roots.insert(path);
+        }
+    }
+    Ok(roots
+        .iter()
+        .filter(|root| !root.ancestors().skip(1).any(|parent| roots.contains(parent)))
+        .cloned()
+        .collect())
+}
+
 fn export_tree(
     key: &crate::tools::files::InvocationKey,
     source_root: &Path,
     output_root: &Path,
     kind: &'static str,
+    excluded_source: Option<&Path>,
     mode: MoltMode,
     artifacts: &mut Vec<MoltArtifact>,
     pruned_paths: &mut Vec<String>,
@@ -1819,6 +1894,11 @@ fn export_tree(
     for entry in crate::atoms::ask::read_dir(source_root).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let source = entry.path();
+        // A declared ancestor can carry other content, but files_root has its
+        // own export and must not be visited by this walk.
+        if excluded_source == Some(source.as_path()) {
+            continue;
+        }
         let output = output_root.join(entry.file_name());
         let metadata = crate::atoms::ask::nofollow_metadata(&source).map_err(|error| error.to_string())?;
         if metadata.file_type().is_symlink() {
@@ -1837,6 +1917,7 @@ fn export_tree(
                 &source,
                 &output,
                 kind,
+                excluded_source,
                 mode,
                 artifacts,
                 pruned_paths,

@@ -18,6 +18,28 @@
   "constants": {},
   "ladder": [
     {
+      "step_id": "noesis-unit-config",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": ["etc/systemd/system/noesis.service"],
+        "mode": 420,
+        "owner": "root",
+        "group": "root",
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "noesis-systemd-reload",
+      "tool": "systemd",
+      "permutation": "daemon-reload",
+      "args": {},
+      "on_failure": "stop"
+    },
+    {
       "step_id": "noesis-service-runtime",
       "tool": "service-runtime",
       "permutation": "converge",
@@ -41,13 +63,6 @@
           "RUSTUP_HOME": "/opt/rustup",
           "CARGO_HOME": "/opt/cargo"
         },
-        "managed_files": [
-          {
-            "path": "/etc/systemd/system/noesis.service",
-            "mode": 420,
-            "content": "[Unit]\nDescription=Noesis HomeSI face\n\n[Service]\nType=simple\nUser=noesis\nGroup=noesis\nExecStart=/usr/local/bin/noesis\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
-          }
-        ],
         "expected_unit_properties": {
           "User": "noesis",
           "Group": "noesis"

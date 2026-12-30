@@ -620,45 +620,6 @@ fn materialize_from_source(
             MoltMode::Copy,
         )?,
     }
-    // Re-read the freshly staged module tree. The pre-stage projection may describe
-    // stale installed content; apply must reach molt before current validation runs.
-    let projection = crate::bands::stage_profile::projection::load_profile_projection(
-        &refreshed,
-        installed_module_root,
-        &std::collections::BTreeSet::new(),
-    )?;
-    let update_plan = projection.derive_update_plan(&refreshed, installed_module_root)?;
-    let safe_modules = carrier.or_else(|| context.map(|value| &value.carrier))
-        .and_then(|value| value.borrow().device_module_policy.as_ref().map(|policy| policy.safe_modules.clone()))
-        .unwrap_or_default();
-    let sealed_projection = crate::atoms::r#do::transaction::seal_projection(
-        &update_plan,
-        &refreshed.id,
-        &refreshed.identity,
-        &source_head,
-        &safe_modules,
-        || crate::bands::managed_files::projection_sudoers_preimages(&update_plan, &safe_modules),
-    )?;
-    let refreshed_identity = crate::bands::transaction::RefreshedProfileIdentity {};
-    let transaction_census = crate::atoms::r#do::transaction::TransactionCensus {
-        profile_id: refreshed.id.clone(),
-        profile_identity: refreshed.identity.clone(),
-        source_head: source_head.clone(),
-        target_count: update_plan.targets.len(),
-        service_count: update_plan.services.len(),
-        caduceus_count: update_plan.beam_convergent_count,
-        gui_face: update_plan.gui_face.clone().unwrap_or_default(),
-        gui_member: update_plan.gui_member.clone().unwrap_or_default(),
-    };
-    if let Some(target_carrier) = carrier.or_else(|| context.map(|value| &value.carrier)) {
-        let mut value = target_carrier.borrow_mut();
-        value.refreshed_profile_value = Some(refreshed.clone());
-        value.projection = Some(projection.clone());
-        value.update_plan = Some(update_plan.clone());
-        value.sealed_projection = Some(sealed_projection);
-        value.refreshed_profile = Some(refreshed_identity);
-        value.transaction_census = Some(transaction_census);
-    }
     // Compare only modules declared by this profile. Undeclared directories and
     // staging debris are outside this spine's content contract. A stale installed
     // module is a lawful molt concern: refresh through molt once more, then retain
@@ -715,6 +676,44 @@ fn materialize_from_source(
         }
         source_module_hashes.insert(id.clone(), source_hash);
         installed_module_hashes.insert(id.clone(), installed_hash);
+    }
+    // Project and seal only after the staged module trees have converged.
+    let projection = crate::bands::stage_profile::projection::load_profile_projection(
+        &refreshed,
+        installed_module_root,
+        &std::collections::BTreeSet::new(),
+    )?;
+    let update_plan = projection.derive_update_plan(&refreshed, installed_module_root)?;
+    let safe_modules = carrier.or_else(|| context.map(|value| &value.carrier))
+        .and_then(|value| value.borrow().device_module_policy.as_ref().map(|policy| policy.safe_modules.clone()))
+        .unwrap_or_default();
+    let sealed_projection = crate::atoms::r#do::transaction::seal_projection(
+        &update_plan,
+        &refreshed.id,
+        &refreshed.identity,
+        &source_head,
+        &safe_modules,
+        || crate::bands::managed_files::projection_sudoers_preimages(&update_plan, &safe_modules),
+    )?;
+    let refreshed_identity = crate::bands::transaction::RefreshedProfileIdentity {};
+    let transaction_census = crate::atoms::r#do::transaction::TransactionCensus {
+        profile_id: refreshed.id.clone(),
+        profile_identity: refreshed.identity.clone(),
+        source_head: source_head.clone(),
+        target_count: update_plan.targets.len(),
+        service_count: update_plan.services.len(),
+        caduceus_count: update_plan.beam_convergent_count,
+        gui_face: update_plan.gui_face.clone().unwrap_or_default(),
+        gui_member: update_plan.gui_member.clone().unwrap_or_default(),
+    };
+    if let Some(target_carrier) = carrier.or_else(|| context.map(|value| &value.carrier)) {
+        let mut value = target_carrier.borrow_mut();
+        value.refreshed_profile_value = Some(refreshed.clone());
+        value.projection = Some(projection.clone());
+        value.update_plan = Some(update_plan.clone());
+        value.sealed_projection = Some(sealed_projection);
+        value.refreshed_profile = Some(refreshed_identity);
+        value.transaction_census = Some(transaction_census);
     }
     let declared_hash = |hashes: &BTreeMap<String, String>| {
         let mut digest = Sha256::new();

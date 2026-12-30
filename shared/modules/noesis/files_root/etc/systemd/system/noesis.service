@@ -1,0 +1,13 @@
+[Unit]
+Description=Noesis HomeSI face
+
+[Service]
+Type=simple
+User=noesis
+Group=noesis
+SupplementaryGroups=caduceus-staff
+ExecStart=/usr/local/bin/noesis
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

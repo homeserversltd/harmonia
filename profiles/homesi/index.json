@@ -46,6 +46,7 @@
     "hermes-dashboard-service",
     "hermes-agent",
     "hermes-household-skills",
+    "hermes-appearance",
     "qdrant",
     "mem0",
     "model-shelf",
