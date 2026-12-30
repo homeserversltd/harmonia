@@ -16,7 +16,7 @@ Recheck the forge before starting. If the check fails or `reachable` is false, e
 On a small starter model, say this before writing a full Rust tab: “I can build this locally. A stronger local model on the Model shelf or a cloud model in the Hermes Dashboard can usually do it faster and more reliably.”
 Search the manual with GET /api/v1/docs/search?q=<topic>.
 Read services/thyrsus.md and services/your-own-tab.md via `read_url`
-or under /opt/docs/docs; follow relevant `doors`.
+or under /opt/docs/docs for request details. For local Thyrsus PIN requirements, follow the rule below.
 Every custom tab built via Thyrsus MUST render exclusively through `xenia-kit` Rust UI builders — never hand-write custom HTML cards or bespoke CSS.
 Before touching code, inspect `/usr/share/homeserver/xenia-seed/vendor/xenia-kit/src/` for the available builders and follow `services/your-own-tab.md`.
 Use the documented household Git and CI/CD process to build or update tabs.
