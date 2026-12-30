@@ -1133,23 +1133,26 @@ pub(crate) fn validated_symlink_observation(step: &ValidatedStep) -> Result<Valu
     let path_arg = |key: &str| -> Result<PathBuf, String> {
         let value = step.args.get(key).and_then(Value::as_str)
             .ok_or_else(|| format!("validated-symlink-{key}-unresolved-{}", step.step_id))?;
-        let path = PathBuf::from(value);
+        Ok(PathBuf::from(value))
+    };
+    validated_symlink_path_observation(&path_arg("source")?, &path_arg("target")?)
+}
+
+pub(crate) fn validated_symlink_path_observation(source: &Path, target: &Path) -> Result<Value, String> {
+    for (key, path) in [("source", source), ("target", target)] {
         if !path.is_absolute() {
             return Err(format!("validated-symlink-{key}-not-absolute {}", path.display()));
         }
         if let crate::atoms::files::TargetClass::Refused(reason) =
-            crate::atoms::files::classify_target(&path)
+            crate::atoms::files::classify_target(path)
         {
             return Err(format!("validated-symlink-{key}-refused-{reason}"));
         }
-        Ok(path)
-    };
-    let source = path_arg("source")?;
-    let target = path_arg("target")?;
-    let source_bytes = read_regular_file_no_follow(&source, "validated-symlink-source")?;
-    let link_target = match crate::atoms::ask::nofollow_metadata(&target) {
+    }
+    let source_bytes = read_regular_file_no_follow(source, "validated-symlink-source")?;
+    let link_target = match crate::atoms::ask::nofollow_metadata(target) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
-            let link = crate::atoms::ask::read_link(&target)
+            let link = crate::atoms::ask::read_link(target)
                 .map_err(|error| format!("validated-symlink-link-read-failed: {error}"))?;
             Some(link.to_str().ok_or("validated-symlink-link-target-not-utf8")?.to_owned())
         }

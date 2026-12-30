@@ -1,6 +1,9 @@
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use crate::atoms::attest::proposal_feed::{Interactable, InteractablesFeed, make_feed};
 use crate::interactables::is_ruyi_born_kind;
 use crate::bands::config_propose::json_key;
@@ -150,22 +153,109 @@ pub(crate) fn load_feed_raw(_path: &Path) -> Result<InteractablesFeed, String> {
     crate::ledger::load_proposals()
 }
 
+fn matches_file_sha(path: Option<&Path>, expected: Option<&str>) -> bool {
+    let (Some(path), Some(expected)) = (path, expected) else { return false; };
+    if crate::atoms::files::validate_interactable_target(path).is_err()
+        || !crate::atoms::ask::nofollow_metadata(path).is_ok_and(|m| m.is_file())
+    {
+        return false;
+    }
+    let Ok(mut file) = crate::atoms::ask::open_read_only_with_flags(
+        path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+    ) else { return false; };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return expected == format!("{:x}", digest.finalize()),
+            Ok(n) => digest.update(&buffer[..n]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
+fn manifest_binding_is_current(binding: &Value) -> bool {
+    matches_file_sha(
+        binding.get("manifest_path").and_then(Value::as_str).map(Path::new),
+        binding.get("manifest_sha256").and_then(Value::as_str),
+    )
+}
+
+/// Offer projection only: never change ledger state or run an actuator here.
+/// Acceptance still rechecks its authoritative preconditions under lock.
+fn is_currently_listable(path: &Path, item: &Interactable) -> bool {
+    match item.kind.as_str() {
+        "homeserver-clock-utc" | "household-zone" | "ruyi-bump" | "household-trust-renew"
+        | "hermes-appearance" | "toolchain-ratchet" | "dns-record" | "hard-stamp" => {}
+        _ => return false,
+    }
+    if item.extra.get("config_act_binding").is_some_and(|binding| !manifest_binding_is_current(binding)) {
+        return false;
+    }
+    if item.kind != "hard-stamp" {
+        return true;
+    }
+
+    // A link snapshot can also live in the keyed config row. Match the
+    // acceptance path's precedence when both copies are present.
+    let Ok(state) = crate::ledger::config_state(path, &item.id) else { return false; };
+    let state_field = |key| state.as_ref().and_then(|value| value.get(key)).filter(|v| !v.is_null());
+    if let Some(snapshot) = state_field("validated_symlink")
+        .or_else(|| item.extra.get("validated_symlink").filter(|v| !v.is_null()))
+    {
+        let binding = state_field("config_act_binding").or_else(|| item.extra.get("config_act_binding"));
+        if !binding.is_some_and(|binding| {
+            item.extra.get("config_act_binding") == Some(binding) || manifest_binding_is_current(binding)
+        }) {
+            return false;
+        }
+        let (Some(source), Some(target)) = (item.reference_source_path.as_deref(), item.target_path.as_deref())
+            else { return false; };
+        return super::validated_symlink_path_observation(source, target).is_ok_and(|observed| {
+            ["source", "target", "link_target", "source_sha256"].iter()
+                .all(|field| snapshot.get(*field) == observed.get(*field))
+        });
+    }
+
+    for marker in ["command_proposal", "staff_proposal", "json_key_proposal"] {
+        if let Some(binding) = item.extra.get(marker) {
+            let expected = binding.get("manifest_sha256").and_then(Value::as_str);
+            return expected == item.reference_sha.as_deref()
+                && matches_file_sha(item.reference_source_path.as_deref(), expected)
+                && (marker != "json_key_proposal" || !json_key::is_satisfied(item));
+        }
+    }
+
+    let Some(target) = item.target_path.as_deref() else { return false; };
+    if item.extra.get("compiled_target_absent").and_then(Value::as_bool) == Some(true) {
+        item.live_sha.is_none()
+            && crate::atoms::files::validate_interactable_target(target).is_ok()
+            && matches!(crate::atoms::ask::nofollow_metadata(target), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            && crate::ledger::proposal_source(path, &item.id).is_ok_and(|source| {
+                source.is_some_and(|bytes| {
+                    item.reference_sha.as_deref() == Some(format!("{:x}", Sha256::digest(&bytes)).as_str())
+                })
+            })
+    } else {
+        matches_file_sha(Some(target), item.live_sha.as_deref())
+            && crate::ledger::proposal_source(path, &item.id).is_ok_and(|source| source.is_some())
+    }
+}
+
 pub(crate) fn pending_config_proposal_count() -> usize {
-    load_feed(&crate::ledger::database_path())
-        .map(|feed| {
-            feed.interactables
-                .iter()
-                .filter(|item| !json_key::is_satisfied(item))
-                .count()
-        })
-        .unwrap_or(0)
+    list_value(None).map(|feed| feed.interactables.len()).unwrap_or(0)
 }
 /// Return proposals without writing or printing. `None` includes both states;
 /// `Some(true)` selects silenced rows and `Some(false)` selects active rows.
 pub(crate) fn list_value(silenced: Option<bool>) -> Result<InteractablesFeed, String> {
-    let mut feed = load_feed(&crate::ledger::database_path())?;
+    let path = crate::ledger::database_path();
+    let mut feed = load_feed(&path)?;
     feed.interactables.retain(|item| {
-        silenced.map_or(true, |wanted| item.silenced == wanted) && !json_key::is_satisfied(item)
+        silenced.map_or(true, |wanted| item.silenced == wanted) && is_currently_listable(&path, item)
     });
     Ok(feed)
 }
@@ -212,6 +302,27 @@ pub(crate) fn run_value(id: &str, invocation: Option<&crate::Invocation>) -> Act
     interactable_run_args_value(&[id.to_owned()], invocation)
 }
 
+fn wait_for_engine_run_lock() -> Result<crate::EngineRunLockGuard, crate::EngineRunLockFailure> {
+    const WAIT: Duration = Duration::from_secs(60);
+    const POLL: Duration = Duration::from_millis(250);
+    let started = Instant::now();
+    loop {
+        match crate::try_acquire_engine_run_lock() {
+            Err(crate::EngineRunLockFailure::Busy) => {
+                let remaining = WAIT.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(crate::EngineRunLockFailure::Busy);
+                }
+                std::thread::sleep(remaining.min(POLL));
+                if started.elapsed() >= WAIT {
+                    return Err(crate::EngineRunLockFailure::Busy);
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
 pub(crate) fn interactable_run_args_value(
     args: &[String],
     invocation: Option<&crate::Invocation>,
@@ -219,7 +330,7 @@ pub(crate) fn interactable_run_args_value(
     let [id] = args else {
         return ActionOutcome::failure("config-proposal accept requires exactly one <id>".to_string());
     };
-    let _run_lock = match crate::try_acquire_engine_run_lock() {
+    let _run_lock = match wait_for_engine_run_lock() {
         Ok(guard) => guard,
         Err(error) => return ActionOutcome::failure(error.signal()),
     };
