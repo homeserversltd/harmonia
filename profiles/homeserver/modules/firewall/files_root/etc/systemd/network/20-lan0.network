@@ -11,6 +11,3 @@ LinkLocalAddressing=no
 IPv6AcceptRA=no
 ConfigureWithoutCarrier=yes
 IgnoreCarrierLoss=yes
-
-[Route]
-Metric=20

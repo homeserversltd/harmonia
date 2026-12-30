@@ -254,7 +254,6 @@
       "cors": {
         "allowed_origins": [
           "https://home.arpa",
-          "http://home.arpa:3013",
           "https://crown.home.arpa",
           "https://agora.home.arpa"
         ]

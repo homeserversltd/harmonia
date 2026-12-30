@@ -5,7 +5,7 @@
   <service>
     <type>_smb._tcp</type>
     <port>445</port>
-    <host-name>home</host-name>
+    <host-name>home.local</host-name>
   </service>
   <service>
     <type>_device-info._tcp</type>
