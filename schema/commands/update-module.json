@@ -35,7 +35,6 @@
       "--module": {
         "type": "string",
         "value": "<id>",
-        "required": true,
         "meaning": "Canonical update-module requires one module ID in the profile spine; the homeconsole-sync alias instead requires a module manifest path."
       },
       "--apply": {

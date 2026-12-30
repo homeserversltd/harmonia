@@ -24,7 +24,6 @@
       "--run-id": {
         "type": "string",
         "value": "<id>",
-        "required": true,
         "meaning": "Must identify the existing rollback press exactly; missing, empty, or flag-looking values refuse."
       },
       "--json": {

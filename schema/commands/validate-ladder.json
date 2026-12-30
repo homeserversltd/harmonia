@@ -58,7 +58,6 @@
     "payload_schema": "harmonia.ladder.validate.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.ladder.validate.v1 payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 structural and tool-permutation validation for one ladder manifest.",
     "admitted": "Requires a manifest at argv position 2; --require-categories is presence-based and --profile-index takes a path. Extra/unknown tokens are not rejected by this dispatcher.",
@@ -66,13 +65,6 @@
     "done": "Emits schema=harmonia.ladder.validate.v1 with module/version and validated step count, or the concrete first missing signal.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no receipt file is written.",
     "home": "The supplied manifest controls the module; an optional profile index is used only as loading context."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/tools/ladder.rs:165-234",
-      "src/tools/ladder.rs:669-739"
-    ]
   },
   "command": "validate-ladder"
 }

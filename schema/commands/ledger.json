@@ -64,7 +64,6 @@
     "payload_schema": "caduceus.receipts.ledger.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper containing a caduceus.receipts.ledger.v1 page payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read command for the appliance ledger, with an optional module_id filter.",
     "admitted": "Accepts --module, positive --page, and positive --per-page; duplicate options are rejected. JSON is emitted without requiring --json.",
@@ -72,14 +71,6 @@
     "done": "Prints caduceus.receipts.ledger.v1 JSON; an empty page is still ok=true and carries firstMissingSignal=caduceus-ledger-empty.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the ledger page; no command receipt file is written.",
     "home": "Ledger storage defaults to /var/lib/harmonia/harmonia.sqlite3; paging defaults to page 1 and 25 rows."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/ledger.rs:10-12",
-      "src/ledger.rs:301-329",
-      "src/ledger.rs:454-526"
-    ]
   },
   "command": "ledger"
 }

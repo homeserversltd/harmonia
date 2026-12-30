@@ -62,7 +62,6 @@
     "payload_schema": "harmonia.beam-compare.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.beam-compare.v1 payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 comparison of the local beam lock with the Caduceus beam observation; the route is read-only.",
     "admitted": "Accepts only one --lock <path> and one --door-url <url>; unknown arguments, missing values, and duplicate flags fail.",
@@ -70,15 +69,6 @@
     "done": "Prints harmonia.beam-compare.v1, including divergence or pre-declaration signals instead of applying a beam change.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the beam payload; no persistent command receipt is written.",
     "home": "The default lock is the embedded locks/beam.json; the default door is derived from the declared Caduceus base URL."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/bands/compare/index.rs:392-413",
-      "src/bands/compare/index.rs:642-647",
-      "src/atoms/ask/beam.rs:181-273",
-      "src/atoms/ask/beam.rs:431-665"
-    ]
   },
   "command": "beam"
 }

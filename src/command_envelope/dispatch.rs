@@ -366,7 +366,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
             let dir = flag(envelope, "receipt_dir", "--receipt-dir")
                 .and_then(Value::as_str).filter(|s| !s.is_empty())
                 .ok_or_else(|| ("renew-self-receipt-dir-missing-or-invalid".into(), None))?;
-            let root = plain!(diagnostic_text(flag(envelope, "module_root", "--module-root"), "module_root")).unwrap_or("");
+            let root = plain!(diagnostic_text(flag(envelope, "module_root", "--module-root"), "module_root")).map(Path::new);
             let apply = match flag(envelope, "apply", "--apply") {
                 None => false,
                 Some(value) => value.as_bool().ok_or_else(|| ("renew-self-apply-invalid".into(), None))?,
@@ -374,7 +374,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
             let mut args = vec!["renew-self".into()];
             if apply { args.push("--apply".into()); }
             let invocation = crate::invocation_face::mint(&args);
-            crate::renew_self_value(Path::new(dir), Path::new(root), apply, &invocation)
+            crate::renew_self_value(Path::new(dir), root, apply, &invocation)
         }
         "ledger" => {
             let module = plain!(target("module"));

@@ -39,7 +39,6 @@
     "payload_schema": "harmonia.toolbelt.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.toolbelt.v1 payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read-only inventory of registered Harmonia tools and their declared permutations.",
     "admitted": "The route is toolbelt; trailing tokens are ignored by the handler rather than parsed as flags.",
@@ -47,11 +46,6 @@
     "done": "Returns a harmonia.toolbelt.v1 payload with declarations and tool metadata.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "The inventory comes from the compiled tools registry and declaration catalog, not a profile-selected target."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs"
-    ]
   },
   "command": "toolbelt"
 }

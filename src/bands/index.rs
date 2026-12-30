@@ -456,7 +456,7 @@ pub(crate) fn walk_breath(
             // Engine-plane self-update is automatic in every profile run. It has its
             // own receipt and never derives from, nor widens, module hard consent.
             let preflight =
-                crate::bands::renew_self::run(module_root, receipt_dir, apply, invocation)?;
+                crate::bands::renew_self::run(Some(module_root), receipt_dir, apply, invocation)?;
             state.engine_stamps.extend(preflight.stamps.iter().cloned());
             state.operation_count += preflight.operation_count;
             if preflight.changed {
@@ -563,7 +563,7 @@ pub(crate) fn walk_breath(
             if rerun_preflight_after_stage {
                 rerun_preflight_after_stage = false;
                 let fresh = crate::bands::renew_self::run(
-                    module_root,
+                    Some(module_root),
                     receipt_dir,
                     apply,
                     invocation,

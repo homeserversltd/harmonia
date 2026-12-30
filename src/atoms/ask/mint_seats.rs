@@ -1,8 +1,6 @@
 //! Startup-loaded public seats. This module is a reader, not a schema copy.
-use super::caduceus_door::StaffTarget;
 use serde_json::Value;
 use std::sync::OnceLock;
-use std::time::Duration;
 
 pub(crate) const RELEASE_FLAG: &str = "estate.release-flag.v1";
 pub(crate) const UPDATE_SET: &str = "harmonia.update-set.v1";
@@ -15,69 +13,11 @@ pub(crate) struct Seat {
     raw: Value,
 }
 
-/// Ask the named registry first. A malformed or refused reply leaves the old
-/// schema door to the caller; admission of the returned seat remains its own.
-fn named_declaration(id: &str, base: Option<&str>) -> Option<Value> {
-    let body = serde_json::json!({"id": id}).to_string();
-    let observed = super::read_only_command_with_timeout_and_limit(
-        "/usr/bin/curl",
-        &schema_target(base, "/api/v1/appliance/caduceus-schema-registry/read-one-schema-seat-by-its-id").curl_args(vec![
-            "-sS".into(), "--max-time".into(), "3".into(),
-            "--header".into(), "Content-Type: application/json".into(),
-            "--data".into(), body,
-            "--write-out".into(), "\nharmonia-schema-http-status:%{http_code}".into(),
-        ]),
-        Duration::from_secs(4),
-        super::DOOR_REPLY_LIMIT,
-    );
-    if !observed.ok {
-        return None;
-    }
-    let (body, status) = observed.stdout.rsplit_once("harmonia-schema-http-status:")?;
-    if !(200..300).contains(&status.trim().parse::<u16>().ok()?) {
-        return None;
-    }
-    let answer: Value = serde_json::from_str(body).ok()?;
-    if answer.get("ok").and_then(Value::as_bool) != Some(true)
-        || answer.get("id").and_then(Value::as_str) != Some(id)
-    {
-        return None;
-    }
-    let seat = answer.get("seat")?;
-    seat.as_object()?;
-    Some(seat.clone())
-}
-
-fn schema_target(base: Option<&str>, path: &str) -> StaffTarget {
-    match base {
-        Some(base) => StaffTarget::Tcp(format!("{base}{path}")),
-        None => StaffTarget::Local(path.to_owned()),
-    }
-}
-
 impl Seat {
-    /// Shared transport/JSON primitive; each reader owns its admission policy.
-    fn load_declaration(id: &'static str, base: Option<&str>) -> Result<Value, String> {
-        if let Some(raw) = crate::schema::seat(id) {
-            return Ok(raw.clone());
-        }
-        if let Some(raw) = named_declaration(id, base) {
-            return Ok(raw);
-        }
-        let target = schema_target(base, &format!("/api/v1/schema/{id}"));
-        let observed = super::read_only_command_with_timeout_and_limit(
-            "/usr/bin/curl",
-            &target.curl_args(vec!["-fsS".into(), "--max-time".into(), "3".into()]),
-            Duration::from_secs(4),
-            super::DOOR_REPLY_LIMIT,
-        );
-        if !observed.ok {
-            return Err(format!("schema-seat-unreachable {id}"));
-        }
-        let raw: Value = serde_json::from_str(&observed.stdout).map_err(|_| {
-            format!("schema-seat-desync {id}: invalid seat JSON; reload through Make Modern")
-        })?;
-        Ok(raw)
+    fn load_declaration(id: &'static str, _base: Option<&str>) -> Result<Value, String> {
+        crate::schema::seat(id)
+            .cloned()
+            .ok_or_else(|| format!("schema-seat-unreachable {id}"))
     }
 
     pub(crate) fn load(id: &'static str, base: &str) -> Result<Self, String> {
@@ -88,44 +28,9 @@ impl Seat {
         Self::from_declaration(id, Self::load_declaration(id, base)?)
     }
 
-    /// Reporting must work without a running control plane. Only a served
-    /// declaration that actually names a foreign ID is a refusal.
-    pub(crate) fn load_if_present(id: &'static str, base: Option<&str>) -> Result<Option<Self>, String> {
-        if let Some(raw) = crate::schema::seat(id) {
-            return Ok(Some(Self { id, raw: raw.clone() }));
-        }
-        if let Some(raw) = named_declaration(id, base) {
-            return match raw.get("schema").and_then(Value::as_str) {
-                Some(declared) if declared != id => Err(format!("schema-seat-desync {id}: foreign schema {declared}; reload through Make Modern")),
-                Some(_) => Ok(Some(Self { id, raw })),
-                None => Ok(None),
-            };
-        }
-        let observed = super::read_only_command_with_timeout_and_limit(
-            "/usr/bin/curl",
-            &schema_target(base, &format!("/api/v1/schema/{id}")).curl_args(vec![
-                "-sS".into(), "--max-time".into(), "3".into(),
-                "--write-out".into(), "\nharmonia-schema-http-status:%{http_code}".into()]),
-            Duration::from_secs(4),
-            super::DOOR_REPLY_LIMIT,
-        );
-        if !observed.ok {
-            return Ok(None);
-        }
-        let Some((body, status)) = observed.stdout.rsplit_once("harmonia-schema-http-status:") else {
-            return Ok(None);
-        };
-        match status.trim() {
-            "200" => {
-                let Ok(raw) = serde_json::from_str::<Value>(body) else { return Ok(None); };
-                match raw.get("schema").and_then(Value::as_str) {
-                    Some(declared) if declared != id => Err(format!("schema-seat-desync {id}: foreign schema {declared}; reload through Make Modern")),
-                    Some(_) => Ok(Some(Self { id, raw })),
-                    None => Ok(None),
-                }
-            }
-            _ => Ok(None),
-        }
+    /// Optional reporting seats may be absent from the cooked registry.
+    pub(crate) fn load_if_present(id: &'static str, _base: Option<&str>) -> Result<Option<Self>, String> {
+        Ok(crate::schema::seat(id).map(|raw| Self { id, raw: raw.clone() }))
     }
 
     fn from_declaration(id: &'static str, raw: Value) -> Result<Self, String> {
@@ -266,9 +171,9 @@ static INTERACTABLE_SEATS: OnceLock<InteractableSeats> = OnceLock::new();
 
 pub(crate) fn interactables_at_start() -> &'static InteractableSeats {
     INTERACTABLE_SEATS.get_or_init(|| InteractableSeats {
-        ruyi_bump_receipt: load_with_local_first(RUYI_BUMP_RECEIPT),
-        dns_record_receipt: load_with_local_first(DNS_RECORD_RECEIPT),
-        hermes_appearance_receipt: load_with_local_first(HERMES_APPEARANCE_RECEIPT),
+        ruyi_bump_receipt: load_local(RUYI_BUMP_RECEIPT),
+        dns_record_receipt: load_local(DNS_RECORD_RECEIPT),
+        hermes_appearance_receipt: load_local(HERMES_APPEARANCE_RECEIPT),
     })
 }
 
@@ -282,7 +187,7 @@ static SEATS: OnceLock<MintSeats> = OnceLock::new();
 static SOURCE_RESOLUTION_SEAT: OnceLock<Seat> = OnceLock::new();
 static XENIA_SEAT: OnceLock<Seat> = OnceLock::new();
 
-fn load_with_local_first(id: &'static str) -> Result<Seat, String> {
+fn load_local(id: &'static str) -> Result<Seat, String> {
     Seat::load_optional(id, None)
 }
 
@@ -290,7 +195,7 @@ fn retryable_seat(cell: &'static OnceLock<Seat>, id: &'static str) -> Result<Sea
     if let Some(seat) = cell.get() {
         return Ok(seat.clone());
     }
-    let loaded = load_with_local_first(id)?;
+    let loaded = load_local(id)?;
     let _ = cell.set(loaded.clone());
     Ok(cell.get().cloned().unwrap_or(loaded))
 }
@@ -308,12 +213,12 @@ pub(crate) fn xenia() -> Result<Seat, String> {
 /// successful loads, and retry lazily after startup failures.
 pub(crate) fn at_start() -> &'static MintSeats {
     SEATS.get_or_init(|| {
-        let release_flag = load_with_local_first(RELEASE_FLAG);
-        let update_set = load_with_local_first(UPDATE_SET);
-        if let Ok(seat) = load_with_local_first(SOURCE_RESOLUTION) {
+        let release_flag = load_local(RELEASE_FLAG);
+        let update_set = load_local(UPDATE_SET);
+        if let Ok(seat) = load_local(SOURCE_RESOLUTION) {
             let _ = SOURCE_RESOLUTION_SEAT.set(seat);
         }
-        if let Ok(seat) = load_with_local_first(XENIA) {
+        if let Ok(seat) = load_local(XENIA) {
             let _ = XENIA_SEAT.set(seat);
         }
         MintSeats { release_flag, update_set }

@@ -17,9 +17,9 @@ pub(super) fn stage_signal(stage: &str) -> String {
     format!("engine-{stage}-failed")
 }
 
-pub(super) fn profile_index_from(module_root: &Path) -> PathBuf {
+pub(super) fn profile_index_from(module_root: Option<&Path>) -> PathBuf {
     module_root
-        .parent()
+        .and_then(Path::parent)
         .map(|profile_root| profile_root.join("index.json"))
         .unwrap_or_else(|| PathBuf::from("profiles/homeconsole/index.json"))
 }
@@ -169,7 +169,7 @@ pub(super) fn observe_engine_interactable() -> &'static str {
     }
 }
 
-pub(super) fn observe_profile_runtime_module(module_root: &Path) -> &'static str {
+pub(super) fn observe_profile_runtime_module(module_root: Option<&Path>) -> &'static str {
     match crate::bands::stage_profile::load_profile(&profile_index_from(module_root)) {
         Ok(profile) if profile.modules.iter().any(|module| module == "harmonia-runtime") => {
             "present"
@@ -180,7 +180,7 @@ pub(super) fn observe_profile_runtime_module(module_root: &Path) -> &'static str
 }
 
 pub(super) fn emit_preflight_receipt(
-    module_root: &Path,
+    module_root: Option<&Path>,
     preflight_dir: &Path,
     component: &str,
     engine_component_ignored: Option<&str>,
@@ -451,7 +451,7 @@ pub(super) fn forward_preflight_receipt(
 }
 
 pub(super) fn post_stage_preflight(
-    module_root: &Path,
+    module_root: Option<&Path>,
     preflight_dir: &Path,
     install_bin: &Path,
     staged: &Path,

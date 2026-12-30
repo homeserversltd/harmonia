@@ -31,7 +31,6 @@
       "--receipt-dir": {
         "type": "path",
         "value": "<path>",
-        "required": true,
         "meaning": "Root under which engine-preflight receipts and any apply backups are written."
       },
       "--apply": {
@@ -42,8 +41,7 @@
       "--module-root": {
         "type": "path",
         "value": "<path>",
-        "default": "empty path",
-        "meaning": "Module root passed to the engine preflight for profile-runtime observations. No CLI-level path validation is performed."
+        "meaning": "Optional module root passed to engine preflight. When omitted, the profile observation uses its primitive default and no module root is surveyed."
       },
       "--help": {
         "type": "boolean",
@@ -65,27 +63,6 @@
     "payload_schema": "harmonia.engine.preflight.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.engine.preflight.v1 payload."
   },
-  "receipt_writes": [
-    {
-      "path": "<receipt-dir>/engine-preflight/run.json",
-      "schema": "harmonia.engine.preflight.v1",
-      "when": "preflight reaches receipt emission, for report-only and apply outcomes"
-    },
-    {
-      "path": "<receipt-dir>/engine-preflight/ conditional source, build, proof, promotion, and command outcome JSON receipts",
-      "when": "written only for the corresponding stages reached; includes source-possession.json, source-possession-details.json, content-seat.json, and staged-build.json"
-    }
-  ],
-  "state_writes": [
-    {
-      "path": "/var/lib/harmonia/engine-source (test/facade override HARMONIA_TEST_ENGINE_SOURCE_ROOT)",
-      "when": "--apply may acquire the selected exact source head"
-    },
-    {
-      "path": "/usr/local/bin/harmonia (test/facade override HARMONIA_TEST_ENGINE_INSTALL_BIN)",
-      "when": "--apply may promote a staged executable after proof and guarded preflight"
-    }
-  ],
   "artifact_writes": [
     {
       "path": "<receipt-dir>/backups/prior-binary",
@@ -99,14 +76,6 @@
     "done": "Returns a harmonia.engine.preflight.v1 payload with status, change, operation-count, and first-missing-signal evidence.",
     "received": "Emits a harmonia.receipt.v1 wrapper; writes engine-preflight/run.json and conditional stage evidence under the selected receipt tree; apply may store prior binary bytes at backups/prior-binary.",
     "home": "Receipt root is caller-selected; source root defaults to /var/lib/harmonia/engine-source and installed executable to /usr/local/bin/harmonia (test/facade overrides exist)."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/bands/renew-self/index.rs:13-25",
-      "src/bands/renew-self/index.rs:958-1153",
-      "src/bands/renew-self/index.rs:2739-2748"
-    ]
   },
   "command": "renew-self"
 }

@@ -41,7 +41,6 @@
     },
     "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read-only build identity command, version, with no target or command-specific flags.",
     "admitted": "The version seat declares the CLI tokens and harmonia.command.v1 transition; it does not gate admission on a version value.",
@@ -49,8 +48,5 @@
     "done": "Returns binary, component, and source_sha as the command payload.",
     "received": "Emits harmonia.receipt.v1 on stdout for both named and envelope invocations.",
     "home": "The caller receives the build identity on stdout; no persistent receipt is written."
-  },
-  "source": {
-    "references": ["src/lib.rs", "src/command_envelope.rs"]
   }
 }

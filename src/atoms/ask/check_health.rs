@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 pub(crate) struct ProofBatteryRequest<'a> {
     pub receipt_dir: &'a Path,
     pub staged: &'a Path,
-    pub module_root: &'a Path,
+    pub module_root: Option<&'a Path>,
     pub profile_index: &'a Path,
     pub apply: bool,
 }
 
-fn sorted_ladder_manifests(module_root: &Path) -> Result<Vec<PathBuf>, String> {
+fn sorted_ladder_manifests(module_root: Option<&Path>) -> Result<Vec<PathBuf>, String> {
     let mut manifests = Vec::new();
-    if module_root.is_dir() {
+    if let Some(module_root) = module_root.filter(|path| path.is_dir()) {
         for entry in fs::read_dir(module_root).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let manifest = entry.path().join("manifest.json");
@@ -67,10 +67,10 @@ pub(crate) fn proof_battery(
             ok: false,
             code: -1,
             stdout: String::new(),
-            stderr: format!(
-                "deployed-spine-ladder-manifest-missing {}",
-                request.module_root.display()
-            ),
+            stderr: match request.module_root {
+                Some(root) => format!("deployed-spine-ladder-manifest-missing {}", root.display()),
+                None => "deployed-spine-ladder-manifest-missing".into(),
+            },
         };
         crate::atoms::attest::check_health::write_proof_receipt(
             request.receipt_dir,

@@ -277,7 +277,7 @@ pub(super) fn ignored_engine_component_receipt_line(value: Option<&str>) -> Stri
 }
 
 pub(crate) fn run_engine_preflight(
-    module_root: &Path,
+    module_root: Option<&Path>,
     receipt_dir: &Path,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,

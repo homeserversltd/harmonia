@@ -89,42 +89,10 @@
     "payload_schema": null,
     "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
-  "receipt_writes": [
-    {
-      "path": "<out>/pack-receipt.json",
-      "schema": "harmonia.capsule.pack.v1",
-      "when": "pack"
-    },
-    {
-      "path": "<capsule-dir>/verify-receipt.json",
-      "schema": "harmonia.capsule.verify.v1",
-      "when": "verify and every install attempt that reaches verification"
-    },
-    {
-      "path": "<capsule-dir>/install-plan-receipt.json",
-      "schema": "harmonia.capsule.install.v1",
-      "when": "install without --apply"
-    },
-    {
-      "path": "<config-dir>/receipts/capsule-install-latest/install-receipt.json",
-      "schema": "harmonia.capsule.install.v1",
-      "when": "install with --apply"
-    }
-  ],
   "artifact_writes": [
     {
       "path": "<out>/",
-      "when": "pack creates/replaces capsule manifest, profile index, module trees, and locks; pack-receipt.json is listed separately under receipt_writes"
-    }
-  ],
-  "state_writes": [
-    {
-      "path": "<config-dir>/profiles/<profile-id>/ and <config-dir>/locks/<profile-id>",
-      "when": "install with --apply; converges profile index/modules/locks and prunes stale modules/locks"
-    },
-    {
-      "path": "HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json",
-      "when": "install with --apply and subscription module status is not current"
+      "when": "pack creates/replaces capsule manifest, profile index, module trees, and locks"
     }
   ],
   "variants": [
@@ -180,12 +148,6 @@
         "payload_schema": "harmonia.capsule.pack.v1",
         "stdout_format": "Returns harmonia.receipt.v1 with the pack payload. Pack also writes pack-receipt.json."
       },
-      "receipt_writes": [
-        {
-          "path": "<out>/pack-receipt.json",
-          "schema": "harmonia.capsule.pack.v1"
-        }
-      ],
       "admission": "Requires profile_id and --out; --harmonia-root is optional. The dispatcher uses first matching option/value pairs and does not reject unrelated trailing tokens."
     },
     {
@@ -220,13 +182,6 @@
         "payload_schema": "harmonia.capsule.verify.v1",
         "stdout_format": "Returns harmonia.receipt.v1 with a verification payload listing module digest outcomes."
       },
-      "receipt_writes": [
-        {
-          "path": "<capsule-dir>/verify-receipt.json",
-          "schema": "harmonia.capsule.verify.v1",
-          "when": "manifest and structure load reach digest verification; evidence is written for both passing and failing digests"
-        }
-      ],
       "effects": "Read-only with respect to appliance configuration, but it writes verification evidence into the capsule directory, including when digest checks fail.",
       "admission": "Requires a capsule directory; trailing tokens are not parsed."
     },
@@ -282,33 +237,6 @@
         "payload_schema": "harmonia.capsule.install.v1",
         "stdout_format": "Returns harmonia.receipt.v1 with an install payload recording changes, prunes, untouched modules, and subscription status."
       },
-      "receipt_writes": [
-        {
-          "path": "<capsule-dir>/verify-receipt.json",
-          "schema": "harmonia.capsule.verify.v1",
-          "when": "install verification reaches digest checking; evidence is written for passing or failing digests"
-        },
-        {
-          "path": "<capsule-dir>/install-plan-receipt.json",
-          "schema": "harmonia.capsule.install.v1",
-          "when": "--apply absent"
-        },
-        {
-          "path": "<config-dir>/receipts/capsule-install-latest/install-receipt.json",
-          "schema": "harmonia.capsule.install.v1",
-          "when": "--apply present"
-        }
-      ],
-      "state_writes": [
-        {
-          "path": "<config-dir>/profiles/<profile-id>/ and <config-dir>/locks/<profile-id>",
-          "when": "--apply only; converges profile index/modules/locks and prunes stale modules/locks"
-        },
-        {
-          "path": "HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json",
-          "when": "--apply and subscription module status is not current"
-        }
-      ],
       "admission": "Requires a capsule directory; --config-dir and --apply are optional. The dispatcher uses first adjacent option/value pairs and does not reject unrelated trailing tokens."
     }
   ],
@@ -319,15 +247,6 @@
     "done": "Native payloads are harmonia.capsule.pack.v1, harmonia.capsule.verify.v1, and harmonia.capsule.install.v1.",
     "received": "Both invocation forms emit harmonia.receipt.v1 on stdout. Each action writes its named native receipt at the declared paths; install --apply also changes profile/lock state and may update subscription.",
     "home": "Pack defaults source root to /opt/harmonia/source; install defaults target to /etc/harmonia; subscription path is HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/bands/stage-profile/capsule/index.rs:61-107",
-      "src/bands/stage-profile/capsule/index.rs:146-367",
-      "src/bands/stage-profile/capsule/index.rs:369-500",
-      "src/bands/stage-profile/capsule/index.rs:502-733"
-    ]
   },
   "command": "capsule"
 }

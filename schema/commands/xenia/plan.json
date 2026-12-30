@@ -58,7 +58,6 @@
     "payload_schema": "harmonia.module.ladder.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.module.ladder.v1 payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 Xenia plan inspection route; it prints the built-in Xenia ladder manifest, not an execution plan receipt.",
     "admitted": "Requires xenia plan and --register <path>; --schema-base <url> is optional. Value lookup takes the first matching pair and unrelated trailing tokens are not explicitly rejected.",
@@ -66,15 +65,6 @@
     "done": "Prints the manifest using the harmonia.module.ladder.v1 schema.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no command receipt file is written.",
     "home": "Manifest bytes are embedded from profiles/homeserver/modules/xenia/manifest.json; register defaults are not substituted because --register is mandatory."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/bands/xenia/index.rs:16-39",
-      "src/bands/xenia/index.rs:47-54",
-      "src/tools/ladder.rs:176-223",
-      "profiles/homeserver/modules/xenia/manifest.json:1-19"
-    ]
   },
   "command": "xenia/plan"
 }

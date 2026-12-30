@@ -63,7 +63,6 @@
     "payload_schema": "harmonia.touch.check.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.touch.check.v1 payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read-only check of one target path against the resolved touch pool for a profile.",
     "admitted": "Requires exactly one path; --profile and --root each accept one value, duplicate instances and unknown options are errors.",
@@ -71,13 +70,6 @@
     "done": "Prints harmonia.touch.check.v1 with allowed/undeclared/absent/malformed/invalid-path decision evidence.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "Use the compiled pool unless an explicit root supplies a disk pool. The default profile comes from the device certificate."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/atoms/touch.rs:326-351",
-      "src/atoms/touch.rs:425-483"
-    ]
   },
   "command": "touch/check"
 }

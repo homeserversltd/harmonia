@@ -79,22 +79,10 @@
     "payload_schema": "harmonia.molt.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.molt.v1 payload."
   },
-  "receipt_writes": [
-    {
-      "path": "<receipt-dir>/molt.json",
-      "schema": "harmonia.molt.v1"
-    }
-  ],
   "artifact_writes": [
     {
       "path": "<out>/",
       "when": "molt copies or links profile index, module trees, and pinned artifacts; may prune retired staged module/shadow paths"
-    }
-  ],
-  "state_writes": [
-    {
-      "path": "HARMONIA_SUBSCRIPTION_PATH or /var/lib/harmonia/subscription.json",
-      "when": "successful molt updates/promotes the selected profile and module subscription record"
     }
   ],
   "six_lines": {
@@ -104,15 +92,6 @@
     "done": "Emits harmonia.molt.v1 evidence with output, artifacts, mode, prunes, subscription status, and first_missing_signal=molt-none on success.",
     "received": "Emits a harmonia.receipt.v1 wrapper; writes <receipt-dir>/molt.json and may update the configured subscription record.",
     "home": "Default source root is /opt/harmonia/source; output is caller-selected; receipt root defaults to <out>/receipts; subscription defaults to /var/lib/harmonia/subscription.json."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/bands/stage-profile/molt/index.rs:16-30",
-      "src/bands/stage-profile/molt/index.rs:97-120",
-      "src/bands/stage-profile/molt/index.rs:194-308",
-      "src/bands/stage-profile/molt/index.rs:530-642"
-    ]
   },
   "command": "molt"
 }

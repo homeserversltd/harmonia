@@ -72,6 +72,7 @@
       "description": "Whether and how each step was attempted"
     },
     "final_receipt": {
+      "additionalProperties": true,
       "type": [
         "object",
         "null"

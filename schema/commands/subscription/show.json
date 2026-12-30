@@ -39,7 +39,6 @@
     "payload_schema": "harmonia.subscription.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.subscription.v1 payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read of the local subscription record; this route does not perform subscription update or promotion.",
     "admitted": "Requires the show subcommand; extra trailing values are not checked by the dispatcher.",
@@ -47,14 +46,6 @@
     "done": "Prints harmonia.subscription.v1 JSON containing the original record or null and its path.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "The path is HARMONIA_SUBSCRIPTION_PATH when configured, else /var/lib/harmonia/subscription.json."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/subscription.rs:9-10",
-      "src/subscription.rs:71-75",
-      "src/subscription.rs:272-300"
-    ]
   },
   "command": "subscription/show"
 }

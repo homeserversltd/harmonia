@@ -162,17 +162,31 @@ pub fn accepts(id: &str, value: &Value) -> bool {
     if object.get("schema").and_then(Value::as_str) != Some(id) {
         return false;
     }
-    let schema = seat(id);
-    if let Some(required) = schema.and_then(|seat| seat.get("required")) {
+    let Some(schema) = seat(id) else { return false; };
+    if let Some(required) = schema.get("required") {
         let Some(keys) = required.as_array() else { return false; };
         if !keys.iter().all(|key| {
-            key.as_str().and_then(|key| object.get(key)).is_some_and(|field| !field.is_null())
+            let Some(key) = key.as_str() else { return false; };
+            match object.get(key) {
+                None => false,
+                Some(Value::Null) => {
+                    let declaration = schema.get("fields").and_then(|fields| fields.get(key))
+                        .or_else(|| schema.get("properties").and_then(|fields| fields.get(key)));
+                    match declaration.and_then(|field| field.get("type")) {
+                        Some(Value::String(kind)) => kind == "null",
+                        Some(Value::Array(kinds)) => {
+                            kinds.iter().any(|kind| kind.as_str() == Some("null"))
+                        }
+                        _ => false,
+                    }
+                }
+                Some(_) => true,
+            }
         }) {
             return false;
         }
     }
-    let declares_kernel = schema.and_then(|seat| seat.pointer("/kernel/required"))
-        .and_then(Value::as_array).is_some();
+    let declares_kernel = schema.pointer("/kernel/required").and_then(Value::as_array).is_some();
     !declares_kernel || accepts_kernel(value)
 }
 

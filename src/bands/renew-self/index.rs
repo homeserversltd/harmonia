@@ -7,7 +7,7 @@ pub(crate) mod schedule;
 
 /// Renew-self band entry point for the existing engine-preflight implementation.
 pub(crate) fn run(
-    module_root: &Path,
+    module_root: Option<&Path>,
     receipt_dir: &Path,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,

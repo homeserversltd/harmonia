@@ -23,7 +23,6 @@
     "fields": {
       "--check": {
         "type": "boolean",
-        "required": true,
         "exactly_once": true,
         "meaning": "Selects the observer interception before apply dispatch."
       },

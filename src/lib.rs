@@ -247,7 +247,7 @@ pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, 
     Ok(bands::report_home::diagnostics::rollback_dismiss_payload(run_id, count))
 }
 
-pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: &Path, apply: bool, invocation: &Invocation) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
+pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: Option<&Path>, apply: bool, invocation: &Invocation) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
     let execution = bands::renew_self::run(module_root, receipt_dir, apply, invocation.key())
         .map_err(|signal| {
             let output = json!({"schema": bands::renew_self::PREFLIGHT_SCHEMA, "ok": false, "apply": apply, "changed": null, "operation_count": null, "first_missing_signal": signal, "receipt_dir": receipt_dir, "module_root": module_root, "authority": "engine-preflight-only", "module_bands": false});

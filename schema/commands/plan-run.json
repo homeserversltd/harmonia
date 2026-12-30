@@ -59,17 +59,6 @@
     "payload_schema": "harmonia.plan_run.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.plan_run.v1 payload."
   },
-  "receipt_writes": [
-    {
-      "path": "<receipt-dir>/run.json",
-      "schema": "harmonia.run.v1",
-      "when": "successful plan receipt construction"
-    },
-    {
-      "path": "<receipt-dir>/module-seat-shed.json",
-      "when": "legacy module-seat observation produces shed evidence"
-    }
-  ],
   "six_lines": {
     "declared": "Tier 2 observe-only plan of a profile's module projection; no module band is applied.",
     "admitted": "Requires a profile-index path; --receipt-dir and --require-categories are optional. Unknown trailing tokens are not rejected by this handler.",
@@ -77,12 +66,6 @@
     "done": "Prints harmonia.plan_run.v1 with mutation=false and writes harmonia.run.v1 observation data to run.json; legacy-shed evidence may also be recorded.",
     "received": "Emits a harmonia.receipt.v1 wrapper; receipt files are written below the selected directory (default target/harmonia-receipts).",
     "home": "Module root is <profile-index-parent>/modules; default receipt root is target/harmonia-receipts."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs",
-      "src/receipts.rs:799-929"
-    ]
   },
   "command": "plan-run"
 }

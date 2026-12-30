@@ -46,7 +46,6 @@
     "payload_schema": "harmonia.profile.inspect.v1",
     "stdout_format": "A harmonia.receipt.v1 JSON wrapper around the harmonia.profile.inspect.v1 payload."
   },
-  "receipt_writes": [],
   "six_lines": {
     "declared": "Tier 2 read-only projection of one profile and its resolvable module membership.",
     "admitted": "Requires a profile-index path at argv position 2; trailing tokens are not consumed or rejected.",
@@ -54,11 +53,6 @@
     "done": "Prints schema=harmonia.profile.inspect.v1 and the resolved profile/module observations; unresolved modules return an error.",
     "received": "Emits a harmonia.receipt.v1 wrapper; no persistent receipt is written.",
     "home": "The module root is derived as <profile-index-parent>/modules; source and policy defaults are resolved by the projection helpers."
-  },
-  "source": {
-    "references": [
-      "src/lib.rs"
-    ]
   },
   "command": "inspect-profile"
 }

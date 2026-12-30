@@ -53,11 +53,17 @@ fn fresh_intent() -> String {
 }
 
 pub(crate) fn build_cli_envelope(command: &str, target: Value, flags: Value) -> Value {
-    json!({
+    let mut envelope = json!({
         "schema": "harmonia.command.v1", "intent_id": fresh_intent(),
         "transition": command, "version": "1.0.0", "timestamp": timestamp(),
-        "target": target, "flags": flags,
-    })
+    });
+    if !target.is_null() && !target.as_object().is_some_and(|m| m.is_empty()) {
+        envelope["target"] = target;
+    }
+    if !flags.is_null() && !flags.as_object().is_some_and(|m| m.is_empty()) {
+        envelope["flags"] = flags;
+    }
+    envelope
 }
 
 fn read_envelope(arg: &str) -> Result<(Value, Option<String>), String> {

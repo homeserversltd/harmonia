@@ -475,7 +475,7 @@ pub(crate) fn rolling_update_run(
         carrier.borrow_mut().terminal_deed_emitted = false;
         carrier.borrow_mut().terminal_failures.clear();
         let preflight = crate::bands::renew_self::run(
-            module_root,
+            Some(module_root),
             &effective_receipt_dir,
             apply,
             mode.invocation(),
