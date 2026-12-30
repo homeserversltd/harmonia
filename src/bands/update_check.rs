@@ -39,17 +39,45 @@ fn checked_at() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-fn interactables() -> Result<Option<Value>, String> {
+const LATEST_RECEIPTS: &str = "/var/lib/harmonia/receipts/update-latest";
+
+struct LedgerObservation {
+    summary: Value,
+    active_config_count: usize,
+    active_config_targets: BTreeSet<PathBuf>,
+}
+
+fn interactables() -> Result<Option<LedgerObservation>, String> {
     let Some(connection) = crate::ledger::reader()? else { return Ok(None); };
     let feed = crate::ledger::load_proposals_on(&connection)?;
+    let active_config = feed.interactables.iter()
+        .filter(|item| !item.silenced && item.id.starts_with("config-proposal-"));
+    let active_config_count = active_config.clone().count();
+    let active_config_targets = active_config.filter_map(|item| item.target_path.clone()).collect();
     let items: Vec<_> = feed.interactables.into_iter().filter(|item| item.kind != "engine-replacement").collect();
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     for item in &items { *kinds.entry(item.kind.clone()).or_default() += 1; }
-    Ok(Some(json!({"total":items.len(),"silenced":items.iter().filter(|item| item.silenced).count(),"by_kind":kinds})))
+    Ok(Some(LedgerObservation {
+        summary: json!({"total":items.len(),"silenced":items.iter().filter(|item| item.silenced).count(),"by_kind":kinds}),
+        active_config_count,
+        active_config_targets,
+    }))
+}
+
+fn converge_failures(module_id: &str) -> usize {
+    let dir = Path::new(LATEST_RECEIPTS).join("modules").join(module_id);
+    std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| crate::atoms::ask::read_regular_nofollow_optional(&path).ok().flatten())
+        .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|receipt| receipt["schema"] == "harmonia.files.converge.v1" && receipt["ok"].as_bool() == Some(false))
+        .count()
 }
 
 fn last_run() -> Option<Value> {
-    let bytes = std::fs::read("/var/lib/harmonia/receipts/update-latest/run.json").ok()?;
+    let bytes = std::fs::read(Path::new(LATEST_RECEIPTS).join("run.json")).ok()?;
     let run: Value = serde_json::from_slice(&bytes).ok()?;
     let finished_at = run.pointer("/final_receipt/stamps")
         .and_then(Value::as_array)
@@ -72,6 +100,7 @@ pub(crate) fn observe_value() -> Result<Value, String> {
     let mut errors = Vec::new();
     let mut pending_steps = BTreeSet::new();
     let mut config_proposals = BTreeSet::new();
+    let mut non_optional_converge_failures = 0;
     let mut package_updates = Vec::new();
     let mut releases_newer = Vec::new();
     let mut cached_roots = Vec::new();
@@ -86,6 +115,9 @@ pub(crate) fn observe_value() -> Result<Value, String> {
     for (module_id, projected) in &projection.modules {
         modules.entry(module_id.clone()).or_default();
         let LoadedModule::Ladder(manifest) = &projected.loaded;
+        if !manifest.optional {
+            non_optional_converge_failures += converge_failures(module_id);
+        }
         for step in &projected.steps {
             modules.get_mut(module_id).unwrap().steps.insert(step.step_id.clone());
             let mut step_proposals = BTreeSet::new();
@@ -201,17 +233,23 @@ pub(crate) fn observe_value() -> Result<Value, String> {
         json!({"id":id,"state":state,"steps":item.steps,"signal":item.signal})
     }).collect();
     let count = |state: &str| list.iter().filter(|row| row["state"] == state).count();
-    let (interactables, ledger_signal) = match interactables() {
-        Ok(Some(value)) => (Some(value), None),
-        Ok(None) => (None, Some("update-check-ledger-unavailable")),
-        Err(_) => (None, Some("update-check-ledger-unobserved")),
+    let (interactables, persisted_config_proposals, ledger_signal) = match interactables() {
+        Ok(Some(ledger)) => {
+            // Count persisted rows by ID and do not count the same target again
+            // as fresh drift. Keep observed targets not yet in the active ledger.
+            config_proposals.retain(|path| !ledger.active_config_targets.contains(path));
+            (Some(ledger.summary), ledger.active_config_count, None)
+        }
+        Ok(None) => (None, 0, Some("update-check-ledger-unavailable")),
+        Err(_) => (None, 0, Some("update-check-ledger-unobserved")),
     };
     let signal = errors.first().and_then(|e| e["signal"].as_str()).or(ledger_signal).unwrap_or("none");
-    Ok(json!({"schema":"harmonia.update.check.v1","ok":true,"pending":!pending_steps.is_empty(),"first_missing_signal":signal,"checked_at":checked_at(),
+    let pending = !pending_steps.is_empty() || persisted_config_proposals > 0 || non_optional_converge_failures > 0;
+    Ok(json!({"schema":"harmonia.update.check.v1","ok":true,"pending":pending,"first_missing_signal":signal,"checked_at":checked_at(),
         "wearing":{"profile":profile.id,"harmonia_sha":option_env!("HARMONIA_BUILD_SHA"),"caduceus_sha":null,"set_digest":null},
         "modules":{"total":list.len(),"current":count("current"),"pending":count("pending"),"config":count("config"),"unobserved":count("unobserved"),"list":list},
         "software":{"pending_steps":pending_steps.len(),"packages_upgradable":packages.len(),"releases_newer":releases_newer,"kernel_purge_plan":kernel_plan},
-        "config":{"proposals":config_proposals.len()},"interactables":interactables,"interactables_signal":ledger_signal,"last_run":last_run(),"unobserved_steps":errors,
+        "config":{"proposals":config_proposals.len() + persisted_config_proposals,"converge_failures":non_optional_converge_failures},"interactables":interactables,"interactables_signal":ledger_signal,"last_run":last_run(),"unobserved_steps":errors,
         "index_refresh":index_refresh,"freshness":freshness,"cached_index_roots_consulted":cached_roots,
         "coverage":"readable file steps observed; package lists refreshed first; our releases and source checkouts compared against the house; unsupported or unreadable steps marked unobserved"}))
 }

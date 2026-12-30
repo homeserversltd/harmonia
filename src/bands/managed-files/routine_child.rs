@@ -170,6 +170,7 @@ pub(crate) fn execute_routine_child(
                         None,
                         invocation,
                         crate::bands::managed_files::interactable_policy(manifest),
+                        None,
                     )?;
                 let config_state = proposal.config_state;
                 let exempt = config_state

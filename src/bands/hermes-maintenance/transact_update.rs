@@ -7,6 +7,141 @@ use super::observe_native::{
 };
 use super::source_catalog;
 
+const GATEWAY_UNIT: &str = "hermes-gateway.service";
+
+struct GatewayUnitSnapshot {
+    bytes: Vec<u8>,
+    mode: u32,
+    gid: u32,
+}
+
+fn fd_child(directory: &File, name: &OsStr) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name)
+}
+
+fn gateway_unit_parent(owner: &OwnerContext) -> std::io::Result<Option<File>> {
+    use std::path::Component;
+    let path = owner.home.join(".config/systemd/user");
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(std::io::Error::other("gateway-unit-parent-not-absolute"));
+    }
+    let mut directory = File::open("/")?;
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(std::io::Error::other("gateway-unit-parent-invalid-component"));
+        };
+        directory = match crate::atoms::ask::open_read_only_with_flags(
+            &fd_child(&directory, name),
+            libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        ) {
+            Ok(next) => next,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(Some(directory))
+}
+
+fn gateway_unit_bytes(path: &Path, observed: &fs::Metadata) -> std::io::Result<Vec<u8>> {
+    let file = crate::atoms::ask::open_read_only_with_flags(
+        path, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+    )?;
+    let identity = |m: &fs::Metadata| (m.dev(), m.ino(), m.uid(), m.gid(), m.mode(), m.ctime(), m.ctime_nsec());
+    if identity(&file.metadata()?) != identity(observed) {
+        return Err(std::io::Error::other("gateway-unit-changed-before-read"));
+    }
+    let mut bytes = Vec::new();
+    file.take(LAUNCHER_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LAUNCHER_MAX_BYTES || identity(&fs::symlink_metadata(path)?) != identity(observed) {
+        return Err(std::io::Error::other("gateway-unit-oversized-or-changed-during-read"));
+    }
+    Ok(bytes)
+}
+
+fn snapshot_gateway_unit(owner: &OwnerContext) -> std::io::Result<Option<GatewayUnitSnapshot>> {
+    let Some(directory) = gateway_unit_parent(owner)? else { return Ok(None); };
+    let path = fd_child(&directory, OsStr::new(GATEWAY_UNIT));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() && metadata.uid() == owner.uid => metadata,
+        Ok(_) => return Err(std::io::Error::other("gateway-unit-not-owner-controlled-regular-file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(Some(GatewayUnitSnapshot {
+        bytes: gateway_unit_bytes(&path, &metadata)?,
+        mode: metadata.mode() & 0o7777,
+        gid: metadata.gid(),
+    }))
+}
+
+fn restore_gateway_unit(
+    owner: &OwnerContext,
+    snapshot: &GatewayUnitSnapshot,
+) -> std::io::Result<()> {
+    let directory = gateway_unit_parent(owner)?
+        .ok_or_else(|| std::io::Error::other("gateway-unit-parent-disappeared"))?;
+    let name = OsStr::new(GATEWAY_UNIT);
+    let path = fd_child(&directory, name);
+    let matches_snapshot = |metadata: &fs::Metadata, gid| {
+        metadata.is_file() && metadata.uid() == owner.uid && metadata.gid() == gid
+            && metadata.mode() & 0o7777 == snapshot.mode
+            && metadata.len() == snapshot.bytes.len() as u64
+    };
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if matches_snapshot(&metadata, snapshot.gid) => {
+            if gateway_unit_bytes(&path, &metadata)? == snapshot.bytes {
+                return Ok(());
+            }
+        }
+        Ok(_) => {} // Replace the directory entry, never follow it.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let temporary = unique_name(".hermes-gateway-restore");
+    let temporary = OsStr::new(&temporary);
+    let file = attest::engine_at_create_new(&directory, temporary, 0o600, None)?;
+    let temporary_path = fd_child(&directory, temporary);
+    let named_temporary = owner.home.join(".config/systemd/user").join(temporary);
+    let result = (|| {
+        attest::engine_fd_write(&file, &snapshot.bytes, None)?;
+        let metadata = file.metadata()?;
+        if (metadata.uid(), metadata.gid()) != (owner.uid, owner.gid) {
+            attest::engine_fd_owner(&file, owner.uid, owner.gid, None)?;
+        }
+        attest::engine_fd_mode(&file, snapshot.mode, None)?;
+        file.sync_all()?;
+        let named_parent = gateway_unit_parent(owner)?
+            .ok_or_else(|| std::io::Error::other("gateway-unit-parent-disappeared"))?;
+        let pinned = directory.metadata()?;
+        let named = named_parent.metadata()?;
+        if (pinned.dev(), pinned.ino()) != (named.dev(), named.ino()) {
+            return Err(std::io::Error::other("gateway-unit-parent-changed-before-restore"));
+        }
+        crate::atoms::ask::check_at_identity(&directory, temporary, &file, &named_temporary)?;
+        attest::engine_at_rename(&directory, temporary, &directory, name, None, None)?;
+        directory.sync_all()?;
+        let named_parent = gateway_unit_parent(owner)?
+            .ok_or_else(|| std::io::Error::other("gateway-unit-parent-disappeared"))?;
+        let named_path = fd_child(&named_parent, name);
+        let restored = fs::symlink_metadata(&named_path)?;
+        if !matches_snapshot(&restored, owner.gid) || gateway_unit_bytes(&named_path, &restored)? != snapshot.bytes {
+            return Err(std::io::Error::other("gateway-unit-restore-readback-mismatch"));
+        }
+        Ok(())
+    })();
+    if let Err(cause) = result {
+        if fs::symlink_metadata(&temporary_path).ok().zip(file.metadata().ok())
+            .is_some_and(|(named, held)| (named.dev(), named.ino()) == (held.dev(), held.ino()))
+        {
+            attest::engine_at_unlink(&directory, temporary, false, None)
+                .map_err(|error| std::io::Error::other(format!("{cause}; gateway-unit-temp-cleanup-failed: {error}")))?;
+        }
+        return Err(cause);
+    }
+    Ok(())
+}
+
 
 pub(super) struct CapturedOutput {
     pub(super) status: CapturedStatus,
@@ -376,6 +511,9 @@ pub(super) fn apply(owner: &OwnerContext,
         &owner,
         &launcher_bytes,
     )?;
+    let gateway_unit = snapshot_gateway_unit(owner).map_err(|error| {
+        format!("failed-stage=gateway-unit-snapshot predecessor=preserved: {error}")
+    })?;
     let snapshot = RollbackSnapshot {
         source_root: observed.source_root.clone(),
         launcher: observed.launcher.clone(),
@@ -531,6 +669,12 @@ pub(super) fn apply(owner: &OwnerContext,
             updater_env,
             UPDATER_TIMEOUT_SECS,
         );
+        // The updater can change the unit even when it exits unsuccessfully.
+        // Restore before interpreting its result or letting the ladder reload systemd.
+        if let Some(snapshot) = gateway_unit.as_ref() {
+            restore_gateway_unit(owner, snapshot)
+                .map_err(|error| stage.failed(format!("gateway-unit-restore-failed: {error}")))?;
+        }
         match result {
             Ok(output) => {
                 movement.updater_exit_code = output.status.code();

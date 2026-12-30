@@ -490,7 +490,7 @@ pub(crate) fn compile_fragments_step(
     if config_target {
         let target_exists_before = target_exists_before
             .ok_or("compile-fragments-config-target-observation-missing")?;
-        let (owner, group) = if target_exists_before {
+        let (owner, group) = if target_exists_before || manifest.optional {
             (None, None)
         } else {
             let parent = target
@@ -545,6 +545,7 @@ pub(crate) fn compile_fragments_step(
             None,
             None,
             interactable_policy(manifest),
+            Some(manifest.optional),
         )?;
         let recognitions =
             crate::bands::config_propose::refresh_interactables_for_compiled_convergence_at_step(
@@ -564,7 +565,9 @@ pub(crate) fn compile_fragments_step(
         } else {
             false
         };
-        let config_state = if outcome.config_state
+        let config_state = if manifest.optional && !target_exists_before && !target_exists_after && outcome.ok {
+            "optional-target-absent"
+        } else if outcome.config_state
             == Some(crate::atoms::files::ConfigConvergenceState::InteractableExempt)
         {
             "interactable-exempt"

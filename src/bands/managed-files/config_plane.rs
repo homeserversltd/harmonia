@@ -331,8 +331,9 @@ pub(crate) fn managed_files_step_with_authorization(
             None,
             invocation,
             interactable_policy(manifest),
+            Some(manifest.optional),
         )?;
-        let target_exists_before = target.exists();
+        let target_exists_before = observed.entries.iter().any(|entry| entry.target_exists_before);
         let missing_signal = format!("managed-file-target-absent:{}", target.display());
         let recognitions = crate::bands::config_propose::refresh_interactables_for_convergence_at_step(
             manifest, &request, &observed, &step.step_id,
@@ -351,7 +352,8 @@ pub(crate) fn managed_files_step_with_authorization(
         } else {
             false
         };
-        let file_ok = observed.ok && (target_exists_after || absent_offer_persisted);
+        let optional_absent = manifest.optional && !target_exists_before && !target_exists_after;
+        let file_ok = observed.ok && (target_exists_after || optional_absent || absent_offer_persisted);
         result.ok &= file_ok;
         if !file_ok {
             first_missing_signal.get_or_insert(missing_signal.clone());
@@ -399,6 +401,8 @@ pub(crate) fn managed_files_step_with_authorization(
                 file_changed,
                 observed.ownership_changed,
             )
+        } else if optional_absent && file_ok {
+            "managed-file-optional-target-absent".into()
         } else if !target_exists_after {
             missing_signal.clone()
         } else {

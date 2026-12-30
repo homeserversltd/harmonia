@@ -1150,7 +1150,10 @@ pub(crate) fn converge_declared_sudoers_fragments_authorized_at_with_validator(
 }
 
 enum ConvergencePolicy {
-    Interactable(crate::atoms::files::InteractablePolicy),
+    Interactable {
+        policy: crate::atoms::files::InteractablePolicy,
+        ladder_optional: Option<bool>,
+    },
     EstateOwnedDeclaredSudoers(PathBuf),
 }
 
@@ -1160,13 +1163,14 @@ pub(crate) fn converge_files_authorized_with_interactable_policy(
     authorization: Option<&crate::SoftwareApplyAuthorization>,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
     interactable_policy: crate::atoms::files::InteractablePolicy,
+    ladder_optional: Option<bool>,
 ) -> Result<FileConvergenceOutcome, String> {
     converge_files_authorized_with_policy(
         request,
         receipt_dir,
         authorization,
         invocation,
-        ConvergencePolicy::Interactable(interactable_policy),
+        ConvergencePolicy::Interactable { policy: interactable_policy, ladder_optional },
         None,
     )
 }
@@ -1189,7 +1193,7 @@ fn converge_files_authorized_with_policy(
         .iter()
         .any(|class| matches!(class, TargetClass::Config));
     let config_state = match &policy {
-        ConvergencePolicy::Interactable(interactable_policy) if has_config => {
+        ConvergencePolicy::Interactable { policy: interactable_policy, .. } if has_config => {
             Some(match interactable_policy {
                 crate::atoms::files::InteractablePolicy::Default => {
                     crate::atoms::files::ConfigConvergenceState::ProposalEligible
@@ -1206,7 +1210,7 @@ fn converge_files_authorized_with_policy(
             // This variant is constructed only after the dedicated sudoers
             // contract gate has matched the exact target and metadata shape.
             ConvergencePolicy::EstateOwnedDeclaredSudoers(_) => true,
-            ConvergencePolicy::Interactable(_) => classes
+            ConvergencePolicy::Interactable { .. } => classes
                 .iter()
                 .all(|class| matches!(class, TargetClass::Software)),
         };
@@ -1238,13 +1242,21 @@ fn converge_files_authorized_with_policy(
     let mut typed_receipts = Vec::new();
     let mut written = 0usize;
     let mut backed_up = 0usize;
+    let ladder_optional = match &policy {
+        ConvergencePolicy::Interactable { ladder_optional, .. } => *ladder_optional,
+        _ => None,
+    };
 
     for (spec, class) in request.files.iter().zip(&classes) {
         let source = request.source_root.join(&spec.relative_path);
         let target = request.target_root.join(&spec.relative_path);
         let relative_path = spec.relative_path.to_string_lossy().to_string();
         let source_exists = source.is_file();
-        let target_exists_before = fs::symlink_metadata(&target).is_ok();
+        let target_exists_before = match fs::symlink_metadata(&target) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound || ladder_optional.is_none() => false,
+            Err(error) => return Err(format!("files-target-observe-failed {}: {error}", target.display())),
+        };
         if !source_exists {
             missing.push(relative_path.clone());
             entries.push(FileConvergenceEntry {
@@ -1278,16 +1290,21 @@ fn converge_files_authorized_with_policy(
         let absent_config_proposal = matches!(class, TargetClass::Config)
             && matches!(
                 &policy,
-                ConvergencePolicy::Interactable(
-                    crate::atoms::files::InteractablePolicy::Default
-                )
+                ConvergencePolicy::Interactable {
+                    policy: crate::atoms::files::InteractablePolicy::Default,
+                    ladder_optional: None,
+                }
             );
         if !target_exists_before
             && !matches!(&policy, ConvergencePolicy::EstateOwnedDeclaredSudoers(_))
             && !absent_config_proposal
         {
-            missing.push(target.display().to_string());
-            let file_diff = unified_file_diff(&source, &target)?;
+            let file_diff = if ladder_optional == Some(true) {
+                UnifiedFileDiff::default()
+            } else {
+                missing.push(target.display().to_string());
+                unified_file_diff(&source, &target)?
+            };
             if let Some(diff) = file_diff.text.as_deref() {
                 write_unified_diff_receipt(
                     receipt_dir,

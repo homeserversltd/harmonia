@@ -498,6 +498,7 @@ pub(crate) fn files_converge_step(
                 software_authorization,
                 invocation,
                 interactable_policy(manifest),
+                None,
             )
         })
         .transpose()?
@@ -526,6 +527,7 @@ pub(crate) fn files_converge_step(
                 None,
                 None,
                 interactable_policy(manifest),
+                Some(manifest.optional),
             )
         })
         .transpose()?;
