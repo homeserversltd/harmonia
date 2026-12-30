@@ -35,6 +35,9 @@ alias logs.boot='sudo journalctl -b | $PAGER'
 if [[ -x "$(command -v bat)" ]]; then
 	alias bat='bat --paging=never --style=header,grid'
 	alias cat='bat'
+elif [[ -x "$(command -v batcat)" ]]; then
+	alias bat='batcat --paging=never --style=header,grid'
+	alias cat='bat'
 fi
 
 if command -v eza >/dev/null 2>&1; then
