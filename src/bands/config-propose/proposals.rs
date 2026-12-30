@@ -1005,7 +1005,7 @@ fn refresh_interactables_at_path_with_policy_and_step(
             reference_sha: Some(reference_sha.clone()),
             recognition_score: Some(score),
             diff: proposal_diff_text,
-            script: format!("harmonia interactable run {} owner", interactable_id),
+            script: format!("harmonia interactable run {interactable_id}"),
             show_only_if: "config_state=interactable".into(),
             completion_check: format!("sha256:{reference_sha}"),
             evidence: serde_json::Value::Null,

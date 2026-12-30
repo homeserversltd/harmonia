@@ -421,7 +421,8 @@ pub(crate) fn propose(
             source_sha: None, target_sha: None, commits_behind: None, live_sha: None,
             reference_sha: Some(source_sha), recognition_score: None,
             diff: Some(json!({"key":key,"change_proposed":true}).to_string()),
-            script: String::new(), show_only_if: String::new(), completion_check: String::new(),
+            script: format!("harmonia interactable run {id}"),
+            show_only_if: String::new(), completion_check: String::new(),
             evidence: Value::Null, extra,
         };
         let stored = persist_feed_with_config(

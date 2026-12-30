@@ -172,7 +172,7 @@ fn refresh_command_proposal(
         reference_sha: Some(manifest_sha),
         recognition_score: None,
         diff: None,
-        script: format!("harmonia interactable accept {id}"),
+        script: format!("harmonia interactable run {id}"),
         show_only_if: "command_state=drift".to_string(),
         completion_check: format!("sha256:{desired_sha}"),
         evidence: Value::Null,

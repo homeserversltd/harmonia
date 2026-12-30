@@ -14,10 +14,6 @@ pub(crate) struct Policy {
     pub(crate) toolchain_home: &'static str,
     pub(crate) toolchain_lane: &'static str,
     pub(crate) toolchain_plan: &'static str,
-    pub(crate) first_package_lane: &'static str,
-    pub(crate) first_package_plan: &'static str,
-    pub(crate) second_package_lane: &'static str,
-    pub(crate) second_package_plan: &'static str,
     pub(crate) peer_id_prefix: &'static str,
     pub(crate) trust_kind: &'static str,
     pub(crate) seat_unavailable: &'static str,
@@ -343,9 +339,8 @@ pub(crate) fn reconcile(
         (flag_watermark, installed_version)
     {
         if let Some(installed_parsed) = crate::interactables::parse_toolchain_version(&installed_version) {
-            if installed_parsed < watermark && lane != "none" {
+            if installed_parsed < watermark && lane == p.toolchain_lane {
                 let id = "toolchain-ratchet".to_string();
-                let plan = if lane == p.toolchain_lane { p.toolchain_plan } else if lane == p.first_package_lane { p.first_package_plan } else if lane == p.second_package_lane { p.second_package_plan } else { "package-authority-evidence" };
                 let witness = serde_json::json!({
                     "component": component,
                     "source_sha": source_sha,
@@ -353,11 +348,7 @@ pub(crate) fn reconcile(
                 });
                 feed.interactables.push(Interactable {
                     id: id.clone(),
-                    module_id: if lane == p.toolchain_lane {
-                        p.toolchain_module.to_string()
-                    } else {
-                        module.to_string()
-                    },
+                    module_id: p.toolchain_module.to_string(),
                     name: p.toolchain_name.into(),
                     description: (p.toolchain_description)(&installed_version, &watermark_version, &component, &source_sha),
                     kind: "toolchain-ratchet".into(),
@@ -376,7 +367,7 @@ pub(crate) fn reconcile(
                         "watermark": watermark_version,
                         "witness": witness,
                         "lane": lane,
-                        "plan": plan,
+                        "plan": p.toolchain_plan,
                     }),
                     extra: unknown.get(&id).cloned().unwrap_or_default(),
                 });
