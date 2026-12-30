@@ -207,6 +207,23 @@ pub fn invoke_with_exit_code(mut args: Vec<String>) -> i32 {
     }
 }
 
+/// Called by the process entrypoint after it consumes the systemd marker.
+#[doc(hidden)]
+pub fn scheduled_update_via_staff(args: &[String]) -> Option<i32> {
+    use bands::renew_self::schedule::{service_update_route, ServiceUpdateRoute, SERVICE_UPDATE_ARGS};
+    if args != SERVICE_UPDATE_ARGS {
+        return None;
+    }
+    match service_update_route() {
+        Ok(ServiceUpdateRoute::StaffAccepted) => Some(0),
+        Ok(ServiceUpdateRoute::DirectApply) => None,
+        Err(error) => {
+            eprintln!("harmonia.service: {error}; no direct fallback");
+            Some(1)
+        }
+    }
+}
+
 pub fn invoke(mut args: Vec<String>) -> Result<(), String> {
     let _debug = take_debug_flag(&mut args);
     if let Some(code) = command_envelope::invoke(&args) {

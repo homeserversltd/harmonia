@@ -5,9 +5,12 @@ use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
 use std::cell::Cell;
 use std::env;
 use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const SYSTEMD_ROOT: &str = "/etc/systemd/system";
 const SERVICE_NAME: &str = "harmonia.service";
@@ -19,11 +22,145 @@ Documentation=file:/var/lib/harmonia/receipts/update-latest/run.json
 
 [Service]
 Type=oneshot
-ExecStart=/bin/sh -c '/usr/bin/curl -fsS --max-time 10 --unix-socket /run/caduceus/staff.sock -X POST http://localhost/api/v1/appliance/harmonia-update-engine/converge-this-appliance-to-the-latest-harmonia-sources-now >/dev/null 2>&1 || exec /usr/local/bin/harmonia update --apply --receipt-dir /var/lib/harmonia/receipts/update-latest'
+Environment=HARMONIA_UPDATE_VIA_STAFF_SOCKET=1
+ExecStart=/usr/local/bin/harmonia update --apply --receipt-dir /var/lib/harmonia/receipts/update-latest
 Nice=10
 IOSchedulingClass=idle
 ";
 const TIMER_TEMPLATE: &str = "[Unit]\nDescription=Run Harmonia selected-profile convergence on schedule\n\n[Timer]\nOnBootSec=2min\nOnCalendar={calendar}\nAccuracySec=30s\nPersistent=true\nUnit=harmonia.service\n\n[Install]\nWantedBy=timers.target\n";
+
+pub(crate) const SERVICE_UPDATE_ARGS: [&str; 4] = [
+    "update", "--apply", "--receipt-dir", "/var/lib/harmonia/receipts/update-latest",
+];
+const STAFF_UPDATE_REQUEST: &[u8] = concat!(
+    "POST /api/v1/appliance/harmonia-update-engine/converge-this-appliance-to-the-latest-harmonia-sources-now HTTP/1.1\r\n",
+    "Host: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+).as_bytes();
+
+#[derive(Clone, Copy)]
+pub(crate) enum ServiceUpdateRoute {
+    StaffAccepted,
+    DirectApply,
+}
+
+pub(crate) fn service_update_route() -> Result<ServiceUpdateRoute, String> {
+    let path = crate::atoms::ask::caduceus_door::staff_socket_path();
+    let diagnostic = |stage, error: &io::Error| format!("{stage} {}: {error}", path.display());
+    let pinned = match fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+            eprintln!("harmonia.service break-glass: {}; entering direct update --apply", diagnostic("socket absent", &error));
+            return Ok(ServiceUpdateRoute::DirectApply);
+        }
+        Err(error) => return Err(diagnostic("socket lookup failed", &error)),
+    };
+    // O_PATH|O_NOFOLLOW can open the symlink itself. The fd type check
+    // rejects it (and all other non-sockets) without following it.
+    let metadata = pinned.metadata().map_err(|error| diagnostic("socket fstat failed", &error))?;
+    if !metadata.file_type().is_socket() {
+        return Err(format!("wrong socket path type (expected a Unix socket) {}", path.display()));
+    }
+
+    let client = open_staff_stream().map_err(|error| diagnostic("client socket creation failed", &error))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stream = match connect_pinned_socket(client, &pinned) {
+        Ok(stream) => stream,
+        Err(error) if error.raw_os_error() == Some(libc::ECONNREFUSED) => {
+            eprintln!("harmonia.service break-glass: {}; entering direct update --apply", diagnostic("verified socket refused connection", &error));
+            return Ok(ServiceUpdateRoute::DirectApply);
+        }
+        Err(error) => return Err(diagnostic("socket connect failed", &error)),
+    };
+    stream.set_nonblocking(false).map_err(|error| diagnostic("socket setup failed", &error))?;
+
+    let status = post_service_update(&mut stream, deadline).map_err(|error| {
+        if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+            diagnostic("staff update request timed out", &error)
+        } else {
+            diagnostic("staff update exchange failed", &error)
+        }
+    })?;
+    if !(200..300).contains(&status) {
+        return Err(format!("staff update returned HTTP {status}"));
+    }
+    Ok(ServiceUpdateRoute::StaffAccepted)
+}
+
+fn open_staff_stream() -> io::Result<OwnedFd> {
+    // SAFETY: scalar arguments; a successful call returns a fresh fd.
+    let raw = unsafe {
+        libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0)
+    };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: raw is owned here after the successful socket call.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+fn connect_pinned_socket(fd: OwnedFd, pinned: &fs::File) -> io::Result<UnixStream> {
+    // Resolve through the held fd, not through the replaceable staff path.
+    let path = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+    // SAFETY: sockaddr_un is plain data; the zeroed tail terminates the path.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, byte) in addr.sun_path.iter_mut().zip(path.bytes()) {
+        *dst = byte as libc::c_char;
+    }
+    // A proc fd path with a decimal i32 fd always fits in sun_path.
+    let len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len() + 1) as libc::socklen_t;
+    // SAFETY: addr is live for len initialized bytes and both fds remain held.
+    // Nonblocking connect fails closed if the listening queue is full.
+    if unsafe { libc::connect(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(UnixStream::from(fd))
+}
+
+fn staff_time_left(deadline: Instant) -> io::Result<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+        .ok_or_else(|| io::Error::new(ErrorKind::TimedOut, "10s deadline elapsed"))
+}
+
+fn post_service_update(stream: &mut UnixStream, deadline: Instant) -> io::Result<u16> {
+    let mut request = STAFF_UPDATE_REQUEST;
+    while !request.is_empty() {
+        stream.set_write_timeout(Some(staff_time_left(deadline)?))?;
+        let sent = stream.write(request)?;
+        if sent == 0 {
+            return Err(io::Error::new(ErrorKind::WriteZero, "could not send staff update request"));
+        }
+        request = &request[sent..];
+    }
+    // Bound the status line and charge partial reads to the same 10s deadline.
+    let mut status = Vec::new();
+    for _ in 0..1024 {
+        stream.set_read_timeout(Some(staff_time_left(deadline)?))?;
+        let mut byte = [0];
+        stream.read_exact(&mut byte)?;
+        status.push(byte[0]);
+        if byte[0] == b'\n' {
+            return parse_staff_status(&status);
+        }
+    }
+    Err(io::Error::new(ErrorKind::InvalidData, "HTTP status line too long"))
+}
+
+fn parse_staff_status(line: &[u8]) -> io::Result<u16> {
+    let invalid = || io::Error::new(ErrorKind::InvalidData, "malformed HTTP status line");
+    let status = line.strip_suffix(b"\r\n").ok_or_else(invalid)?;
+    let status = status.strip_prefix(b"HTTP/1.1 ").or_else(|| status.strip_prefix(b"HTTP/1.0 "))
+        .ok_or_else(invalid)?;
+    let [a @ b'0'..=b'9', b @ b'0'..=b'9', c @ b'0'..=b'9', b' ', reason @ ..] = status else {
+        return Err(invalid());
+    };
+    if reason.iter().any(|&byte| (byte < b' ' && byte != b'\t') || byte == 0x7f) {
+        return Err(invalid());
+    }
+    Ok(u16::from(a - b'0') * 100 + u16::from(b - b'0') * 10 + u16::from(c - b'0'))
+}
 
 
 fn timer_file_path() -> PathBuf {
