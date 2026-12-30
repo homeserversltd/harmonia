@@ -687,10 +687,7 @@ pub(super) fn probe_engine_release_candidates(
     );
     let stamp = crate::atoms::ask::collective_stamp::current();
     let stamp_target = stamp.target(component).map(str::to_owned);
-    if stamp.member_mode(component) == "safe"
-        && stamp_target.is_none()
-        && pinned_release_sha.is_none()
-    {
+    if stamp.member_mode(component) == "safe" && stamp_target.is_none() {
         let signal = crate::bands::source_authority::safe_member_pin_blocker(&stamp, component);
         return ReleaseCandidateProbe {
             download: None,
@@ -1171,15 +1168,18 @@ pub(crate) fn download_module_release_candidates(
     if let (Some(installed), Some(candidate)) = (installed_digest, source_plan.candidates.first()) {
         if let Ok(source) = engine_release_source_for_candidate(candidate) {
             let stamp = crate::atoms::ask::collective_stamp::current();
-            let pin = stamp.target(component).or(pinned_release_sha);
-            if let Ok(Some(seen)) = crate::atoms::ask::fetch_artifact::observe_module_release_identity(
-                source.provider.name(), component, &source.repository, &source.api_root,
-                asset_name, sidecar_name, profile, pin, release_schema_base,
-            ) {
-                if installed == seen.digest {
-                    return (None, Vec::new(), Some((seen.source_sha, seen.digest)));
+            let stamp_target = stamp.target(component);
+            if stamp.member_mode(component) != "safe" || stamp_target.is_some() {
+                let pin = stamp_target.or(pinned_release_sha);
+                if let Ok(Some(seen)) = crate::atoms::ask::fetch_artifact::observe_module_release_identity(
+                    source.provider.name(), component, &source.repository, &source.api_root,
+                    asset_name, sidecar_name, profile, pin, release_schema_base,
+                ) {
+                    if installed == seen.digest {
+                        return (None, Vec::new(), Some((seen.source_sha, seen.digest)));
+                    }
+                    observation = Some(seen);
                 }
-                observation = Some(seen);
             }
         }
     }

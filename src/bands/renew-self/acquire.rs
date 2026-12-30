@@ -419,13 +419,19 @@ pub(crate) fn run_engine_preflight(
                     if running.as_deref() == Some(installed) {
                         if let Ok(source) = engine_release_source_for_candidate(candidate) {
                             let stamp = crate::atoms::ask::collective_stamp::current();
-                            if let Ok(Some(seen)) =
+                            let pin = stamp.target(&component);
+                            let seen = if stamp.member_mode(&component) != "safe" || pin.is_some() {
                                 crate::atoms::ask::fetch_artifact::observe_module_release_identity(
                                     source.provider.name(), &component, &source.repository,
                                     &source.api_root, "harmonia-x86_64", "harmonia-x86_64.sha256",
-                                    None, stamp.target(&component), None,
+                                    None, pin, None,
                                 )
-                            {
+                                .ok()
+                                .flatten()
+                            } else {
+                                None
+                            };
+                            if let Some(seen) = seen {
                                 let observed_head = seen.source_sha.clone();
                                 let desired = seen.digest.clone();
                                 if desired == installed {

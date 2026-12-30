@@ -213,8 +213,14 @@ impl StampObservation {
 struct CachedSourceObservation {
     stamp: StampObservation,
     own_profile: Option<String>,
-    selected_candidate: Option<FetchedStamp>,
+    verified_candidates: Vec<(bool, FetchedStamp)>,
+    deferred_external: Vec<StampCandidate>,
     fire_seal: OnceLock<FireSealObservation>,
+}
+
+struct StampCandidate {
+    locator: String,
+    key_candidates: Vec<String>,
 }
 
 static OBSERVATION: OnceLock<CachedSourceObservation> = OnceLock::new();
@@ -222,12 +228,14 @@ static OBSERVATION: OnceLock<CachedSourceObservation> = OnceLock::new();
 fn source_observation() -> &'static CachedSourceObservation {
     OBSERVATION.get_or_init(|| {
         let own_profile = crate::device_profile::own_sold_profile();
-        let mut selected_candidate = None;
-        let stamp = observe_uncached(&mut selected_candidate);
+        let mut verified_candidates = Vec::new();
+        let mut deferred_external = Vec::new();
+        let stamp = observe_uncached(&mut verified_candidates, &mut deferred_external);
         CachedSourceObservation {
             stamp,
             own_profile,
-            selected_candidate,
+            verified_candidates,
+            deferred_external,
             fire_seal: OnceLock::new(),
         }
     })
@@ -238,7 +246,7 @@ pub(crate) fn current() -> StampObservation {
     current_with_fire_seal()
 }
 
-/// Resolve the optional fire seal lazily from the selected stamp's source only.
+/// Resolve the sold profile's fire seal independently of collective stamp selection.
 pub(crate) fn current_with_fire_seal() -> StampObservation {
     let cached = source_observation();
     let mut observation = cached.stamp.clone();
@@ -246,21 +254,61 @@ pub(crate) fn current_with_fire_seal() -> StampObservation {
         observation.fire_seal = Some(
             cached
                 .fire_seal
-                .get_or_init(|| match cached.selected_candidate.as_ref() {
-                    Some(candidate) => observe_fire_seal(candidate, profile),
-                    None => unavailable_fire_seal(profile, "wukong-fire-stamp-unavailable", None),
-                })
+                .get_or_init(|| observe_candidate_fire_seals(cached, profile))
                 .clone(),
         );
     }
     observation
 }
 
+fn keep_better_fire_seal(best: &mut Option<FireSealObservation>, seen: FireSealObservation) {
+    fn rank(seal: &FireSealObservation) -> (u8, Option<(i64, i64, &str)>) {
+        if seal.status == "VALID" {
+            (4, seal.issued.as_deref().and_then(super::rfc3339::order_key))
+        } else {
+            (failure_rank(&seal.status), None)
+        }
+    }
+    if best.as_ref().is_none_or(|current| rank(&seen) > rank(current)) {
+        *best = Some(seen);
+    }
+}
+
+fn observe_candidate_fire_seals(
+    cached: &CachedSourceObservation,
+    profile: &str,
+) -> FireSealObservation {
+    let mut best = None;
+    for (_, candidate) in cached.verified_candidates.iter().take_while(|(house, _)| *house) {
+        keep_better_fire_seal(&mut best, observe_fire_seal(candidate, profile));
+    }
+    if let Some(seal) = best.take_if(|seal| seal.status == "VALID") {
+        return seal;
+    }
+
+    // The collective stamp and its receipts are already fixed; only the seal
+    // can benefit from these external reads. Do not retry a visited mirror.
+    for (_, candidate) in cached.verified_candidates.iter().skip_while(|(house, _)| *house) {
+        keep_better_fire_seal(&mut best, observe_fire_seal(candidate, profile));
+    }
+    for candidate in &cached.deferred_external {
+        if let Ok(fetched) =
+            fetch_candidate_stamp(&candidate.locator, &candidate.key_candidates, &mut None)
+        {
+            keep_better_fire_seal(&mut best, observe_fire_seal(&fetched, profile));
+        }
+    }
+    best.unwrap_or_else(|| unavailable_fire_seal(profile, "wukong-fire-stamp-unavailable", None))
+}
+
 pub(crate) fn target_sha(member: &str) -> Option<String> {
     current_with_fire_seal().target(member).map(str::to_owned)
 }
 
-fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObservation {
+fn observe_uncached(
+    verified_candidates: &mut Vec<(bool, FetchedStamp)>,
+    deferred_external: &mut Vec<StampCandidate>,
+) -> StampObservation {
     let config_path = crate::atoms::ask::device_config::appliance_config_path();
     let config_bytes = match std::fs::read(&config_path) {
         Ok(bytes) => bytes,
@@ -343,11 +391,11 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
         list_unreadable,
         ..StampObservation::default()
     };
-    let mut selected: Option<(usize, FetchedStamp)> = None;
+    let mut selected: Option<(usize, usize)> = None;
     let mut best_failure = None;
     let mut record_failure = |index, failure: CandidateFailure| {
         // Priority and ties match the old walk in declaration order.
-        let rank = (candidate_failure_rank(&failure), std::cmp::Reverse(index));
+        let rank = (failure_rank(&failure.verdict), std::cmp::Reverse(index));
         if best_failure.as_ref().is_none_or(|(current, _)| rank > *current) {
             best_failure = Some((rank, failure));
         }
@@ -363,8 +411,21 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
         .collect::<Vec<_>>();
     // Stable within each tier; keep original indices for receipts and failure ties.
     walk.sort_by_key(|&(_, _, house)| !house);
-    for (index, candidate, house) in walk {
+    let mut walk = walk.into_iter();
+    while let Some((index, candidate, house)) = walk.next() {
         if !house && selected.is_some() {
+            deferred_external.extend(
+                std::iter::once(candidate)
+                    .chain(walk.map(|(_, candidate, _)| candidate))
+                    .filter_map(|candidate| {
+                        Some(StampCandidate {
+                            locator: candidate_locator(candidate)?,
+                            key_candidates: stamp_candidate_keys(
+                                candidate, &source_inline_keys, &key_candidates,
+                            ),
+                        })
+                    }),
+            );
             break;
         }
         let locator = candidate_locator(candidate);
@@ -376,26 +437,6 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
             "attempt": {"operation":"inspect-newest-verified-release-stamp"},
             "final_state": {"disposition":"unavailable"},
         });
-        let inline_keys = source_inline_keys.iter().cloned()
-            .chain(candidate
-                .get("key_line")
-                .into_iter()
-                .chain(candidate.get("key_line_candidates"))
-                .flat_map(inline_candidate_strings))
-            .take(MAX_KEY_CANDIDATES)
-            .collect::<Vec<_>>();
-        let configured_key_candidates = if inline_keys.is_empty() {
-            candidate
-                .get("key_line")
-                .into_iter()
-                .chain(candidate.get("key_line_candidates"))
-                .flat_map(candidate_strings)
-                .chain(key_candidates.iter().cloned())
-                .take(MAX_KEY_CANDIDATES)
-                .collect::<Vec<_>>()
-        } else {
-            inline_keys
-        };
         let Some(locator) = locator else {
             let failure = CandidateFailure {
                 verdict: "UNKNOWN".into(),
@@ -413,6 +454,7 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
             continue;
         };
 
+        let configured_key_candidates = stamp_candidate_keys(candidate, &source_inline_keys, &key_candidates);
         let mut release_pages_read = None;
         match fetch_candidate_stamp(&locator, &configured_key_candidates, &mut release_pages_read) {
             Ok(fetched) => {
@@ -429,10 +471,12 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
                 // A legacy verified line with an unparseable time remains a floor,
                 // not a reason to prefer it over a dated line or to go outside.
                 if selected.as_ref().is_none_or(|(_, current)| {
-                    super::rfc3339::order_key(&parsed.issued) > super::rfc3339::order_key(&current.parsed.issued)
+                    super::rfc3339::order_key(&parsed.issued)
+                        > super::rfc3339::order_key(&verified_candidates[*current].1.parsed.issued)
                 }) {
-                    selected = Some((index, fetched));
+                    selected = Some((index, verified_candidates.len()));
                 }
+                verified_candidates.push((house, fetched));
             }
             Err(failure) => {
                 let disposition = failure.verdict.to_ascii_lowercase();
@@ -452,7 +496,8 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
         attempts[index] = Some(receipt);
     }
 
-    if let Some((index, fetched)) = selected {
+    if let Some((index, selected_candidate)) = selected {
+        let fetched = &verified_candidates[selected_candidate].1;
         observation.signal = "none".into();
         observation.verdict = Some("VALID".into());
         observation.stamp_sha = Some(fetched.parsed.stamp_sha.clone());
@@ -462,13 +507,41 @@ fn observe_uncached(selected_candidate: &mut Option<FetchedStamp>) -> StampObser
         if let Some(receipt) = &mut attempts[index] {
             receipt["final_state"]["disposition"] = json!("selected");
         }
-        *selected_candidate = Some(fetched);
     } else if let Some((_, failure)) = best_failure {
         observation.signal = failure.signal;
         observation.verdict = Some(failure.verdict);
     }
+    verified_candidates.sort_by(|(left_house, left), (right_house, right)| {
+        right_house.cmp(left_house).then_with(|| {
+            super::rfc3339::order_key(&right.parsed.issued)
+                .cmp(&super::rfc3339::order_key(&left.parsed.issued))
+        })
+    });
     observation.attempts = attempts.into_iter().flatten().collect();
     observation
+}
+
+fn stamp_candidate_keys(
+    candidate: &Value,
+    source_inline_keys: &[String],
+    key_candidates: &[String],
+) -> Vec<String> {
+    let keys = || {
+        candidate.get("key_line").into_iter().chain(candidate.get("key_line_candidates"))
+    };
+    let inline_keys = source_inline_keys.iter()
+        .cloned()
+        .chain(keys().flat_map(inline_candidate_strings))
+        .take(MAX_KEY_CANDIDATES)
+        .collect::<Vec<_>>();
+    if !inline_keys.is_empty() {
+        return inline_keys;
+    }
+    keys()
+        .flat_map(candidate_strings)
+        .chain(key_candidates.iter().cloned())
+        .take(MAX_KEY_CANDIDATES)
+        .collect()
 }
 
 fn unavailable(signal: &str) -> StampObservation {
@@ -778,8 +851,8 @@ struct CandidateFailure {
     http_status: Option<u16>,
 }
 
-fn candidate_failure_rank(failure: &CandidateFailure) -> u8 {
-    match failure.verdict.as_str() {
+fn failure_rank(verdict: &str) -> u8 {
+    match verdict {
         "INVALID" => 3,
         "UNKNOWN" => 2,
         _ => 1,
@@ -1288,7 +1361,7 @@ fn fetch_release_stamp(
         selected_release: "no-release-stamp".into(),
         http_status: None,
     };
-    for release in &releases {
+    for (release_index, release) in releases.iter().enumerate() {
         let selected_release = release_tag(release).unwrap_or("unknown-tag").to_owned();
         let commit = eligible_release(release).unwrap_or_default().to_owned();
         let assets = release.get("assets").and_then(Value::as_array);
@@ -1378,16 +1451,21 @@ fn fetch_release_stamp(
                 continue;
             }
         };
-        let fire_asset_urls = assets
-            .into_iter()
+        // The eligible listing is newest first. Fill missing profile assets
+        // from older releases without replacing a newer locator.
+        let mut fire_asset_urls = std::collections::BTreeMap::new();
+        for asset in releases[release_index..].iter()
+            .filter_map(|release| release.get("assets").and_then(Value::as_array))
             .flatten()
-            .filter_map(|asset| {
-                let name = asset.get("name").and_then(Value::as_str)?;
-                (name.starts_with("fire-") && name.ends_with(".mgla"))
-                    .then(|| release_asset_url(asset).map(|url| (name.to_owned(), url)))
-                    .flatten()
-            })
-            .collect();
+        {
+            if let Some(name) = asset.get("name").and_then(Value::as_str)
+                .filter(|name| name.starts_with("fire-") && name.ends_with(".mgla"))
+            {
+                if let Some(url) = release_asset_url(asset) {
+                    fire_asset_urls.entry(name.to_owned()).or_insert(url);
+                }
+            }
+        }
         return Ok(FetchedStamp {
             parsed,
             stamp_source: stamp_url,

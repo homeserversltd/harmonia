@@ -325,14 +325,15 @@ fn fetch_flag(
     destination: &std::path::Path,
     token: Option<&str>,
 ) -> Result<u16, String> {
+    let memo_key = format!("pub:{}:{url}", if token.is_some() { "auth" } else { "anon" });
     let status = crate::atoms::ask::fetch_artifact::memo_release_identity(
-        url,
+        &memo_key,
         destination,
         || {
             let (status, complete) = flag_request(url, destination, token)?;
             Ok((status, if complete && (status == 200 || status == 404) { Some(status) } else { None }))
         },
-        |status, _write_error| status,
+        |status, write_error| if write_error.is_some() { 0 } else { status },
     )?;
     if status == 401 || status == 403 {
         return Err("beam-flag-unresolvable".into());
@@ -369,10 +370,15 @@ fn https_authority(url: &str) -> Option<&str> {
 }
 
 pub(crate) fn resolve_slot(slot: &BeamLock) -> Result<ResolvedBeamLock, SlotResolutionError> {
-    let target = crate::atoms::ask::collective_stamp::current()
-        .target("caduceus")
-        .map(str::to_owned);
-    resolve_slot_with_credential_source_and_target(slot, target.as_deref(), |listing_url| {
+    let stamp = crate::atoms::ask::collective_stamp::current();
+    let target = stamp.target("caduceus");
+    if stamp.member_mode("caduceus") == "safe" && target.is_none() {
+        return Err(SlotResolutionError::new(
+            crate::bands::source_authority::safe_member_pin_blocker(&stamp, "caduceus"),
+            "absent",
+        ));
+    }
+    resolve_slot_with_credential_source_and_target(slot, target, |listing_url| {
         crate::atoms::forge_credential::credential_for_url(listing_url)
     })
 }

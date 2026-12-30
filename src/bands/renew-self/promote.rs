@@ -376,8 +376,10 @@ pub(super) fn update_engine_preflight_contract(
         let observation = crate::atoms::ask::collective_stamp::current_with_fire_seal();
         let selection = if observation.seal_target(component).is_some() {
             "safe-seal"
-        } else if observation.stamp_target(component).is_some() {
+        } else if observation.fire_seal.is_none() && observation.stamp_target(component).is_some() {
             "safe-stamp"
+        } else if observation.member_mode(component) == "safe" {
+            "safe-blocked"
         } else {
             "developer-main"
         };

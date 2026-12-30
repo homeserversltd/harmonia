@@ -163,7 +163,11 @@ pub(crate) fn memo_release_identity<T>(
 }
 
 fn memo_curl(url: &str, path: &Path, max_bytes: u64, credential: Option<&crate::atoms::forge_credential::Credential>, inspection_bounds: bool, own_forge: bool) -> Result<crate::CmdResult, String> {
-    let memo_key = if own_forge { format!("xenia-own-forge:{url}") } else { url.to_owned() };
+    let memo_key = format!(
+        "{}:{}:{url}",
+        if own_forge { "own" } else { "pub" },
+        if credential.is_some() { "auth" } else { "anon" },
+    );
     memo_release_identity(&memo_key, path, || {
         let result = run_release_curl(url, &path.to_string_lossy(), max_bytes, credential, own_forge, true)?;
         let status = match (result.code, result.stdout.trim()) {
