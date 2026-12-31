@@ -1,5 +1,6 @@
 {
   "schema": "caduceus.staff.v1",
+  "schema_version": "1.0.0",
   "kernel": {
     "fields": [
       "schema",
@@ -16,14 +17,8 @@
       "timestamp"
     ],
     "definitions": {
-      "intent_id": {
-        "type": "string",
-        "meaning": "the intent's path, its one name, then '#', then a tail the caller mints, unique per sending"
-      },
-      "transition": {
-        "type": "string",
-        "meaning": "the intent's path, its one name"
-      }
+      "intent_id": {"type": "string", "meaning": "the intent's path, its one name, then '#', then a tail the caller mints, unique per sending"},
+      "transition": {"type": "string", "meaning": "the intent's path, its one name"}
     }
   },
   "routine": {
@@ -112,8 +107,5 @@
     "version",
     "timestamp"
   ],
-  "authority": {
-    "owner": "caduceus",
-    "path": "schema/caduceus.staff.v1.json"
-  }
+  "authority": {"owner": "caduceus", "path": "schema/caduceus.staff.v1.json"}
 }
