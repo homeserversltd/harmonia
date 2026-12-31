@@ -37,6 +37,7 @@
     "dot-files",
     "journal-vacuum",
     "sshd-pq-kex",
+    "systemd-resolved",
     "memory-pressure",
     "rebis"
   ],

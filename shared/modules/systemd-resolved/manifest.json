@@ -1,0 +1,41 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "systemd-resolved",
+  "title": "DNS settings",
+  "summary": "Keeps the system resolver and NetworkManager DNS settings in sync.",
+  "category": "interactable",
+  "version": "1.0.0",
+  "optional": false,
+  "files_root": "files_root",
+  "ladder": [
+    {
+      "step_id": "systemd-resolved-config",
+      "tool": "files",
+      "permutation": "converge",
+      "args": {
+        "source_root": "files_root",
+        "target_root": "/",
+        "files": [
+          "etc/systemd/resolved.conf.d/10-sovereign-resolved.conf",
+          "etc/NetworkManager/conf.d/20-dns-resolved.conf"
+        ],
+        "mode": 420,
+        "backup_existing": true,
+        "owner": "root",
+        "group": "root",
+        "receipt_name": "systemd-resolved-config"
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "systemd-resolved-restart",
+      "tool": "systemd",
+      "permutation": "restart",
+      "args": {
+        "service": "systemd-resolved.service",
+        "timeout_secs": 30
+      },
+      "on_failure": "stop"
+    }
+  ]
+}

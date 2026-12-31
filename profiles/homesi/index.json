@@ -55,6 +55,7 @@
     "sunshine-homesi",
     "journal-vacuum",
     "sshd-pq-kex",
+    "systemd-resolved",
     "memory-pressure"
   ]
 }
