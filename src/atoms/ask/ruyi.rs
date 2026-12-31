@@ -231,10 +231,15 @@ fn address_interfaces(stdout: &str, ipv4: Ipv4Addr) -> Vec<String> {
 }
 
 fn dns_local_ipv4(dns_answers: &[Ipv4Addr], addresses: &str) -> Result<Option<Ipv4Addr>, String> {
-    if dns_answers.is_empty() {
+    // A local resolver can answer from /etc/hosts; loopback is not a LAN A record.
+    let mut answers = dns_answers
+        .iter()
+        .copied()
+        .filter(|ipv4| !ipv4.is_loopback())
+        .collect::<Vec<_>>();
+    if answers.is_empty() {
         return Ok(None);
     }
-    let mut answers = dns_answers.to_vec();
     answers.sort_unstable();
     answers.dedup();
     let local = answers
