@@ -4,7 +4,7 @@
   "title": "Web browser",
   "summary": "Updates browser settings, approved extensions and bookmarks.",
   "category": "known-good",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Single shared browser/Chromium configuration seat; selection is explicit opt-in by profile module listing; profiles without the chromium module remain non-tenants; it does not install browsers.",
   "optional": false,
   "constants": {
@@ -15,6 +15,9 @@
     ]
   },
   "files_root": "files_root",
+  "birth_only_seeds": [
+    "home/owner/.config/chromium/Local State"
+  ],
   "ladder": [
     {
       "step_id": "chromium-flags-file",
