@@ -23,6 +23,7 @@
           "etc/avahi/avahi-daemon.conf",
           "etc/avahi/hosts",
           "etc/avahi/services/homeserver.service",
+          "etc/systemd/system/nmbd.service.d/lan-carrier.conf",
           "etc/systemd/system/wsdd2.service.d/lan-only.conf"
         ],
         "backup_existing": true,
