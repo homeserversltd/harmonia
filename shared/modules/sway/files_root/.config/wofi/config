@@ -18,3 +18,5 @@ filter_rate=80
 columns=1
 orientation=vertical
 content_halign=fill
+single_click=true
+no_actions=true
