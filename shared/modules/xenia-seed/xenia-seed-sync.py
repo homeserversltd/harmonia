@@ -4,21 +4,34 @@
 import argparse
 import ctypes
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
+import ssl
 import stat
+import subprocess
 import tarfile
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 DEST = "/usr/share/homeserver/xenia-seed"
 CONFIG = Path("/etc/appliance/config.json")
 PUBLIC = "https://api.github.com/repos/homeserversltd/xenia-hello-world-example/releases/latest"
 MIRROR = "https://git.home.arpa/api/v1/repos/HOMESERVERSLTD/cartridge-test/releases/latest"
+FORGE = ("https", "git.home.arpa")
+FORGE_USER = "https://git.home.arpa/api/v1/user"
+SYSTEM_CA = "/etc/ssl/certs/ca-certificates.crt"
+KEYMAN = Path("/vault/keyman/keyman")
+SKELETON = Path("/root/key/skeleton.key")
+VAULT_KEYS = Path("/vault/.keys")
+KEYEXCHANGE = Path("/mnt/keyexchange")
+LEGACY_FORGEJO = Path("/etc/default/forgejo")
+FORGEJO_SLOTS = ("forgejo_token", *(f"forgejo_token_{n}" for n in range(1, 9)))
 ARCHIVE = "xenia-seed.tar.gz"
 MIB = 1024 * 1024
 
@@ -61,27 +74,189 @@ def authority(url):
     return parts.scheme, parts.netloc.lower()
 
 
+def wipe(buffer):
+    if buffer is not None:
+        buffer[:] = bytes(len(buffer))
+
+
+def token_header(contents, legacy=False):
+    # Match spans directly in mutable storage; do not decode or slice out the PAT.
+    fields = (rb"FORGEJO_TOKEN=",) if legacy else (rb"FORGEJO_TOKEN=", rb"password=", rb"")
+    for field in fields:
+        match = re.search(rb'^[ \t]*' + field + rb'[ \t]*("?)([0-9a-fA-F]{40})\1[ \t]*\r?$',
+                          contents, re.MULTILINE)
+        if match is not None:
+            start, end = match.span(2)
+            header = bytearray(b"token ")
+            header.extend(memoryview(contents)[start:end])
+            return header
+    return None
+
+
+def regular_file(path):
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def read_token_header(path, legacy=False):
+    def open_file(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    contents = bytearray(MIB + 1)
+    try:
+        with open(path, "rb", buffering=0, opener=open_file) as stream:
+            mode = os.fstat(stream.fileno()).st_mode
+            if not stat.S_ISREG(mode) or (legacy and mode & 0o077):
+                return None
+            view = memoryview(contents)
+            size = 0
+            while size < len(contents):
+                count = stream.readinto(view[size:])
+                if not count:
+                    return token_header(view[:size], legacy)
+                size += count
+    except OSError:
+        pass
+    finally:
+        wipe(contents)
+    return None
+
+
+def export_slot(slot):
+    try:
+        subprocess.run([str(KEYMAN), "export", slot], check=True, timeout=10,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Keyman owns the ephemeral exchange and its cleanup timer.
+    return read_token_header(KEYEXCHANGE / slot)
+
+
 class ReleaseRedirect(HTTPRedirectHandler):
     def __init__(self, allowed):
         self.allowed = allowed
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if authority(newurl) not in self.allowed:
+        try:
+            target = authority(newurl)
+        except ValueError:
+            target = None
+        if target not in self.allowed:
+            fp.close()
             raise ValueError("release redirect left its allowed origin")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # urllib never copies unredirected headers. Reattach only on the exact forge.
+        credential = req.get_header("Authorization")
+        if redirected is not None and credential is not None and target == FORGE:
+            redirected.add_unredirected_header("Authorization", credential)
+        return redirected
+
+
+def open_request(opener, url, timeout, credential=None):
+    request = Request(url, headers={"User-Agent": "homeserver-tab-seed/1"})
+    if credential is not None and authority(url) == FORGE:
+        request.add_unredirected_header("Authorization", credential)
+    try:
+        return opener.open(request, timeout=timeout)
+    except HTTPError as error:
+        code = error.code
+        error.close()
+        raise HTTPError(url, code, "release request refused", None, None) from None
+    except (OSError, HTTPException):
+        # Do not expose potentially reflected headers or raw response text.
+        raise URLError("release source unreachable") from None
+    except ValueError:
+        raise ValueError("invalid release request or redirect") from None
+
+
+def forge_opener(allowed):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=SYSTEM_CA)
+    return build_opener(ProxyHandler({}), HTTPSHandler(context=context), ReleaseRedirect(allowed))
+
+
+def probe_slot(credential):
+    # Never follow probe redirects; use system HTTPS validation, not an HTTP proxy.
+    try:
+        with open_request(forge_opener(()), FORGE_USER, 5, credential) as response:
+            return response.status
+    except HTTPError as error:
+        return error.code
+    except URLError:
+        return 0
+    except (OSError, ValueError):
+        return None
+
+
+class ForgejoCredentials:
+    UNSELECTED = object()
+
+    def __init__(self):
+        self.selection = self.UNSELECTED  # Cache a slot name or absence, never the secret.
+        self.attempts = 0
+
+    def authorization(self):
+        if self.selection is not self.UNSELECTED:
+            return export_slot(self.selection) if self.selection is not None else None
+        slots = []
+        if regular_file(KEYMAN) and regular_file(SKELETON):
+            slots = [slot for slot in FORGEJO_SLOTS if regular_file(VAULT_KEYS / f"{slot}.key")]
+        if not slots:
+            return read_token_header(LEGACY_FORGEJO, legacy=True)
+        if len(slots) == 1:
+            return export_slot(slots[0])
+        while self.attempts < 2:
+            self.attempts += 1
+            first_readable = None
+            all_rejected = True
+            for slot in slots:
+                credential = export_slot(slot)
+                if credential is None:
+                    all_rejected = False
+                    continue
+                try:
+                    first_readable = first_readable or slot
+                    status = probe_slot(credential)
+                    if status in (200, 403) or (status == 0 and first_readable == slot):
+                        self.selection = slot
+                        selected, credential = credential, None
+                        return selected
+                    if status == 0:
+                        self.selection = first_readable
+                        return export_slot(first_readable)
+                    if status in (502, 503):
+                        break
+                    if status != 401:
+                        self.attempts = 2
+                        return None
+                finally:
+                    wipe(credential)
+            else:
+                if all_rejected:
+                    self.selection = None
+                break
+        return None
+
+
+FORGEJO_CREDENTIALS = ForgejoCredentials()
 
 
 class ReleaseSource:
     def __init__(self, url, allowed):
         self.url = url
         self.allowed = allowed
-        self.opener = build_opener(ReleaseRedirect(allowed))
+        self.opener = forge_opener(allowed) if FORGE in allowed else build_opener(ReleaseRedirect(allowed))
 
     def open(self, url):
         if not isinstance(url, str) or authority(url) not in self.allowed:
             raise ValueError("release asset URL left its allowed origin")
-        request = Request(url, headers={"User-Agent": "homeserver-tab-seed/1"})
-        return self.opener.open(request, timeout=20)
+        credential = FORGEJO_CREDENTIALS.authorization() if authority(url) == FORGE else None
+        try:
+            return open_request(self.opener, url, 20, credential)
+        finally:
+            wipe(credential)
 
     def read(self, url, limit):
         with self.open(url) as stream:
@@ -100,8 +275,24 @@ def mirror_declared():
     except (OSError, ValueError):
         return False
     # A household Forgejo setting is not a release-mirror declaration.
-    return any(config.get(key) in ("git.home.arpa", "https://git.home.arpa", "https://git.home.arpa/")
-               for key in ("release_mirror", "lab_host"))
+    if any(config.get(key) in ("git.home.arpa", "https://git.home.arpa", "https://git.home.arpa/")
+           for key in ("release_mirror", "lab_host")):
+        return True
+    sources = config.get("sources")
+    if isinstance(sources, dict):
+        for source in sources.values():
+            candidates = source.get("candidates") if isinstance(source, dict) else None
+            if not isinstance(candidates, list):
+                continue
+            for candidate in candidates:
+                url = candidate.get("url") if isinstance(candidate, dict) else None
+                if isinstance(url, str):
+                    try:
+                        if authority(url) == FORGE:
+                            return True
+                    except ValueError:
+                        continue
+    return False
 
 
 def release():
@@ -112,15 +303,15 @@ def release():
             raise ValueError("release override must use HTTPS or scratch IPv4 loopback HTTP")
         source = ReleaseSource(override, {origin})
         return source, source.latest()
+    if mirror_declared():
+        try:
+            source = ReleaseSource(MIRROR, {FORGE})
+            return source, source.latest()
+        except (OSError, ValueError):
+            pass
     source = ReleaseSource(PUBLIC, {authority(PUBLIC), ("https", "github.com"),
                                     ("https", "release-assets.githubusercontent.com"),
                                     ("https", "objects.githubusercontent.com")})
-    try:
-        return source, source.latest()
-    except OSError as error:
-        if (isinstance(error, HTTPError) and error.code != 404) or not mirror_declared():
-            raise
-    source = ReleaseSource(MIRROR, {authority(MIRROR)})
     return source, source.latest()
 
 
