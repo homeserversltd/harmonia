@@ -23,7 +23,7 @@ export PAGER=less
 export GOPATH=/usr/local/go
 export PATH="/usr/local/go/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/bin:/bin:$HOME/bin:$HOME/.local/bin:$PATH"
 
-export STARTUP_TIMER="true"
+export STARTUP_TIMER="${STARTUP_TIMER:-false}"
 export STARTUP_FASTFETCH="${STARTUP_FASTFETCH:-true}"
 if [[ "$STARTUP_TIMER" == "true" ]]; then
     START_TIME=$(date +%s%N)

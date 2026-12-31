@@ -1,7 +1,7 @@
 #############################################
 #GLOBALS
 #############################################
-export STARTUP_TIMER="true"
+export STARTUP_TIMER="${STARTUP_TIMER:-false}"
 export STARTUP_FASTFETCH="${STARTUP_FASTFETCH:-true}"
 export EDITOR=micro
 
