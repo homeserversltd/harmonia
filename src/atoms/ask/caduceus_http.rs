@@ -71,6 +71,23 @@ pub(crate) fn hermes_stillness_message() -> String {
     }
 }
 
+pub(crate) fn first_missing_signal(receipt: &Value) -> Option<&Value> {
+    // Select by key presence before interpreting null or a legacy sentinel.
+    receipt.get("first_missing_signal").or_else(|| receipt.get("firstMissingSignal"))
+}
+
+pub(crate) fn unblocked_signal(signal: &Value) -> bool {
+    signal.is_null() || matches!(signal.as_str(), Some("" | "none"))
+}
+
+pub(crate) fn receipt_reason(receipt: &Value) -> Option<String> {
+    receipt.get("reason").and_then(Value::as_str).or_else(|| {
+        first_missing_signal(receipt)
+            .filter(|signal| !unblocked_signal(signal))
+            .and_then(Value::as_str)
+    }).map(str::to_owned)
+}
+
 fn ask_for_hermes_stillness() -> Result<(), String> {
     let raw = crate::schema::intent_raw("hermes/update/await-stillness").ok_or(UNANSWERED)?;
     let seat: Value = serde_json::from_str(raw).map_err(|_| UNANSWERED)?;
@@ -90,13 +107,17 @@ fn ask_for_hermes_stillness() -> Result<(), String> {
     let ok = reply["ok"].as_bool().ok_or(UNANSWERED)?;
     let present = reply["waiting_entry_present"].as_bool().ok_or(UNANSWERED)?;
     let state = reply.get("entry_state").ok_or(UNANSWERED)?;
-    let signal = reply.get("firstMissingSignal").ok_or(UNANSWERED)?;
+    let signal = first_missing_signal(&reply).ok_or(UNANSWERED)?;
     let declared = |field: &str, value: &Value| {
         seat["returns"][field]["enum"]
             .as_array()
             .is_some_and(|values| values.contains(value))
     };
-    if !declared("entry_state", state) || !declared("firstMissingSignal", signal) {
+    let blocked = !unblocked_signal(signal);
+    let declared_signals = first_missing_signal(&seat["returns"])
+        .and_then(|field| field["enum"].as_array())
+        .ok_or(UNANSWERED)?;
+    if !declared("entry_state", state) || (blocked && !declared_signals.contains(signal)) {
         return Err(UNANSWERED.into());
     }
     // The seat reserves a null state for the absence of a waiting entry.
@@ -112,8 +133,10 @@ fn ask_for_hermes_stillness() -> Result<(), String> {
         } else {
             Err(UNANSWERED.into())
         }
-    } else {
+    } else if blocked {
         Err(signal.as_str().unwrap_or(UNANSWERED).into())
+    } else {
+        Err(UNANSWERED.into())
     }
 }
 /// Bounded read-only Xenia health or legacy status GET. Never follow redirects.

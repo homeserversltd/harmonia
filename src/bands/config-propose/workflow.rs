@@ -533,12 +533,6 @@ fn household_trust_fingerprint(value: &Value, keys: &[&str]) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn household_trust_reason(value: &Value) -> Option<String> {
-    ["reason", "firstMissingSignal", "first_missing_signal"]
-        .iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str).map(str::to_owned))
-}
-
 const HOUSEHOLD_TRUST_RENEW_MAX_BYTES: usize = 16 * 1024;
 
 fn is_legacy_household_trust_receipt(name: &str, trust_kind: &str) -> bool {
@@ -730,7 +724,7 @@ pub(crate) fn run_trust(
     );
     let state = response_state.unwrap_or("refused").to_owned();
     let reason = transport_reason
-        .or_else(|| household_trust_reason(&response))
+        .or_else(|| crate::atoms::ask::caduceus_http::receipt_reason(&response))
         .unwrap_or_else(|| match status {
             Some(status) if !(200..300).contains(&status) => format!("http-status-{status}"),
             _ if response_state.is_none() => "trust-fetch-state-absent".into(),

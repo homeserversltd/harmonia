@@ -741,12 +741,6 @@ fn fingerprint_from(value: &Value, keys: &[&str]) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn reason_from(value: &Value) -> Option<String> {
-    ["reason", "firstMissingSignal", "first_missing_signal"]
-        .iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str).map(str::to_owned))
-}
-
 fn resolve_gateway_seat(roster: &Value, staves: &[Value]) -> (Option<Value>, Option<u16>) {
     let Some(mut seat) = roster.get("seat").filter(|seat| seat.is_object()).cloned() else {
         return (None, None);
@@ -871,7 +865,7 @@ pub(crate) fn apply_household_trust_fetch_result(
         &["served_fingerprint", "fingerprint", "ca_fingerprint"],
     );
     let response_state = response.get("state").and_then(Value::as_str);
-    let response_reason = reason_from(&response);
+    let response_reason = crate::atoms::ask::caduceus_http::receipt_reason(&response);
     let renewal = household_trust_renewal(
         &response,
         recorded_fingerprint.clone(),
@@ -991,7 +985,7 @@ pub(crate) fn observe_household_trust(
     };
     if !(200..300).contains(&status_code) {
         observation.receipt["state"] = json!("status-refused");
-        observation.receipt["reason"] = reason_from(&status)
+        observation.receipt["reason"] = crate::atoms::ask::caduceus_http::receipt_reason(&status)
             .map(Value::String)
             .unwrap_or_else(|| json!(format!("http-status-{status_code}")));
         observation.receipt["signal"] = json!("household-trust-status-refused");

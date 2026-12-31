@@ -1,4 +1,5 @@
 use crate::atoms::ask::caduceus_door::{staff_curl_args, staff_socket_path as door, StaffTarget};
+use crate::atoms::ask::caduceus_http::{first_missing_signal, unblocked_signal as unblocked};
 use crate::atoms::command::{capture_with_options, CaptureOptions, DEFAULT_TIMEOUT_SECS};
 use crate::atoms::comparison::{self, ActionAuthorization, DiffDecision};
 use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
@@ -317,7 +318,7 @@ impl<'a> Convergence<'a> {
             Self::Receipt { expected, spec } => {
                 let value = serde_json::from_str(&cmd.stdout).ok()?;
                 let receipt = staff_receipt(&value, intent)?;
-                let signal = &receipt["firstMissingSignal"];
+                let signal = receipt_signal(receipt);
                 if unblocked(signal) && matches_receipt_fields(receipt, expected) {
                     return Some(DiffDecision::Empty);
                 }
@@ -326,10 +327,8 @@ impl<'a> Convergence<'a> {
                 let drift_fields = spec.get("different_receipt").filter(|v| !v.is_null());
                 let matches_drift = drift_fields.is_none_or(|fields| matches_receipt_fields(receipt, fields));
                 let drift = match spec.get("different_signals").filter(|v| !v.is_null()) {
-                    Some(signals) => signal.as_str().is_some_and(|name| {
-                        !name.is_empty() && name != "none"
-                            && signals.as_array().is_some_and(|list| list.contains(signal))
-                    }),
+                    Some(signals) => signal.is_string() && !unblocked(signal)
+                        && signals.as_array().is_some_and(|list| list.contains(signal)),
                     None => drift_fields.is_some() && unblocked(signal),
                 };
                 (matches_drift && drift).then_some(DiffDecision::Different)
@@ -346,13 +345,13 @@ impl<'a> Convergence<'a> {
         }
         serde_json::from_str(&cmd.stdout).ok().is_some_and(|value| {
             staff_receipt(&value, intent)
-                .is_some_and(|receipt| unblocked(&receipt["firstMissingSignal"]))
+                .is_some_and(|receipt| unblocked(receipt_signal(receipt)))
         })
     }
 }
 
-fn unblocked(signal: &Value) -> bool {
-    signal.is_null() || signal.as_str() == Some("none")
+fn receipt_signal(receipt: &Value) -> &Value {
+    first_missing_signal(receipt).unwrap_or(&Value::Null)
 }
 
 /// The split, receipt-only staff declaration used by ConfigPlane proposals.
@@ -495,6 +494,12 @@ fn proposal_http_body(intent: &str, ok: bool, bytes: &[u8]) -> Result<CmdResult,
 fn matches_receipt_fields(receipt: &Value, expected: &Value) -> bool {
     expected.as_object().is_some_and(|fields| {
         !fields.is_empty() && fields.iter().all(|(path, expected)| {
+            // Existing manifests select this slot by its legacy name and sentinel.
+            if matches!(path.as_str(), "first_missing_signal" | "firstMissingSignal") {
+                return first_missing_signal(receipt).map_or(expected.is_null(), |actual| {
+                    (unblocked(actual) && unblocked(expected)) || actual == expected
+                });
+            }
             let actual = path.split('.').try_fold(receipt, |value, key| value.get(key));
             matches_fields(actual.unwrap_or(&Value::Null), expected)
         })
@@ -532,19 +537,19 @@ fn staff_receipt<'a>(value: &'a Value, intent: &str) -> Option<&'a Value> {
     // Keep the envelope whole. If the door wrapped the canonical receipt,
     // classify the inner return, never an independent outer success bit.
     let inner = value.get("receipt")?;
-    let outer_signal = &value["firstMissingSignal"];
+    let outer_signal = receipt_signal(value);
     (inner["schema"].as_str() == Some(schema)
         && inner["ok"].as_bool() == Some(true)
         && (value["stop"].is_null() || matches_stop(value, intent))
         && matches_stop(inner, intent)
-        && (unblocked(outer_signal) || outer_signal == &inner["firstMissingSignal"]))
+        && (unblocked(outer_signal) || outer_signal == receipt_signal(inner)))
         .then_some(inner)
 }
 
 pub(crate) fn receipt_ok(intent: &str, stdout: &str) -> bool {
     serde_json::from_str(stdout).ok().is_some_and(|value| {
         staff_receipt(&value, intent)
-            .is_some_and(|receipt| unblocked(&receipt["firstMissingSignal"]))
+            .is_some_and(|receipt| unblocked(receipt_signal(receipt)))
     })
 }
 
