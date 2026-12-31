@@ -44,7 +44,7 @@ pub(crate) fn rollback_dismiss_payload(run_id: &str, count: usize) -> serde_json
         "run_id": run_id,
         "dismissed": true,
         "removed_shadows": count,
-        "firstMissingSignal": "none",
+        "first_missing_signal": null,
     })
 }
 
