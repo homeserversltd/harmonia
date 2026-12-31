@@ -301,7 +301,18 @@ pub(crate) fn discover_runtime() -> Result<Option<Runtime>, String> {
         return Err("hermes-appearance-owner-custody-mismatch".into());
     }
     let owner_home = passwd_home(&owner_name)?;
-    let source_root = env::var_os("HERMES_PYTHON_SRC_ROOT").map(PathBuf::from).unwrap_or_else(|| root.join("hermes-agent"));
+    let source_root = match env::var_os("HERMES_PYTHON_SRC_ROOT") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let default_source = root.join("hermes-agent");
+            // A dangling symlink is a configured entry, not an absent checkout.
+            match fs::symlink_metadata(&default_source) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err("hermes-python-source-root-unavailable".into()),
+                Ok(_) => default_source,
+            }
+        }
+    };
     let source_root = source_root.canonicalize().map_err(|_| "hermes-python-source-root-unavailable")?;
     let source_config = source_root.join("hermes_cli/config.py");
     if !fs::symlink_metadata(&source_config).is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink()) {
