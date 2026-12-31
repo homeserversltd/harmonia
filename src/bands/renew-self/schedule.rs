@@ -190,7 +190,7 @@ pub(crate) fn reconcile_update_timer(
         .replace("{calendar}", &cadence.calendar)
         .into_bytes();
     let observed = crate::atoms::ask::bytes(&timer_path).ok();
-    let drift = observed.as_deref() != Some(desired.as_slice());
+    let drift = observed.is_some() && observed.as_deref() != Some(desired.as_slice());
     let service_path = timer_path.with_file_name(SERVICE_NAME);
     let observed_service = crate::atoms::ask::bytes(&service_path).ok();
     let service_drift = observed_service.is_some()
