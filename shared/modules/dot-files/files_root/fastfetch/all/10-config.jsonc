@@ -1,0 +1,39 @@
+{
+  "logo": {
+    "type": "file",
+    "source": "/home/owner/.config/fastfetch/logo.txt",
+    "color": {
+      "1": "bright_white",
+      "2": "bright_black"
+    },
+    "padding": {
+      "top": 1,
+      "left": 1,
+      "right": 3
+    }
+  },
+  "display": {
+    "separator": ": ",
+    "color": {
+      "keys": "white",
+      "title": "bright_white"
+    }
+  },
+  "modules": [
+    "title",
+    "separator",
+    "os",
+    "host",
+    "kernel",
+    "uptime",
+    "cpu",
+    "gpu",
+    "memory",
+    "disk",
+    "localip",
+    "shell",
+    "terminal",
+    "break",
+    "colors"
+  ]
+}

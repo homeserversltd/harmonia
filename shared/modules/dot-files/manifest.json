@@ -177,6 +177,28 @@
       "on_failure": "stop"
     },
     {
+      "step_id": "compile-fastfetch-logo",
+      "tool": "files",
+      "permutation": "compile-fragments",
+      "args": {
+        "source_root": "files_root/fastfetch-logo",
+        "target_path": "/home/owner/.config/fastfetch/logo.txt",
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
+      "step_id": "compile-fastfetch",
+      "tool": "files",
+      "permutation": "compile-fragments",
+      "args": {
+        "source_root": "files_root/fastfetch",
+        "target_path": "/home/owner/.config/fastfetch/config.jsonc",
+        "backup_existing": true
+      },
+      "on_failure": "stop"
+    },
+    {
       "step_id": "observe-login-shell",
       "tool": "command",
       "permutation": "propose",

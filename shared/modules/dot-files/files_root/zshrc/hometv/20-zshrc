@@ -2,6 +2,7 @@
 #GLOBALS
 #############################################
 export STARTUP_TIMER="true"
+export STARTUP_FASTFETCH="${STARTUP_FASTFETCH:-true}"
 export EDITOR=micro
 
 if [ -f ~/.functions ]; then
@@ -211,7 +212,9 @@ fi
 #RAN EVERY REFRESH
 #############################################
 
-#fastfetch
+if [[ "$STARTUP_FASTFETCH" == "true" && -o interactive && -z "${ZSH_EXECUTION_STRING:-}" ]] && command -v fastfetch >/dev/null 2>&1; then
+    fastfetch
+fi
 
 if [[ "$STARTUP_TIMER" == "true" ]]; then
     # End measuring time

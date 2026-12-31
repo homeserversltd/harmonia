@@ -23,6 +23,7 @@ export PAGER=less
 export PATH="/usr/local/sbin:/usr/sbin:/sbin:/usr/bin:/bin:$HOME/bin:$HOME/.local/bin:$PATH"
 
 export STARTUP_TIMER="true"
+export STARTUP_FASTFETCH="${STARTUP_FASTFETCH:-true}"
 if [[ "$STARTUP_TIMER" == "true" ]]; then
     START_TIME=$(date +%s%N)
 fi
@@ -184,7 +185,9 @@ fi
 #RAN EVERY REFRESH
 #############################################
 
-#command -v fastfetch >/dev/null 2>&1 && fastfetch
+if [[ "$STARTUP_FASTFETCH" == "true" && -o interactive && -z "${ZSH_EXECUTION_STRING:-}" ]] && command -v fastfetch >/dev/null 2>&1; then
+    fastfetch
+fi
 
 if [[ "$STARTUP_TIMER" == "true" ]]; then
     # End measuring time

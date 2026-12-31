@@ -3,7 +3,6 @@
 alias nano='nano --smarthome --multibuffer --const --autoindent'
 
 if command -v fastfetch >/dev/null 2>&1; then
-    alias fastfetch='fastfetch -c neofetch.jsonc'
     alias neofetch='fastfetch'
     alias fetch='fastfetch'
     alias clear='clear; fastfetch'
