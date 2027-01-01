@@ -354,6 +354,12 @@ fn replace_artifact_content_seat(root: &Path, expected_head: &str, archive: &[u8
         }
         Ok(())
     })();
+    if result.is_ok() {
+        // After the rename, keep the stage (and any prior seat) until the
+        // parent directory records the new seat durably.
+        crate::atoms::attest::sync_engine_dir(parent)
+            .map_err(|err| format!("engine-content-seat-parent-sync-failed: {err}"))?;
+    }
     let cleanup = scratch_remove_tree(&stage);
     if let Err(err) = cleanup {
         eprintln!("engine-content-stage-cleanup-failed path={}: {err}", stage.display());
