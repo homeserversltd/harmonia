@@ -46,6 +46,7 @@
   "credentials_enable_autosignin": false,
   "default_apps": "noinstall",
   "hide_web_store_icon": true,
-  "homepage_is_newtabpage": true,
-  "homepage": "https://home.arpa/"
+  "homepage_is_newtabpage": false,
+  "homepage": "https://home.arpa/",
+  "first_run_tabs": ["https://home.arpa/"]
 }

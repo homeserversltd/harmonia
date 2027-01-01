@@ -4,5 +4,8 @@
   "RestoreOnStartup": 1,
   "HighEfficiencyModeEnabled": true,
   "BookmarkBarEnabled": true,
-  "IntranetRedirectBehavior": 3
+  "IntranetRedirectBehavior": 3,
+  "ShowHomeButton": true,
+  "HomepageIsNewTabPage": false,
+  "HomepageLocation": "https://home.arpa/"
 }
