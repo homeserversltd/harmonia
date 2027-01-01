@@ -1,0 +1,3 @@
+# Keep USB mass-storage and UAS devices awake so external NAS drives never drop under autosuspend.
+ACTION=="add|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="08", TEST=="../power/control", ATTR{../power/control}="on"
+ACTION=="add|change", SUBSYSTEM=="block", SUBSYSTEMS=="usb", ATTRS{bInterfaceClass}=="08", TEST=="power/control", ATTR{power/control}="on"
