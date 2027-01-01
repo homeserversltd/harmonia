@@ -46,13 +46,16 @@ pub(crate) enum ServiceUpdateRoute {
 pub(crate) fn service_update_route() -> Result<ServiceUpdateRoute, String> {
     let path = crate::atoms::ask::caduceus_door::staff_socket_path();
     let diagnostic = |stage, error: &io::Error| format!("{stage} {}: {error}", path.display());
+    let break_glass = |reason: String| {
+        eprintln!("harmonia.service break-glass: {reason}; entering direct update --apply");
+        Ok(ServiceUpdateRoute::DirectApply)
+    };
     let pinned = match fs::OpenOptions::new().read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&path)
     {
         Ok(file) => file,
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
-            eprintln!("harmonia.service break-glass: {}; entering direct update --apply", diagnostic("socket absent", &error));
-            return Ok(ServiceUpdateRoute::DirectApply);
+            return break_glass(diagnostic("socket absent", &error));
         }
         Err(error) => return Err(diagnostic("socket lookup failed", &error)),
     };
@@ -68,24 +71,30 @@ pub(crate) fn service_update_route() -> Result<ServiceUpdateRoute, String> {
     let mut stream = match connect_pinned_socket(client, &pinned) {
         Ok(stream) => stream,
         Err(error) if error.raw_os_error() == Some(libc::ECONNREFUSED) => {
-            eprintln!("harmonia.service break-glass: {}; entering direct update --apply", diagnostic("verified socket refused connection", &error));
-            return Ok(ServiceUpdateRoute::DirectApply);
+            return break_glass(diagnostic("verified socket refused connection", &error));
+        }
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {
+            return break_glass(diagnostic("verified socket listen queue full", &error));
         }
         Err(error) => return Err(diagnostic("socket connect failed", &error)),
     };
     stream.set_nonblocking(false).map_err(|error| diagnostic("socket setup failed", &error))?;
 
-    let status = post_service_update(&mut stream, deadline).map_err(|error| {
-        if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
-            diagnostic("staff update request timed out", &error)
-        } else {
-            diagnostic("staff update exchange failed", &error)
+    match post_service_update(&mut stream, deadline) {
+        Ok(200..=299) => Ok(ServiceUpdateRoute::StaffAccepted),
+        Ok(status @ (404 | 405 | 500..=599)) => {
+            break_glass(format!("staff update returned HTTP {status}"))
         }
-    })?;
-    if !(200..300).contains(&status) {
-        return Err(format!("staff update returned HTTP {status}"));
+        Ok(status) => Err(format!("staff update returned HTTP {status}")),
+        Err(error) => {
+            let stage = if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+                "staff update request timed out"
+            } else {
+                "staff update exchange failed"
+            };
+            break_glass(diagnostic(stage, &error))
+        }
     }
-    Ok(ServiceUpdateRoute::StaffAccepted)
 }
 
 fn open_staff_stream() -> io::Result<OwnedFd> {
@@ -112,7 +121,7 @@ fn connect_pinned_socket(fd: OwnedFd, pinned: &fs::File) -> io::Result<UnixStrea
     // A proc fd path with a decimal i32 fd always fits in sun_path.
     let len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len() + 1) as libc::socklen_t;
     // SAFETY: addr is live for len initialized bytes and both fds remain held.
-    // Nonblocking connect fails closed if the listening queue is full.
+    // Nonblocking connect reports a full listening queue without waiting.
     if unsafe { libc::connect(fd.as_raw_fd(), (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
         return Err(io::Error::last_os_error());
     }
