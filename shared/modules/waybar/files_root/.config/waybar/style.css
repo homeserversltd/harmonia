@@ -53,7 +53,8 @@ window#waybar {
     border-radius: 10px;
 }
 
-#taskbar {
+#taskbar,
+#workspaces {
     padding: 0 4px;
 }
 
@@ -82,31 +83,52 @@ window#waybar {
 }
 
 #workspaces button {
-    padding: 0 7px;
+    padding: 0 9px 0 4px;
     margin: 2px;
     border-radius: 8px;
-    color: @bar_text_secondary;
     background: transparent;
 }
 
-#workspaces button.persistent {
+#workspaces button label {
+    color: @bar_text_secondary;
+}
+
+#workspaces button.persistent label {
     color: @bar_text;
 }
 
-#workspaces button.empty {
+#workspaces button.empty label {
     color: @bar_outline;
 }
 
 #workspaces button.focused {
     background-color: @bar_accent;
+}
+
+#workspaces button.focused label {
     color: @bar_on_accent;
+}
+
+#custom-launcher:hover,
+#custom-fetch:hover,
+#custom-cpu:hover,
+#custom-gpu:hover,
+#custom-memory:hover,
+#custom-disk:hover,
+#custom-drives:hover,
+#pulseaudio:hover,
+#custom-settings:hover,
+#clock:hover,
+#workspaces button:not(.focused):hover,
+#taskbar button:hover {
+    background-color: @bar_surface_hover;
 }
 
 #custom-cpu,
 #custom-gpu,
 #custom-memory,
 #custom-disk {
-    padding: 0 8px;
+    padding: 1px 8px 0 8px;
     min-width: 54px;
     letter-spacing: -0.5px;
     font-size: 12px;
@@ -147,6 +169,16 @@ window#waybar {
 
 #clock {
     font-size: 12px;
+    padding: 1px 9px 0 11px;
+}
+
+#pulseaudio {
+    min-width: 52px;
+    padding: 0 11px 0 8px;
+}
+
+#pulseaudio.muted {
+    padding: 0 10px 0 9px;
 }
 
 #battery.warning {
@@ -169,6 +201,21 @@ window#waybar {
     font-size: 16px;
 }
 
+/* The single-glyph pills share a 34px minimum border box. */
+#custom-launcher,
+#custom-fetch,
+#custom-drives {
+    min-width: 12px;
+}
+
+#custom-launcher {
+    padding: 1px 12px 0 8px;
+}
+
+#custom-fetch {
+    padding: 1px 14px 0 6px;
+}
+
 #custom-clipboard {
     color: @bar_text_muted;
 }
@@ -184,5 +231,13 @@ window#waybar {
 #custom-settings {
     font-size: 18px;
     font-weight: 700;
-    padding: 0 13px 0 8px;
+    padding: 1px 13px 0 8px;
+}
+
+#custom-settings:not(.has-count) {
+    min-width: 11px;
+}
+
+#custom-settings.has-count {
+    padding: 1px 10px 0 10px;
 }
