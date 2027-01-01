@@ -8,108 +8,27 @@
       "url": "https://downdetector.com/"
     },
     {
-      "name": "Amazon",
-      "url": "https://www.amazon.com/"
-    },
-    {
-      "name": "Walmart",
-      "url": "https://www.walmart.com/"
-    },
-    {
-      "name": "eBay",
-      "url": "https://www.ebay.com/"
-    },
-    {
       "name": "Weather",
       "url": "https://www.weather.gov/"
-    },
-    {
-      "name": "AP News",
-      "url": "https://apnews.com/"
     },
     {
       "name": "Wikipedia",
       "url": "https://en.wikipedia.org/"
     },
     {
-      "name": "Watch",
+      "name": "Shopping",
       "children": [
         {
-          "name": "YouTube",
-          "url": "https://www.youtube.com/"
+          "name": "Amazon",
+          "url": "https://www.amazon.com/"
         },
         {
-          "name": "Netflix",
-          "url": "https://www.netflix.com/"
+          "name": "Walmart",
+          "url": "https://www.walmart.com/"
         },
         {
-          "name": "Prime Video",
-          "url": "https://www.primevideo.com/"
-        },
-        {
-          "name": "Disney+",
-          "url": "https://www.disneyplus.com/"
-        },
-        {
-          "name": "Hulu",
-          "url": "https://www.hulu.com/"
-        },
-        {
-          "name": "Max",
-          "url": "https://www.max.com/"
-        },
-        {
-          "name": "Twitch",
-          "url": "https://www.twitch.tv/"
-        }
-      ]
-    },
-    {
-      "name": "HomeServer",
-      "children": [
-        {
-          "name": "HomeServer",
-          "url": "https://home.arpa/"
-        },
-        {
-          "name": "Movies & TV",
-          "url": "https://jellyfin.home.arpa/"
-        },
-        {
-          "name": "Music",
-          "url": "https://music.home.arpa/"
-        },
-        {
-          "name": "Photos",
-          "url": "https://photos.home.arpa/"
-        },
-        {
-          "name": "Books",
-          "url": "https://books.home.arpa/"
-        },
-        {
-          "name": "Files",
-          "url": "https://files.home.arpa/"
-        },
-        {
-          "name": "Passwords",
-          "url": "https://vault.home.arpa/"
-        },
-        {
-          "name": "Agora",
-          "url": "https://agora.home.arpa/"
-        },
-        {
-          "name": "News Feeds",
-          "url": "https://rss.home.arpa/"
-        },
-        {
-          "name": "Docs",
-          "url": "https://docs.home.arpa/"
-        },
-        {
-          "name": "Downloads",
-          "url": "https://transmission.home.arpa/"
+          "name": "eBay",
+          "url": "https://www.ebay.com/"
         }
       ]
     },
@@ -180,6 +99,23 @@
         {
           "name": "Microsoft 365",
           "url": "https://www.microsoft365.com/"
+        }
+      ]
+    },
+    {
+      "name": "Debian",
+      "children": [
+        {
+          "name": "Debian.org",
+          "url": "https://www.debian.org/"
+        },
+        {
+          "name": "Latest News",
+          "url": "https://www.debian.org/News/"
+        },
+        {
+          "name": "Help",
+          "url": "https://www.debian.org/support"
         }
       ]
     }

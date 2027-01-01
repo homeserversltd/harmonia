@@ -46,6 +46,8 @@
           "etc/chromium/policies/recommended/harmonia-chromium-policy.json",
           "etc/chromium/policies/managed/harmonia-chromium-extensions.json",
           "etc/chromium/policies/managed/harmonia-chromium-bookmarks.json",
+          "etc/chromium/harmonia-initial-bookmarks.html",
+          "etc/chromium/master_preferences",
           "etc/chromium.d/user-flags"
         ],
         "backup_existing": true,
