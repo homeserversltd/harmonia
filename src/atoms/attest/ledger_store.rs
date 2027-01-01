@@ -766,7 +766,7 @@ pub(crate) fn ledger_value(module: Option<&str>, mut page: u64, per_page: u64) -
     let page = json!({"schema":PAGE,"ledgerPath":Value::Null,"module":module,
         "page":page,"perPage":per_page,"totalEntries":total,"totalPages":total_pages,
         "entries":entries,"ok":true,
-        "firstMissingSignal":if total==0 {"caduceus-ledger-empty"} else {"none"}});
+        "first_missing_signal": if total == 0 { Value::String("caduceus-ledger-empty".into()) } else { Value::Null }});
     if let Some(seat) = &seats.page { seat.validate_ruyi(&page)?; }
     Ok(page)
 }

@@ -43,7 +43,7 @@
           "receipt": {
             "ok": true,
             "outcome": "current",
-            "firstMissingSignal": "none"
+            "first_missing_signal": null
           },
           "different_receipt": {
             "outcome": "drifted"

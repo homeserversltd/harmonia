@@ -16,7 +16,7 @@
         "observe": {},
         "act": {},
         "converged": {
-          "receipt": {"ok": true, "outcome": "current", "firstMissingSignal": "none"},
+          "receipt": {"ok": true, "outcome": "current", "first_missing_signal": null},
           "different_receipt": {"outcome": "stale"},
           "different_signals": ["blocklist-stale"]
         },

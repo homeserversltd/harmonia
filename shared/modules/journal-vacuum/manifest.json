@@ -16,8 +16,8 @@
         "observe": {},
         "act": {},
         "converged": {
-          "receipt": {"ok": true, "outcome": "current", "firstMissingSignal": "none"},
-          "different_receipt": {"outcome": "over", "firstMissingSignal": "none"}
+          "receipt": {"ok": true, "outcome": "current", "first_missing_signal": null},
+          "different_receipt": {"outcome": "over", "first_missing_signal": null}
         },
         "timeout_secs": 120
       },
