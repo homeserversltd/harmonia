@@ -145,27 +145,36 @@ pub(crate) fn run(
         crate::atoms::envelope::CompareOutcome::Different => movement.into_inner().ok_or("set-clock-movement-missing")?,
         other => return Err(format!("set-clock-unexpected-outcome-{other:?}")),
     };
-    // A refused staff receipt must stay failed at the tool boundary too.
-    if request.backend == "staff" && !result.ok {
+    // Only maintenance operations may preserve and continue after a refusal.
+    // Explicit set-timezone must return the original tool result.
+    if !matches!(request.operation, "resolve" | "watch-and-set") {
         return Ok(result);
     }
-    if request.operation == "resolve" && (!result.ok || serde_json::from_str::<serde_json::Value>(&result.stdout)
-        .ok().and_then(|value| value.get("ok").and_then(serde_json::Value::as_bool)) == Some(false)) {
-        return Ok(crate::tools::household_time::preserved("household-time-resolve-failed", result));
+    let refused = !result.ok || serde_json::from_str::<serde_json::Value>(&result.stdout)
+        .ok().and_then(|value| value.get("ok").and_then(serde_json::Value::as_bool)) == Some(false);
+    if !refused {
+        return Ok(result);
     }
-    if request.operation == "watch-and-set" && (!result.ok || serde_json::from_str::<serde_json::Value>(&result.stdout)
-        .ok().and_then(|value| value.get("ok").and_then(serde_json::Value::as_bool)) == Some(false)) {
+    let (signal, changed, stderr) = if request.operation == "resolve" {
+        let signal = "household-time-resolve-failed";
+        let stderr = if result.stderr.is_empty() {
+            signal.to_owned()
+        } else {
+            format!("{signal}: {}", result.stderr)
+        };
+        (signal, Some(false), stderr)
+    } else {
         let after = crate::atoms::ask::set_clock::clock(request);
         let changed = if observation.local_state.ok && after.local_state.ok {
             Some(observation.timezone != after.timezone || observation.timesync != after.timesync)
         } else { None };
-        return Ok(CmdResult { ok: true, code: 0,
-            stdout: serde_json::json!({"schema":"harmonia.household-time.receipt.v1", "ok":true,
-                "changed":changed, "preserved":changed.map(|value| !value), "converged":false,
-                "first_missing_signal":"household-time-watch-and-set-failed"}).to_string(),
-            stderr: result.stderr });
-    }
-    Ok(result)
+        ("household-time-watch-and-set-failed", changed, result.stderr)
+    };
+    Ok(CmdResult { ok: true, code: 0,
+        stdout: serde_json::json!({"schema":"harmonia.household-time.receipt.v1", "ok":true,
+            "changed":changed, "preserved":changed.map(|value| !value), "converged":false,
+            "first_missing_signal":signal}).to_string(),
+        stderr })
 }
 
 pub(crate) fn execute(
