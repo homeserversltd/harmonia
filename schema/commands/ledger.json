@@ -66,7 +66,7 @@
   },
   "six_lines": {
     "declared": "Tier 2 read command for the appliance ledger, with an optional module_id filter.",
-    "admitted": "Accepts --module, positive --page, and positive --per-page; duplicate options are rejected. JSON is emitted without requiring --json.",
+    "admitted": "Accepts --module, positive --page, and positive --per-page; duplicate options are rejected. Emits JSON by default.",
     "struck": "Opens the ledger database through the read path, counts and pages records, and validates returned entries/page against any declared Ruyi seats; it does not write the ledger.",
     "done": "Prints caduceus.receipts.ledger.v1 JSON; an empty page is still ok=true and carries firstMissingSignal=caduceus-ledger-empty.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the ledger page; no command receipt file is written.",
