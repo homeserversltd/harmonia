@@ -475,6 +475,9 @@ pub(crate) fn read_perspective_with_seats(seats: &Seats) -> Result<Value, String
         }
         Err(error) => return Err(format!("ruyi-state-read-failed: {error}")),
     };
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(empty_perspective());
+    }
     seats.signal()?;
     let raw: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("ruyi-state-json-invalid: {error}"))?;
