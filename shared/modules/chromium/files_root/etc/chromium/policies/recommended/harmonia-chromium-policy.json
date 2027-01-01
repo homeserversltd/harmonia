@@ -3,5 +3,6 @@
   "PasswordManagerEnabled": false,
   "RestoreOnStartup": 1,
   "HighEfficiencyModeEnabled": true,
-  "BookmarkBarEnabled": true
+  "BookmarkBarEnabled": true,
+  "IntranetRedirectBehavior": 3
 }
