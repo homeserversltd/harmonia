@@ -293,16 +293,22 @@ pub(crate) fn resolve_ladder_args(args: &mut BTreeMap<String, Value>) -> Result<
 
 enum Convergence<'a> {
     Stdout(&'a str),
-    Receipt { expected: &'a Value, spec: &'a Value },
+    Receipt { expected: &'a Value, exact: Option<&'a Value>, spec: &'a Value },
 }
 
 impl<'a> Convergence<'a> {
     fn from_spec(spec: &'a Value) -> Option<Self> {
+        let exact = spec.get("exact_receipt");
+        if let Some(exact) = exact {
+            exact.as_object().filter(|fields| !fields.is_empty())?;
+        }
         if let Some(expected) = spec.get("receipt").filter(|v| !v.is_null()) {
             expected.as_object().filter(|fields| !fields.is_empty())?;
-            Some(Self::Receipt { expected, spec })
-        } else {
+            Some(Self::Receipt { expected, exact, spec })
+        } else if exact.is_none() {
             spec.get("stdout").and_then(Value::as_str).map(Self::Stdout)
+        } else {
+            None
         }
     }
 
@@ -315,11 +321,13 @@ impl<'a> Convergence<'a> {
             } else {
                 DiffDecision::Different
             }),
-            Self::Receipt { expected, spec } => {
+            Self::Receipt { expected, exact, spec } => {
                 let value = serde_json::from_str(&cmd.stdout).ok()?;
                 let receipt = staff_receipt(&value, intent)?;
                 let signal = receipt_signal(receipt);
-                if unblocked(signal) && matches_receipt_fields(receipt, expected) {
+                if unblocked(signal) && matches_receipt_fields(receipt, expected)
+                    && exact.is_none_or(|fields| matches_exact_receipt_fields(receipt, fields))
+                {
                     return Some(DiffDecision::Empty);
                 }
                 // A stop can declare drift by an exact signal, by fields with
@@ -504,6 +512,13 @@ fn matches_receipt_fields(receipt: &Value, expected: &Value) -> bool {
             matches_fields(actual.unwrap_or(&Value::Null), expected)
         })
     })
+}
+
+fn matches_exact_receipt_fields(receipt: &Value, expected: &Value) -> bool {
+    expected.as_object().is_some_and(|fields| !fields.is_empty() && fields.iter().all(|(path, expected)| {
+        // A missing member does not equal an explicitly declared JSON null.
+        path.split('.').try_fold(receipt, |value, key| value.get(key)) == Some(expected)
+    }))
 }
 
 fn matches_fields(value: &Value, expected: &Value) -> bool {

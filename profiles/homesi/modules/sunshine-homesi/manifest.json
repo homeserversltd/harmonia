@@ -72,6 +72,55 @@
       "permutation": "user-daemon-reload",
       "args": {"user": "owner", "timeout_secs": 60},
       "on_failure": "stop"
+    },
+    {
+      "step_id": "homesi-screen-routine",
+      "tool": "staff",
+      "permutation": "ask",
+      "args": {
+        "observe_intent": "appliance/caduceus-pid2-routines/status-one-routine-by-its-routine-id",
+        "observe": {"id": "screen"},
+        "act_intent": "appliance/caduceus-pid2-routines/enable-one-routine-registration-from-its-envelope",
+        "act": {
+          "schema": "caduceus.pid2.routine.v1",
+          "intent_id": "homesi-screen",
+          "transition": "enable",
+          "version": "1.2.0",
+          "timestamp": "2026-10-27T00:00:00Z",
+          "routine": {
+            "routine_id": "screen",
+            "stages": [
+              {"line": "gpu-ready", "needs": [{"kind": "await-device", "properties": {"SUBSYSTEM": "drm"}}]},
+              {"line": "sway-released", "needs": [{"kind": "await-line", "line": "gpu-ready", "value": "true"}], "actions": [{"unit": "sddm.service"}]},
+              {"line": "sunshine-keyed", "needs": [{"kind": "await-line", "line": "sway-released", "value": "true"}, {"kind": "await-ready", "unit": "hs-sway-session.target"}], "actions": [{"unit": "sunshine@screen.service"}]},
+              {"line": "screen-observed", "needs": [{"kind": "await-line", "line": "gpu-ready", "value": "true"}, {"kind": "observe-connector", "pattern": "*-HDMI-*"}]},
+              {"line": "screen-followed", "needs": [{"kind": "await-ready", "unit": "hs-sway-session.target"}, {"kind": "observe-connector", "pattern": "*-HDMI-*"}], "do": [{"route": "screen/follow", "keep": ["ok"], "deadline_seconds": 15}]},
+              {"line": "sound-followed", "needs": [{"kind": "await-ready", "unit": "hs-sway-session.target"}, {"kind": "observe-connector", "pattern": "*-HDMI-*"}], "do": [{"route": "sound/follow", "keep": ["ok"], "deadline_seconds": 15}]}
+            ]
+          }
+        },
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "registration.enabled": true
+          },
+          "exact_receipt": {
+            "registration.envelope.routine": {
+              "routine_id": "screen",
+              "stages": [
+                {"line": "gpu-ready", "needs": [{"kind": "await-device", "properties": {"SUBSYSTEM": "drm"}}]},
+                {"line": "sway-released", "needs": [{"kind": "await-line", "line": "gpu-ready", "value": "true"}], "actions": [{"unit": "sddm.service"}]},
+                {"line": "sunshine-keyed", "needs": [{"kind": "await-line", "line": "sway-released", "value": "true"}, {"kind": "await-ready", "unit": "hs-sway-session.target"}], "actions": [{"unit": "sunshine@screen.service"}]},
+                {"line": "screen-observed", "needs": [{"kind": "await-line", "line": "gpu-ready", "value": "true"}, {"kind": "observe-connector", "pattern": "*-HDMI-*"}]},
+                {"line": "screen-followed", "needs": [{"kind": "await-ready", "unit": "hs-sway-session.target"}, {"kind": "observe-connector", "pattern": "*-HDMI-*"}], "do": [{"route": "screen/follow", "keep": ["ok"], "deadline_seconds": 15}]},
+                {"line": "sound-followed", "needs": [{"kind": "await-ready", "unit": "hs-sway-session.target"}, {"kind": "observe-connector", "pattern": "*-HDMI-*"}], "do": [{"route": "sound/follow", "keep": ["ok"], "deadline_seconds": 15}]}
+              ]
+            }
+          },
+          "different_receipt": {"ok": true, "registration": {"routine_id": "screen"}}
+        }
+      },
+      "on_failure": "stop"
     }
   ],
   "files_root": "files_root"

@@ -3657,6 +3657,11 @@
               "minProperties": 1,
               "description": "Expected values keyed by dotted member paths into caduceus.staff.receipt.v1."
             },
+            "exact_receipt": {
+              "type": "object",
+              "minProperties": 1,
+              "description": "Additional exact JSON values keyed by dotted member paths. Each member must be present and equal, including all nested keys and ordered array elements. Requires receipt."
+            },
             "different_receipt": {
               "type": "object",
               "minProperties": 1,
@@ -3669,6 +3674,9 @@
               },
               "description": "First-missing signals identifying a different state."
             }
+          },
+          "dependencies": {
+            "exact_receipt": ["receipt"]
           },
           "oneOf": [
             {
