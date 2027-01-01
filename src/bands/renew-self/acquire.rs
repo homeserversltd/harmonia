@@ -249,29 +249,6 @@ pub(super) fn write_content_seat_observation(
     })
 }
 
-fn legacy_content_head(root: &Path) -> Option<String> {
-    use crate::atoms::{ask::raw_text, git_artifact::is_lower_hex_sha};
-    let git = root.join(".git");
-    let text = raw_text(&git.join("HEAD")).ok()?;
-    let head = text.trim();
-    if is_lower_hex_sha(head) {
-        return Some(head.to_owned());
-    }
-    let reference = head.strip_prefix("ref: ")?;
-    if !reference.starts_with("refs/") || !reference.split('/').all(|part|
-        !part.is_empty() && part != "." && part != "..") {
-        return None;
-    }
-    if let Ok(loose) = raw_text(&git.join(reference)) {
-        let loose = loose.trim();
-        return is_lower_hex_sha(loose).then(|| loose.to_owned());
-    }
-    raw_text(&git.join("packed-refs")).ok()?.lines().find_map(|line| {
-        let (head, name) = line.split_once(' ')?;
-        (name == reference && is_lower_hex_sha(head)).then(|| head.to_owned())
-    })
-}
-
 fn content_roots_present(root: &Path) -> bool {
     crate::atoms::ask::nofollow_metadata(root).is_ok_and(|meta| meta.is_dir())
         && ["profiles", "shared"].into_iter().all(|name|
@@ -354,8 +331,7 @@ fn replace_artifact_content_seat(root: &Path, expected_head: &str, archive: &[u8
 
         let flags = match crate::atoms::ask::nofollow_metadata(root) {
             Ok(meta) if meta.is_dir() => {
-                let managed = crate::bands::stage_profile::read_artifact_content_head(root)?.is_some()
-                    || legacy_content_head(root).is_some();
+                let managed = crate::bands::stage_profile::read_artifact_content_head(root)?.is_some();
                 if !managed {
                     let mut entries = std::fs::read_dir(root)
                         .map_err(|err| format!("engine-content-seat-read-failed: {err}"))?;
@@ -400,9 +376,7 @@ fn observe_or_acquire_content_seat(
         Err(error) => (None, Some(error)),
     };
     if failure.is_none() {
-        capture_content_prior_head_with(preflight_dir, || {
-            Ok(head.clone().or_else(|| legacy_content_head(&root)))
-        })?;
+        capture_content_prior_head_with(preflight_dir, || Ok(head.clone()))?;
     }
     let mut matches = head.as_deref() == Some(expected_head) && content_roots_present(&root);
     let could_change = apply && !matches && failure.is_none();
@@ -449,19 +423,6 @@ fn observe_or_acquire_content_seat(
     Ok(ContentSeatObservation { observed_head: head, matches, move_ok, changed })
 }
 
-pub(super) fn ignored_engine_component(certificate_path: &Path, compiled_component: &str) -> Option<String> {
-    crate::device_profile::legacy_engine_component_at(certificate_path)
-        .ok()
-        .flatten()
-        .filter(|value| value != compiled_component)
-}
-
-pub(super) fn ignored_engine_component_receipt_line(value: Option<&str>) -> String {
-    value
-        .map(|value| format!("engine_component_ignored: {value}"))
-        .unwrap_or_default()
-}
-
 pub(crate) fn run_engine_preflight(
     module_root: Option<&Path>,
     receipt_dir: &Path,
@@ -472,8 +433,6 @@ pub(crate) fn run_engine_preflight(
     let preflight_dir = receipt_dir.join("engine-preflight");
     crate::atoms::attest::prepare_receipt_parent(&preflight_dir)?;
     let certificate_path = crate::device_profile::device_profile_certificate_path();
-    let engine_component_ignored =
-        ignored_engine_component(&certificate_path, crate::COMPILED_COMPONENT);
     let source_gate = engine_source_gate(&certificate_path);
     let component_for_receipt = source_gate
         .as_ref()
@@ -491,7 +450,6 @@ pub(crate) fn run_engine_preflight(
                         module_root,
                         &preflight_dir,
                         &component_for_receipt,
-                        engine_component_ignored.as_deref(),
                         None,
                         None,
                         install_bin_fingerprint(&engine_install_bin()).as_deref(),
@@ -510,7 +468,6 @@ pub(crate) fn run_engine_preflight(
                         false,
                         &signal,
                         &component_for_receipt,
-                        engine_component_ignored.as_deref(),
                     );
                     return Ok(failed_execution(&signal));
                 }
@@ -519,7 +476,6 @@ pub(crate) fn run_engine_preflight(
                 module_root,
                 &preflight_dir,
                 &component_for_receipt,
-                engine_component_ignored.as_deref(),
                 None,
                 None,
                 install_bin_fingerprint(&engine_install_bin()).as_deref(),
@@ -541,7 +497,6 @@ pub(crate) fn run_engine_preflight(
                 handoff_signal.is_some(),
                 &signal,
                 &component_for_receipt,
-                engine_component_ignored.as_deref(),
             );
             return Ok(ModuleExecution {
                 ok: false,
@@ -639,7 +594,7 @@ pub(crate) fn run_engine_preflight(
                                         let ok = signal == "none";
                                         emit_preflight_receipt(
                                             module_root, &preflight_dir, &component,
-                                            engine_component_ignored.as_deref(), Some(&observed_head),
+                                            Some(&observed_head),
                                             None, Some(installed), ok, apply, seat.changed, signal,
                                             operation_count, None, PreflightEvidence::default(),
                                         )?;
@@ -673,7 +628,6 @@ pub(crate) fn run_engine_preflight(
                                         let whole_press_changed = seat.changed || whole_press_handoff.is_some();
                                         forward_preflight_receipt(
                                             ok, apply, whole_press_changed, signal, &component,
-                                            engine_component_ignored.as_deref(),
                                         );
                                         return Ok(ModuleExecution {
                                             ok, changed: whole_press_changed, operation_count,
@@ -971,7 +925,6 @@ pub(crate) fn run_engine_preflight(
         &staged,
         install_before,
         component,
-        engine_component_ignored,
         source_head.clone(),
         apply,
         invocation,

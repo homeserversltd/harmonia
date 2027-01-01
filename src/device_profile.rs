@@ -2,7 +2,7 @@ use crate::*;
 
 pub(crate) use crate::atoms::ask::device_profile::{
     certificate_product, certificate_profile, device_profile_certificate_path,
-    legacy_engine_component_at, normalize_profile_id, own_sold_profile,
+    own_sold_profile,
 };
 pub(crate) use crate::bands::report_home::refusal::{persist_fixed_refusal, write_profile_update_refusal};
 pub(crate) use crate::bands::stage_profile::{
@@ -57,5 +57,5 @@ impl<'a> UpdateMode<'a> {
 }
 
 pub(crate) fn is_hometv_update_profile(profile: &Profile) -> bool {
-    normalize_profile_id(&profile.id) == "hometv" && normalize_profile_id(&profile.identity) == "hometv"
+    profile.id == "hometv" && profile.identity == "hometv"
 }

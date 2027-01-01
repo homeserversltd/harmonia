@@ -147,7 +147,6 @@ pub(super) fn emit_preflight_receipt(
     module_root: Option<&Path>,
     preflight_dir: &Path,
     component: &str,
-    engine_component_ignored: Option<&str>,
     source_head: Option<&str>,
     staged_sha: Option<&str>,
     installed_sha: Option<&str>,
@@ -251,7 +250,6 @@ pub(super) fn emit_preflight_receipt(
             "operation_count": operation_count,
             "source_authority": "appliance-config-sources",
             "compiled_component": component,
-            "engine_component_ignored": engine_component_ignored,
             "build_root": engine_source_root().display().to_string(),
             "install_bin": engine_install_bin().display().to_string(),
             "source_head": source_head.unwrap_or("unknown"),
@@ -378,7 +376,6 @@ pub(super) fn forward_preflight_receipt(
     changed: bool,
     first_missing_signal: &str,
     component: &str,
-    engine_component_ignored: Option<&str>,
 ) {
     if ok && !changed {
         return;
@@ -386,15 +383,10 @@ pub(super) fn forward_preflight_receipt(
     let outcome = if ok { "changed" } else { "failed" };
     let mode = if apply { "apply" } else { "plan" };
     let mutation = if changed { "changed" } else { "none" };
-    let ignored_component_line =
-        match ignored_engine_component_receipt_line(engine_component_ignored) {
-            line if line.is_empty() => line,
-            line => format!(" {line}"),
-        };
     crate::hyalos::forward_bounded_receipt(
         "harmonia.renew_self.preflight",
         &format!(
-            "child=engine-preflight outcome={outcome} mode={mode} changed={changed} first_missing_signal={first_missing_signal}{ignored_component_line}"
+            "child=engine-preflight outcome={outcome} mode={mode} changed={changed} first_missing_signal={first_missing_signal}"
         ),
         Some(json!({
             "schema": PREFLIGHT_SCHEMA,
@@ -407,7 +399,6 @@ pub(super) fn forward_preflight_receipt(
             "changed": changed,
             "first_missing_signal": first_missing_signal,
             "compiled_component": component,
-            "engine_component_ignored": engine_component_ignored,
         })),
         Some(ok),
         None,
@@ -421,7 +412,6 @@ pub(super) fn post_stage_preflight(
     staged: &Path,
     install_before: Option<String>,
     component: String,
-    engine_component_ignored: Option<String>,
     source_head: Option<String>,
     apply: bool,
     invocation: Option<&crate::atoms::r#do::InvocationKey>,
@@ -608,7 +598,6 @@ pub(super) fn post_stage_preflight(
                                     module_root,
                                     &preflight_dir,
                                     &component,
-                                    engine_component_ignored.as_deref(),
                                     source_head.as_deref(),
                                     Some(&staged_digest),
                                     Some(&to_sha),
@@ -812,7 +801,6 @@ pub(super) fn post_stage_preflight(
         module_root,
         &preflight_dir,
         &component,
-        engine_component_ignored.as_deref(),
         source_head.as_deref(),
         staged_sha.as_deref(),
         installed_after.as_deref(),
@@ -846,7 +834,6 @@ pub(super) fn post_stage_preflight(
         changed || whole_press_changed,
         &first_missing_signal,
         &component,
-        engine_component_ignored.as_deref(),
     );
     let failure_summary = (!ok).then(|| ModuleExecution::failure_summary_for_signal(&first_missing_signal));
     let failure_detail = (!ok).then(|| {

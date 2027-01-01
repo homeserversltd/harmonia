@@ -428,21 +428,9 @@ fn observe_step(
 }
 
 fn observe_symlink(step: &ValidatedStep, manifest: &LadderManifest) -> Result<(bool, BTreeSet<PathBuf>), String> {
-    // The declared files form is source -> target; legacy aliases use target
-    // as the destination of the link, so do not mix the two interpretations.
-    let declared_form = step.args.get("source").and_then(Value::as_str).is_some()
-        && step.args.get("target").and_then(Value::as_str).is_some();
-    let path_keys: &[&str] = if declared_form { &["target"] }
-        else { &["path", "link", "destination", "target_path"] };
-    let desired_keys: &[&str] = if declared_form { &["source"] }
-        else { &["link_target", "target", "source"] };
-    let path = path_keys
-        .iter()
-        .find_map(|key| step.args.get(*key).and_then(Value::as_str))
+    let path = step.args.get("target").and_then(Value::as_str)
         .ok_or_else(|| format!("update-check-symlink-path-missing-{}", step.step_id))?;
-    let desired = desired_keys
-        .iter()
-        .find_map(|key| step.args.get(*key).and_then(Value::as_str))
+    let desired = step.args.get("source").and_then(Value::as_str)
         .ok_or_else(|| format!("update-check-symlink-target-missing-{}", step.step_id))?;
     let path = PathBuf::from(path);
     if !path.is_absolute() {

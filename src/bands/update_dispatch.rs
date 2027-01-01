@@ -5,7 +5,6 @@ use crate::bands::report_home::refusal::write_cli_run_refusal;
 
 pub(crate) struct ProfileUpdatePolicy {
     pub(crate) expected: &'static str,
-    pub(crate) normalize: bool,
     pub(crate) refusal_stem: &'static str,
     pub(crate) lock_path: fn() -> PathBuf,
     pub(crate) materialize_receipt: fn(&Path, &str) -> Result<PathBuf, String>,
@@ -13,10 +12,7 @@ pub(crate) struct ProfileUpdatePolicy {
 }
 
 pub(crate) fn run_profile_update_with_policy(profile: &Profile, module_root: &Path, receipt_dir: &Path, mode: UpdateMode<'_>, policy: &ProfileUpdatePolicy) -> Result<(), String> {
-    let matches = if policy.normalize {
-        normalize_profile_id(&profile.id) == policy.expected && normalize_profile_id(&profile.identity) == policy.expected
-    } else { profile.id == policy.expected && profile.identity == policy.expected };
-    if !matches {
+    if profile.id != policy.expected || profile.identity != policy.expected {
         let reason = format!("{} requires {}/{} profile, got {}/{}", policy.refusal_stem, policy.expected, policy.expected, profile.id, profile.identity);
         write_profile_update_refusal(receipt_dir, profile, mode.is_software_apply(), &reason)?;
         return Err(reason);
@@ -150,13 +146,6 @@ pub(crate) fn plan_run_value(path: &str, receipt_dir: PathBuf, require_categorie
         &profile,
         &module_root,
         profile_requires_categories || require_categories,
-    )?;
-    let observe = UpdateMode::Observe;
-    crate::bands::stage_profile::reconcile_legacy_module_seats(
-        &profile,
-        &module_root,
-        &receipt_dir,
-        &observe,
     )?;
     write_plan_receipts(&profile, &module_root, &receipt_dir).map_err(|e| e.to_string())?;
     lines.push(format!("schema=harmonia.plan_run.v1"));

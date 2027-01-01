@@ -477,12 +477,6 @@ pub(crate) fn rolling_update_run(
             mode.invocation(),
         )?;
         if !apply {
-            crate::bands::stage_profile::reconcile_legacy_module_seats(
-                profile,
-                module_root,
-                &effective_receipt_dir,
-                &mode,
-            )?;
             let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
             let execution_projection = projection.clone();
             touch_scope = Some(crate::atoms::touch::TouchGuard::start());
@@ -516,12 +510,6 @@ pub(crate) fn rolling_update_run(
             )?;
             return Err(signal.to_string());
         }
-        crate::bands::stage_profile::reconcile_legacy_module_seats(
-            profile,
-            module_root,
-            &effective_receipt_dir,
-            &mode,
-        )?;
         let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
         let execution_projection = projection.clone();
         touch_scope = Some(crate::atoms::touch::TouchGuard::start());

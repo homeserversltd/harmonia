@@ -63,13 +63,13 @@ pub(crate) use device_profile::*;
 pub(crate) use bands::update_dispatch::{UpdateModuleArgs, update_module_typed, plan_run_value};
 use bands::update_dispatch::ProfileUpdatePolicy;
 fn homeserver_update() -> ProfileUpdatePolicy {
-    ProfileUpdatePolicy { expected: "homeserver", normalize: false, refusal_stem: "homeserver-update", lock_path: homeserver_update_lock_path, materialize_receipt: materialize_homeserver_receipt_dir, acquire_lock: try_acquire_homeserver_update_lock }
+    ProfileUpdatePolicy { expected: "homeserver", refusal_stem: "homeserver-update", lock_path: homeserver_update_lock_path, materialize_receipt: materialize_homeserver_receipt_dir, acquire_lock: try_acquire_homeserver_update_lock }
 }
 fn homeconsole_update() -> ProfileUpdatePolicy {
-    ProfileUpdatePolicy { expected: "homeconsole", normalize: false, refusal_stem: "homeconsole-update", lock_path: homeconsole_update_lock_path, materialize_receipt: materialize_homeconsole_receipt_dir, acquire_lock: try_acquire_homeconsole_update_lock }
+    ProfileUpdatePolicy { expected: "homeconsole", refusal_stem: "homeconsole-update", lock_path: homeconsole_update_lock_path, materialize_receipt: materialize_homeconsole_receipt_dir, acquire_lock: try_acquire_homeconsole_update_lock }
 }
 fn hometv_update() -> ProfileUpdatePolicy {
-    ProfileUpdatePolicy { expected: "hometv", normalize: true, refusal_stem: "hometv-update", lock_path: hometv_update_lock_path, materialize_receipt: materialize_hometv_receipt_dir, acquire_lock: try_acquire_hometv_update_lock }
+    ProfileUpdatePolicy { expected: "hometv", refusal_stem: "hometv-update", lock_path: hometv_update_lock_path, materialize_receipt: materialize_hometv_receipt_dir, acquire_lock: try_acquire_hometv_update_lock }
 }
 fn policy(expected: &'static str) -> Option<ProfileUpdatePolicy> {
     Some(match expected {

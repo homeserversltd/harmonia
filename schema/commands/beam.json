@@ -27,7 +27,7 @@
         ],
         "unique": true,
         "default": "embedded locks/beam.json",
-        "meaning": "Optional beam lock override; accepts the supported legacy lock or slot declaration."
+        "meaning": "Optional beam slot override; accepts harmonia.beam-slot.v1 only."
       },
       "door_url": {
         "type": "url",
@@ -65,7 +65,7 @@
   "six_lines": {
     "declared": "Tier 2 comparison of the local beam lock with the Caduceus beam observation; the route is read-only.",
     "admitted": "Accepts only one --lock <path> and one --door-url <url>; unknown arguments, missing values, and duplicate flags fail.",
-    "struck": "Reads the lock and performs bounded network GET observations; a slot lock can resolve release flags into temporary scratch that is removed. It grants no convergence authorization and does not write an appliance receipt file.",
+    "struck": "Reads the beam slot and performs bounded network GET observations; release flags resolve into temporary scratch that is removed. It grants no convergence authorization and does not write an appliance receipt file.",
     "done": "Prints harmonia.beam-compare.v1, including divergence or pre-declaration signals instead of applying a beam change.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the beam payload; no persistent command receipt is written.",
     "home": "The default lock is the embedded locks/beam.json; the default door is derived from the declared Caduceus base URL."

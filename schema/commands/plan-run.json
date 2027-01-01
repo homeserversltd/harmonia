@@ -62,8 +62,8 @@
   "six_lines": {
     "declared": "Tier 2 observe-only plan of a profile's module projection; no module band is applied.",
     "admitted": "Requires a profile-index path; --receipt-dir and --require-categories are optional. Unknown trailing tokens are not rejected by this handler.",
-    "struck": "Loads profile/module plans, checks categories, and reconciles legacy module seats in Observe mode; it writes plan evidence but does not mutate appliance state.",
-    "done": "Prints harmonia.plan_run.v1 with mutation=false and writes harmonia.run.v1 observation data to run.json; legacy-shed evidence may also be recorded.",
+    "struck": "Loads profile/module plans and checks categories; it writes plan evidence but does not mutate appliance state.",
+    "done": "Prints harmonia.plan_run.v1 with mutation=false and writes harmonia.run.v1 observation data to run.json.",
     "received": "Emits a harmonia.receipt.v1 wrapper; receipt files are written below the selected directory (default target/harmonia-receipts).",
     "home": "Module root is <profile-index-parent>/modules; default receipt root is target/harmonia-receipts."
   },

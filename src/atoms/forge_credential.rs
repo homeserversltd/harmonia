@@ -342,15 +342,6 @@ pub(crate) fn resolve_path(path: &Path) -> Outcome {
     parse(&contents)
 }
 
-/// Preserve the legacy token-file grammar: the first nonempty bare line is a
-/// token, as is the first nonempty FORGEJO_TOKEN assignment.
-pub(crate) fn read_token(path: &Path) -> Result<String, String> {
-    let contents = fs::read_to_string(path)
-        .map_err(|err| format!("forgejo-token-unavailable {}: {err}", path.display()))?;
-    token_from_contents(&contents)
-        .ok_or_else(|| format!("forgejo-token-empty {}", path.display()))
-}
-
 fn token_from_contents(contents: &str) -> Option<String> {
     contents.lines().find_map(|line| {
         let value = line.trim();

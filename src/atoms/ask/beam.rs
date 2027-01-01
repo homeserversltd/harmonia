@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-pub(crate) const LOCK_SCHEMA: &str = "harmonia.beam-lock.v1";
 pub(crate) const SLOT_SCHEMA: &str = "harmonia.beam-slot.v1";
 pub(crate) const DOOR_SCHEMA: &str = "caduceus.beam.v1";
 const STAFF_RECEIPT_SCHEMA: &str = "caduceus.staff.receipt.v1";
@@ -23,30 +22,22 @@ pub(crate) fn staff_receipt_matches_path(reply: &Value, requested_path: &str) ->
         && reply.pointer("/stop/verb").and_then(Value::as_str) == Some(verb)
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub(crate) enum BeamLock {
-    Legacy {
-        schema: String,
-        caduceus_sha: String,
-        env_sha: String,
-        minted_from: MintedFrom,
-    },
-    Slot {
-        schema: String,
-        component: String,
-        resolve: String,
-        registry_base: String,
-    },
+#[derive(Debug, Deserialize)]
+pub(crate) struct BeamSlot {
+    schema: String,
+    component: String,
+    resolve: String,
+    registry_base: String,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResolvedBeamLock {
-    pub lock: BeamLock,
-    pub version: String,
+
+pub(crate) struct ResolvedBeam {
+    pub caduceus_sha: String,
+    pub env_sha: String,
     pub flagged_at: String,
     pub credential: &'static str,
     pub malformed_flags: usize,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SlotResolutionError {
     pub signal: String,
@@ -72,11 +63,6 @@ impl SlotResolutionError {
             malformed_flags,
         }
     }
-}
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct MintedFrom {
-    pub harmonia_sha: String,
-    pub caduceus_release_tag: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct BeamDoor {
@@ -107,22 +93,6 @@ pub(crate) struct PendingBeamFinalization {
     pub authorization: BeamConvergenceAuthorization,
     pub receipt_dir: PathBuf,
 }
-impl BeamLock {
-    pub(crate) fn caduceus_sha(&self) -> Option<&str> {
-        match self {
-            Self::Legacy { caduceus_sha, .. } => Some(caduceus_sha),
-            Self::Slot { .. } => None,
-        }
-    }
-
-    pub(crate) fn env_sha(&self) -> Option<&str> {
-        match self {
-            Self::Legacy { env_sha, .. } => Some(env_sha),
-            Self::Slot { .. } => None,
-        }
-    }
-}
-
 impl BeamConvergenceAuthorization {
     pub(crate) fn caduceus_sha(&self) -> &str {
         &self.caduceus_sha
@@ -145,9 +115,17 @@ pub(crate) fn authorize_convergence(
     })
 }
 
-pub(crate) fn parse_lock(raw: &str) -> Result<BeamLock, String> {
-    let lock = serde_json::from_str(raw).map_err(|_| "beam-lock-malformed".to_string())?;
-    validate_lock(lock)
+fn parse_slot(raw: &str) -> Result<BeamSlot, String> {
+    let slot: BeamSlot = serde_json::from_str(raw).map_err(|_| "beam-lock-malformed".to_string())?;
+    if slot.schema == SLOT_SCHEMA
+        && slot.component == "caduceus"
+        && slot.resolve == "latest-flagged-release"
+        && !slot.registry_base.trim().is_empty()
+    {
+        Ok(slot)
+    } else {
+        Err("beam-lock-malformed".into())
+    }
 }
 pub(crate) fn parse_door(raw: &str) -> Result<BeamDoor, String> {
     validate_door(decode_door(raw)?)
@@ -155,12 +133,12 @@ pub(crate) fn parse_door(raw: &str) -> Result<BeamDoor, String> {
 fn decode_door(raw: &str) -> Result<BeamDoor, String> {
     serde_json::from_str(raw).map_err(|_| "beam-door-malformed".to_string())
 }
-pub(crate) fn read_embedded_lock() -> Result<BeamLock, String> {
-    parse_lock(include_str!("../../../locks/beam.json"))
+pub(crate) fn read_embedded_slot() -> Result<BeamSlot, String> {
+    parse_slot(include_str!("../../../locks/beam.json"))
 }
-pub(crate) fn read_lock_path(path: &std::path::Path) -> Result<Option<BeamLock>, String> {
+pub(crate) fn read_slot_path(path: &std::path::Path) -> Result<Option<BeamSlot>, String> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => parse_lock(&raw).map(Some),
+        Ok(raw) => parse_slot(&raw).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err("beam-lock-malformed".to_string()),
     }
@@ -195,36 +173,6 @@ pub(crate) fn fetch_door(override_url: Option<&str>) -> Result<BeamDoor, String>
         }
     }
     parse_door(raw)
-}
-pub(crate) fn validate_lock(lock: BeamLock) -> Result<BeamLock, String> {
-    match &lock {
-        BeamLock::Legacy {
-            schema,
-            caduceus_sha,
-            env_sha,
-            minted_from,
-        } if schema == LOCK_SCHEMA
-            && hex_len(caduceus_sha, 40)
-            && hex_len(env_sha, 64)
-            && hex_len(&minted_from.harmonia_sha, 40)
-            && hex_len(&minted_from.caduceus_release_tag, 40) =>
-        {
-            Ok(lock)
-        }
-        BeamLock::Slot {
-            schema,
-            component,
-            resolve,
-            registry_base,
-        } if schema == SLOT_SCHEMA
-            && component == "caduceus"
-            && resolve == "latest-flagged-release"
-            && !registry_base.trim().is_empty() =>
-        {
-            Ok(lock)
-        }
-        _ => Err("beam-lock-malformed".into()),
-    }
 }
 pub(crate) fn validate_door(door: BeamDoor) -> Result<BeamDoor, String> {
     if door.schema != DOOR_SCHEMA {
@@ -369,7 +317,7 @@ fn https_authority(url: &str) -> Option<&str> {
     .then_some(authority)
 }
 
-pub(crate) fn resolve_slot(slot: &BeamLock) -> Result<ResolvedBeamLock, SlotResolutionError> {
+pub(crate) fn resolve_slot(slot: &BeamSlot) -> Result<ResolvedBeam, SlotResolutionError> {
     let stamp = crate::atoms::ask::collective_stamp::current();
     if let Some(cause) = stamp.malformed_safe_modules() {
         return Err(SlotResolutionError::new(cause, "absent"));
@@ -389,7 +337,7 @@ pub(crate) fn resolve_slot(slot: &BeamLock) -> Result<ResolvedBeamLock, SlotReso
 
 
 fn resolve_slot_with_credential_source_and_target(
-    slot: &BeamLock,
+    slot: &BeamSlot,
     pinned_release_sha: Option<&str>,
     resolve_credential: impl FnOnce(
         &str,
@@ -397,15 +345,8 @@ fn resolve_slot_with_credential_source_and_target(
         Option<crate::atoms::forge_credential::Credential>,
         String,
     >,
-) -> Result<ResolvedBeamLock, SlotResolutionError> {
-    let BeamLock::Slot {
-        component,
-        registry_base,
-        ..
-    } = slot
-    else {
-        return Err(SlotResolutionError::new("beam-flag-unresolvable", "absent"));
-    };
+) -> Result<ResolvedBeam, SlotResolutionError> {
+    let BeamSlot { component, registry_base, .. } = slot;
     let authority = if let Some((authority, _)) = registry_base.split_once("/api/packages/") {
         authority
     } else {
@@ -577,17 +518,9 @@ fn resolve_slot_with_credential_source_and_target(
             malformed_flags,
         ));
     };
-    Ok(ResolvedBeamLock {
-        lock: BeamLock::Legacy {
-            schema: LOCK_SCHEMA.into(),
-            caduceus_sha: version.clone(),
-            env_sha,
-            minted_from: MintedFrom {
-                harmonia_sha: "0".repeat(40),
-                caduceus_release_tag: version.clone(),
-            },
-        },
-        version,
+    Ok(ResolvedBeam {
+        caduceus_sha: version,
+        env_sha,
         flagged_at,
         credential: credential_state,
         malformed_flags,

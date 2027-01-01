@@ -7,11 +7,6 @@ pub(crate) const DEVICE_PROFILE_SCHEMA: &str = "homeserver.device-profile.v1";
 const HARMONIA_MODULE_ROOT: &str = "/etc/harmonia";
 const SOLD_PROFILES: [&str; 3] = ["homeserver", "homesi", "hometv"];
 
-/// The sole compatibility seat for a profile identifier read from older media.
-pub(crate) fn normalize_profile_id(id: &str) -> &str {
-    if id.eq_ignore_ascii_case("tv") { "hometv" } else { id }
-}
-
 #[derive(Debug, Deserialize)]
 pub(crate) struct DeviceProfileCertificate {
     pub(crate) schema: String,
@@ -21,15 +16,13 @@ pub(crate) struct DeviceProfileCertificate {
 #[derive(Debug, Deserialize)]
 pub(crate) struct DeviceProfileKernel {
     pub(crate) profile: String,
-    #[serde(default)]
-    pub(crate) engine_component: Option<String>,
 }
 
 pub(crate) fn device_profile_certificate_path() -> PathBuf {
     PathBuf::from(DEVICE_PROFILE_CERTIFICATE)
 }
 
-pub(crate) fn load_certificate_at(path: &Path) -> Result<DeviceProfileCertificate, String> {
+fn load_certificate_at(path: &Path) -> Result<DeviceProfileCertificate, String> {
     if !path.exists() {
         return Err("device-profile-certificate-missing".to_string());
     }
@@ -58,13 +51,6 @@ fn load_certificate() -> Result<DeviceProfileCertificate, String> {
     load_certificate_at(&device_profile_certificate_path())
 }
 
-/// Preserve the legacy certificate field as optional compatibility metadata.
-/// It is never used to select or gate an engine source.
-pub(crate) fn legacy_engine_component_at(path: &Path) -> Result<Option<String>, String> {
-    let certificate = load_certificate_at(path)?;
-    Ok(certificate.kernel.engine_component)
-}
-
 pub(crate) fn certificate_profile() -> Result<String, String> {
     let certificate = load_certificate()?;
     let profile = certificate.kernel.profile.trim();
@@ -76,7 +62,7 @@ pub(crate) fn certificate_profile() -> Result<String, String> {
             "device-profile-certificate-profile-invalid profile={profile}"
         ));
     }
-    Ok(normalize_profile_id(profile).to_string())
+    Ok(profile.to_string())
 }
 
 /// Read the product independently from the kernel's active profile selector.
@@ -94,7 +80,7 @@ pub(crate) fn certificate_product() -> Result<String, String> {
     let product = value.get("profile").and_then(serde_json::Value::as_str)
         .map(str::trim).filter(|product| !product.is_empty())
         .ok_or("device-profile-certificate-product-missing")?;
-    Ok(normalize_profile_id(product).to_string())
+    Ok(product.to_string())
 }
 
 /// Resolve the sold profile whose seal this process wears. This is optional
@@ -103,7 +89,7 @@ pub(crate) fn own_sold_profile() -> Option<String> {
     const MAX_PROFILE_LINEAGE: usize = 16;
 
     let certificate = load_certificate().ok()?;
-    let selected_id = normalize_profile_id(certificate.kernel.profile.trim());
+    let selected_id = certificate.kernel.profile.trim();
     if selected_id.is_empty()
         || selected_id.contains('/')
         || selected_id.contains('\\')
@@ -139,21 +125,21 @@ pub(crate) fn own_sold_profile() -> Option<String> {
         let profile_path = profiles_root.join(&profile_id).join("index.json");
         let bytes = fs::read(profile_path).ok()?;
         let selected: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        if selected.get("id").and_then(serde_json::Value::as_str).map(normalize_profile_id) != Some(profile_id.as_str()) {
+        if selected.get("id").and_then(serde_json::Value::as_str) != Some(profile_id.as_str()) {
             return None;
         }
         let base = selected
             .get("extends")
             .and_then(serde_json::Value::as_str)
             .or_else(|| selected.get("source_extends").and_then(serde_json::Value::as_str))?;
-        profile_id = normalize_profile_id(base).to_owned();
+        profile_id = base.to_owned();
     }
     None
 }
 
 pub(crate) fn observe_certificate_profile_path() -> Result<(String, PathBuf), String> {
     let certificate = load_certificate()?;
-    let profile_id = normalize_profile_id(certificate.kernel.profile.trim()).to_string();
+    let profile_id = certificate.kernel.profile.trim().to_string();
     if profile_id.is_empty()
         || profile_id.contains('/')
         || profile_id.contains('\\')

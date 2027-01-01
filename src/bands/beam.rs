@@ -105,6 +105,7 @@ pub(crate) fn evaluate_global_beam_gate(
     Ok(())
 }
 
+use crate::atoms::ask::beam::{self, BeamDoor, ResolvedBeam};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,84 +153,69 @@ pub(crate) enum BeamAuthorizationReceipt {
     HeldDeveloperMode,
 }
 
-pub(crate) fn compare_beam(
-    lock: Option<crate::atoms::ask::beam::BeamLock>,
-    door: Result<crate::atoms::ask::beam::BeamDoor, String>,
+fn undeclared_beam(
+    state: &'static str,
+    lock_source: &'static str,
+    signal: &'static str,
+    credential: &'static str,
+    malformed_flags: usize,
 ) -> BeamCompareReceipt {
-    let Some(lock) = lock else {
-        return BeamCompareReceipt {
-            schema: "harmonia.beam-compare.v1",
-            state: "pre-declaration",
-            converged: false,
-            lock: None,
-            lock_source: "literal",
-            resolved_from: None,
-            malformed_flags: 0,
-            credential: "absent",
-            door: None,
-            first_divergent_member: None,
-            first_missing_signal: "beam-lock-absent",
-            authorization: BeamAuthorizationReceipt::None,
-        };
-    };
-    let lock_projection = BeamLockProjection {
-        caduceus_sha: lock.caduceus_sha().expect("legacy beam lock").to_owned(),
-        env_sha: lock.env_sha().expect("legacy beam lock").to_owned(),
-    };
-    let door = match door {
-        Ok(door) => door,
-        Err(signal) => {
-            return BeamCompareReceipt {
-                schema: "harmonia.beam-compare.v1",
-                state: "divergent",
-                converged: false,
-                lock: Some(lock_projection),
-                lock_source: "literal",
-                resolved_from: None,
-                malformed_flags: 0,
-                credential: "absent",
-                door: None,
-                first_divergent_member: None,
-                first_missing_signal: if signal == "beam-door-unreachable" {
-                    "beam-door-unreachable"
-                } else {
-                    "beam-door-malformed"
-                },
-                authorization: BeamAuthorizationReceipt::None,
-            };
-        }
-    };
-    let member = if lock.caduceus_sha().expect("legacy beam lock") != door.caduceus_sha {
-        Some("caduceus_sha")
-    } else if lock.env_sha().expect("legacy beam lock") != door.env_sha {
-        Some("env_sha")
-    } else {
-        None
-    };
-    let door_projection = BeamDoorProjection {
-        caduceus_sha: door.caduceus_sha,
-        env_sha: door.env_sha,
-        profile: door.profile,
-        gui_face: door.gui_face,
-    };
     BeamCompareReceipt {
         schema: "harmonia.beam-compare.v1",
-        state: if member.is_some() { "divergent" } else { "aligned" },
-        converged: member.is_none(),
-        lock: Some(lock_projection),
-        lock_source: "literal",
+        state,
+        converged: false,
+        lock: None,
+        lock_source,
         resolved_from: None,
-        malformed_flags: 0,
-        credential: "absent",
-        door: Some(door_projection),
+        malformed_flags,
+        credential,
+        door: None,
+        first_divergent_member: None,
+        first_missing_signal: signal,
+        authorization: BeamAuthorizationReceipt::None,
+    }
+}
+
+fn compare_beam(lock: ResolvedBeam, door: Result<BeamDoor, String>) -> BeamCompareReceipt {
+    let (door, member, signal) = match door {
+        Ok(door) => {
+            let (member, signal) = if lock.caduceus_sha != door.caduceus_sha {
+                (Some("caduceus_sha"), "beam-divergent-caduceus_sha")
+            } else if lock.env_sha != door.env_sha {
+                (Some("env_sha"), "beam-divergent-env_sha")
+            } else {
+                (None, "none")
+            };
+            let door = BeamDoorProjection {
+                caduceus_sha: door.caduceus_sha,
+                env_sha: door.env_sha,
+                profile: door.profile,
+                gui_face: door.gui_face,
+            };
+            (Some(door), member, signal)
+        }
+        Err(signal) if signal == "beam-door-unreachable" => (None, None, "beam-door-unreachable"),
+        Err(_) => (None, None, "beam-door-malformed"),
+    };
+    let converged = signal == "none";
+    BeamCompareReceipt {
+        schema: "harmonia.beam-compare.v1",
+        state: if converged { "aligned" } else { "divergent" },
+        converged,
+        resolved_from: Some(BeamResolvedFrom {
+            version: lock.caduceus_sha.clone(),
+            flagged_at: lock.flagged_at,
+        }),
+        lock: Some(BeamLockProjection {
+            caduceus_sha: lock.caduceus_sha,
+            env_sha: lock.env_sha,
+        }),
+        lock_source: "slot-resolved",
+        malformed_flags: lock.malformed_flags,
+        credential: lock.credential,
+        door,
         first_divergent_member: member,
-        first_missing_signal: if member == Some("caduceus_sha") {
-            "beam-divergent-caduceus_sha"
-        } else if member == Some("env_sha") {
-            "beam-divergent-env_sha"
-        } else {
-            "none"
-        },
+        first_missing_signal: signal,
         authorization: BeamAuthorizationReceipt::None,
     }
 }
@@ -282,86 +268,31 @@ pub(crate) fn finalize_beam_after_health(
         .map_err(|error| format!("beam-receipt-serialize-failed: {error}"))?;
     crate::write_json(&receipt_dir.join("beam-after.json"), &value)
 }
-pub(super) fn beam_receipt_with_resolver(
-    lock_path: Option<&Path>,
-    door_url: Option<&str>,
-    resolve_slot: impl FnOnce(
-        &crate::atoms::ask::beam::BeamLock,
-    ) -> Result<
-        crate::atoms::ask::beam::ResolvedBeamLock,
-        crate::atoms::ask::beam::SlotResolutionError,
-    >,
-) -> Result<BeamCompareReceipt, String> {
-    let lock = match lock_path {
-        Some(path) => crate::atoms::ask::beam::read_lock_path(path),
-        None => crate::atoms::ask::beam::read_embedded_lock().map(Some),
-    };
-    let lock = match lock {
-        Ok(Some(slot @ crate::atoms::ask::beam::BeamLock::Slot { .. })) => {
-            match resolve_slot(&slot) {
-                Ok(resolved) => {
-                    let mut receipt = compare_beam(
-                        Some(resolved.lock),
-                        crate::atoms::ask::beam::fetch_door(door_url),
-                    );
-                    receipt.lock_source = "slot-resolved";
-                    receipt.resolved_from = Some(BeamResolvedFrom {
-                        version: resolved.version,
-                        flagged_at: resolved.flagged_at,
-                    });
-                    receipt.malformed_flags = resolved.malformed_flags;
-                    receipt.credential = resolved.credential;
-                    return Ok(receipt);
-                }
-                Err(error) => {
-                    return Ok(BeamCompareReceipt {
-                        schema: "harmonia.beam-compare.v1",
-                        state: "pre-declaration",
-                        converged: false,
-                        lock: None,
-                        lock_source: "slot-resolved",
-                        resolved_from: None,
-                        malformed_flags: error.malformed_flags,
-                        credential: error.credential,
-                        door: None,
-                        first_divergent_member: None,
-                        first_missing_signal: if error.signal == "beam-flag-absent" {
-                            "beam-flag-absent"
-                        } else {
-                            "beam-flag-unresolvable"
-                        },
-                        authorization: BeamAuthorizationReceipt::None,
-                    });
-                }
-            }
-        }
-        Ok(lock) => lock,
-        Err(_) => {
-            return Ok(BeamCompareReceipt {
-                schema: "harmonia.beam-compare.v1",
-                state: "divergent",
-                converged: false,
-                lock: None,
-                lock_source: "literal",
-                resolved_from: None,
-                malformed_flags: 0,
-                credential: "absent",
-                door: None,
-                first_divergent_member: None,
-                first_missing_signal: "beam-lock-malformed",
-                authorization: BeamAuthorizationReceipt::None,
-            });
-        }
-    };
-    Ok(compare_beam(
-        lock,
-        crate::atoms::ask::beam::fetch_door(door_url),
-    ))
-}
-
 pub(crate) fn beam_receipt(
     lock_path: Option<&Path>,
     door_url: Option<&str>,
 ) -> Result<BeamCompareReceipt, String> {
-    beam_receipt_with_resolver(lock_path, door_url, crate::atoms::ask::beam::resolve_slot)
+    let slot = match lock_path {
+        Some(path) => beam::read_slot_path(path),
+        None => beam::read_embedded_slot().map(Some),
+    };
+    let receipt = match slot {
+        Ok(Some(slot)) => match beam::resolve_slot(&slot) {
+            Ok(resolved) => compare_beam(resolved, beam::fetch_door(door_url)),
+            Err(error) => undeclared_beam(
+                "pre-declaration",
+                "slot-resolved",
+                if error.signal == "beam-flag-absent" {
+                    "beam-flag-absent"
+                } else {
+                    "beam-flag-unresolvable"
+                },
+                error.credential,
+                error.malformed_flags,
+            ),
+        },
+        Ok(None) => undeclared_beam("pre-declaration", "none", "beam-lock-absent", "absent", 0),
+        Err(_) => undeclared_beam("divergent", "none", "beam-lock-malformed", "absent", 0),
+    };
+    Ok(receipt)
 }
