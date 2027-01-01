@@ -104,8 +104,9 @@ pub(crate) fn database_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DATABASE))
 }
 
-fn read_only_database_uri(database: &Path) -> Result<String, String> {
-    database_uri(database, true, true)
+fn is_cantopen(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::SqliteFailure(code, _)
+        if code.code == rusqlite::ErrorCode::CannotOpen)
 }
 
 fn database_uri(database: &Path, read_only: bool, protect_shm: bool) -> Result<String, String> {
@@ -121,12 +122,43 @@ fn database_uri(database: &Path, read_only: bool, protect_shm: bool) -> Result<S
             write!(uri, "%{byte:02X}").map_err(|error| error.to_string())?;
         }
     }
-    // READ_ONLY alone can still open and write WAL shared memory on a writable
-    // mount. The Unix VFS can read that index or recover it in private memory;
-    // do not use immutable=1, which would bypass concurrent WAL changes.
+    // Only pass readonly_shm=1 when -shm already exists: SQLite's Unix VFS
+    // returns SQLITE_CANTOPEN when -shm is absent under readonly_shm=1.
+    // Never use immutable=1, which would bypass concurrent WAL changes.
     uri.push_str(if read_only { "?mode=ro" } else { "?mode=rw" });
     if protect_shm { uri.push_str("&readonly_shm=1"); }
     Ok(uri)
+}
+
+fn open_reader_connection(database: &Path, protect_shm: bool) -> Result<Result<Option<Connection>, rusqlite::Error>, String> {
+    let uri = database_uri(database, true, protect_shm)?;
+    let connection = match Connection::open_with_flags(
+        uri, OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI,
+    ) {
+        Ok(connection) => connection,
+        Err(error) => return Ok(Err(error)),
+    };
+    if let Err(error) = connection.busy_timeout(Duration::from_secs(5)) { return Ok(Err(error)); }
+    if let Err(error) = connection.pragma_update(None, "foreign_keys", "ON") { return Ok(Err(error)); }
+    let enabled: bool = match connection.pragma_query_value(None, "foreign_keys", |row| row.get(0)) {
+        Ok(enabled) => enabled,
+        Err(error) => return Ok(Err(error)),
+    };
+    if !enabled { return Err("harmonia-state-foreign-keys-disabled".into()); }
+    // An incomplete store is absence, not a failed convergence run.
+    for query in [
+        "SELECT ledger_sequence,run_id,module_id,profile_id,module_version,ok,changed,operation_count,first_missing_signal,recorded_at,receipt_ref,profile_identity,step,error FROM ledger LIMIT 0",
+        "SELECT feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run FROM proposals LIMIT 0",
+        "SELECT id FROM migrations LIMIT 0",
+    ] {
+        match connection.prepare(query) {
+            Ok(_) => (),
+            Err(error) if missing_schema(&error) => return Ok(Ok(None)),
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    Ok(Ok(Some(connection)))
 }
 
 pub(crate) fn reader() -> Result<Option<Connection>, String> {
@@ -137,25 +169,17 @@ pub(crate) fn reader() -> Result<Option<Connection>, String> {
         Ok(Some(crate::atoms::ask::PathKind::RegularFile)) => {}
         Ok(Some(_)) => return Err("harmonia-state-not-regular".into()),
     }
-    let connection = Connection::open_with_flags(
-        read_only_database_uri(&database)?, OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI,
-    ).map_err(database_error)?;
-    connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
-    enable_foreign_keys(&connection)?;
-    // An incomplete store is absence, not a failed convergence run.
-    for query in [
-        "SELECT ledger_sequence,run_id,module_id,profile_id,module_version,ok,changed,operation_count,first_missing_signal,recorded_at,receipt_ref,profile_identity,step,error FROM ledger LIMIT 0",
-        "SELECT feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run FROM proposals LIMIT 0",
-        "SELECT id FROM migrations LIMIT 0",
-    ] {
-        match connection.prepare(query) {
-            Ok(_) => (),
-            Err(error) if missing_schema(&error) => return Ok(None),
+    let shm_exists = database_identity(&suffixed(&database, "-shm"))?.is_some();
+    if shm_exists {
+        match open_reader_connection(&database, true)? {
+            Ok(connection) => return Ok(connection),
+            Err(error) if is_cantopen(&error) => {}
             Err(error) => return Err(database_error(error)),
         }
     }
-    Ok(Some(connection))
+    let connection = open_reader_connection(&database, false)?.map_err(database_error)?;
+    let _ = public_wal_sidecar_modes(&database);
+    Ok(connection)
 }
 
 fn public_mode(path: &Path, mode: u32) -> Result<(), String> {
@@ -347,9 +371,17 @@ pub(crate) fn quarantine_corrupt_state_if_needed() -> Result<Option<PathBuf>, St
     };
     let mut sidecars = observe_sidecars()?;
     let (stamp, backup) = if let Some(identity) = identity {
-        match probe_state(&database_uri(&database, false, !sidecars.is_empty())?) {
+        let has_shm = sidecars.iter().any(|(_, suffix, _)| *suffix == ".shm");
+        let probe = match probe_state(&database_uri(&database, false, has_shm)?) {
+            Err(error) if has_shm && is_cantopen(&error) => probe_state(&database_uri(&database, false, false)?),
+            result => result,
+        };
+        match probe {
             Ok(version) if version > SCHEMA_VERSION => return Err(format!("harmonia-state-schema-newer version={version}")),
-            Ok(_) => return Ok(None),
+            Ok(_) => {
+                if !has_shm { let _ = public_wal_sidecar_modes(&database); }
+                return Ok(None);
+            }
             Err(rusqlite::Error::SqliteFailure(code, _)) if matches!(code.code,
                 rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {},
             Err(error) => return Err(database_error(error)),
