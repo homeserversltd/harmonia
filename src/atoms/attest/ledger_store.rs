@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use super::proposal_feed::{FEED_SCHEMA, Interactable, InteractablesFeed, make_feed};
+use super::proposal_feed::{Interactable, InteractablesFeed, make_feed};
 use crate::ledger::{CompletionDeed, CompletionDisposition, ConfigCustodyUpdate, ConfigNotice, ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
 const ENTRY: &str = "harmonia.ledger.entry.v1";
 const PAGE: &str = "caduceus.receipts.ledger.v1";
