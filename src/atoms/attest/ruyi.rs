@@ -22,21 +22,23 @@ impl DeclaredServices {
     }
 }
 
-fn persist_seed_if_absent(
+fn persist_seed_if_unpopulated(
     identity: LocalIdentity,
     profile: crate::Profile,
     harmonia_sha: Option<&str>,
     beam_door: impl FnOnce() -> Option<crate::atoms::ask::beam::BeamDoor>,
 ) -> Result<bool, String> {
-    match fs::symlink_metadata(ruyi_path()) {
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("ruyi-state-read-failed: {error}")),
+    if !perspective_needs_seed()? {
+        return Ok(false);
     }
     let beam_door = beam_door().ok_or_else(|| "ruyi-beam-door-unavailable".to_string())?;
     let (_, perspective) =
         seed_perspective_for_with_harmonia_sha(identity, profile, Some(beam_door), harmonia_sha)?;
     let bytes = serde_json::to_vec(&perspective).map_err(|error| error.to_string())?;
+    // Another event may have filled the perspective while Beam was answering.
+    if !perspective_needs_seed()? {
+        return Ok(false);
+    }
     super::write_state_bytes_atomic(&ruyi_path(), &bytes)?;
     Ok(true)
 }
@@ -157,7 +159,7 @@ pub(crate) fn prepare_register_promoted(
     dir: &Path,
 ) -> Result<RuyiPreparation, String> {
     let services = DeclaredServices::read();
-    match persist_seed_if_absent(
+    match persist_seed_if_unpopulated(
         identity.clone(),
         profile.clone(),
         HARMONIA_BUILD_SHA,
@@ -615,11 +617,7 @@ pub(crate) fn prepare_announce(
     let services = DeclaredServices::read();
     let receipt_root = PathBuf::from("/var/lib/harmonia/receipts");
     let dir = receipt_root.join("ruyi-staff-start");
-    let seed_absent = match fs::symlink_metadata(ruyi_path()) {
-        Ok(_) => false,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(error) => return Err(format!("ruyi-state-read-failed: {error}")),
-    };
+    let needs_seed = perspective_needs_seed()?;
     let identity = match local_identity() {
         Ok(identity) => identity,
         Err(error) => {
@@ -672,25 +670,21 @@ pub(crate) fn prepare_announce(
         Ok(_) => {}
     }
     let (wait_ms, ready) = wait_for_staff();
-    if seed_absent {
+    if needs_seed {
         if !ready {
-            match fs::symlink_metadata(ruyi_path()) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    let mut result = receipt(
-                        "pre-declaration",
-                        Value::Null,
-                        Vec::new(),
-                        "ruyi-beam-door-unavailable",
-                    );
-                    result["event"] = json!("staff-start");
-                    result["staff_start_wait_ms"] = json!(wait_ms);
-                    return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
-                }
-                Err(error) => return Err(format!("ruyi-state-read-failed: {error}")),
-                Ok(_) => {}
+            if perspective_needs_seed()? {
+                let mut result = receipt(
+                    "pre-declaration",
+                    Value::Null,
+                    Vec::new(),
+                    "ruyi-beam-door-unavailable",
+                );
+                result["event"] = json!("staff-start");
+                result["staff_start_wait_ms"] = json!(wait_ms);
+                return Ok(RuyiPreparation::Terminal(services.save_receipt(&dir, result)?));
             }
         } else if let Err(signal) =
-            persist_seed_if_absent(identity.clone(), profile.clone(), HARMONIA_BUILD_SHA, || {
+            persist_seed_if_unpopulated(identity.clone(), profile.clone(), HARMONIA_BUILD_SHA, || {
                 crate::atoms::ask::beam::fetch_door(None).ok()
             })
         {

@@ -467,6 +467,10 @@ pub(crate) fn read_perspective() -> Result<Value, String> {
     read_perspective_with_seats(at_start())
 }
 
+pub(crate) fn perspective_needs_seed() -> Result<bool, String> {
+    Ok(!read_perspective()?.get("self").is_some_and(Value::is_object))
+}
+
 pub(crate) fn read_perspective_with_seats(seats: &Seats) -> Result<Value, String> {
     let bytes = match fs::read(ruyi_path()) {
         Ok(bytes) => bytes,
@@ -479,12 +483,15 @@ pub(crate) fn read_perspective_with_seats(seats: &Seats) -> Result<Value, String
         return Ok(empty_perspective());
     }
     seats.signal()?;
-    let raw: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("ruyi-state-json-invalid: {error}"))?;
+    let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(empty_perspective());
+    };
     match raw.get("schema").and_then(Value::as_str) {
         Some(PERSPECTIVE) => {
             if let Ok(seat) = &seats.perspective {
-                seat.validate_ruyi(&raw)?;
+                if seat.validate_ruyi(&raw).is_err() {
+                    return Ok(empty_perspective());
+                }
             }
             Ok(raw)
         }
@@ -494,7 +501,7 @@ pub(crate) fn read_perspective_with_seats(seats: &Seats) -> Result<Value, String
             perspective["self"] = raw;
             Ok(perspective)
         }
-        _ => Err("ruyi-schema-invalid".into()),
+        _ => Ok(empty_perspective()),
     }
 }
 
