@@ -22,7 +22,36 @@ pub(crate) fn run_profile_update_with_policy(profile: &Profile, module_root: &Pa
         Err(reason) => { write_profile_update_refusal(receipt_dir, profile, mode.is_software_apply(), &reason)?; return Err(reason); }
     };
     super::transaction::rolling_update_run(profile, module_root, receipt_dir, mode, None, suite_debt,
-        (policy.lock_path)(), policy.materialize_receipt, policy.acquire_lock)
+        (policy.lock_path)(), policy.materialize_receipt, policy.acquire_lock, None)
+}
+
+pub(super) struct DeferredUpdatePreflight<'a> {
+    pub(super) timer_error: Option<String>,
+    pub(super) source_error: Option<String>,
+    pub(super) before: fn(&Profile),
+    pub(super) passed: &'a std::cell::Cell<bool>,
+}
+
+pub(super) fn write_source_validation_refusal(
+    receipt_dir: &Path, profile: &Profile, mode: UpdateMode<'_>, reason: &str,
+) -> Result<(), String> {
+    persist_fixed_refusal(
+        receipt_dir,
+        "update",
+        &json!({
+            "schema": "harmonia.run_profile.v1",
+            "ok": false,
+            "mutation": mode.is_software_apply(),
+            "mode": if mode.is_software_apply() { "apply" } else { "report-only" },
+            "profile_id": profile.id,
+            "identity": profile.identity,
+            "identity_source": "certificate",
+            "source_validation": "blocked-before-module-mutation",
+            "first_missing_signal": reason,
+        }),
+        reason,
+        "source-validation-refusal-receipt-failed",
+    )
 }
 
 pub(crate) fn inspect_profile_value(path: &str, members: &[(&str, &str)]) -> Result<serde_json::Value, String> {
@@ -358,11 +387,18 @@ pub(crate) fn update_from_certificate_typed(
             return Err(reason);
         }
     };
-    if env::var(TOOLCHAIN_HANDOFF).as_deref() != Ok("1")
-        && !crate::bands::renew_self::self_update_reexec_guard_active()
-    {
-        schedule::reconcile_update_timer(mode.is_software_apply(), invocation.key())?;
-    }
+    let apply = mode.is_software_apply();
+    let guarded = super::renew_self::self_update_reexec_guard_active();
+    let defer_non_engine = apply && !guarded;
+    let timer_error = if env::var(TOOLCHAIN_HANDOFF).as_deref() != Ok("1") && !guarded {
+        match schedule::reconcile_update_timer(apply, invocation.key()) {
+            Ok(_) => None,
+            Err(reason) if defer_non_engine => Some(reason),
+            Err(reason) => return Err(reason),
+        }
+    } else {
+        None
+    };
     let certificate_path = device_profile_certificate_path();
     let (profile, profile_path) = match resolve_certificate_profile() {
         Ok(resolved) => resolved,
@@ -386,38 +422,30 @@ pub(crate) fn update_from_certificate_typed(
             return Err(reason);
         }
     };
-    if mode.is_software_apply() { before(&profile); }
-    if let Err(reason) = crate::bands::source_authority::validate_declared_sources(&certificate_path) {
-        write_early_refusal(
-            json!({
-                "schema": "harmonia.run_profile.v1",
-                "ok": false,
-                "mutation": mode.is_software_apply(),
-                "mode": if mode.is_software_apply() { "apply" } else { "report-only" },
-                "profile_id": profile.id,
-                "identity": profile.identity,
-                "identity_source": "certificate",
-                "source_validation": "blocked-before-module-mutation",
-                "first_missing_signal": reason,
-            }),
-            &reason,
-            "source-validation-refusal-receipt-failed",
-            true,
-        )?;
-        return Err(reason);
-    }
+    if apply && !defer_non_engine { before(&profile); }
+    let source_error = match super::source_authority::validate_declared_sources(&certificate_path, defer_non_engine) {
+        Ok(deferred) => deferred,
+        Err(reason) => {
+            write_source_validation_refusal(&requested_receipt_dir, &profile, mode, &reason)?;
+            return Err(reason);
+        }
+    };
     let receipt_dir = requested_receipt_dir;
     let module_root = default_module_root(&profile_path);
     let policy = policy_for(&profile);
     let lock_path = (policy.lock_path)();
-    let apply = mode.is_software_apply();
-    let result = enforce_update_suite(&profile, &module_root).and_then(|suite_debt| {
+    let gates_passed = std::cell::Cell::new(false);
+    let deferred = defer_non_engine.then_some(DeferredUpdatePreflight {
+        timer_error, source_error, before, passed: &gates_passed,
+    });
+    let suite = if defer_non_engine { Ok(None) } else { enforce_update_suite(&profile, &module_root) };
+    let result = suite.and_then(|suite_debt| {
         super::transaction::rolling_update_run(
             &profile, &module_root, &receipt_dir, mode, context, suite_debt,
-            lock_path, policy.materialize_receipt, policy.acquire_lock,
+            lock_path, policy.materialize_receipt, policy.acquire_lock, deferred,
         )
     });
-    if apply { after(&profile); }
+    if apply && (!defer_non_engine || gates_passed.get()) { after(&profile); }
     result
 }
 

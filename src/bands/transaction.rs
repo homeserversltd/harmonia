@@ -343,7 +343,7 @@ fn finish_receipt_run_marker(
     Ok(())
 }
 
-pub(crate) fn rolling_update_run(
+pub(super) fn rolling_update_run(
     profile: &Profile,
     module_root: &Path,
     receipt_dir: &Path,
@@ -353,6 +353,7 @@ pub(crate) fn rolling_update_run(
     lock_path: PathBuf,
     materialize_receipt: fn(&Path, &str) -> Result<PathBuf, String>,
     try_acquire_lock: fn(&Path, ReexecLockHandoff) -> Result<ConvergenceLockGuard, ConvergenceLockFailure>,
+    deferred: Option<super::update_dispatch::DeferredUpdatePreflight<'_>>,
 ) -> Result<(), String> {
     let _receipt_carrier = crate::receipts::ReceiptCarrierGuard::start();
     let _deed_carrier = crate::deeds::DeedCarrierGuard::press();
@@ -385,11 +386,15 @@ pub(crate) fn rolling_update_run(
             return Err(reason);
         }
     };
-    if apply {
+    let recover_shadow = || {
         if let Err(reason) = crate::atoms::r#do::ritual::recover_dead_shadow(mode.invocation(), &profile.id) {
             write_run_refusal_receipt(receipt_dir, profile, apply, &reason)?;
             return Err(reason);
         }
+        Ok(())
+    };
+    if apply && deferred.is_none() {
+        recover_shadow()?;
     }
     let mut effective_profile = profile.clone();
     if let Some(declaration) = policy.syzygy_declaration.clone() {
@@ -417,6 +422,26 @@ pub(crate) fn rolling_update_run(
     let _receipt_scope = crate::receipts::ReceiptScopeGuard::enter(&effective_receipt_dir);
     drop(_receipt_start_lock);
     let _receipt_run_lock = crate::atoms::attest::convergence_receipts::lock_receipt_directory(&effective_receipt_dir)?;
+    let renew = || renew_self::run(Some(module_root), &effective_receipt_dir, apply, mode.invocation());
+    let (early_preflight, suite_debt) = if let Some(deferred) = deferred {
+        // A successful exec never returns to these old-engine refusals. If renew
+        // returns (even with an error), the first deferred gate still closes red.
+        let preflight = renew();
+        if let Some(reason) = deferred.timer_error {
+            write_run_refusal_receipt(receipt_dir, profile, apply, &reason)?;
+            return Err(reason);
+        }
+        if let Some(reason) = deferred.source_error {
+            super::update_dispatch::write_source_validation_refusal(receipt_dir, profile, mode, &reason)?;
+            return Err(reason);
+        }
+        recover_shadow()?;
+        deferred.passed.set(true);
+        (deferred.before)(profile);
+        (Some(preflight), crate::bands::stage_profile::enforce_update_suite(profile, module_root)?)
+    } else {
+        (None, suite_debt)
+    };
     let mut receipt_warnings = Vec::new();
     let in_flight_marker = serde_json::json!({
         "run_id": run_id,
@@ -464,18 +489,17 @@ pub(crate) fn rolling_update_run(
     let mut deferred_deed = None;
     // Retain the scope through the lifecycle projection after this closure.
     let mut touch_scope = None;
+    let mut early_preflight = early_preflight;
     let mut run = || {
         carrier.borrow_mut().rung_promoted.clear();
         carrier.borrow_mut().pending_run_receipt = None;
         carrier.borrow_mut().known_good_pointer_moves.clear();
         carrier.borrow_mut().terminal_deed_emitted = false;
         carrier.borrow_mut().terminal_failures.clear();
-        let preflight = crate::bands::renew_self::run(
-            Some(module_root),
-            &effective_receipt_dir,
-            apply,
-            mode.invocation(),
-        )?;
+        let preflight = match early_preflight.take() {
+            Some(preflight) => preflight?,
+            None => renew()?,
+        };
         if !apply {
             let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
             let execution_projection = projection.clone();

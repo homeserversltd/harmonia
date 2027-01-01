@@ -1134,19 +1134,26 @@ fn resolve_xenia_source(
 /// Validate every configured source entry before any profile or module execution.
 /// An omitted `sources` object is deliberately an empty declaration set, allowing
 /// appliance configuration to remain valid until a later slice names consumers.
+/// First-generation apply can carry the first non-engine refusal through RenewSelf.
 pub(crate) fn validate_declared_sources(
     certificate_path: &Path,
-) -> Result<Vec<SourceResolutionReceipt>, String> {
+    defer_non_engine: bool,
+) -> Result<Option<String>, String> {
     let certificate = parse_certificate(certificate_path)?;
-    let source_policy = validate_source_policy(certificate.source_policy.as_deref())?;
+    validate_source_policy(certificate.source_policy.as_deref())?;
     let config_path = appliance_config_path();
     let config = parse_appliance_config(&config_path)?;
     let components: Vec<String> = config.sources.keys().cloned().collect();
-    let mut receipts = Vec::new();
+    let mut deferred = None;
     for component in components {
         // The optional stamp locator is observational, not a normal Git source
         // candidate or a gate on configured-source validation.
         if component == "wukong-staff" {
+            continue;
+        }
+        let may_defer = defer_non_engine && component != crate::COMPILED_COMPONENT;
+        if may_defer && deferred.is_some() {
+            // The first non-engine refusal wins, but still validate the engine declaration.
             continue;
         }
         let source = &config.sources[&component];
@@ -1156,7 +1163,7 @@ pub(crate) fn validate_declared_sources(
                 .is_some_and(crate::atoms::ask::fetch_artifact::is_external_release_kind)
         }));
         if is_release {
-            let validate = || -> Result<Vec<String>, String> {
+            let validate = || -> Result<(), String> {
                 let items = candidates.ok_or("external-release-candidates-missing")?;
                 for (index, item) in items.iter().enumerate() {
                     let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
@@ -1171,7 +1178,6 @@ pub(crate) fn validate_declared_sources(
                     return Err("external-release-ref-must-be-latest".into());
                 }
                 let asset = source.get("asset").and_then(Value::as_str).unwrap_or("");
-                let mut identities = Vec::new();
                 for (index, item) in items.iter().enumerate() {
                     let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
                     let locator = item.get("url").and_then(Value::as_str).unwrap_or("");
@@ -1184,22 +1190,17 @@ pub(crate) fn validate_declared_sources(
                         }
                     }
                     crate::atoms::ask::fetch_artifact::external_release_candidate_shape(kind, locator, asset)?;
-                    identities.push(format!("{kind}:{}", index + 1));
                 }
-                Ok(identities)
+                Ok(())
             };
-            let identities = validate().map_err(|blocker| format!(
+            let result = validate().map_err(|blocker| format!(
                 "source-validation-blocker component={component} config={} owner_module=engine-plane step_id=appliance-config-source-validation blocker={blocker}",
                 config_path.display()
-            ))?;
-            let mut result = receipt(
-                SourceAuthority::ApplianceConfig { config_path: &config_path, profile_path: certificate_path },
-                Some(certificate.schema.clone()), source_policy.clone(), &component,
-                "engine-plane", "appliance-config-source-validation", Some("latest".into()),
-                identities, Vec::new(), None, None,
-            );
-            result.source_kind = Some("release-binary");
-            receipts.push(result);
+            ));
+            if let Err(reason) = result {
+                if !may_defer { return Err(reason); }
+                deferred = Some(reason);
+            }
             continue;
         }
         let resolution = resolve_source(
@@ -1212,16 +1213,17 @@ pub(crate) fn validate_declared_sources(
             "appliance-config-source-validation",
             None,
         );
-        if let Some(blocker) = resolution.blocker.clone() {
-            return Err(format!(
+        if let Some(blocker) = resolution.blocker {
+            let reason = format!(
                 "source-validation-blocker component={} config={} owner_module={} step_id={} blocker={blocker}",
                 resolution.component,
                 resolution.authority_ref,
                 resolution.owning_module,
                 resolution.step_id,
-            ));
+            );
+            if !may_defer { return Err(reason); }
+            deferred = Some(reason);
         }
-        receipts.push(resolution);
     }
-    Ok(receipts)
+    Ok(deferred)
 }
