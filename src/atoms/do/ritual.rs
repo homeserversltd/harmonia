@@ -110,6 +110,7 @@ enum ShadowState {
 }
 
 struct ArmedShadow {
+    profile_id: String,
     snapshot: Snapshot,
     services: SealedServices,
     shadowed_roots: BTreeSet<PathBuf>,
@@ -140,10 +141,11 @@ fn shadow_name(root: &Path, building: bool) -> Result<PathBuf, String> {
     Ok(root.parent().ok_or_else(|| format!("rollback-shadow-invalid {}", root.display()))?.join(sibling))
 }
 
-pub(crate) fn arm_shadow(snapshot: &Snapshot, services: &SealedServices) {
+pub(crate) fn arm_shadow(snapshot: &Snapshot, services: &SealedServices, profile_id: &str) {
     if !snapshot.roots.is_empty() || !services.states.is_empty() {
         if let Some(carrier) = active_shadow() {
             carrier.borrow_mut().state = ShadowState::Armed(ArmedShadow {
+                profile_id: profile_id.to_owned(),
                 snapshot: snapshot.clone(),
                 services: services.clone(),
                 shadowed_roots: BTreeSet::new(),
@@ -177,7 +179,7 @@ fn hard_link_nofollow(root: &Path, source: &Path, destination: &Path) -> Result<
     Ok(())
 }
 
-fn check_shadows(snapshot: &Snapshot, selected: &[&Target]) -> Result<(), String> {
+fn check_shadows(snapshot: &Snapshot, selected: &[&Target], profile_id: &str) -> Result<(), String> {
     for root in &snapshot.roots {
         if snapshot.roots.iter().any(|other| other.path != root.path && root.path.starts_with(&other.path)) {
             return Err(format!("rollback-shadow-nested-root {}", root.path.display()));
@@ -193,15 +195,14 @@ fn check_shadows(snapshot: &Snapshot, selected: &[&Target]) -> Result<(), String
             }
         }
     }
-    for root in selected {
-        for building in [false, true] {
-            let path = shadow_name(&root.path, building)?;
-            match fs::symlink_metadata(&path) {
-                Ok(_) => return Err(format!("rollback-shadow-left-standing {}", path.display())),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-                Err(e) => return Err(format!("rollback-shadow-left-standing {}: {e}", path.display())),
-            }
+    let orphans = standing_shadows(selected.iter().map(|root| root.path.as_path()))?;
+    if let Some(path) = orphans.first() {
+        // The applying press already holds the engine-run lock.
+        let _cleanup = lock_shadow_cleanup(true)?;
+        if crate::ledger::rollback_read()?.is_some() {
+            return Err(format!("rollback-shadow-left-standing {}", path.display()));
         }
+        remove_orphan_shadows(orphans, snapshot.roots.iter().map(|root| root.path.as_path()), profile_id)?;
     }
     for node in &snapshot.nodes {
         if selected.iter().any(|root| node.path.starts_with(&root.path)) {
@@ -310,7 +311,7 @@ impl ArmedShadow {
             return Err("rollback-shadow-record-present".into());
         }
         if !selected.is_empty() {
-            if let Err(error) = check_shadows(&self.snapshot, &selected) {
+            if let Err(error) = check_shadows(&self.snapshot, &selected, &self.profile_id) {
                 if !append && crate::ledger::rollback_read()?.is_some() {
                     return Err("rollback-shadow-record-present".into());
                 }
@@ -493,19 +494,22 @@ fn shadow_owner_is_live(press: &crate::ledger::RollbackPress) -> Result<bool, St
     }
 }
 
-fn lock_shadow_cleanup() -> Result<fs::File, String> {
-    // Recovery and dismissal share this lock on the existing ledger inode.
-    // SQLite's writer lock is separate; a new press cannot begin until the old
-    // row is deleted. No lock file or extra ledger row is needed.
+fn lock_shadow_cleanup(allow_missing_under_engine_lock: bool) -> Result<Option<fs::File>, String> {
+    // The existing ledger inode serializes cleanup. Orphan callers also hold
+    // the engine-run lock, excluding new presses even if the ledger is absent.
     let path = crate::ledger::database_path();
     let failure = |error: std::io::Error| {
         format!("rollback-shadow-cleanup-failed {}: {error}", path.display())
     };
-    let file = fs::OpenOptions::new()
+    let file = match fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&path)
-        .map_err(failure)?;
+    {
+        Ok(file) => file,
+        Err(error) if allow_missing_under_engine_lock && error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failure(error)),
+    };
     if !file.metadata().map_err(failure)?.is_file() {
         return Err(format!("rollback-shadow-cleanup-failed {}: ledger is not a regular file", path.display()));
     }
@@ -516,7 +520,80 @@ fn lock_shadow_cleanup() -> Result<fs::File, String> {
         }
         return Err(failure(error));
     }
-    Ok(file)
+    Ok(Some(file))
+}
+
+fn standing_shadows<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Result<Vec<PathBuf>, String> {
+    let mut paths = BTreeSet::new();
+    for root in roots {
+        for building in [false, true] {
+            let path = shadow_name(root, building)?;
+            match fs::symlink_metadata(&path) {
+                Ok(_) => { paths.insert(path); }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                Err(error) => return Err(format!("rollback-shadow-left-standing {}: {error}", path.display())),
+            }
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
+fn resolve_shadow_parent(path: &Path) -> Result<Option<PathBuf>, String> {
+    let parent = path.parent().ok_or_else(|| format!("rollback-shadow-invalid {}", path.display()))?;
+    let name = path.file_name().ok_or_else(|| format!("rollback-shadow-invalid {}", path.display()))?;
+    match fs::canonicalize(parent) {
+        Ok(parent) => Ok(Some(parent.join(name))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("rollback-shadow-cleanup-failed {}: {error}", path.display())),
+    }
+}
+
+fn remove_orphan_shadows<'a>(
+    paths: Vec<PathBuf>, roots: impl IntoIterator<Item = &'a Path>, profile_id: &str,
+) -> Result<Vec<PathBuf>, String> {
+    if paths.is_empty() { return Ok(paths); }
+    let roots = roots.into_iter().map(resolve_shadow_parent).collect::<Result<Vec<_>, _>>()?;
+    let mut candidates = Vec::new();
+    for path in paths {
+        let Some(resolved) = resolve_shadow_parent(&path)? else { continue; };
+        for root in roots.iter().flatten() {
+            if resolved.starts_with(root) || root.starts_with(&resolved) {
+                return Err(format!("rollback-shadow-collides-target {} {}", path.display(), root.display()));
+            }
+        }
+        candidates.push((path, resolved));
+    }
+    let mut removed = Vec::new();
+    let mut errors = Vec::new();
+    for (path, resolved) in candidates {
+        match remove_orphan_shadow(&resolved) {
+            Ok(true) => removed.push(path),
+            Ok(false) => {},
+            Err(error) => errors.push(format!("rollback-shadow-cleanup-failed {}: {error}", path.display())),
+        }
+    }
+    if !removed.is_empty() {
+        let run_id = crate::receipts::active_run_id();
+        let _ = crate::deeds::record("transaction", profile_id, true, true, None,
+            run_id.as_deref(), None, Some("transaction-orphan-shadow-removed"), Some(removed.len() as u64));
+    }
+    if errors.is_empty() { Ok(removed) } else { Err(errors.join("; ")) }
+}
+
+pub(crate) fn dismiss_orphan_shadows(
+    resolve: impl FnOnce() -> Result<(String, Vec<Target>), String>,
+) -> Result<Vec<PathBuf>, String> {
+    let _engine = crate::try_acquire_engine_run_lock().map_err(|error| match error {
+        crate::EngineRunLockFailure::Busy => "rollback-shadow-record-present".to_owned(),
+        other => other.signal(),
+    })?;
+    let _cleanup = lock_shadow_cleanup(true)?;
+    if crate::ledger::rollback_read()?.is_some() {
+        return Err("rollback-shadow-record-present".into());
+    }
+    let (profile_id, targets) = resolve()?;
+    let roots = || targets.iter().map(|target| target.path.as_path());
+    remove_orphan_shadows(standing_shadows(roots())?, roots(), &profile_id)
 }
 
 fn read_dismiss_press(expected_run_id: &str) -> Result<crate::ledger::RollbackPress, String> {
@@ -536,7 +613,7 @@ pub(crate) fn dismiss_dead_shadow(expected_run_id: &str, profile_id: &str) -> Re
         return Err("rollback-shadow-record-present".into());
     }
 
-    let cleanup = lock_shadow_cleanup()?;
+    let cleanup = lock_shadow_cleanup(false)?;
     // The original owner may have closed the press before exiting, or recovery
     // may have taken custody between the liveness probe and the cleanup lock.
     let press = read_dismiss_press(expected_run_id)?;
@@ -588,7 +665,7 @@ pub(crate) fn recover_dead_shadow(key: Option<&InvocationKey>, profile_id: &str)
     for _ in 0..8 {
         let Some(press) = crate::ledger::rollback_read()? else { return Ok(()); };
         if shadow_owner_is_live(&press)? { return Err("rollback-shadow-record-present".into()); }
-        let _cleanup = lock_shadow_cleanup()?;
+        let _cleanup = lock_shadow_cleanup(false)?;
         return match press.state.as_str() {
             "held" => {
                 let owed = || format!("rollback-recovery-owed run_id={}", press.run_id);
@@ -920,9 +997,18 @@ fn stat_at(dir: &OwnedFd, name: &std::ffi::CStr) -> Result<libc::stat, std::io::
 }
 
 // Walk only through the held, no-follow directories; never re-resolve the root.
-fn remove_held_tree(dir: &fs::File, name: &std::ffi::OsStr, path: &Path, witness: crate::atoms::r#do::projectio::PenWitness<'_>, scratch: bool) -> Result<(), String> {
+fn remove_held_tree(dir: &fs::File, name: &std::ffi::OsStr, path: &Path, witness: crate::atoms::r#do::projectio::PenWitness<'_>, scratch: bool, orphan: bool) -> Result<(), String> {
     let cname = std::ffi::CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = if orphan {
+        // Without a press, there is no sealed census for mounted subtrees.
+        let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+        how.flags = flags as u64;
+        how.resolve = libc::RESOLVE_NO_XDEV | libc::RESOLVE_NO_SYMLINKS;
+        unsafe { libc::syscall(libc::SYS_openat2, dir.as_raw_fd(), cname.as_ptr(), &how, std::mem::size_of_val(&how)) as libc::c_int }
+    } else {
+        unsafe { libc::openat(dir.as_raw_fd(), cname.as_ptr(), flags) }
+    };
     if fd < 0 { return Err(std::io::Error::last_os_error().to_string()); }
     let child = unsafe { fs::File::from_raw_fd(fd) };
     for entry in fs::read_dir(format!("/proc/self/fd/{}", child.as_raw_fd())).map_err(|e| e.to_string())? {
@@ -931,12 +1017,34 @@ fn remove_held_tree(dir: &fs::File, name: &std::ffi::OsStr, path: &Path, witness
         let child_path = path.join(&child_name);
         let meta = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
         if meta.file_type().is_dir() {
-            remove_held_tree(&child, &child_name, &child_path, witness, scratch)?;
+            remove_held_tree(&child, &child_name, &child_path, witness, scratch, orphan)?;
         } else {
             crate::atoms::r#do::projectio::act_at_unlink(witness, &child, &child_name, false, if scratch { None } else { Some(&child_path) }).map_err(|e| e.to_string())?;
         }
     }
     crate::atoms::r#do::projectio::act_at_unlink(witness, dir, name, true, if scratch { None } else { Some(path) }).map_err(|e| e.to_string())
+}
+
+fn remove_orphan_shadow(path: &Path) -> Result<bool, String> {
+    let parent = path.parent().ok_or("parent missing")?;
+    let name = path.file_name().ok_or("name missing")?;
+    let parent = open_dir_nofollow(path, parent)?;
+    let cname = std::ffi::CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
+    let kind = match stat_at(&parent, &cname) {
+        Ok(stat) => stat.st_mode & libc::S_IFMT,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let parent = fs::File::from(parent);
+    let witness = super::projectio::shadow_witness();
+    match kind {
+        libc::S_IFDIR => remove_held_tree(&parent, name, path, (&witness).into(), true, true)?,
+        libc::S_IFREG | libc::S_IFLNK => crate::atoms::r#do::projectio::act_at_unlink(
+            &witness, &parent, name, false, None,
+        ).map_err(|e| e.to_string())?,
+        _ => return Err("rollback-shadow-special-file".into()),
+    }
+    Ok(true)
 }
 
 fn rm(root: &Path, p: &Path, witness: crate::atoms::r#do::projectio::PenWitness<'_>, scratch: bool) -> Result<(), String> {
@@ -954,7 +1062,7 @@ fn rm(root: &Path, p: &Path, witness: crate::atoms::r#do::projectio::PenWitness<
     };
     let dir = fs::File::from(dir);
     if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-        remove_held_tree(&dir, file_name, p, witness, scratch)
+        remove_held_tree(&dir, file_name, p, witness, scratch, false)
     } else {
         crate::atoms::r#do::projectio::act_at_unlink(witness, &dir, file_name, false, if scratch { None } else { Some(p) }).map_err(|e| e.to_string())
     }

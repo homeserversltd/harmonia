@@ -596,7 +596,7 @@ pub(crate) fn walk_breath(
                 }
             }
             if let Some(transaction) = value.sealed_projection.as_ref() {
-                crate::atoms::r#do::ritual::arm_shadow(&transaction.sealed.snapshot, &transaction.sealed.services);
+                crate::atoms::r#do::ritual::arm_shadow(&transaction.sealed.snapshot, &transaction.sealed.services, &active_profile.id);
             }
         }
         Ok(())

@@ -238,6 +238,23 @@ pub(crate) fn rollback_dismiss_value(run_id: &str) -> Result<serde_json::Value, 
     Ok(bands::report_home::diagnostics::rollback_dismiss_payload(run_id, count))
 }
 
+pub(crate) fn rollback_dismiss_orphans_value() -> Result<serde_json::Value, String> {
+    let removed = crate::atoms::r#do::ritual::dismiss_orphan_shadows(|| {
+        let (profile, index) = crate::device_profile::resolve_certificate_profile()?;
+        let module_root = default_module_root(&index);
+        // A former safe module can still have an orphan, so project the active
+        // profile's roots without filtering on today's safe or disabled lists.
+        let projection = load_profile_projection(&profile, &module_root, &Default::default())?;
+        if let Some((id, error)) = projection.errors.iter().next() {
+            return Err(format!("module-unresolved id={id} {error}"));
+        }
+        let plan = projection.derive_update_plan(&profile, &module_root)?;
+        Ok((profile.id, plan.targets))
+    })?;
+    Ok(json!({ "ok": true, "removed_count": removed.len(),
+        "removed_orphans": removed.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>() }))
+}
+
 pub(crate) fn renew_self_value(receipt_dir: &Path, module_root: Option<&Path>, apply: bool, invocation: &Invocation) -> Result<serde_json::Value, (String, Option<serde_json::Value>)> {
     let execution = bands::renew_self::run(module_root, receipt_dir, apply, invocation.key())
         .map_err(|signal| {

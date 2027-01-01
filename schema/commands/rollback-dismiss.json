@@ -13,17 +13,21 @@
     "fields": {}
   },
   "flags": {
-    "required": [
-      "--run-id"
-    ],
+    "required": [],
     "optional": [
+      "--run-id",
+      "--orphans",
       "--debug"
     ],
     "fields": {
       "--run-id": {
         "type": "string",
         "value": "<id>",
-        "meaning": "Must identify the existing rollback press exactly; missing, empty, or flag-looking values refuse."
+        "meaning": "Select the exact dead rollback press to dismiss. Use either --run-id or --orphans, not both."
+      },
+      "--orphans": {
+        "type": "boolean",
+        "meaning": "Remove orphan shadow siblings beside the active profile's projected roots only when no rollback press is recorded."
       },
       "--debug": {
         "type": "boolean",
@@ -39,11 +43,11 @@
     "payload_schema": null
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/rollback-dismiss (no .json); tokens are harmonia rollback-dismiss --run-id <id>, plus global --debug.",
-    "admitted": "Public stale-rollback cleanup; requires an exact run ID, a dead shadow owner, and exclusive cleanup custody on the existing rollback ledger.",
-    "struck": "Dismisses dead shadow roots and deletes the matching rollback press only; it refuses a live owner or mismatched run ID and does not perform rollback restoration.",
-    "done": "Checks owner liveness, acquires the ledger cleanup lock, re-reads the press to bind PID/start ticks, removes shadow roots, deletes the press, and records a transaction dismissal deed.",
-    "received": "Emits a harmonia.receipt.v1 wrapper around the dismissal result.",
+    "declared": "Tier 1 path commands/rollback-dismiss (no .json); use harmonia rollback-dismiss --run-id <id> or harmonia rollback-dismiss --orphans, plus global --debug.",
+    "admitted": "Select exactly one cleanup mode: a matching dead press by run ID, or orphan siblings when no press is recorded.",
+    "struck": "The run-ID mode removes the matching dead press's shadows and its record without restoring. The orphan mode removes only the two shadow sibling names beside projected roots without following symlinks.",
+    "done": "Both modes check ledger custody before removal. Orphan mode also excludes new presses with the engine-run lock and records a deed when it removes entries.",
+    "received": "Emits a harmonia.receipt.v1 wrapper; orphan dismissal returns removed_orphans and removed_count.",
     "home": "Returns through the public Harmonia command door."
   },
   "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."

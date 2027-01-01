@@ -100,6 +100,18 @@ fn touch_payload(envelope: &Value) -> Result<Value, String> {
 }
 
 fn rollback_dismiss_payload(envelope: &Value) -> Result<Value, String> {
+    if let Some(orphans) = flag(envelope, "orphans", "--orphans") {
+        match orphans.as_bool() {
+            Some(true) => {
+                if flag(envelope, "run_id", "--run-id").is_some() {
+                    return Err("rollback-dismiss-conflicting-flags: --run-id and --orphans are mutually exclusive".into());
+                }
+                return crate::rollback_dismiss_orphans_value();
+            }
+            Some(false) => {},
+            None => return Err("rollback-dismiss-orphans-invalid".into()),
+        }
+    }
     let run_id = envelope.pointer("/flags/run_id").and_then(Value::as_str)
         .or_else(|| envelope.pointer("/flags/--run-id").and_then(Value::as_str))
         .filter(|id| !id.is_empty() && !id.starts_with('-'))
