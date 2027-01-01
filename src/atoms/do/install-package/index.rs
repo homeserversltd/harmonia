@@ -687,6 +687,36 @@ fn apt_program() -> String {
         .unwrap_or_else(|| "/usr/bin/apt-get".to_string())
 }
 
+const APT_CONFFILE_OPTIONS: [&str; 4] = [
+    "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+];
+
+fn capture_debian_noninteractive(program: &str, args: &[&str], timeout_secs: u64) -> CmdResult {
+    command::capture_with_options(
+        program,
+        args,
+        command::CaptureOptions::new()
+            .timeout_secs(timeout_secs)
+            .env([("DEBIAN_FRONTEND".into(), "noninteractive".into())].into()),
+    )
+}
+
+fn recover_dpkg_authorized(
+    _authorization: &ActionAuthorization,
+    _invocation: InvocationKey,
+    timeout_secs: u64,
+) -> CmdResult {
+    let program = env::var("HARMONIA_DPKG_PROGRAM")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "/usr/bin/dpkg".to_string());
+    capture_debian_noninteractive(
+        &program,
+        &["--configure", "-a", "--force-confdef", "--force-confold"],
+        timeout_secs,
+    )
+}
+
 fn run_apt_command_authorized_with_ceiling(
     action: &ActionAuthorization,
     ceiling: &CeilingAuthorization,
@@ -712,7 +742,7 @@ fn run_apt_command_authorized(
     timeout_secs: u64,
     pins: &std::collections::BTreeMap<String, String>,
 ) -> CmdResult {
-    run_apt_command(receipt_dir, name, program, args, timeout_secs, pins)
+    run_apt_command(receipt_dir, name, program, args, timeout_secs, pins, true)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -735,6 +765,8 @@ struct UpdateObservation {
     refresh_command: CmdResult,
     query: CmdResult,
     cleanup_failure: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dpkg_recovery_pending: bool,
 }
 static UPDATE_SANDBOX_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn now_rfc3339() -> String {
@@ -822,6 +854,16 @@ fn parse_apt_pending(s: &str) -> Vec<PendingPackage> {
         })
         .collect()
 }
+fn apt_recovery_pending(simulation: &str) -> bool {
+    // A Conf without a corresponding Inst finishes an already unpacked package.
+    let installing: std::collections::BTreeSet<_> = simulation.lines()
+        .filter_map(|line| line.strip_prefix("Inst ")?.split_whitespace().next())
+        .collect();
+    simulation.lines()
+        .filter_map(|line| line.strip_prefix("Conf ")?.split_whitespace().next())
+        .any(|name| !installing.contains(name))
+}
+
 #[derive(Debug, Clone)]
 struct LogMark {
     path: PathBuf,
@@ -971,11 +1013,14 @@ fn fallback_upgraded(b: PackageBackend, p: &[PendingPackage], t: u64) -> Vec<Upg
         })
         .collect()
 }
-fn observe_apt_check(
+fn observe_apt(
     r: &Path,
+    action: &str,
     t: u64,
     pins: &std::collections::BTreeMap<String, String>,
 ) -> UpdateObservation {
+    // Comparison refreshes only scratch lists. The authorized branch owns
+    // the live index refresh and cannot reach it before dpkg recovery.
     let d = update_sandbox(r);
     let mut created = false;
     let setup = (|| -> io::Result<Vec<String>> {
@@ -1009,8 +1054,10 @@ fn observe_apt_check(
         }
         options.extend([
             "-o".into(), "Dir::State::status=/var/lib/dpkg/status".into(),
-            "-o".into(), "APT::Update::Error-Mode=any".into(),
         ]);
+        if action == "check" {
+            options.extend(["-o".into(), "APT::Update::Error-Mode=any".into()]);
+        }
         Ok(options)
     })();
     let (refresh, q, mut pending, ok) = match setup {
@@ -1026,8 +1073,12 @@ fn observe_apt_check(
             let refresh = capture_owned_with_timeout(&program, refresh_args, t);
             let q = if refresh.ok {
                 let mut query_args = options;
-                query_args.extend(["-s".into(), "upgrade".into()]);
-                run_apt_command(r, "check", &program, query_args, t, pins)
+                if action == "check" {
+                    query_args.extend(["-s".into(), "upgrade".into()]);
+                } else {
+                    query_args.extend(["-s".into(), "full-upgrade".into(), "--no-remove".into()]);
+                }
+                run_apt_command(r, action, &program, query_args, t, pins, false)
             } else {
                 synthetic("apt query skipped after refresh failure")
             };
@@ -1042,22 +1093,24 @@ fn observe_apt_check(
         None
     };
     let probe_ok = ok && cleanup_failure.is_none();
+    let dpkg_recovery_pending = action != "check" && probe_ok && apt_recovery_pending(&q.stdout);
     pending.retain(|item| !pins.contains_key(&item.name));
     UpdateObservation {
         backend: "apt".into(),
-        observed_state: if !probe_ok { "probe-failed" } else if pending.is_empty() {
-            "empty"
-        } else { "pending" }.into(),
+        observed_state: if !probe_ok { "probe-failed" } else if !pending.is_empty() {
+            "pending"
+        } else if dpkg_recovery_pending { "dpkg-recovery-pending" } else { "empty" }.into(),
         desired_state: "no-pending-updates".into(),
         current: q.clone(),
         probe_ok,
         pending_count: pending.len(),
         pending,
         ignored_upgrades: Vec::new(),
-        db_synced_at: probe_ok.then(now_rfc3339),
+        db_synced_at: (probe_ok && (action == "check" || apt_stale_line_count(&refresh) == 0)).then(now_rfc3339),
         refresh_command: refresh,
         query: q,
         cleanup_failure,
+        dpkg_recovery_pending,
     }
 }
 
@@ -1151,54 +1204,10 @@ fn observe_update(
                 refresh_command: refresh,
                 query: q,
                 cleanup_failure: cleanup,
+                dpkg_recovery_pending: false,
             }
         }
-        PackageBackend::Apt => {
-            if a == "check" {
-                return observe_apt_check(r, t, pins);
-            }
-            let x = apt_program();
-            let refresh =
-                command::capture_with_timeout(&x, &["update", "--allow-releaseinfo-change"], t);
-            let sim = if a == "check" {
-                "upgrade"
-            } else {
-                "full-upgrade"
-            };
-            let q = if refresh.ok {
-                run_apt_command(r, a, &x, vec!["-s".into(), sim.into()], t, pins)
-            } else {
-                synthetic("apt query skipped after refresh failure")
-            };
-            let ok = refresh.ok && q.ok;
-            let mut p = if ok {
-                parse_apt_pending(&q.stdout)
-            } else {
-                Vec::new()
-            };
-            p.retain(|item| !pins.contains_key(&item.name));
-            let stale_line_count = apt_stale_line_count(&refresh);
-            UpdateObservation {
-                backend: bn,
-                observed_state: if !ok {
-                    "probe-failed".into()
-                } else if p.is_empty() {
-                    "empty".into()
-                } else {
-                    "pending".into()
-                },
-                desired_state: "no-pending-updates".into(),
-                current: q.clone(),
-                probe_ok: ok,
-                pending_count: p.len(),
-                pending: p,
-                ignored_upgrades: Vec::new(),
-                db_synced_at: (ok && stale_line_count == 0).then(now_rfc3339),
-                refresh_command: refresh,
-                query: q,
-                cleanup_failure: None,
-            }
-        }
+        PackageBackend::Apt => observe_apt(r, a, t, pins),
     }
 }
 fn capture_owned_with_timeout(program: &str, args: Vec<String>, timeout: u64) -> CmdResult {
@@ -1273,6 +1282,7 @@ fn run_apt_command(
     mut args: Vec<String>,
     timeout_secs: u64,
     pins: &std::collections::BTreeMap<String, String>,
+    mutating: bool,
 ) -> CmdResult {
     let pref = receipt_dir.join(format!(
         ".harmonia-apt-preferences-{name}-{}",
@@ -1303,8 +1313,13 @@ fn run_apt_command(
             ],
         );
     }
-    let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let result = command::capture_with_timeout(program, &refs, timeout_secs);
+    let mut refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let result = if mutating {
+        refs.splice(0..0, APT_CONFFILE_OPTIONS);
+        capture_debian_noninteractive(program, &refs, timeout_secs)
+    } else {
+        command::capture_with_timeout(program, &refs, timeout_secs)
+    };
     if created {
         if let Err(error) = crate::atoms::attest::scratch_remove(&pref) {
             return synthetic(&format!(
@@ -1355,7 +1370,7 @@ fn purge_removable_kernels(
     if plan.is_empty() { return Ok(plan); }
     let mut simulation_args = vec!["-s".to_string(), "purge".into(), "--".into()];
     simulation_args.extend(plan.iter().cloned());
-    let simulation = run_apt_command(receipt_dir, name, &program, simulation_args, timeout, pins);
+    let simulation = run_apt_command(receipt_dir, name, &program, simulation_args, timeout, pins, false);
     if !simulation.ok {
         return Err(if simulation.stderr.is_empty() { simulation.stdout } else { simulation.stderr });
     }
@@ -1415,7 +1430,7 @@ fn package_update_tool_inner(
         .map(|probe| crate::atoms::ask::kernel_purge::kernel_plan(&probe.stdout))
         .unwrap_or_default();
     if b == PackageBackend::Apt && a == "upgrade" && pre.probe_ok
-        && pre.pending_count == 0 && kernel_plan.is_empty()
+        && pre.pending_count == 0 && !pre.dpkg_recovery_pending && kernel_plan.is_empty()
         && kernel_probe.as_ref().is_some_and(|probe| probe.ok)
     {
         return Ok(OperationOutcome {
@@ -1425,13 +1440,13 @@ fn package_update_tool_inner(
         });
     }
     write_pin_witness(r, n, pins, b)?;
-    let different = !pre.probe_ok || pre.pending_count > 0 || !kernel_plan.is_empty()
+    let different = !pre.probe_ok || pre.pending_count > 0 || pre.dpkg_recovery_pending || !kernel_plan.is_empty()
         || kernel_probe.as_ref().is_some_and(|probe| !probe.ok);
     let release_info_change_accepted = match b {
         PackageBackend::Apt => apt_release_info_change_accepted(&pre.refresh_command),
         PackageBackend::Pacman => false,
     };
-    let mut out = serde_json::json!({"schema":"harmonia.package_tool.v1","name":n,"tool":NAME,"permutation":a,"declared_package_backend":b.name(),"backend":b.name(),"observed_state":pre.observed_state.clone(),"desired_state":"no-pending-updates","diff_decision":if different {"different"} else {"empty"},"probe_ok":pre.probe_ok,"pending_count":pre.pending_count,"pending":pre.pending,"ignored_upgrades":pre.ignored_upgrades,"db_synced_at":pre.db_synced_at,"refresh_command":pre.refresh_command,"command":pre.query,"upgraded_count":0,"upgraded":[],"backend_log_tail":serde_json::Value::Null,"movement":serde_json::Value::Null,"observed_before":pre,"observed_after":serde_json::Value::Null,"act":serde_json::Value::Null,"converged":pre.probe_ok && pre.pending_count == 0,"changed":false,"skipped":false,"exclusion_set":pins.keys().collect::<Vec<_>>()});
+    let mut out = serde_json::json!({"schema":"harmonia.package_tool.v1","name":n,"tool":NAME,"permutation":a,"declared_package_backend":b.name(),"backend":b.name(),"observed_state":pre.observed_state.clone(),"desired_state":"no-pending-updates","diff_decision":if different {"different"} else {"empty"},"probe_ok":pre.probe_ok,"pending_count":pre.pending_count,"pending":pre.pending,"ignored_upgrades":pre.ignored_upgrades,"db_synced_at":pre.db_synced_at,"refresh_command":pre.refresh_command,"command":pre.query,"upgraded_count":0,"upgraded":[],"backend_log_tail":serde_json::Value::Null,"movement":serde_json::Value::Null,"observed_before":pre,"observed_after":serde_json::Value::Null,"act":serde_json::Value::Null,"converged":pre.probe_ok && pre.pending_count == 0 && !pre.dpkg_recovery_pending,"changed":false,"skipped":false,"exclusion_set":pins.keys().collect::<Vec<_>>()});
     if b == PackageBackend::Apt && a == "upgrade" {
         add_apt_stale_note(&mut out, "refresh_stale_line_count", &pre.refresh_command);
     }
@@ -1446,6 +1461,8 @@ fn package_update_tool_inner(
         }
     } else if pre.pending_count > 0 {
         if !apply { "pending-package-updates-report-only" } else { "pending-package-updates-not-converged" }
+    } else if pre.dpkg_recovery_pending {
+        if !apply { "pending-dpkg-recovery-report-only" } else { "pending-dpkg-recovery-not-converged" }
     } else if !kernel_plan.is_empty() {
         if !apply { "pending-kernel-purge-report-only" } else { "pending-kernel-purge-not-converged" }
     } else if kernel_probe.as_ref().is_some_and(|probe| !probe.ok) {
@@ -1480,6 +1497,8 @@ fn package_update_tool_inner(
                 "package {a} already current; pending_count=0 db_synced_at={}",
                 pre.db_synced_at.as_deref().unwrap_or("unknown")
             )
+        } else if pre.dpkg_recovery_pending && pre.pending_count == 0 {
+            format!("package {a}: interrupted package configuration observed")
         } else {
             format!(
                 "package {a}: pending updates observed; pending_count={} db_synced_at={}",
@@ -1509,11 +1528,18 @@ fn package_update_tool_inner(
         let observed_once = std::cell::Cell::new(false);
         let post_observation = std::cell::RefCell::new(None);
         let movement = std::cell::RefCell::new(None);
+        let dpkg_recovery = std::cell::RefCell::new(None::<CmdResult>);
         set_package_envelope_stamp_template(&mut envelope, "package-update");
         let authorized = comparison::execute_envelope_once(
             &mut envelope, invocation.as_ref(),
             || {
-                let observed = if observed_once.replace(true) { observe_update(r, a, t, b, pins) } else { pre.clone() };
+                let observed = if observed_once.replace(true) {
+                    if dpkg_recovery.borrow().as_ref().is_some_and(|result| !result.ok) {
+                        // Recovery failed: do not start any further package commands.
+                        return Ok(serde_json::Value::Null);
+                    }
+                    observe_update(r, a, t, b, pins)
+                } else { pre.clone() };
                 let value = serde_json::to_value(&observed).map_err(|e| e.to_string())?;
                 *post_observation.borrow_mut() = Some(observed);
                 Ok(value)
@@ -1535,11 +1561,18 @@ fn package_update_tool_inner(
                             t,
                         ),
                     ),
-                    PackageBackend::Apt if a == "upgrade" && (kernel_only || pre.pending_count == 0) => (
+                    PackageBackend::Apt if a == "upgrade" && (kernel_only || (pre.pending_count == 0 && !pre.dpkg_recovery_pending)) => (
                         None,
                         CmdResult { ok: true, code: 0, stdout: String::new(), stderr: String::new() },
                     ),
                     PackageBackend::Apt => {
+                        let recovery = recover_dpkg_authorized(authorization, invocation, t);
+                        let recovery_ok = recovery.ok;
+                        *dpkg_recovery.borrow_mut() = Some(recovery.clone());
+                        if !recovery_ok {
+                            *movement.borrow_mut() = Some((None, recovery.clone(), None));
+                            return Ok(serde_json::json!({"dpkg_recovery_command": recovery}));
+                        }
                         let u = if let Some(ceiling) = ceiling_authorization { run_apt_command_authorized_with_ceiling(authorization, ceiling, invocation, r, n, &apt_program(), vec!["update".into(), "--allow-releaseinfo-change".into()], t, pins) } else { run_apt_command_authorized(
                             authorization,
                             invocation,
@@ -1574,6 +1607,7 @@ fn package_update_tool_inner(
             "package-mutation-invocation-missing".to_string()
         } else { error })?;
         let (refresh, act, purge) = movement.into_inner().ok_or("package-update-movement-missing")?;
+        let dpkg_recovery = dpkg_recovery.into_inner();
         let texts = match b {
             PackageBackend::Pacman => vec![read_appended(&pm).unwrap_or_default()],
             PackageBackend::Apt => am
@@ -1585,23 +1619,40 @@ fn package_update_tool_inner(
         if !kernel_only && upgraded.is_empty() && act.ok {
             upgraded = fallback_upgraded(b, &pre.pending, t);
         }
-        let post = post_observation.into_inner().ok_or("package-update-post-observation-missing")?;
+        let recovery_failed = dpkg_recovery.as_ref().is_some_and(|result| !result.ok);
+        let post = post_observation.into_inner();
+        if let Some(result) = &dpkg_recovery {
+            out["dpkg_recovery_command"] = serde_json::to_value(result).map_err(|e| e.to_string())?;
+        }
+        if recovery_failed {
+            out["first_missing_signal"] = "dpkg-recovery-failed".into();
+        }
+        let post = match post {
+            Some(post) => post,
+            None if recovery_failed => pre.clone(),
+            None => return Err("package-update-post-observation-missing".into()),
+        };
         let purged = match &purge {
             Some(Ok(names)) => names.clone(),
             _ => Vec::new(),
         };
+        let recovery_cleared = dpkg_recovery.as_ref().is_some_and(|result| result.ok)
+            && pre.dpkg_recovery_pending && post.probe_ok && !post.dpkg_recovery_pending;
+        let package_current = kernel_only || (post.pending_count == 0 && !post.dpkg_recovery_pending);
         if let Some(Err(sentence)) = &purge {
             out["first_missing_signal"] = "kernel-purge-failed".into();
             out["kernel_purge_error"] = sentence.clone().into();
-        } else if act.ok && post.probe_ok && (kernel_only || post.pending_count == 0) {
+        } else if act.ok && post.probe_ok && package_current {
             out["first_missing_signal"] = "none".into();
         }
         if purge.is_some() { out["kernel_purged"] = serde_json::json!(purged); }
-        let changed = act.ok && (!upgraded.is_empty() || !purged.is_empty());
-        let upgrade_ok = act.ok && post.probe_ok && (kernel_only || post.pending_count == 0);
+        let changed = recovery_cleared || (act.ok && (!upgraded.is_empty() || !purged.is_empty()));
+        let upgrade_ok = act.ok && post.probe_ok && package_current;
         let converged = upgrade_ok && (!kernel_only || matches!(&purge, Some(Ok(_))));
         let m = if converged {
             format!("package {a}")
+        } else if recovery_failed {
+            "dpkg-recovery-failed".into()
         } else if !act.ok {
             format!("package {a} failed")
         } else {
@@ -1615,12 +1666,16 @@ fn package_update_tool_inner(
         }
         out["act"] = serde_json::json!({"ok":act.ok,"changed":changed,"skipped":false,"message":format!("package {a}"),"command":act,"act_refresh_command":refresh,"ignored_upgrades":post.ignored_upgrades.clone()});
         out["movement"] = out["act"].clone();
-        out["observed_after"] = serde_json::to_value(&post).map_err(|e| e.to_string())?;
+        if !recovery_failed {
+            out["observed_after"] = serde_json::to_value(&post).map_err(|e| e.to_string())?;
+        }
         if b == PackageBackend::Apt && a == "upgrade" {
             if let Some(ref refresh) = refresh {
                 add_apt_stale_note(&mut out, "act_refresh_stale_line_count", refresh);
             }
-            add_apt_stale_note(&mut out, "post_refresh_stale_line_count", &post.refresh_command);
+            if !recovery_failed {
+                add_apt_stale_note(&mut out, "post_refresh_stale_line_count", &post.refresh_command);
+            }
         }
         out["ignored_upgrades"] = serde_json::to_value(&post.ignored_upgrades).map_err(|e| e.to_string())?;
         out["upgraded_count"] = upgraded.len().into();
