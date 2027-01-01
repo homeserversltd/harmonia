@@ -17,7 +17,6 @@
       "--run-id"
     ],
     "optional": [
-      "--json",
       "--debug"
     ],
     "fields": {
@@ -25,10 +24,6 @@
         "type": "string",
         "value": "<id>",
         "meaning": "Must identify the existing rollback press exactly; missing, empty, or flag-looking values refuse."
-      },
-      "--json": {
-        "type": "boolean",
-        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
       },
       "--debug": {
         "type": "boolean",
@@ -44,7 +39,7 @@
     "payload_schema": null
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/rollback-dismiss (no .json); tokens are harmonia rollback-dismiss --run-id <id> [--json], plus global --debug.",
+    "declared": "Tier 1 path commands/rollback-dismiss (no .json); tokens are harmonia rollback-dismiss --run-id <id>, plus global --debug.",
     "admitted": "Public stale-rollback cleanup; requires an exact run ID, a dead shadow owner, and exclusive cleanup custody on the existing rollback ledger.",
     "struck": "Dismisses dead shadow roots and deletes the matching rollback press only; it refuses a live owner or mismatched run ID and does not perform rollback restoration.",
     "done": "Checks owner liveness, acquires the ledger cleanup lock, re-reads the press to bind PID/start ticks, removes shadow roots, deletes the press, and records a transaction dismissal deed.",

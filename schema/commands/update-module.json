@@ -27,7 +27,6 @@
     "optional": [
       "--apply",
       "--receipt-dir",
-      "--json",
       "--intent-id",
       "--debug"
     ],
@@ -46,13 +45,6 @@
         "type": "path",
         "value": "<path>",
         "meaning": "Output receipt directory; defaults to the command’s receipt location."
-      },
-      "--json": {
-        "type": "boolean",
-        "applies_to": [
-          "update-module"
-        ],
-        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
       },
       "--intent-id": {
         "type": "string",

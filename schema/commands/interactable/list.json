@@ -16,16 +16,11 @@
   "flags": {
     "required": [],
     "optional": [
-      "--json",
       "--silenced",
       "--all",
       "--debug"
     ],
     "fields": {
-      "--json": {
-        "type": "boolean",
-        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
-      },
       "--silenced": {
         "type": "boolean",
         "meaning": "Lists only silenced proposals instead of the default active-only list. Cannot be combined with --all."
@@ -48,7 +43,7 @@
     "payload_schema": "harmonia.config_proposals.feed.v1"
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/interactable/list (no .json); exact tokens are harmonia interactable list; optional flags are --json, --silenced, --all, and global --debug.",
+    "declared": "Tier 1 path commands/interactable/list (no .json); exact tokens are harmonia interactable list; optional flags are --silenced, --all, and global --debug.",
     "admitted": "Public read-only projection of the existing proposal feed; --silenced and --all are mutually exclusive.",
     "struck": "Reads the ledger without writing; excludes proposals whose JSON key is already satisfied.",
     "done": "Lists active proposals by default. Use --silenced for silenced only or --all for both; the flags cannot be combined.",

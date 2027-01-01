@@ -206,7 +206,6 @@ pub(crate) fn invoke(args: &[String]) -> Option<i32> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" if i > 0 => { i += 1; },
             "--intent-id" if i > 0 => {
                 let value = args.get(i + 1).filter(|s| !s.is_empty() && !s.starts_with('-'));
                 if value.is_none() { invalid_intent = Some("option-value-missing:--intent-id".into()); }

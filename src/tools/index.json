@@ -2020,6 +2020,7 @@
             {"name": "asset", "kind": "string", "required": true},
             {"name": "path", "kind": "string", "required": true},
             {"name": "mode", "kind": "integer", "required": true},
+            {"name": "skip_if_target_absent", "kind": "bool", "required": false},
             {"name": "archive_member", "kind": "string", "required": false},
             {"name": "service", "kind": "string", "required": false},
             {"name": "service_user", "kind": "string", "required": false},

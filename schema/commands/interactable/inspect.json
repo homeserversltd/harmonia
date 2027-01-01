@@ -24,14 +24,9 @@
   "flags": {
     "required": [],
     "optional": [
-      "--json",
       "--debug"
     ],
     "fields": {
-      "--json": {
-        "type": "boolean",
-        "meaning": "Accepted for compatibility; stdout is already a JSON receipt."
-      },
       "--debug": {
         "type": "boolean",
         "scope": "global",
@@ -46,7 +41,7 @@
     "payload_schema": null
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/interactable/inspect (no .json); tokens are harmonia interactable inspect <id> [--json], plus global --debug.",
+    "declared": "Tier 1 path commands/interactable/inspect (no .json); tokens are harmonia interactable inspect <id>, plus global --debug.",
     "admitted": "Public read-only lookup by proposal ID; the command requires exactly one ID.",
     "struck": "Reads an existing diff-backed or non-diff proposal without writing to the ledger or executing it.",
     "done": "Returns the full proposal as the receipt payload (diff is null when absent); rejects unknown IDs.",

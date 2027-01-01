@@ -18,7 +18,8 @@
         "component": "keyman",
         "asset": "keyman-x86_64",
         "path": "/vault/keyman/keyman",
-        "mode": 493
+        "mode": 493,
+        "skip_if_target_absent": true
       }
     }
   ]

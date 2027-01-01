@@ -162,7 +162,7 @@
             {
               "name": "Calibre Web",
               "description": "E-book manager",
-              "services": ["calibre-web", "calibre-simple-watch"],
+              "services": ["calibre-web"],
               "type": "systemd",
               "port": 8083,
               "localURL": "https://books.home.arpa",

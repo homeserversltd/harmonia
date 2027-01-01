@@ -135,19 +135,6 @@ fn validate_destination_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn vault_is_mounted() -> Result<bool, String> {
-    let mountinfo = fs::read_to_string("/proc/self/mountinfo")
-        .map_err(|error| format!("release-binary-vault-mount-observation-failed: {error}"))?;
-    Ok(mountinfo
-        .lines()
-        .any(|line| line.split_whitespace().nth(4) == Some("/vault")))
-}
-
-fn vault_folder_seat_present(path: &Path) -> bool {
-    fs::symlink_metadata("/vault/.keys").is_ok_and(|meta| meta.is_dir())
-        && fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
-}
-
 fn proven_candidate_exhaustion(candidates: &[Value]) -> bool {
     !candidates.is_empty()
         && candidates.iter().enumerate().all(|(index, candidate)| {
@@ -450,10 +437,17 @@ pub(crate) fn prepare_target<'a>(
         crate::atoms::files::TargetClass::Refused(reason) => return Err(reason),
     }
 
-    // Vault paths require a mount or an already-seated folder vault. This gate
-    // runs before target-parent inspection and opening the release-flag seat.
-    if path.starts_with("/vault") && !vault_is_mounted()? && !vault_folder_seat_present(path) {
-        let signal = "release-binary-vault-not-mounted";
+    let skip_if_target_absent = match args.get("skip_if_target_absent") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err("release-binary-skip-if-target-absent-must-be-bool".into()),
+    };
+    // A missing target may include a missing birth parent. Check before
+    // inspecting the parent chain or contacting the release source.
+    if skip_if_target_absent
+        && fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        let signal = "release-binary-target-absent";
         capture_receipt(
             receipt_dir,
             receipt,
@@ -464,11 +458,10 @@ pub(crate) fn prepare_target<'a>(
                 "module_id": module_id,
                 "routine_id": routine_id,
                 "step_id": step_id,
-                "observed": {"vault_mount": false, "installed_artifact": "not-observed"},
-                "could_change": {"path": path, "mode": mode, "uid": INSTALL_UID, "gid": INSTALL_GID},
-                "attempt": "vault-mount-gate-skip",
-                "final": {"state": "vault-not-mounted"},
-                "state": "vault-not-mounted",
+                "observed": {"installed_artifact": "absent"},
+                "could_change": false,
+                "final": {"state": "target-absent"},
+                "state": "target-absent",
                 "changed": false,
                 "skipped": true,
                 "ok": true,
@@ -487,8 +480,8 @@ pub(crate) fn prepare_target<'a>(
 
     // A missing birth parent is established before any schema or network door.
     let observed = stable_installed_observation(path)?;
-    if component == "keyman" && observed.sha256.is_none() {
-        return Err("release-binary-keyman-birth-target-absent".into());
+    if skip_if_target_absent && observed.sha256.is_none() {
+        return Err("release-binary-standing-target-changed-during-preparation".into());
     }
     Ok(PreparedTarget::Ready { component, asset, path, mode, observed })
 }
