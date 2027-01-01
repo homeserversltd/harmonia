@@ -151,6 +151,25 @@ fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn keyman_source_sha(installed_path: &str) -> Option<String> {
+    use crate::atoms::r#do::run_command::{capture_command, CaptureBound};
+    use std::process::Command;
+    use std::time::Duration;
+
+    // Resolve relative paths against the same cwd as File::open, never PATH.
+    let path = std::path::absolute(installed_path).ok()?;
+    let mut command = Command::new(path);
+    command.arg("version").env_clear();
+    let output = capture_command(
+        &mut command, None, Duration::from_secs(2),
+        CaptureBound::Strict(4096), CaptureBound::Prefix(0),
+    );
+    if !output.status.ok()?.success() { return None; }
+    let version: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let sha = version.get("source_sha")?.as_str()?;
+    (sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_owned())
+}
+
 pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut Vec<Value>) -> Result<bool, String> {
     let component = step.args.get("component").and_then(Value::as_str).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).ok_or("update-check-release-component-invalid")?;
     let target = step.args.get("installed_binary").or_else(|| step.args.get("path"))
@@ -208,7 +227,13 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
         None
     };
     if door_sha.as_deref().is_some_and(|sha| sha.eq_ignore_ascii_case(&newest.1)) { return Ok(false); }
-    let worn = matched.or(door_sha.as_deref()).unwrap_or("unknown-build");
+    let keyman_sha = if matched.is_none() && component == "keyman" {
+        keyman_source_sha(target)
+    } else {
+        None
+    };
+    if keyman_sha.as_deref().is_some_and(|sha| sha.eq_ignore_ascii_case(&newest.1)) { return Ok(false); }
+    let worn = matched.or(door_sha.as_deref()).or(keyman_sha.as_deref()).unwrap_or("unknown-build");
     releases_newer.push(json!({"surface":surface,"worn":worn,"newest":&newest.1}));
     Ok(true)
 }
