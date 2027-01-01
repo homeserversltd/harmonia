@@ -35,7 +35,7 @@
       "--module": {
         "type": "string",
         "value": "<id>",
-        "meaning": "Canonical update-module requires one module ID in the profile spine; the homeconsole-sync alias instead requires a module manifest path."
+        "meaning": "Canonical update-module requires one module ID in the profile spine."
       },
       "--apply": {
         "type": "boolean",
@@ -74,21 +74,15 @@
   "returns": {
     "receipt_schema": "harmonia.receipt.v1",
     "payload_schema": "harmonia.update_module.v1",
-    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt.",
-    "alias_payload_schemas": {
-      "homeconsole-sync": "harmonia.homeconsole_sync.v1"
-    }
+    "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/update-module (no .json); canonical tokens are harmonia update-module; alias is homeconsole-sync; global --debug is stripped anywhere.",
-    "admitted": "Public harmonia module executor. Canonical invocation requires one profile-index path and --module <id>; homeconsole-sync is a distinct compatibility route requiring the homeconsole profile and --module <manifest-path>.",
+    "declared": "Tier 1 path commands/update-module (no .json); canonical tokens are harmonia update-module; global --debug is stripped anywhere.",
+    "admitted": "Public harmonia module executor. Canonical invocation requires one profile-index path and --module <id>.",
     "struck": "--apply is authority-gated. Canonical update-module refuses modules outside the profile spine, pinned syzygy members, and disabled modules; it does not cross the pinned appliance update set.",
-    "done": "Loads and projects the selected module ladder, observes or executes its file/proposal bands, and writes run.json under the selected receipt directory; authority-excluded modules are skipped. homeconsole-sync executes one selected module for homeconsole and emits its own sync payload.",
+    "done": "Loads and projects the selected module ladder, observes or executes its file/proposal bands, and writes run.json under the selected receipt directory; authority-excluded modules are skipped.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the run receipt; persisted run receipts may use harmonia.run_profile.v1.",
     "home": "Returns through the public Harmonia command door."
   },
-  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
-  "legacy_aliases": [
-    "homeconsole-sync"
-  ]
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

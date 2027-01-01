@@ -10,7 +10,6 @@ pub(crate) struct ReceiptCarrier {
     intent_id: Option<String>,
     active_kernel: Option<serde_json::Value>,
     atom_stamps: Vec<crate::atoms::envelope::AtomStamp>,
-    json_run_stdout: bool,
     receipt_directory: Option<PathBuf>,
     pub(super) proposal_observation: Option<Option<usize>>,
     content_prior_head: Option<Option<String>>,
@@ -88,7 +87,6 @@ impl ReceiptCarrierGuard {
             carrier.run_id = outer.run_id.clone();
             carrier.intent_id = outer.intent_id.clone();
             carrier.active_kernel = outer.active_kernel.clone();
-            carrier.json_run_stdout = outer.json_run_stdout;
             carrier.receipt_directory = outer.receipt_directory.clone();
             carrier.proposal_observation = outer.proposal_observation;
             carrier.config_source_step = outer.config_source_step.clone();
@@ -257,21 +255,6 @@ pub(crate) fn bind_run_intent(receipt: &mut serde_json::Value) {
     if let Some(intent_id) = active_intent_id() {
         receipt["intent_id"] = json!(intent_id);
     }
-}
-
-pub(crate) struct JsonRunStdoutGuard { lease: ReceiptLease, previous: bool }
-impl JsonRunStdoutGuard {
-    pub(crate) fn enter(enabled: bool) -> Self {
-        let lease = ReceiptLease::acquire();
-        let previous = std::mem::replace(&mut lease.carrier.borrow_mut().json_run_stdout, enabled);
-        Self { lease, previous }
-    }
-}
-impl Drop for JsonRunStdoutGuard {
-    fn drop(&mut self) { self.lease.carrier.borrow_mut().json_run_stdout = self.previous; }
-}
-pub(crate) fn json_run_stdout() -> bool {
-    active_receipt().is_some_and(|carrier| carrier.borrow().json_run_stdout)
 }
 
 /// Observe the current run without minting a new one.

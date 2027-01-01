@@ -9,23 +9,11 @@
   ],
   "aliases": [
     [
-      "config-proposal",
-      "run"
-    ],
-    [
       "interactable",
       "accept"
     ],
     [
       "interactable",
-      "swap"
-    ],
-    [
-      "config-proposal",
-      "accept"
-    ],
-    [
-      "config-proposal",
       "swap"
     ]
   ],

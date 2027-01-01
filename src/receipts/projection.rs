@@ -124,38 +124,6 @@ fn collect_config_surfaces(_receipt_dir: &Path) -> Vec<serde_json::Value> {
     standalone_legacy.into_iter().chain(typed_records).collect()
 }
 
-pub(crate) fn write_engine_run_receipt_with_duration_and_steps(
-    receipt_dir: &Path,
-    profile: &Profile,
-    apply: bool,
-    ok: bool,
-    changed: bool,
-    module_count: usize,
-    operation_count: usize,
-    first_missing_signal: &str,
-    module_root: &Path,
-    suite_ok: bool,
-    run_duration_ms: u128,
-    module_steps: Option<&[serde_json::Value]>,
-) -> Result<(), String> {
-    write_engine_run_receipt_with_duration_and_steps_and_debt(
-        receipt_dir,
-        profile,
-        apply,
-        ok,
-        changed,
-        module_count,
-        operation_count,
-        first_missing_signal,
-        module_root,
-        suite_ok,
-        run_duration_ms,
-        module_steps,
-        None,
-        None,
-    )
-}
-
 fn valid_member_sha(value: Option<&serde_json::Value>) -> Option<&str> {
     value
         .and_then(serde_json::Value::as_str)
@@ -348,55 +316,6 @@ fn project_run_alkahest_with_stamps(
     receipt["final_receipt"] = json!({"ok":ok && converged != Some(false) && pending.is_some(),
         "converged":converged,"promoted":promoted,"set_digest":digest,
         "stamps":stamps});
-}
-
-pub(crate) fn write_engine_run_receipt_with_duration_and_steps_and_debt(
-    receipt_dir: &Path,
-    profile: &Profile,
-    apply: bool,
-    ok: bool,
-    changed: bool,
-    module_count: usize,
-    operation_count: usize,
-    first_missing_signal: &str,
-    module_root: &Path,
-    suite_ok: bool,
-    run_duration_ms: u128,
-    module_steps: Option<&[serde_json::Value]>,
-    engine_debt: Option<&serde_json::Value>,
-    module_artifact_debt: Option<&[serde_json::Value]>,
-) -> Result<(), String> {
-    write_engine_run_receipt_with_stamps_and_ledger(
-        receipt_dir, profile, apply, ok, changed, module_count, operation_count,
-        first_missing_signal, module_root, suite_ok, run_duration_ms, module_steps,
-        engine_debt, module_artifact_debt, &[], None,
-    )
-}
-
-pub(crate) fn write_engine_run_receipt_with_stamps_and_ledger(
-    receipt_dir: &Path,
-    profile: &Profile,
-    apply: bool,
-    ok: bool,
-    changed: bool,
-    module_count: usize,
-    operation_count: usize,
-    first_missing_signal: &str,
-    module_root: &Path,
-    suite_ok: bool,
-    run_duration_ms: u128,
-    module_steps: Option<&[serde_json::Value]>,
-    engine_debt: Option<&serde_json::Value>,
-    module_artifact_debt: Option<&[serde_json::Value]>,
-    stamps: &[crate::atoms::envelope::AtomStamp],
-    ledger_report: Option<&ProfileLedgerWriteReport>,
-) -> Result<(), String> {
-    let receipt = build_engine_run_receipt_with_stamps_and_ledger(
-        receipt_dir, profile, apply, ok, changed, module_count, operation_count,
-        first_missing_signal, module_root, suite_ok, run_duration_ms, module_steps,
-        engine_debt, module_artifact_debt, stamps, ledger_report,
-    )?;
-    persist_engine_run_receipt(&receipt_dir.join("run.json"), &receipt).map(|_| ())
 }
 
 pub(crate) fn build_engine_run_receipt_with_stamps_and_ledger(

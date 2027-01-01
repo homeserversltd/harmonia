@@ -35,12 +35,6 @@ fn set_run_identity_source(source: &'static str) {
     RUN_IDENTITY_SOURCE.with(|current| current.set(source));
 }
 
-pub(crate) fn verify_asserted_profile(asserted_profile: &str) -> Result<(), String> {
-    crate::atoms::ask::device_profile::observe_asserted_profile(asserted_profile)?;
-    set_run_identity_source("certificate");
-    Ok(())
-}
-
 pub(crate) fn resolve_certificate_profile() -> Result<(Profile, std::path::PathBuf), String> {
     let (profile_id, profile_path) = crate::atoms::ask::device_profile::observe_certificate_profile_path()?;
     let mut profile = groups::load_profile(&profile_path).map_err(|err| {

@@ -419,7 +419,7 @@ pub(crate) fn interactable_run_args_value(
     invocation: Option<&crate::Invocation>,
 ) -> ActionOutcome {
     let [id] = args else {
-        return ActionOutcome::failure("config-proposal accept requires exactly one <id>".to_string());
+        return ActionOutcome::failure("interactable run requires exactly one <id>".to_string());
     };
     // Only a keyed read can bypass the normal run lock. A legacy feed still
     // gets its initial import under that lock, then follows the same ratchet lane.

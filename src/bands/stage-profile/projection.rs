@@ -35,15 +35,7 @@ impl ProfileProjection {
         profile: &Profile,
         module_root: &Path,
     ) -> Result<UpdatePlan, String> {
-        projection_derive_plan_inner(self, profile, module_root, true)
-    }
-
-    pub(crate) fn derive_standing_update_plan(
-        &self,
-        profile: &Profile,
-        module_root: &Path,
-    ) -> Result<UpdatePlan, String> {
-        projection_derive_plan_inner(self, profile, module_root, false)
+        projection_derive_plan_inner(self, profile, module_root)
     }
 
     pub(crate) fn authorize_beam_convergence(
@@ -352,15 +344,11 @@ fn projection_add_census_target(
     path: PathBuf,
     member: &str,
     module: &str,
-    emit_diagnostics: bool,
 ) -> Result<(), String> {
     if matches!(
         crate::tools::files::classify_target(&path),
         crate::tools::files::TargetClass::Config
     ) {
-        if emit_diagnostics {
-            println!("census-config-skip path={}", path.display());
-        }
         return Ok(());
     }
     projection_add_target(out, path, member, module, None)
@@ -389,7 +377,6 @@ fn projection_derive_plan_inner(
     self_: &ProfileProjection,
     profile: &Profile,
     _module_root: &Path,
-    emit_diagnostics: bool,
 ) -> Result<UpdatePlan, String> {
     let projected: Vec<(&String, &ProjectedModule)> = profile
         .modules
@@ -503,13 +490,13 @@ fn projection_derive_plan_inner(
                 continue;
             };
             if let Some(p) = projection_text(args, "install_bin") {
-                projection_add_census_target(&mut targets, p.into(), member, module_id, emit_diagnostics)?;
+                projection_add_census_target(&mut targets, p.into(), member, module_id)?;
                 record_module(member, module_id);
             }
             if let Some(a) = args.get("managed_files").and_then(Value::as_array) {
                 for x in a {
                     if let Some(p) = projection_value_path(x, "path") {
-                        projection_add_census_target(&mut targets, p, member, module_id, emit_diagnostics)?;
+                        projection_add_census_target(&mut targets, p, member, module_id)?;
                         record_module(member, module_id);
                     }
                 }
@@ -530,7 +517,6 @@ fn projection_derive_plan_inner(
                         p.into(),
                         staff_member,
                         module_id,
-                        emit_diagnostics,
                     )?;
                     record_module(staff_member, module_id);
                 }
@@ -565,7 +551,6 @@ fn projection_derive_plan_inner(
                         tr.join(n),
                         staff_member,
                         module_id,
-                        emit_diagnostics,
                     )?;
                     record_module(staff_member, module_id);
                 }
@@ -582,7 +567,6 @@ fn projection_derive_plan_inner(
                             p,
                             gui_member.as_deref().unwrap_or(""),
                             module_id,
-                            emit_diagnostics,
                         )?;
                         record_module(gui_member.as_deref().unwrap_or(""), module_id);
                     }
@@ -627,7 +611,6 @@ fn projection_derive_plan_inner(
                         p,
                         gui_member.as_deref().unwrap_or(""),
                         module_id,
-                        emit_diagnostics,
                     )?;
                     record_module(gui_member.as_deref().unwrap_or(""), module_id);
                 }

@@ -1,7 +1,7 @@
 use crate::CmdResult;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1617,13 +1617,4 @@ pub(crate) fn command_capture_with_cwd(
     cwd: Option<&str>,
 ) -> CmdResult {
     capture_with_cwd(program, args, cwd)
-}
-
-pub(crate) fn harmonia_root_from_module_root(module_root: &Path) -> PathBuf {
-    module_root
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."))
 }

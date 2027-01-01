@@ -365,11 +365,7 @@ pub(crate) fn rolling_update_run(
         match try_acquire_lock(&lock_path, renew_self::reexec_lock_handoff()) {
             Ok(guard) => Some(guard),
             Err(ConvergenceLockFailure::Busy) => {
-                crate::atoms::attest::convergence_receipts::emit_convergence_skipped_stdout(
-                    receipt_dir,
-                    "lock-held",
-                    &profile.id,
-                );
+                crate::atoms::attest::convergence_receipts::forward_convergence_skipped("lock-held", &profile.id);
                 return Ok(());
             }
             Err(ConvergenceLockFailure::Unavailable(reason)) => return Err(reason),
@@ -446,7 +442,7 @@ pub(crate) fn rolling_update_run(
         module_root,
         &policy.disabled_modules,
     ) {
-        Ok(projection) => match projection.derive_standing_update_plan(profile, module_root) {
+        Ok(projection) => match projection.derive_update_plan(profile, module_root) {
             Ok(plan) => {
                 let targets = plan.targets.into_iter().map(|target| target.path)
                     .chain(std::iter::once(crate::atoms::ask::ruyi::ruyi_path()));
@@ -1100,33 +1096,8 @@ fn write_transaction_failure_run_receipt(
     crate::receipts::bind_run_intent(&mut run);
     carrier.borrow_mut().pending_run_receipt = Some(run);
 
-    println!("schema=harmonia.run_profile.v1");
-    println!("run_id={}", crate::receipts::run_id_from_stamp());
-    let degraded = engine_debt.is_some() || !module_artifact_debt.is_empty();
     crate::bands::report_home::emit_transaction_failure(profile, run_started, failures, Some(&signal));
     carrier.borrow_mut().terminal_deed_emitted = true;
-    println!("ok=false");
-    if degraded {
-        println!("degraded=true");
-        println!("overall_ok=false");
-    }
-    if let Some(debt) = engine_debt.as_ref() {
-        println!(
-            "engine_debt_first_missing_signal={}",
-            debt["first_missing_signal"].as_str().unwrap_or("unknown")
-        );
-    }
-    if let Some(debt) = module_artifact_debt.first() {
-        if let Some(signal) = debt.get("first_missing_signal").and_then(serde_json::Value::as_str) {
-            println!("module_artifact_debt_first_missing_signal={signal}");
-        }
-    }
-    println!("changed={}", changed);
-    println!("profile_id={}", profile.id);
-    println!("module_count={}", profile.modules.len());
-    println!("operation_count={}", operation_count);
-    println!("first_missing_signal={}", signal);
-    println!("receipt_dir={}", receipt_dir.display());
     Ok(())
 }
 

@@ -151,17 +151,6 @@ pub(crate) fn own_sold_profile() -> Option<String> {
     None
 }
 
-pub(crate) fn observe_asserted_profile(asserted_profile: &str) -> Result<(), String> {
-    let certificate_profile = certificate_profile()?;
-    if certificate_profile != asserted_profile {
-        return Err(format!(
-            "device-profile-certificate-profile-mismatch certificate={} asserted={}",
-            certificate_profile, asserted_profile
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn observe_certificate_profile_path() -> Result<(String, PathBuf), String> {
     let certificate = load_certificate()?;
     let profile_id = normalize_profile_id(certificate.kernel.profile.trim()).to_string();

@@ -1,10 +1,3 @@
-// Nested update bands still speak the human format. Give JSON presses one
-// stdout owner without redirecting a file descriptor a renewed engine inherits.
-macro_rules! println {
-    () => { $crate::bands::report_home::legacy_stdout(format_args!("")) };
-    ($($arg:tt)+) => { $crate::bands::report_home::legacy_stdout(format_args!($($arg)+)) };
-}
-
 mod atoms;
 pub(crate) mod command_envelope;
 pub mod schema;
@@ -108,17 +101,8 @@ fn certificate_after(profile: &Profile) { interactables::household_zone::reconci
 pub(crate) fn run_certificate_update_typed(apply: bool, dir: &Path, invocation: Invocation) -> Result<(), String> {
     bands::update_dispatch::run_certificate_update_typed(apply, dir, invocation, certificate_policy, interactables::household_zone::reconcile_unavailable_profile, certificate_before, certificate_after)
 }
-pub(crate) fn run_profile_typed(path: &str, dir: &Path, apply: bool, require: bool, invocation: &Invocation) -> Result<(),String> {
-    bands::update_dispatch::run_profile_typed(path, dir, apply, require, invocation, profile_policy, profile_refusal_stem, interactables::reconcile_for_profile_run)
-}
-pub(crate) fn asserted_update_typed(path: &str, dir: &Path, apply: bool, asserted: &str, invocation: &Invocation) -> Result<(),String> {
-    let policy = policy(match asserted { "homeserver" => "homeserver", "homeconsole" => "homeconsole", "hometv" => "hometv", _ => return Err(format!("update-asserted-profile-invalid:{asserted}")) }).unwrap();
-    fn household(profile: &Profile) { interactables::household_zone::reconcile_for_update(profile); }
-    let reconcile = if asserted == "homeserver" { certificate_before } else { household };
-    bands::update_dispatch::asserted_update_typed(path, dir, apply, asserted, invocation, &policy, reconcile)
-}
-pub(crate) fn homeconsole_sync_typed(path: &str, module: &str, dir: &Path, apply: bool, invocation: &Invocation) -> Result<(),String> {
-    bands::update_dispatch::run_single_module_sync_typed(path, module, dir, apply, invocation, "homeconsole", "homeconsole-sync", "harmonia.homeconsole_sync.v1")
+pub(crate) fn run_profile_typed(path: &str, dir: &Path, apply: bool, invocation: &Invocation) -> Result<(),String> {
+    bands::update_dispatch::run_profile_typed(path, dir, apply, invocation, profile_policy, profile_refusal_stem, interactables::reconcile_for_profile_run)
 }
 pub(crate) fn inspect_profile_value(path: &str) -> Result<serde_json::Value,String> {
     bands::update_dispatch::inspect_profile_value(path, &[("caduceus","caduceus"),("sbin","sbin"),("sudoers","sudoers"),("keyman","keyman")])
@@ -128,7 +112,6 @@ pub(crate) use interactables::*;
 pub(crate) use module_dispatch::*;
 pub(crate) use receipts::*;
 pub(crate) use subscription::*;
-pub(crate) use tools::command::harmonia_root_from_module_root;
 
 pub(crate) use tools::ladder::*;
 
@@ -161,7 +144,7 @@ mod invocation_face {
                     "capsule" | "install-timer" | "uninstall-timer"
                 )
             })
-            || matches!(args, [command, action, ..] if matches!(command.as_str(), "interactable" | "config-proposal") && matches!(action.as_str(), "run" | "accept" | "swap"));
+            || matches!(args, [command, action, ..] if command == "interactable" && matches!(action.as_str(), "run" | "accept" | "swap"));
         mint_for(args.first().map(String::as_str).unwrap_or("invoke"), applies)
     }
 

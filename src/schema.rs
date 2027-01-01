@@ -214,16 +214,6 @@ fn flag_spellings(name: &str) -> (String, String) {
     (stem.replace('-', "_"), format!("--{}", stem.replace('_', "-")))
 }
 
-// Keep this list aligned with diagnostic_required's v1 flag fallback. A
-// target-only operand (e.g. capsule/pack output_dir) has no such fallback.
-fn legacy_target_flag(transition: &str, name: &str) -> bool {
-    matches!((transition, name),
-        ("capsule/pack" | "molt", "profile_id") |
-        ("capsule/verify" | "capsule/install", "capsule_dir") |
-        ("validate-ladder", "manifest") |
-        ("inspect-profile" | "plan-run", "profile_index"))
-}
-
 /// Validate command inputs after the transport kernel, without rewriting them.
 pub fn accepts_command(transition: &str, envelope: &Value) -> Result<(), String> {
     let seat = command(transition).ok_or_else(|| format!("command-unknown:{transition}"))?;
@@ -269,7 +259,7 @@ pub fn accepts_command(transition: &str, envelope: &Value) -> Result<(), String>
             if room == "target" && present(current) {
                 continue;
             }
-            if room == "flags" || legacy_target_flag(transition, name) {
+            if room == "flags" {
                 let (plain, cli) = flag_spellings(name);
                 let plain_value = flags.and_then(|flags| flags.get(&plain));
                 let cli_value = flags.and_then(|flags| flags.get(&cli));

@@ -3,7 +3,7 @@ use crate::Profile;
 use serde_json::json;
 use std::path::Path;
 
-fn emit_fixed_refusal_stdout(receipt: &serde_json::Value, run_id: &str) {
+fn forward_fixed_refusal(receipt: &serde_json::Value) {
     let schema = receipt
         .get("schema")
         .and_then(serde_json::Value::as_str)
@@ -13,8 +13,6 @@ fn emit_fixed_refusal_stdout(receipt: &serde_json::Value, run_id: &str) {
         .get("first_missing_signal")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("refused");
-    println!("schema={schema}");
-    println!("run_id={run_id}");
     let bounded_schema = crate::hyalos::bounded_json_string(schema, 96);
     let bounded_reason = crate::hyalos::bounded_json_string(reason, 320);
     let mut metadata = json!({
@@ -40,16 +38,6 @@ fn emit_fixed_refusal_stdout(receipt: &serde_json::Value, run_id: &str) {
         Some(ok),
         None,
     );
-    println!("ok={ok}");
-    if let Some(changed) = receipt.get("changed").and_then(serde_json::Value::as_bool) {
-        println!("changed={changed}");
-    }
-    for field in ["profile_id", "identity", "identity_source"] {
-        if let Some(value) = receipt.get(field).and_then(serde_json::Value::as_str) {
-            println!("{field}={value}");
-        }
-    }
-    println!("first_missing_signal={reason}");
 }
 
 pub(crate) fn persist_fixed_refusal(
@@ -68,7 +56,7 @@ pub(crate) fn persist_fixed_refusal(
         fallback_stem,
         &receipt,
     );
-    emit_fixed_refusal_stdout(&receipt, &run_id);
+    forward_fixed_refusal(&receipt);
     match write_result {
         Ok(()) => Ok(()),
         Err(error) => {

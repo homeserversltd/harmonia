@@ -72,7 +72,7 @@ pub(crate) fn inspect_profile_value(path: &str, members: &[(&str, &str)]) -> Res
     let extension = crate::bands::stage_profile::profile_extends(&module_root)?;
     let excluded_module_ids =
         crate::bands::stage_profile::profile_excludes(&module_root)?;
-    let plan = projection.derive_standing_update_plan(&profile, &module_root)?;
+    let plan = projection.derive_update_plan(&profile, &module_root)?;
     let module_is_member = |member: &str, module_id: &str| {
         plan.member_modules
             .get(member)
@@ -171,7 +171,7 @@ pub(crate) fn run_certificate_update_typed(apply: bool, receipt_dir: &Path, invo
     update_from_certificate_typed(apply, receipt_dir, invocation, policy_for, unavailable, before, after)
 }
 
-pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool, require_categories: bool,
+pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool,
     invocation: &Invocation, policy_for: fn(&Profile) -> Option<ProfileUpdatePolicy>, fallback_for: fn(&str) -> &'static str, reconcile: fn(&Profile)) -> Result<(), String> {
     let module_root = default_module_root(Path::new(path));
     let profile = match load_profile(Path::new(path)) {
@@ -203,10 +203,8 @@ pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool, req
                 .and_then(serde_json::Value::as_bool)
         })
         .unwrap_or(false);
-    let require_categories =
-        require_categories || profile_requires_categories;
     if let Err(reason) =
-        validate_profile_managed_file_categories(&profile, &module_root, require_categories)
+        validate_profile_managed_file_categories(&profile, &module_root, profile_requires_categories)
     {
         write_cli_run_refusal(
             receipt_dir,
@@ -225,34 +223,6 @@ pub(crate) fn run_profile_typed(path: &str, receipt_dir: &Path, apply: bool, req
             run_profile_update_with_policy(&profile, &module_root, receipt_dir, mode, &policy)
         }
         None => run_profile_engine(&profile, &module_root, receipt_dir, mode),
-    }
-}
-
-pub(crate) fn asserted_update_typed(path: &str, receipt_dir: &Path, apply: bool, asserted: &str, invocation: &Invocation, policy: &ProfileUpdatePolicy, reconcile: fn(&Profile)) -> Result<(), String> {
-    verify_asserted_profile(asserted)?;
-    let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-    let module_root = default_module_root(Path::new(path));
-    let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
-    let _engine_lock = super::transaction::ensure_press_engine_lock(mode.is_software_apply())?;
-    if mode.is_software_apply() { reconcile(&profile); }
-    run_profile_update_with_policy(&profile, &module_root, receipt_dir, mode, policy)
-}
-
-pub(crate) fn run_single_module_sync_typed(path: &str, module_path: &str, receipt_dir: &Path, apply: bool, invocation: &Invocation, expected: &str, lane: &str, receipt_schema: &str) -> Result<(), String> {
-    let mode = UpdateMode::from_apply_flag_with_invocation(apply, invocation.key());
-    let profile = load_profile(Path::new(path)).map_err(|e| e.to_string())?;
-    if profile.id != expected || profile.identity != expected {
-        return Err(format!("{lane} requires {expected}/{expected} profile, got {}/{}", profile.id, profile.identity));
-    }
-    let module = load_module(Path::new(module_path))?;
-    let module_root = default_module_root(Path::new(path));
-    let harmonia_root = harmonia_root_from_module_root(&module_root);
-    let run_started = std::time::Instant::now();
-    let execution = execute_profile_module(&module, &module_root, receipt_dir, mode.software_authorization(),
-        &harmonia_root, mode.invocation(), Some(lane))?;
-    crate::bands::report_home::report_single_module_sync(&profile, &module, &execution, &module_root, receipt_dir, &mode, run_started.elapsed().as_millis(), receipt_schema)?;
-    if execution.ok { Ok(()) } else {
-        Err(execution.first_missing_signal.unwrap_or_else(|| format!("{lane}-failed")))
     }
 }
 
@@ -298,7 +268,7 @@ pub(crate) fn update_module_typed(
         .receipt_dir
         .as_deref()
         .unwrap_or_else(|| Path::new("/var/lib/harmonia/receipts/update-module-latest"));
-    let profile_receipt = json_run_stdout() || active_intent_id().is_some();
+    let profile_receipt = envelope_update || active_intent_id().is_some();
     if projection.authority_excluded.contains(&parsed.module_id) {
         return crate::bands::report_home::report_excluded_module(&profile, &parsed.module_id, receipt_dir, profile_receipt);
     }

@@ -150,7 +150,7 @@ fn timer_payload(envelope: &Value, installing: bool) -> Result<Value, String> {
     result.map(|output| output.payload).map_err(|failure| failure.signal)
 }
 
-fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> Result<(Value, Result<(), String>), String> {
+fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(), String>), String> {
     for room in ["target", "flags"] {
         if envelope.get(room).is_some_and(|value| !value.is_null() && !value.is_object()) {
             return Err(format!("update-{room}-invalid"));
@@ -162,57 +162,23 @@ fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> R
                 return Err(format!("update-flag-{name}-invalid"));
             }
         }
-        if command == "update" {
-            for name in ["require_categories", "--require-categories"] {
-                if flags.get(name).is_some_and(|value| !value.is_null() && !value.is_boolean()) {
-                    return Err(format!("update-flag-{name}-invalid"));
-                }
-            }
-        }
     }
     let profile = envelope.pointer("/target/profile_index_json").filter(|v| !v.is_null())
         .map(|v| v.as_str().filter(|s| !s.is_empty() && !s.starts_with('-'))
             .ok_or("update-profile-index-invalid"))
         .transpose()?;
-    if command == "update-module" && profile.is_none() {
-        return Err("update-module-profile-index-missing".into());
-    }
-    let asserted = match cli_face {
-        Some("homeserver-update") => Some("homeserver"),
-        Some("homeconsole-update") => Some("homeconsole"),
-        Some("tv-update") => Some("hometv"),
-        _ => None,
-    };
-    let manifest = if cli_face == Some("homeconsole-sync") {
-        Some(flag(envelope, "module", "--module").and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && !s.starts_with('-'))
-            .ok_or("homeconsole-sync-module-missing")?)
-    } else { None };
-    if (asserted.is_some() || manifest.is_some()) && profile.is_none() {
-        return Err("update-profile-index-missing".into());
-    }
-    let module = if command == "update-module" && manifest.is_none() {
+    let module = if command == "update-module" {
+        if profile.is_none() { return Err("update-module-profile-index-missing".into()); }
         Some(flag(envelope, "module", "--module").and_then(Value::as_str)
             .filter(|s| !s.is_empty() && !s.starts_with('-'))
             .ok_or("update-module-module-missing")?)
     } else { None };
     let apply = flag(envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true);
-    let require_categories = command == "update" && profile.is_some()
-        && flag(envelope, "require_categories", "--require-categories").and_then(Value::as_bool) == Some(true);
     let explicit_receipt = flag(envelope, "receipt_dir", "--receipt-dir");
     let receipt_dir = if let Some(value) = explicit_receipt {
         let path = value.as_str().filter(|s| !s.is_empty() && !s.starts_with('-'))
             .ok_or("update-receipt-dir-invalid")?;
         PathBuf::from(path)
-    } else if manifest.is_some() {
-        PathBuf::from("/var/lib/harmonia/receipts/homeconsole-sync-latest")
-    } else if let Some(asserted) = asserted {
-        match asserted {
-            "homeserver" => crate::homeserver_update_receipt_latest(),
-            "homeconsole" => crate::homeconsole_update_receipt_latest(),
-            "hometv" => crate::hometv_update_receipt_latest(),
-            _ => return Err("update-asserted-profile-invalid".into()),
-        }
     } else if command == "update-module" {
         PathBuf::from("/var/lib/harmonia/receipts/update-module-latest")
     } else if profile.is_some() {
@@ -226,14 +192,9 @@ fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> R
         .unwrap_or_else(crate::receipts::run_id_from_stamp);
     let _run_id = crate::receipts::RunIdGuard::enter(&run_id);
     let _intent = crate::receipts::IntentIdGuard::enter(envelope["intent_id"].as_str());
-    let _stdout = crate::receipts::JsonRunStdoutGuard::enter(true);
     let result = {
         let _receipt_scope = explicit_receipt.map(|_| crate::receipts::ReceiptScopeGuard::enter(&receipt_dir));
-        if let Some(path) = manifest {
-            crate::homeconsole_sync_typed(profile.expect("sync profile validated"), path, &receipt_dir, apply, &invocation)
-        } else if let Some(asserted) = asserted {
-            crate::asserted_update_typed(profile.expect("asserted profile validated"), &receipt_dir, apply, asserted, &invocation)
-        } else if let Some(module_id) = module {
+        if let Some(module_id) = module {
             crate::update_module_typed(crate::UpdateModuleArgs {
                 profile_path: PathBuf::from(profile.expect("module profile validated")),
                 module_id: module_id.to_owned(),
@@ -241,7 +202,7 @@ fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> R
                 apply,
             }, invocation.key(), true)
         } else if let Some(path) = profile {
-            crate::run_profile_typed(path, &receipt_dir, apply, require_categories, &invocation)
+            crate::run_profile_typed(path, &receipt_dir, apply, &invocation)
         } else {
             crate::run_certificate_update_typed(apply, &receipt_dir, invocation)
         }
@@ -249,8 +210,8 @@ fn update_envelope(envelope: &Value, command: &str, cli_face: Option<&str>) -> R
     Ok(crate::bands::report_home::finish_cli_run_receipt_value(&receipt_dir, apply, result))
 }
 
-fn dispatch_update(envelope: Value, command: &str, cli_face: Option<&str>, pretty: bool) -> i32 {
-    let (payload, result) = match update_envelope(&envelope, command, cli_face) {
+fn dispatch_update(envelope: Value, command: &str, pretty: bool) -> i32 {
+    let (payload, result) = match update_envelope(&envelope, command) {
         Ok(outcome) => outcome,
         Err(error) => return print_receipt(envelope, Err(error), false, pretty),
     };
@@ -294,10 +255,6 @@ fn diagnostic_text<'a>(value: Option<&'a Value>, name: &str) -> Result<Option<&'
     value.map(|v| v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| format!("diagnostic-{name}-invalid"))).transpose()
 }
 
-fn diagnostic_required<'a>(envelope: &'a Value, name: &str, cli: &str) -> Result<&'a str, String> {
-    diagnostic_field(envelope, name, cli)?.ok_or_else(|| format!("diagnostic-{name}-missing"))
-}
-
 pub(super) fn command_apply(envelope: &Value) -> Result<bool, String> {
     match flag(envelope, "apply", "--apply") {
         None => Ok(false),
@@ -323,7 +280,6 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
         }
     }
     let field = |name, cli| diagnostic_field(envelope, name, cli);
-    let required = |name, cli| diagnostic_required(envelope, name, cli);
     let target = |name| diagnostic_text(target_field(envelope, name), name);
     let required_target = |name| target(name)?.ok_or_else(|| format!("diagnostic-{name}-missing"));
     let categories = if matches!(command, "validate-ladder" | "plan-run") {
@@ -336,7 +292,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
     };
     match command {
         "capsule/pack" => {
-            let profile = plain!(required("profile_id", "--profile-id"));
+            let profile = plain!(required_target("profile_id"));
             let out = plain!(required_target("output_dir"));
             let root = plain!(target("harmonia_root")).unwrap_or(crate::SOURCE_ROOT);
             let invocation = crate::invocation_face::mint(&["capsule".into(), "pack".into()]);
@@ -344,11 +300,11 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
             Ok(plain!(crate::capsule_pack_value(profile, Path::new(out), Path::new(root), key)))
         }
         "capsule/verify" => {
-            let dir = plain!(required("capsule_dir", "--capsule-dir"));
+            let dir = plain!(required_target("capsule_dir"));
             crate::capsule_verify_value(Path::new(dir))
         }
         "capsule/install" => {
-            let dir = plain!(required("capsule_dir", "--capsule-dir"));
+            let dir = plain!(required_target("capsule_dir"));
             let config = plain!(target("config_dir")).unwrap_or("/etc/harmonia");
             let apply = plain!(command_apply(envelope));
             let invocation = if apply {
@@ -358,7 +314,7 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
                 invocation.as_ref().and_then(|value| value.key()))
         }
         "molt" => {
-            let profile = plain!(required("profile_id", "--profile-id"));
+            let profile = plain!(required_target("profile_id"));
             let out = PathBuf::from(plain!(required_target("output_dir")));
             let root = plain!(target("harmonia_root")).unwrap_or(crate::SOURCE_ROOT);
             let receipt_dir = plain!(field("receipt_dir", "--receipt-dir"))
@@ -407,16 +363,16 @@ fn diagnostic(envelope: &Value, command: &str) -> Result<Value, (String, Option<
             Ok(plain!(serde_json::to_value(value)))
         }
         "validate-ladder" => {
-            let path = plain!(required("manifest", "--manifest"));
+            let path = plain!(required_target("manifest"));
             let profile = plain!(field("profile_index", "--profile-index"));
             crate::validate_ladder_value(path, categories, profile.map(Path::new))
         }
         "inspect-profile" => {
-            let profile = plain!(required("profile_index", "--profile-index"));
+            let profile = plain!(required_target("profile_index"));
             Ok(plain!(crate::inspect_profile_value(profile)))
         }
         "plan-run" => {
-            let profile = plain!(required("profile_index", "--profile-index"));
+            let profile = plain!(required_target("profile_index"));
             let dir = plain!(field("receipt_dir", "--receipt-dir"))
                 .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("target/harmonia-receipts"));
             Ok(plain!(crate::plan_run_value(profile, dir, categories)))
@@ -443,7 +399,7 @@ pub(super) fn dispatch(envelope: Value, cli_face: Option<&str>, pretty: bool) ->
         && flag(&envelope, "apply", "--apply").and_then(Value::as_bool) == Some(true))
         .then(|| super::PressGuard::enter(&envelope, cli_face, pretty));
     if matches!(transition.as_str(), "update" | "update-module") {
-        return dispatch_update(envelope, &transition, cli_face, pretty);
+        return dispatch_update(envelope, &transition, pretty);
     }
     let read_only = matches!(transition.as_str(), "version" | "ruyi" | "toolbelt" | "explain" | "touch/check"
         | "interactable/list" | "interactable/inspect" | "update-check"

@@ -99,11 +99,6 @@ pub fn generate(out: &Path, resolved: &[(String, String)]) {
             for alias in aliases(&value) {
                 routes.push((alias, name.clone()));
             }
-            if let Some(aliases) = value.get("legacy_aliases") {
-                for alias in aliases.as_array().expect("legacy_aliases array") {
-                    routes.push((vec![alias.as_str().filter(|s| !s.is_empty()).expect("non-empty legacy alias").to_owned()], name.clone()));
-                }
-            }
             let mut parent_claimed = false;
             if let Some(declared) = value.get("variants") {
                 for variant in declared.as_array().expect("variants array") {

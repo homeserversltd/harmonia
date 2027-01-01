@@ -21,16 +21,6 @@ pub(crate) fn is_latest_convergence_slot(receipt_dir: &Path) -> bool {
     .any(|slot| receipt_dir == Path::new(slot))
 }
 
-pub(crate) fn homeconsole_update_receipt_latest() -> PathBuf {
-    PathBuf::from(HOME_CONSOLE_UPDATE_RECEIPT_LATEST)
-}
-pub(crate) fn homeserver_update_receipt_latest() -> PathBuf {
-    PathBuf::from(HOME_SERVER_UPDATE_RECEIPT_LATEST)
-}
-pub(crate) fn hometv_update_receipt_latest() -> PathBuf {
-    PathBuf::from(HOMETV_UPDATE_RECEIPT_LATEST)
-}
-
 pub(crate) fn latest_receipt_stem(path: &Path, fallback_stem: &str) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     if name == "latest" {
@@ -327,8 +317,7 @@ pub(crate) fn materialize_homeserver_receipt_dir(
         "homeserver-update-latest",
     )
 }
-pub(crate) fn emit_convergence_skipped_stdout(receipt_dir: &Path, reason: &str, profile_id: &str) {
-    println!("schema=harmonia.convergence.skipped.v1");
+pub(crate) fn forward_convergence_skipped(reason: &str, profile_id: &str) {
     hyalos::forward_receipt(
         "schema=harmonia.convergence.skipped.v1",
         &format!(
@@ -345,9 +334,4 @@ pub(crate) fn emit_convergence_skipped_stdout(receipt_dir: &Path, reason: &str, 
         Some(true),
         None,
     );
-    println!("ok=true");
-    println!("changed=false");
-    println!("profile_id={profile_id}");
-    println!("reason={reason}");
-    println!("receipt_dir={}", receipt_dir.display());
 }

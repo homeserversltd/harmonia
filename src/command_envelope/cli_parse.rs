@@ -60,7 +60,7 @@ pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), 
     if matches!(route, "timer/install" | "timer/uninstall") { return timer_cli(args, route == "timer/install"); }
     let mut target = Map::new();
     let mut flags = Map::new();
-    let mut start = if matches!(first, "interactable" | "config-proposal" | "touch" | "xenia" | "subscription") { 2 }
+    let mut start = if matches!(first, "interactable" | "touch" | "xenia" | "subscription") { 2 }
         else if first == "capsule" && route != "capsule" { 2 }
         else if first == "ruyi" && args.get(1).is_some_and(|v| v == "show" || v == "announce") { 2 }
         else { 1 };
@@ -68,7 +68,6 @@ pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), 
     let positional = match route {
         "validate-ladder" => Some("manifest"),
         "inspect-profile" | "plan-run" => Some("profile_index"),
-        "update" if first != "update" => Some("profile_index_json"),
         "update-module" => Some("profile_index_json"),
         "interactable/inspect" | "interactable/run" | "interactable/silence" | "interactable/unsilence" => Some("id"),
         "capsule/pack" | "molt" => Some("profile_id"),
@@ -89,7 +88,6 @@ pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), 
         let (key, value_field, boolean) = match (route, arg) {
             ("update" | "update-module" | "capsule/install" | "renew-self", "--apply") => ("apply", false, true),
             ("update" | "update-module" | "plan-run" | "renew-self" | "molt", "--receipt-dir") => ("receipt_dir", false, false),
-            ("update", "--require-categories") if first == "run-profile" => ("require_categories", false, true),
             ("validate-ladder" | "plan-run", "--require-categories") => ("require_categories", false, true),
             ("update-module", "--module") => ("module", false, false),
             ("ledger", "--module") => ("module", true, false),
@@ -125,11 +123,5 @@ pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), 
         index += 1;
     }
     if route == "update-check" && check_count != 1 { return Err("update-check-arguments-invalid".into()); }
-    if route == "update" && first != "update" && !target.contains_key("profile_index_json") {
-        return Err(format!("{first}-profile-index-missing"));
-    }
-    if first == "homeconsole-sync" && !flags.contains_key("module") {
-        return Err("homeconsole-sync-module-missing".into());
-    }
     Ok((Value::Object(target), Value::Object(flags)))
 }

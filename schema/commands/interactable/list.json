@@ -7,7 +7,6 @@
     "interactable",
     "list"
   ],
-  "aliases": [["config-proposal", "list"]],
   "mutation_allowed": false,
   "target": {
     "required": [],

@@ -7,7 +7,6 @@
     "interactable",
     "reconcile"
   ],
-  "aliases": [["config-proposal", "reconcile"]],
   "mutation_allowed": true,
   "target": {
     "required": [],

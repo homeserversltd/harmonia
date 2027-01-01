@@ -15,13 +15,7 @@
     "fields": {
       "profile_index_json": {
         "type": "path",
-        "required_for_aliases": [
-          "run-profile",
-          "homeserver-update",
-          "homeconsole-update",
-          "tv-update"
-        ],
-        "meaning": "Positional profile index used by these aliases; canonical update resolves the active profile from its appliance certificate."
+        "meaning": "Optional profile index for an envelope request; `harmonia update` resolves the active appliance certificate profile."
       }
     }
   },
@@ -32,7 +26,6 @@
       "--receipt-dir",
       "--json",
       "--intent-id",
-      "--require-categories",
       "--debug"
     ],
     "fields": {
@@ -57,18 +50,9 @@
         "type": "string",
         "value": "<id>",
         "applies_to": [
-          "update",
-          "run-profile",
-          "homeconsole-update"
+          "update"
         ],
         "meaning": "Binds the CLI run receipt; duplicate or missing values are rejected by the CLI wrapper."
-      },
-      "--require-categories": {
-        "type": "boolean",
-        "applies_to": [
-          "run-profile"
-        ],
-        "meaning": "Require managed-file categories when running the profile alias."
       },
       "--debug": {
         "type": "boolean",
@@ -85,18 +69,12 @@
     "stdout_format": "Stdout is minified harmonia.receipt.v1 JSON by default; --pretty indents the same receipt."
   },
   "six_lines": {
-    "declared": "Tier 1 path commands/update (no .json); canonical tokens are harmonia update. Aliases are run-profile, homeserver-update, homeconsole-update, and tv-update; global --debug is stripped in any argument position.",
+    "declared": "Tier 1 path commands/update (no .json); canonical tokens are harmonia update. Global --debug is stripped in any argument position.",
     "admitted": "Public harmonia command. Canonical update resolves the active certificate profile; apply still requires the existing invocation/software authorization path.",
     "struck": "Report-only by default. Authorized --apply can update software and reconcile timer cadence.",
     "done": "Resolves the active profile from the appliance certificate and reports or applies its update. Use update --check for the read-only pending-update query.",
     "received": "Emits a harmonia.receipt.v1 wrapper around the run receipt; persisted run receipts use harmonia.run_profile.v1.",
     "home": "Returns through the public Harmonia command door."
   },
-  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately.",
-  "legacy_aliases": [
-    "run-profile",
-    "homeserver-update",
-    "homeconsole-update",
-    "tv-update"
-  ]
+  "cli_tokens_scope": "Fixed argv tokens after the executable name; operands and additional flags are declared separately."
 }

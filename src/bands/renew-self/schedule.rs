@@ -298,7 +298,6 @@ pub(crate) fn reconcile_update_timer(
     {
         forward_cadence_receipt(&receipt);
     }
-    println!("{}", receipt);
     Ok(receipt)
 }
 
@@ -619,7 +618,7 @@ fn schedule_command(
     Ok(())
 }
 
-/// A timer command's receipt payload and the legacy lines projected by its CLI wrapper.
+/// A timer command's structured receipt payload.
 pub(crate) struct TimerCommandOutput {
     pub payload: serde_json::Value,
 }
@@ -671,26 +670,18 @@ fn timer_help_lines(installing: bool) -> Vec<String> {
     lines
 }
 
-fn emit_timer_lines(lines: &[String], legacy: bool) {
-    if legacy {
-        for line in lines { println!("{line}"); }
-    }
-}
-
 pub(crate) fn install_timer_options(request: TimerRequest, invocation: &InvocationKey, force_dry_run: bool) -> TimerCommandResult {
-    install_timer_inner(request.resolve(true, force_dry_run), invocation, false)
+    install_timer_inner(request.resolve(true, force_dry_run), invocation)
 }
 
 fn install_timer_inner(
     options: Result<Option<TimerOptions>, String>,
     invocation: &InvocationKey,
-    legacy: bool,
 ) -> TimerCommandResult {
     let Some(options) = options.map_err(|signal| {
         TimerCommandFailure { signal }
     })? else {
         let stdout = timer_help_lines(true);
-        emit_timer_lines(&stdout, legacy);
         return Ok(timer_command_output(
             "install-timer",
             "harmonia.installer.timer_help.v1",
@@ -711,7 +702,6 @@ fn install_timer_inner(
     if reload {
         stdout.push("plan=daemon-reload".into());
     }
-    emit_timer_lines(&stdout, legacy);
     if !options.apply {
         return Ok(timer_command_output(
             "install-timer",
@@ -775,19 +765,17 @@ fn install_timer_inner(
 }
 
 pub(crate) fn uninstall_timer_options(request: TimerRequest, invocation: &InvocationKey, force_dry_run: bool) -> TimerCommandResult {
-    uninstall_timer_inner(request.resolve(false, force_dry_run), invocation, false)
+    uninstall_timer_inner(request.resolve(false, force_dry_run), invocation)
 }
 
 fn uninstall_timer_inner(
     options: Result<Option<TimerOptions>, String>,
     invocation: &InvocationKey,
-    legacy: bool,
 ) -> TimerCommandResult {
     let Some(options) = options.map_err(|signal| {
         TimerCommandFailure { signal }
     })? else {
         let stdout = timer_help_lines(false);
-        emit_timer_lines(&stdout, legacy);
         return Ok(timer_command_output(
             "uninstall-timer",
             "harmonia.installer.timer_help.v1",
@@ -806,7 +794,6 @@ fn uninstall_timer_inner(
     if options.host && options.reload {
         stdout.push("plan=daemon-reload".into());
     }
-    emit_timer_lines(&stdout, legacy);
     if !options.apply {
         return Ok(timer_command_output(
             "uninstall-timer",

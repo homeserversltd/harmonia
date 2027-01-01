@@ -7,7 +7,6 @@
     "interactable",
     "unsilence"
   ],
-  "aliases": [["config-proposal", "unsilence"]],
   "mutation_allowed": true,
   "target": {
     "required": [

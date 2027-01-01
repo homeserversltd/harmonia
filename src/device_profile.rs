@@ -7,7 +7,7 @@ pub(crate) use crate::atoms::ask::device_profile::{
 pub(crate) use crate::bands::report_home::refusal::{persist_fixed_refusal, write_profile_update_refusal};
 pub(crate) use crate::bands::stage_profile::{
     enforce_update_suite, lawful_module_manifest_exists, resolve_certificate_profile,
-    run_identity_source, verify_asserted_profile,
+    run_identity_source,
 };
 
 

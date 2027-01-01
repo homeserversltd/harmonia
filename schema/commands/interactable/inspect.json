@@ -7,7 +7,6 @@
     "interactable",
     "inspect"
   ],
-  "aliases": [["config-proposal", "inspect"]],
   "mutation_allowed": false,
   "target": {
     "required": [

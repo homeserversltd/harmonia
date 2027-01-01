@@ -749,12 +749,6 @@ pub(crate) fn emit_transaction_failure(
     });
 }
 
-pub(crate) fn legacy_stdout(args: std::fmt::Arguments<'_>) {
-    if !crate::receipts::json_run_stdout() {
-        std::println!("{args}");
-    }
-}
-
 fn read_current_cli_receipt(path: &Path) -> Option<serde_json::Value> {
     crate::atoms::attest::convergence_receipts::read_regular_json(path)
         .ok()
@@ -838,20 +832,6 @@ pub(crate) fn finish_cli_run_receipt_value(
 ) -> (serde_json::Value, Result<(), String>) {
     let (receipt, result) = bind_cli_run_receipt(receipt_dir, result);
     resolve_cli_run_receipt(receipt, apply, result)
-}
-
-pub(crate) fn finish_cli_run_receipt(
-    receipt_dir: &Path,
-    apply: bool,
-    result: Result<(), String>,
-) -> Result<(), String> {
-    let (receipt, result) = bind_cli_run_receipt(receipt_dir, result);
-    if !crate::receipts::json_run_stdout() {
-        return result;
-    }
-    let (receipt, result) = resolve_cli_run_receipt(receipt, apply, result);
-    std::println!("{receipt}");
-    result
 }
 
 pub(crate) fn settle(
@@ -986,8 +966,6 @@ pub(crate) fn settle(
     } else {
         crate::receipts::persist_engine_run_receipt(&receipt_dir.join("run.json"), &receipt)?;
     }
-    println!("schema=harmonia.run_profile.v1");
-    println!("run_id={}", state.run_id);
     let run_ok = state.ok && state.module_states.values().all(|step| step.ok);
     let degraded = engine_debt.is_some() || !module_artifact_debt.is_empty();
     let overall_ok = run_ok && !degraded;
@@ -1013,31 +991,6 @@ pub(crate) fn settle(
     if let Some(carrier) = carrier {
         carrier.borrow_mut().terminal_deed_emitted = true;
     }
-    println!("ok={run_ok}");
-    if degraded {
-        println!("degraded=true");
-        println!("overall_ok={overall_ok}");
-    }
-    if let Some(debt) = state.engine_debt.as_ref() {
-        println!(
-            "engine_debt_first_missing_signal={}",
-            debt.first_missing_signal
-        );
-    }
-    if let Some(debt) = module_artifact_debt.first() {
-        if let Some(signal) = debt
-            .get("first_missing_signal")
-            .and_then(serde_json::Value::as_str)
-        {
-            println!("module_artifact_debt_first_missing_signal={signal}");
-        }
-    }
-    println!("changed={}", state.changed);
-    println!("profile_id={}", profile.id);
-    println!("module_count={}", state.module_count);
-    println!("operation_count={}", state.operation_count);
-    println!("first_missing_signal={first_missing_signal}");
-    println!("receipt_dir={}", receipt_dir.display());
     if state.apply && !run_ok {
         return Err(first_missing_signal);
     }
@@ -1081,8 +1034,6 @@ pub(crate) fn finalize_deferred_terminal(
             read_warnings: summary.ledger_read_warnings.clone(),
         }),
     )?;
-    println!("schema=harmonia.run_profile.v1");
-    println!("run_id={}", summary.run_id);
     receipt["hotfix_outcomes"] = json!(summary.hotfix_outcomes);
     let degraded = engine_debt.is_some() || !summary.module_artifact_debt.is_empty();
     let overall_ok = summary.ok && !degraded;
@@ -1104,39 +1055,7 @@ pub(crate) fn finalize_deferred_terminal(
             .filter(|_| summary.first_missing_signal == "none")
             .unwrap_or(&summary.first_missing_signal),
     );
-    println!("ok={}", summary.ok);
-    if degraded {
-        println!("degraded=true");
-        println!("overall_ok={overall_ok}");
-    }
-    if let Some(debt) = summary.engine_debt.as_ref() {
-        println!(
-            "engine_debt_first_missing_signal={}",
-            debt.first_missing_signal
-        );
-    }
-    if let Some(debt) = summary.module_artifact_debt.first() {
-        if let Some(signal) = debt
-            .get("first_missing_signal")
-            .and_then(serde_json::Value::as_str)
-        {
-            println!("module_artifact_debt_first_missing_signal={signal}");
-        }
-    }
-    println!("changed={}", summary.changed);
-    println!("profile_id={}", summary.profile_id);
-    println!("module_count={}", summary.module_count);
-    println!("operation_count={}", summary.operation_count);
-    println!("first_missing_signal={}", summary.first_missing_signal);
-    println!("receipt_dir={}", receipt_dir.display());
     Ok((deed, receipt))
-}
-
-pub(crate) fn report_single_module_sync(profile: &Profile, module: &crate::ModuleManifest, execution: &ModuleExecution, module_root: &Path, receipt_dir: &Path, mode: &crate::UpdateMode<'_>, duration: u128, schema: &str) -> Result<(), String> {
-    let module_steps = [closing_module_step(&module.id, execution, receipt_dir, &crate::receipts::run_id_from_stamp())];
-    crate::receipts::write_engine_run_receipt_with_duration_and_steps(receipt_dir, profile, mode.is_software_apply(), execution.ok, execution.changed, 1, execution.operation_count, execution.first_missing_signal.as_deref().unwrap_or("none"), module_root, execution.ok, duration, Some(&module_steps))?;
-    crate::hyalos::forward_receipt(&format!("schema={schema}"), &format!("schema={schema} ok={}", execution.ok), Some(json!({"schema":schema, "ok":execution.ok})), Some(execution.ok), None);
-    Ok(())
 }
 
 pub(crate) fn report_excluded_module(profile: &Profile, module_id: &str, receipt_dir: &Path, profile_receipt: bool) -> Result<(), String> {
@@ -1145,7 +1064,6 @@ pub(crate) fn report_excluded_module(profile: &Profile, module_id: &str, receipt
         crate::bind_run_intent(&mut receipt);
         write_json(&receipt_dir.join("run.json"), &receipt)?;
     }
-    println!("ok=true"); println!("module_id={module_id}"); println!("status=authority-excluded");
     Ok(())
 }
 
@@ -1185,7 +1103,6 @@ pub(crate) fn report_updated_module(profile: &Profile, module_id: &str, executio
         });
     }
     write_json(&receipt_dir.join("run.json"), &receipt)?;
-    println!("schema=harmonia.update_module.v1");
     hyalos::forward_receipt(
         "schema=harmonia.update_module.v1",
         &format!("schema=harmonia.update_module.v1 ok={}", execution.ok),
@@ -1196,14 +1113,6 @@ pub(crate) fn report_updated_module(profile: &Profile, module_id: &str, executio
         Some(execution.ok),
         None,
     );
-    println!("module_id={}", module_id);
-    println!("profile_id={}", profile.id);
-    println!("identity={}", profile.identity);
-    println!("ok={}", execution.ok);
-    println!("changed={}", execution.changed);
-    println!("operation_count={}", execution.operation_count);
-    println!("first_missing_signal={}", first_missing_signal);
-    println!("receipt_dir={}", receipt_dir.display());
     if execution.ok {
         Ok(())
     } else {
