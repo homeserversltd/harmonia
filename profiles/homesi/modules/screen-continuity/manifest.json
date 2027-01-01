@@ -1,0 +1,30 @@
+{
+  "schema": "harmonia.module.ladder.v1",
+  "id": "screen-continuity",
+  "title": "Screen continuity",
+  "summary": "Keep the seated HomeSI PID 2 screen registration current.",
+  "category": "known-good",
+  "version": "1.0.0",
+  "ladder": [
+    {
+      "step_id": "screen-registration",
+      "tool": "staff",
+      "permutation": "ask",
+      "args": {
+        "observe_intent": "appliance/caduceus-pid2-routines/status-one-routine-by-its-routine-id",
+        "act_intent": "appliance/caduceus-pid2-routines/enable-one-routine-registration-from-its-envelope",
+        "observe": {
+          "id": "screen"
+        },
+        "act": {"schema":"caduceus.pid2.routine.v1","intent_id":"homesi-screen","transition":"enable","version":"1.2.0","timestamp":"2026-10-27T00:00:00Z","routine":{"routine_id":"screen","stages":[{"line":"gpu-ready","needs":[{"kind":"await-device","properties":{"SUBSYSTEM":"drm"}}]},{"line":"sway-released","needs":[{"kind":"await-line","line":"gpu-ready","value":"true"}],"actions":[{"unit":"sddm.service"}]},{"line":"sunshine-keyed","needs":[{"kind":"await-line","line":"sway-released","value":"true"},{"kind":"await-ready","unit":"hs-sway-session.target"}],"actions":[{"unit":"sunshine@screen.service"}]},{"line":"screen-observed","needs":[{"kind":"await-line","line":"gpu-ready","value":"true"},{"kind":"observe-connector","pattern":"*-HDMI-*"}]},{"line":"screen-followed","needs":[{"kind":"await-ready","unit":"hs-sway-session.target"},{"kind":"observe-connector","pattern":"*-HDMI-*"}],"do":[{"route":"screen/follow","keep":["ok"],"deadline_seconds":15}]},{"line":"sound-followed","needs":[{"kind":"await-ready","unit":"hs-sway-session.target"},{"kind":"observe-connector","pattern":"*-HDMI-*"}],"do":[{"route":"sound/follow","keep":["ok"],"deadline_seconds":15}]}]}},
+        "converged": {
+          "receipt": {
+            "ok": true,
+            "first_missing_signal": null
+          }
+        }
+      },
+      "on_failure": "stop"
+    }
+  ]
+}

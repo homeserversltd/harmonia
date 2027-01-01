@@ -596,6 +596,32 @@ pub(crate) fn capture_intent(intent: &str, id: &str, payload: &Value, options: C
 
 const ASK_DOOR_ABSENT: &str = "staff-ask-door-absent";
 const ASK_ROUTE_UNSUPPORTED: &str = "staff-ask-route-unsupported";
+const ROUTINE_STATUS: &str = "appliance/caduceus-pid2-routines/status-one-routine-by-its-routine-id";
+const ROUTINE_ENABLE: &str = "appliance/caduceus-pid2-routines/enable-one-routine-registration-from-its-envelope";
+
+fn compare_routine_registration(cmd: Option<&CmdResult>, id: &str, desired: &Value) -> Option<DiffDecision> {
+    let cmd = cmd.filter(|r| r.ok && r.code == 0)?;
+    let value = serde_json::from_str(&cmd.stdout).ok()?;
+    let receipt = staff_receipt(&value, ROUTINE_STATUS)?;
+    if !unblocked(receipt_signal(receipt)) {
+        return None;
+    }
+    let registration = receipt.get("registration")?;
+    let actual = registration.get("envelope")?;
+    let read_id = |envelope: &Value| {
+        envelope.pointer("/routine/routine_id").and_then(Value::as_str) == Some(id)
+            && envelope["schema"] == "caduceus.pid2.routine.v1"
+    };
+    if registration["routine_id"].as_str() != Some(id) || !read_id(actual) || !read_id(desired) {
+        return None;
+    }
+    // A hold or a disabled registration is neither converged nor authorized
+    // for enable. Compare the complete desired envelope only on an active seat.
+    if registration["enabled"].as_bool() != Some(true) || receipt["held"].as_bool() != Some(false) {
+        return None;
+    }
+    Some(if actual == desired { DiffDecision::Empty } else { DiffDecision::Different })
+}
 
 fn ask_http_body(intent: &str, cmd: &mut CmdResult) -> Option<String> {
     if !cmd.ok {
@@ -669,7 +695,13 @@ pub(crate) fn execute_validated_step(step: &ValidatedStep, apply: bool, active_l
         || {
             let phase = if observations.replace(observations.get() + 1) == 0 { "observe" } else { "read-back" };
             let (id, last, signal) = observe(step, observe_intent, phase, observe_timeout);
-            let decision = match convergence.compare(last.as_ref(), observe_intent) {
+            let comparison = if (observe_intent, act_intent) == (ROUTINE_STATUS, ROUTINE_ENABLE) {
+                step.args["observe"]["id"].as_str().filter(|id| !id.is_empty())
+                    .and_then(|id| compare_routine_registration(last.as_ref(), id, &step.args["act"]))
+            } else {
+                convergence.compare(last.as_ref(), observe_intent)
+            };
+            let decision = match comparison {
                 Some(DiffDecision::Empty) => "Empty",
                 Some(DiffDecision::Different) => "Different",
                 None => "Blocked",
