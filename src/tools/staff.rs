@@ -494,8 +494,8 @@ fn proposal_http_body(intent: &str, ok: bool, bytes: &[u8]) -> Result<CmdResult,
 fn matches_receipt_fields(receipt: &Value, expected: &Value) -> bool {
     expected.as_object().is_some_and(|fields| {
         !fields.is_empty() && fields.iter().all(|(path, expected)| {
-            // Existing manifests select this slot by its legacy name and sentinel.
-            if matches!(path.as_str(), "first_missing_signal" | "firstMissingSignal") {
+            // Normalize unblocked values only for the canonical receipt field.
+            if path == "first_missing_signal" {
                 return first_missing_signal(receipt).map_or(expected.is_null(), |actual| {
                     (unblocked(actual) && unblocked(expected)) || actual == expected
                 });

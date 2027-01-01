@@ -59,7 +59,7 @@
       "args": {
         "source_root": "files_root",
         "target_root": "/home/owner",
-        "files": [".config/systemd/user/hometv-sway-session.target.d/10-homesi-services.conf", ".config/systemd/user/screen-supervisor.service"],
+        "files": [".config/systemd/user/hs-sway-session.target.d/10-homesi-services.conf", ".config/systemd/user/screen-supervisor.service"],
         "backup_existing": true,
         "owner": "owner",
         "group": "owner"

@@ -72,8 +72,7 @@ pub(crate) fn hermes_stillness_message() -> String {
 }
 
 pub(crate) fn first_missing_signal(receipt: &Value) -> Option<&Value> {
-    // Select by key presence before interpreting null or a legacy sentinel.
-    receipt.get("first_missing_signal").or_else(|| receipt.get("firstMissingSignal"))
+    receipt.get("first_missing_signal")
 }
 
 pub(crate) fn unblocked_signal(signal: &Value) -> bool {

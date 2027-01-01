@@ -1,6 +1,6 @@
 [Unit]
-Description=HomeTV Sway session environment
-Before=hometv-sway-session.target graphical-session.target hs-waybar.service hs-dunst.service
+Description=Sovereign Sway session environment
+Before=hs-sway-session.target graphical-session.target hs-waybar.service hs-dunst.service
 
 [Service]
 Type=oneshot
