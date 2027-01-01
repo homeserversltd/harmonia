@@ -199,7 +199,8 @@ fn check_shadows(snapshot: &Snapshot, selected: &[&Target], profile_id: &str) ->
     if let Some(path) = orphans.first() {
         // The applying press already holds the engine-run lock.
         let _cleanup = lock_shadow_cleanup(true)?;
-        if crate::ledger::rollback_read()?.is_some() {
+        if crate::ledger::rollback_read()?.is_some()
+            || crate::atoms::attest::ledger_store::has_active_quarantine_hold()? {
             return Err(format!("rollback-shadow-left-standing {}", path.display()));
         }
         remove_orphan_shadows(orphans, snapshot.roots.iter().map(|root| root.path.as_path()), profile_id)?;
@@ -538,6 +539,13 @@ fn standing_shadows<'a>(roots: impl IntoIterator<Item = &'a Path>) -> Result<Vec
     Ok(paths.into_iter().collect())
 }
 
+pub(crate) fn require_no_standing_shadows(targets: &[Target]) -> Result<(), String> {
+    if let Some(path) = standing_shadows(targets.iter().map(|target| target.path.as_path()))?.first() {
+        return Err(format!("rollback-shadow-left-standing {}", path.display()));
+    }
+    Ok(())
+}
+
 fn resolve_shadow_parent(path: &Path) -> Result<Option<PathBuf>, String> {
     let parent = path.parent().ok_or_else(|| format!("rollback-shadow-invalid {}", path.display()))?;
     let name = path.file_name().ok_or_else(|| format!("rollback-shadow-invalid {}", path.display()))?;
@@ -593,7 +601,14 @@ pub(crate) fn dismiss_orphan_shadows(
     }
     let (profile_id, targets) = resolve()?;
     let roots = || targets.iter().map(|target| target.path.as_path());
-    remove_orphan_shadows(standing_shadows(roots())?, roots(), &profile_id)
+    // Refuse before touching preimages if quarantine custody cannot be read.
+    let active_hold = crate::atoms::attest::ledger_store::has_active_quarantine_hold()?;
+    let removed = remove_orphan_shadows(standing_shadows(roots())?, roots(), &profile_id)?;
+    if active_hold {
+        require_no_standing_shadows(&targets)?;
+        crate::atoms::attest::ledger_store::clear_quarantine_hold()?;
+    }
+    Ok(removed)
 }
 
 fn read_dismiss_press(expected_run_id: &str) -> Result<crate::ledger::RollbackPress, String> {

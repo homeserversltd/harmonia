@@ -378,7 +378,6 @@ pub(super) fn rolling_update_run(
         .map(|context| context.run_id.clone())
         .unwrap_or_else(run_id_from_stamp);
     let _run_id_guard = crate::receipts::RunIdGuard::enter(&requested_run_id);
-    let _proposal_observation = crate::receipts::ProposalObservationGuard::enter();
     let policy = match crate::bands::stage_profile::groups::read_device_module_policy() {
         Ok(policy) => policy,
         Err(reason) => {
@@ -387,7 +386,16 @@ pub(super) fn rolling_update_run(
         }
     };
     let recover_shadow = || {
-        if let Err(reason) = crate::atoms::r#do::ritual::recover_dead_shadow(mode.invocation(), &profile.id) {
+        let recovery = (|| {
+            let started = std::time::Instant::now();
+            if crate::atoms::attest::ledger_store::quarantine_corrupt_state_if_needed()?.is_some() {
+                let _ = crate::deeds::record("state-db-quarantined", &profile.id, true, true,
+                    Some(started.elapsed().as_millis()), Some(&requested_run_id), None,
+                    Some("harmonia-state-db-quarantined"), None);
+            }
+            crate::atoms::r#do::ritual::recover_dead_shadow(mode.invocation(), &profile.id)
+        })();
+        if let Err(reason) = recovery {
             write_run_refusal_receipt(receipt_dir, profile, apply, &reason)?;
             return Err(reason);
         }
@@ -418,7 +426,7 @@ pub(super) fn rolling_update_run(
             return Err(reason);
         }
     };
-    let run_id = requested_run_id;
+    let run_id = requested_run_id.clone();
     let _receipt_scope = crate::receipts::ReceiptScopeGuard::enter(&effective_receipt_dir);
     drop(_receipt_start_lock);
     let _receipt_run_lock = crate::atoms::attest::convergence_receipts::lock_receipt_directory(&effective_receipt_dir)?;
@@ -442,6 +450,9 @@ pub(super) fn rolling_update_run(
     } else {
         (None, suite_debt)
     };
+    // Cache the proposal observation only after repair. A reader refusal
+    // from the quarantined inode must not poison the replacement's receipt.
+    let _proposal_observation = crate::receipts::ProposalObservationGuard::enter();
     let mut receipt_warnings = Vec::new();
     let in_flight_marker = serde_json::json!({
         "run_id": run_id,
@@ -487,6 +498,7 @@ pub(super) fn rolling_update_run(
     carrier.borrow_mut().device_module_policy = Some(policy);
     let notify_outcome = RefCell::new(if apply { serde_json::json!([]) } else { serde_json::json!("report-only") });
     let mut deferred_deed = None;
+    let mut quarantine_close_targets = None;
     // Retain the scope through the lifecycle projection after this closure.
     let mut touch_scope = None;
     let mut early_preflight = early_preflight;
@@ -535,6 +547,14 @@ pub(super) fn rolling_update_run(
             return Err(signal.to_string());
         }
         let projection = load_profile_projection(profile, module_root, &BTreeSet::new())?;
+        if crate::atoms::attest::ledger_store::has_active_quarantine_hold()? {
+            // Use the unfiltered active profile, just like explicit orphan
+            // dismissal: a formerly safe or now disabled module can still
+            // have preimages. An unresolved module cannot prove their absence.
+            if projection.errors.is_empty() {
+                quarantine_close_targets = Some(projection.derive_update_plan(profile, module_root)?.targets);
+            }
+        }
         let execution_projection = projection.clone();
         touch_scope = Some(crate::atoms::touch::TouchGuard::start());
         let transaction = run_profile_engine_with_projection(
@@ -686,6 +706,9 @@ pub(super) fn rolling_update_run(
             );
             return Err(report.finish_receipts(&carrier, rollback_receipt, failure_receipt).to_string());
         };
+        if let Some(targets) = quarantine_close_targets.as_mut() {
+            targets.extend(txn.sealed.snapshot.roots.iter().cloned());
+        }
         if let Some(key) = mode.invocation() {
             for child in 0..txn.sealed.children.len() {
                 if let Err(error) =
@@ -935,6 +958,13 @@ pub(super) fn rolling_update_run(
         let close_error = format!("rollback-shadow-close-failed: {error}");
         run_result = Err(match run_result { Ok(()) => close_error, Err(prior) => format!("{prior}; {close_error}") });
     }
+    if run_result.is_ok() {
+        if let Some(targets) = quarantine_close_targets.as_ref() {
+            // A quiet press may never reach first-act authorization. A
+            // standing preimage must still prevent a clean close.
+            run_result = crate::atoms::r#do::ritual::require_no_standing_shadows(targets);
+        }
+    }
     // Only a legacy inner path that bypassed the builder needs disk readback.
     let mut receipt = carrier.borrow_mut().pending_run_receipt.take()
         .or_else(|| valid_run_receipt(&effective_receipt_dir));
@@ -1037,8 +1067,25 @@ pub(super) fn rolling_update_run(
     if receipt_persisted {
         if let Err(error) = finish_receipt_run_marker(receipt_dir, &effective_receipt_dir, &run_id, &profile.id) {
             receipt_warnings.push(format!("receipt-run-marker-finish-failed: {error}"));
-        } else if let Err(error) = update_backups::retire_after_close(&effective_receipt_dir, clean_close.as_ref()) {
-            receipt_warnings.push(format!("update-backup-retirement-deferred: {error}"));
+        } else {
+            if let Err(error) = update_backups::retire_after_close(&effective_receipt_dir, clean_close.as_ref()) {
+                receipt_warnings.push(format!("update-backup-retirement-deferred: {error}"));
+            }
+            if let Some(targets) = quarantine_close_targets.filter(|_| clean_close.as_ref().is_some_and(|receipt| {
+                receipt["ok"].as_bool() == Some(true)
+                    && receipt.pointer("/final_receipt/converged").and_then(serde_json::Value::as_bool) == Some(true)
+            })) {
+                let clear = (|| {
+                    if crate::ledger::rollback_read()?.is_none() {
+                        crate::atoms::r#do::ritual::require_no_standing_shadows(&targets)?;
+                        crate::atoms::attest::ledger_store::clear_quarantine_hold()?;
+                    }
+                    Ok::<(), String>(())
+                })();
+                if let Err(error) = clear {
+                    receipt_warnings.push(format!("harmonia-state-quarantine-clear-deferred: {error}"));
+                }
+            }
         }
     }
     if !receipt_warnings.is_empty() {

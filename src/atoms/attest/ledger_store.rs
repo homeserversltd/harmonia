@@ -20,6 +20,9 @@ const PROPOSAL_SCRUB_PENDING: &str = "proposal-identity-scrub-pending-v1";
 const PROPOSAL_CONFIG_FK_MIGRATION: &str = "proposal-config-fk-cascade-v1";
 const LOGICAL_DEED_KEY_MIGRATION: &str = "completion-deed-logical-key-v1";
 const SCHEMA_VERSION: i64 = 2;
+const STATE_QUARANTINE_TABLE: &str = "CREATE TABLE IF NOT EXISTS state_quarantine (
+    id INTEGER PRIMARY KEY CHECK(id=1), quarantined_at INTEGER NOT NULL,
+    backup_path BLOB NOT NULL, active INTEGER NOT NULL CHECK(active=1));";
 const PROPOSAL_FEED: &str = "harmonia";
 const PROPOSALS_TABLE: &str = "CREATE TABLE IF NOT EXISTS proposals (
     feed_id TEXT NOT NULL, id TEXT NOT NULL, module_id TEXT NOT NULL,
@@ -102,6 +105,10 @@ pub(crate) fn database_path() -> PathBuf {
 }
 
 fn read_only_database_uri(database: &Path) -> Result<String, String> {
+    database_uri(database, true, true)
+}
+
+fn database_uri(database: &Path, read_only: bool, protect_shm: bool) -> Result<String, String> {
     use std::fmt::Write as _;
     use std::os::unix::ffi::OsStrExt as _;
     let absolute = std::path::absolute(database)
@@ -117,7 +124,8 @@ fn read_only_database_uri(database: &Path) -> Result<String, String> {
     // READ_ONLY alone can still open and write WAL shared memory on a writable
     // mount. The Unix VFS can read that index or recover it in private memory;
     // do not use immutable=1, which would bypass concurrent WAL changes.
-    uri.push_str("?mode=ro&readonly_shm=1");
+    uri.push_str(if read_only { "?mode=ro" } else { "?mode=rw" });
+    if protect_shm { uri.push_str("&readonly_shm=1"); }
     Ok(uri)
 }
 
@@ -182,8 +190,9 @@ fn database_identity(path: &Path) -> Result<Option<DatabaseIdentity>, String> {
     }
 }
 
+static INITIALIZED: Mutex<BTreeMap<PathBuf, InitializedDatabase>> = Mutex::new(BTreeMap::new());
+
 pub(crate) fn writer() -> Result<Connection, String> {
-    static INITIALIZED: Mutex<BTreeMap<PathBuf, InitializedDatabase>> = Mutex::new(BTreeMap::new());
 
     let database = database_path();
     let parent = database.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
@@ -197,13 +206,16 @@ pub(crate) fn writer() -> Result<Connection, String> {
     // Serialize the first open and migration, not callers' write transactions.
     let mut initialized = INITIALIZED.lock().map_err(|_| "harmonia-state-init-lock-poisoned")?;
     let before = database_identity(&database)?;
+    if before.is_none() && latest_quarantine_backup(&database)?.is_some() {
+        return Err("harmonia-state-quarantine-incomplete: apply required".into());
+    }
     // Forget a missing or replaced file before opening, even if open fails.
     if initialized.get(&database).is_some_and(|entry| Some(entry.identity) != before) {
         initialized.remove(&database);
     }
-    let mut connection = Connection::open_with_flags(
-        &database, OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    ).map_err(database_error)?;
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if before.is_none() { flags |= OpenFlags::SQLITE_OPEN_CREATE; }
+    let mut connection = Connection::open_with_flags(&database, flags).map_err(database_error)?;
     connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
     enable_foreign_keys(&connection)?;
     connection.pragma_update(None, "secure_delete", "ON").map_err(database_error)?;
@@ -236,6 +248,203 @@ pub(crate) fn writer() -> Result<Connection, String> {
     Ok(connection)
 }
 
+fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn quarantine_parent(database: &Path) -> &Path {
+    database.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
+// The backup itself witnesses an interrupted quarantine if the canonical name
+// is absent. Never let an ordinary writer create an unheld store in that gap.
+fn latest_quarantine_backup(database: &Path) -> Result<Option<(u64, PathBuf)>, String> {
+    let Some(name) = database.file_name() else { return Err("harmonia-state-path-failed".into()); };
+    let mut prefix = name.as_bytes().to_vec();
+    prefix.extend(b".corrupt.");
+    let entries = match std::fs::read_dir(quarantine_parent(database)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(quarantine_error(error)),
+    };
+    let mut latest = None;
+    for entry in entries {
+        let entry = entry.map_err(quarantine_error)?;
+        let name = entry.file_name();
+        let Some(stamp) = name.as_bytes().strip_prefix(prefix.as_slice())
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| text.parse::<u64>().ok()) else { continue; };
+        if &name.as_bytes()[prefix.len()..] != stamp.to_string().as_bytes() { continue; }
+        if !entry.file_type().map_err(quarantine_error)?.is_file() {
+            return Err("harmonia-state-quarantine-backup-not-regular".into());
+        }
+        if latest.as_ref().is_none_or(|(previous, _)| stamp > *previous) {
+            latest = Some((stamp, entry.path()));
+        }
+    }
+    Ok(latest)
+}
+
+fn quarantine_error(error: impl std::fmt::Display) -> String {
+    format!("harmonia-state-quarantine-failed: {error}")
+}
+
+fn rename_without_replacing(from: &Path, to: &Path) -> Result<(), String> {
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(quarantine_error)?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(quarantine_error)?;
+    // Quarantine never overwrites an earlier preimage, including a collision
+    // with another quarantine in the same second.
+    if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+        return Err(quarantine_error(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+// Keep the typed SQLite result until the repair decision. In particular, check
+// user_version before WAL enable or schema inspection can fail on a newer DB.
+fn probe_state(uri: &str) -> rusqlite::Result<i64> {
+    // A writable SQLite connection can truncate/rebuild the existing shm
+    // during its first query. Protect existing sidecars via readonly_shm and
+    // no close checkpoint, but let SQLite open a new WAL when none exists.
+    let connection = Connection::open_with_flags(uri,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI)?;
+    if connection.is_readonly(rusqlite::DatabaseName::Main)? {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY), None,
+        ));
+    }
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version <= SCHEMA_VERSION {
+        connection.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
+        connection.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+    }
+    Ok(version)
+}
+
+/// Apply only, under the engine-run lock, before reading rollback rows.
+pub(crate) fn quarantine_corrupt_state_if_needed() -> Result<Option<PathBuf>, String> {
+    let database = database_path();
+    let parent = quarantine_parent(&database);
+    if matches!(crate::atoms::ask::path_kind(parent), Ok(Some(crate::atoms::ask::PathKind::Symlink))) {
+        return Err("harmonia-state-symlink-refused".into());
+    }
+    let mut initialized = INITIALIZED.lock().map_err(|_| "harmonia-state-init-lock-poisoned")?;
+    let identity = database_identity(&database)?;
+    let observe_sidecars = || {
+        let mut sidecars = Vec::new();
+        for (live, saved) in [("-wal", ".wal"), ("-shm", ".shm")] {
+            let path = suffixed(&database, live);
+            if let Some(identity) = database_identity(&path)? {
+                sidecars.push((path, saved, identity));
+            }
+        }
+        Ok::<_, String>(sidecars)
+    };
+    let mut sidecars = observe_sidecars()?;
+    let (stamp, backup) = if let Some(identity) = identity {
+        match probe_state(&database_uri(&database, false, !sidecars.is_empty())?) {
+            Ok(version) if version > SCHEMA_VERSION => return Err(format!("harmonia-state-schema-newer version={version}")),
+            Ok(_) => return Ok(None),
+            Err(rusqlite::Error::SqliteFailure(code, _)) if matches!(code.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {},
+            Err(error) => return Err(database_error(error)),
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(quarantine_error)?.as_secs();
+        if latest_quarantine_backup(&database)?.is_some_and(|(previous, _)| previous >= stamp) {
+            return Err("harmonia-state-quarantine-timestamp-not-newer".into());
+        }
+        let backup = suffixed(&database, &format!(".corrupt.{stamp}"));
+        for suffix in ["", ".wal", ".shm"] {
+            if database_identity(&suffixed(&backup, suffix))?.is_some() {
+                return Err("harmonia-state-quarantine-backup-exists".into());
+            }
+        }
+        if database_identity(&database)? != Some(identity) {
+            return Err("harmonia-state-replaced-during-probe".into());
+        }
+        for (path, _, identity) in &sidecars {
+            if database_identity(path)? != Some(*identity) {
+                return Err("harmonia-state-sidecar-replaced-during-probe".into());
+            }
+        }
+        sidecars = observe_sidecars()?;
+        rename_without_replacing(&database, &backup)?;
+        // Persist the restart witness before moving either sidecar. An absent
+        // live name plus this backup is resumable without a second state file.
+        crate::atoms::attest::sync_engine_dir(parent).map_err(quarantine_error)?;
+        (stamp, backup)
+    } else {
+        let Some(backup) = latest_quarantine_backup(&database)? else { return Ok(None); };
+        backup
+    };
+    initialized.remove(&database);
+    for (path, suffix, identity) in sidecars {
+        if database_identity(&path)? != Some(identity) {
+            return Err("harmonia-state-sidecar-replaced-during-probe".into());
+        }
+        rename_without_replacing(&path, &suffixed(&backup, suffix))?;
+    }
+    for suffix in ["-wal", "-shm"] {
+        if database_identity(&suffixed(&database, suffix))?.is_some() {
+            return Err("harmonia-state-sidecar-reappeared-during-quarantine".into());
+        }
+    }
+    crate::atoms::attest::sync_engine_dir(parent).map_err(quarantine_error)?;
+
+    // Publish only a complete SQLite database with an already committed hold.
+    // A crash before publication leaves the canonical name absent, not unheld.
+    let stage = suffixed(&backup, &format!(".fresh-{}", std::process::id()));
+    let file = OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .open(&stage).map_err(quarantine_error)?;
+    let result = (|| {
+        let mut connection = Connection::open_with_flags(&stage,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+            .map_err(database_error)?;
+        enable_foreign_keys(&connection)?;
+        initialize_schema(&mut connection)?;
+        connection.execute("INSERT INTO state_quarantine(id,quarantined_at,backup_path,active) VALUES(1,?1,?2,1)",
+            params![stamp, backup.as_os_str().as_bytes()]).map_err(database_error)?;
+        connection.close().map_err(|(_, error)| database_error(error))?;
+        public_mode(&stage, 0o644)?;
+        file.sync_all().map_err(quarantine_error)?;
+        rename_without_replacing(&stage, &database)?;
+        crate::atoms::attest::sync_engine_dir(parent).map_err(quarantine_error)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&stage);
+    }
+    result?;
+    eprintln!("harmonia-state-db-quarantined path={} backup={}", database.display(), backup.display());
+    Ok(Some(backup))
+}
+
+pub(crate) fn has_active_quarantine_hold() -> Result<bool, String> {
+    let Some(connection) = reader()? else {
+        return if latest_quarantine_backup(&database_path())?.is_some() {
+            Err("harmonia-state-quarantine-incomplete: apply required".into())
+        } else { Ok(false) };
+    };
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(database_error)?;
+    if version > SCHEMA_VERSION { return Err(format!("harmonia-state-schema-newer version={version}")); }
+    if !table_has_column(&connection, "state_quarantine", "active")? { return Ok(false); }
+    connection.query_row("SELECT EXISTS(SELECT 1 FROM state_quarantine WHERE id=1 AND active=1)", [], |row| row.get(0))
+        .map_err(database_error)
+}
+
+pub(crate) fn clear_quarantine_hold() -> Result<(), String> {
+    if has_active_quarantine_hold()? {
+        writer()?.execute("DELETE FROM state_quarantine WHERE id=1 AND active=1", []).map_err(database_error)?;
+    }
+    Ok(())
+}
+
 fn migration_recorded(connection: &Connection, id: &str) -> Result<bool, String> {
     match connection.query_row("SELECT EXISTS(SELECT 1 FROM migrations WHERE id=?1)", [id], |row| row.get(0)) {
         Err(error) if missing_schema(&error) => Ok(false),
@@ -257,7 +466,8 @@ fn schema_current(connection: &Connection) -> Result<bool, String> {
     if !proposal_config_foreign_key_current(connection)? || proposal_config_has_orphans(connection)? {
         return Ok(false);
     }
-    table_has_column(connection, "interactable_completion_deeds", "logical_key")
+    Ok(table_has_column(connection, "interactable_completion_deeds", "logical_key")?
+        && table_has_column(connection, "state_quarantine", "active")?)
 }
 
 fn table_has_column(connection: &Connection, table: &str, column: &str) -> Result<bool, String> {
@@ -388,6 +598,7 @@ fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
         migrate_proposal_documents(&transaction)?;
     }
     initialize_rollback_schema(&transaction)?;
+    transaction.execute_batch(STATE_QUARANTINE_TABLE).map_err(database_error)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(database_error)?;
     transaction.commit().map_err(database_error)?;
     if !collisions.is_empty() {
