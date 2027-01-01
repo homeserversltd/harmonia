@@ -535,37 +535,6 @@ fn household_trust_fingerprint(value: &Value, keys: &[&str]) -> Value {
 
 const HOUSEHOLD_TRUST_RENEW_MAX_BYTES: usize = 16 * 1024;
 
-fn is_legacy_household_trust_receipt(name: &str, trust_kind: &str) -> bool {
-    let Some(timestamp) = name
-        .strip_prefix(&format!("{trust_kind}-"))
-        .and_then(|name| name.strip_suffix(".json"))
-    else {
-        return false;
-    };
-    !timestamp.is_empty() && timestamp.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn remove_legacy_household_trust_receipts(directory: &Path, trust_kind: &str) -> Result<(), String> {
-    let entries = std::fs::read_dir(directory)
-        .map_err(|error| format!("household-trust-renew-receipt-list-failed: {error}"))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| format!("household-trust-renew-receipt-list-failed: {error}"))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue; };
-        if !is_legacy_household_trust_receipt(name, trust_kind) {
-            continue;
-        }
-        let candidate = entry.path();
-        let metadata = std::fs::symlink_metadata(&candidate)
-            .map_err(|error| format!("household-trust-renew-receipt-stat-failed: {error}"))?;
-        if metadata.file_type().is_file() && !metadata.file_type().is_symlink() {
-            std::fs::remove_file(&candidate)
-                .map_err(|error| format!("household-trust-renew-receipt-retire-failed: {error}"))?;
-        }
-    }
-    Ok(())
-}
-
 fn persist_household_trust_renew_receipt(
     p: &Policy,
     path: &Path,
@@ -617,8 +586,6 @@ fn persist_household_trust_renew_receipt(
         crate::bands::config_propose::FeedPersistenceIntent::AppendReceipts(vec![receipt.clone()])
     };
     crate::bands::config_propose::persist_feed_with_intent(path, intent)?;
-    // Do not retire historical receipts until the ledger records this attempt.
-    remove_legacy_household_trust_receipts(&receipt_dir, p.trust_kind)?;
     let error = (!ok).then(|| format!(
         "{}; item-retained",
         receipt["reason"]

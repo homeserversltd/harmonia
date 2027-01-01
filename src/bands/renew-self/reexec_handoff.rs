@@ -86,12 +86,10 @@ pub(crate) fn self_update_reexec_guard_active() -> bool {
 pub(crate) fn reexec_lock_handoff() -> crate::ReexecLockHandoff {
     use crate::ReexecLockHandoff;
 
-    if !self_update_reexec_guard_active() {
-        ReexecLockHandoff::NotReexec
-    } else if env::var_os(SELF_UPDATE_ROLLBACK_ENV).is_some() {
+    if self_update_reexec_guard_active() {
         ReexecLockHandoff::Required
     } else {
-        ReexecLockHandoff::Legacy
+        ReexecLockHandoff::NotReexec
     }
 }
 

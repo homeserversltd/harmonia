@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use super::proposal_feed::{FEED_SCHEMA, Interactable, InteractablesFeed, LEGACY_FEED_SCHEMA, make_feed};
+use super::proposal_feed::{FEED_SCHEMA, Interactable, InteractablesFeed, make_feed};
 use crate::ledger::{CompletionDeed, CompletionDisposition, ConfigCustodyUpdate, ConfigNotice, ConfigProposal, RollbackNodeRow, RollbackPointerRow, RollbackPress, RollbackRows, DATABASE};
 const ENTRY: &str = "harmonia.ledger.entry.v1";
 const PAGE: &str = "caduceus.receipts.ledger.v1";
@@ -226,7 +226,7 @@ pub(crate) fn writer() -> Result<Connection, String> {
     persist_wal_files(&connection)?;
     public_wal_sidecar_modes(&database)?;
     if let Some(pin) = pin {
-        initialize_schema(&mut connection, &database)?;
+        initialize_schema(&mut connection)?;
         if database_identity(&database)? != Some(identity) {
             return Err("harmonia-state-replaced-during-init".into());
         }
@@ -331,14 +331,8 @@ fn migrate_logical_deed_key(connection: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(), String> {
+fn initialize_schema(connection: &mut Connection) -> Result<(), String> {
     if schema_current(connection)? { return scrub_if_pending(connection); }
-    // Read and parse the legacy snapshot before acquiring a SQLite write lock.
-    let legacy = if migration_recorded(connection, PROPOSAL_DOCUMENT_MIGRATION)? {
-        Ok((None, None))
-    } else {
-        load_legacy_feed(database)
-    };
     // The entire schema becomes visible in one transaction.
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(database_error)?;
     if schema_current(&transaction)? {
@@ -385,24 +379,19 @@ fn initialize_schema(connection: &mut Connection, database: &Path) -> Result<(),
          );"
     ).map_err(database_error)?;
     let migrate_documents = !migration_recorded(&transaction, PROPOSAL_DOCUMENT_MIGRATION)?;
-    let (legacy, quarantine_reason) = if migrate_documents { legacy? } else { (None, None) };
     let collisions = if migrate_documents { quarantine_colliding_rows(&transaction)? } else { BTreeSet::new() };
     if migrate_proposal_identity(&transaction)? {
         transaction.execute("INSERT INTO migrations(id) VALUES(?1), (?2)",
             [PROPOSAL_IDENTITY_MIGRATION, PROPOSAL_SCRUB_PENDING]).map_err(database_error)?;
     }
-    let duplicates = if migrate_documents {
-        migrate_proposal_documents(&transaction, legacy, &collisions)?
-    } else { 0 };
+    if migrate_documents {
+        migrate_proposal_documents(&transaction)?;
+    }
     initialize_rollback_schema(&transaction)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION).map_err(database_error)?;
     transaction.commit().map_err(database_error)?;
-    // The stamped migration never attempts to use the quarantined document again.
-    if let Some(reason) = quarantine_reason {
-        eprintln!("harmonia-state-legacy-feed-quarantined reason={reason}");
-    }
-    if !collisions.is_empty() || duplicates != 0 {
-        eprintln!("harmonia-state-legacy-proposals-quarantined row_ids={} duplicate_ids={duplicates}", collisions.len());
+    if !collisions.is_empty() {
+        eprintln!("harmonia-state-legacy-proposals-quarantined row_ids={}", collisions.len());
     }
     scrub_if_pending(connection)
 }
@@ -428,27 +417,6 @@ fn scrub_if_pending(connection: &Connection) -> Result<(), String> {
     connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
     if let Err(error) = scrub { eprintln!("harmonia-state-scrub-deferred: {error}"); }
     Ok(())
-}
-
-fn load_legacy_feed(database: &Path) -> Result<(Option<InteractablesFeed>, Option<&'static str>), String> {
-    let legacy = database.parent().unwrap_or_else(|| Path::new(".")).join("interactables.json");
-    let Some(bytes) = crate::atoms::ask::read_regular_nofollow_optional(&legacy)? else {
-        return Ok((None, None));
-    };
-    let feed: InteractablesFeed = match serde_json::from_slice(&bytes) {
-        Ok(feed) => feed,
-        Err(_) => return Ok((None, Some("malformed-document"))),
-    };
-    if feed.schema != FEED_SCHEMA && feed.schema != LEGACY_FEED_SCHEMA {
-        return Ok((None, Some("unsupported-schema")));
-    }
-    if let Some(seat) = crate::atoms::ask::mint_seats::feed_if_present()? {
-        let visible = make_feed(feed.interactables.clone());
-        if seat.validate_ruyi(&serde_json::to_value(visible).map_err(|error| error.to_string())?).is_err() {
-            return Ok((None, Some("malformed-feed-shape")));
-        }
-    }
-    Ok((Some(feed), None))
 }
 
 fn quarantine_colliding_rows(connection: &Connection) -> Result<BTreeSet<String>, String> {
@@ -496,7 +464,7 @@ fn normalize_proposal_feed_ids(connection: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn migrate_proposal_documents(connection: &Connection, imported: Option<InteractablesFeed>, collisions: &BTreeSet<String>) -> Result<usize, String> {
+fn migrate_proposal_documents(connection: &Connection) -> Result<(), String> {
     let has_document: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('proposals') WHERE name='document')",
         [], |row| row.get(0),
@@ -518,33 +486,8 @@ fn migrate_proposal_documents(connection: &Connection, imported: Option<Interact
              module_id TEXT PRIMARY KEY, id TEXT NOT NULL, ok INTEGER NOT NULL);"
     ).map_err(database_error)?;
     normalize_proposal_feed_ids(connection)?;
-    let mut duplicates = BTreeSet::new();
-    if let Some(feed) = imported {
-        let mut seen = BTreeSet::new();
-        for item in &feed.interactables {
-            if !seen.insert(&item.id) {
-                duplicates.insert(item.id.clone());
-            }
-        }
-        for (position, mut item) in feed.interactables.into_iter().enumerate() {
-            if duplicates.contains(&item.id) || collisions.contains(&item.id) { continue; }
-            let flags: Option<(bool, bool)> = connection.query_row(
-                "SELECT silenced,has_run FROM proposals WHERE feed_id=?1 AND id=?2",
-                params![PROPOSAL_FEED,item.id], |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(database_error)?;
-            if let Some((silenced, has_run)) = flags {
-                item.silenced = silenced;
-                item.has_run = has_run;
-            }
-            upsert_proposal_row(connection, PROPOSAL_FEED, &item)?;
-            set_proposal_position(connection, PROPOSAL_FEED, &item.id, position)?;
-        }
-        for receipt in &feed.receipts {
-            record_appearance_facts(connection, receipt)?;
-        }
-    }
     connection.execute("INSERT INTO migrations(id) VALUES(?1)", [PROPOSAL_DOCUMENT_MIGRATION]).map_err(database_error)?;
-    Ok(duplicates.len())
+    Ok(())
 }
 
 pub(crate) fn record_appearance_facts(connection: &Connection, receipt: &Value) -> Result<(), String> {

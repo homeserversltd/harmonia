@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub(crate) const FEED_SCHEMA: &str = "harmonia.config_proposals.feed.v1";
-pub(crate) const LEGACY_FEED_SCHEMA: &str = "harmonia.interactables.feed.v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct InteractablesFeed {

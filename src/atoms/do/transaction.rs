@@ -224,15 +224,10 @@ impl EngineRunLockFailure {
 #[derive(Clone, Copy)]
 pub(crate) enum ReexecLockHandoff {
     NotReexec,
-    Legacy,
     Required,
 }
 
 impl ReexecLockHandoff {
-    fn allows_inherited(self) -> bool {
-        !matches!(self, Self::NotReexec)
-    }
-
     fn requires_inherited(self) -> bool {
         matches!(self, Self::Required)
     }
@@ -242,20 +237,19 @@ pub(crate) fn enter_engine_run_lock(
     allow_toolchain: bool,
     reexec: ReexecLockHandoff,
 ) -> Result<EngineRunLockGuard, EngineRunLockFailure> {
-    let self_exec = reexec.allows_inherited();
+    let self_exec = reexec.requires_inherited();
     let toolchain = allow_toolchain && std::env::var(TOOLCHAIN_HANDOFF).as_deref() == Ok("1");
     if let Some(file) = adopt_lock(ENGINE_LOCK_FD, &engine_run_lock_path(), self_exec || toolchain)
         .map_err(EngineRunLockFailure::Unavailable)?
     {
         return Ok(EngineRunLockGuard { _held: HeldLock::new(file, &ENGINE_LOCK) });
     }
-    if reexec.requires_inherited() {
+    if self_exec {
         return Err(EngineRunLockFailure::Unavailable("engine-reexec-engine-lock-not-inherited".into()));
     }
-    if toolchain && !self_exec {
+    if toolchain {
         return Err(EngineRunLockFailure::Unavailable("toolchain-ratchet-engine-lock-not-inherited".into()));
     }
-    // The first upgrade from a pre-handoff engine carries no lock descriptor.
     try_acquire_engine_run_lock()
 }
 
@@ -375,7 +369,7 @@ pub(crate) fn try_acquire_homeconsole_update_lock(
     lock_path: &Path,
     reexec: ReexecLockHandoff,
 ) -> Result<ConvergenceLockGuard, ConvergenceLockFailure> {
-    if let Some(file) = adopt_lock(PROFILE_LOCK_FD, lock_path, reexec.allows_inherited())
+    if let Some(file) = adopt_lock(PROFILE_LOCK_FD, lock_path, reexec.requires_inherited())
         .map_err(ConvergenceLockFailure::Unavailable)?
     {
         return Ok(ConvergenceLockGuard { _held: HeldLock::new(file, &PROFILE_LOCK) });
@@ -417,15 +411,9 @@ pub(crate) fn homeserver_update_lock_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(HOME_SERVER_UPDATE_LOCK_PATH))
 }
 pub(crate) fn hometv_update_lock_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("HARMONIA_HOMETV_UPDATE_LOCK") {
-        return PathBuf::from(path);
-    }
-    if let Some(path) = std::env::var_os("HARMONIA_TV_UPDATE_LOCK") {
-        return PathBuf::from(path);
-    }
-    let current = PathBuf::from(HOMETV_UPDATE_LOCK_PATH);
-    let legacy = PathBuf::from("/run/harmonia/tv-update.lock");
-    if !current.exists() && legacy.exists() { legacy } else { current }
+    std::env::var_os("HARMONIA_HOMETV_UPDATE_LOCK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(HOMETV_UPDATE_LOCK_PATH))
 }
 pub(crate) fn try_acquire_hometv_update_lock(
     lock_path: &Path,

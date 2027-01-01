@@ -19,9 +19,9 @@ fn health_url(endpoint: &str, route: &str) -> String {
 
 fn post_once(
     path: &str, payload: &Value,
-    invocation: &crate::atoms::r#do::InvocationKey, allow_fallback: bool,
+    invocation: &crate::atoms::r#do::InvocationKey,
     observed: &Value, wanted: &Value, fields: &[&str],
-) -> Result<(u16, Value), String> {
+) -> Result<Value, String> {
     use crate::atoms::envelope::{AtomEnvelope, CompareOutcome};
     let argv = crate::atoms::ask::caduceus_door::staff_curl_args(path, vec!["-sS".into(),
         "--max-time".into(), "5".into(), "-H".into(), "Content-Type: application/json".into(),
@@ -45,20 +45,18 @@ fn post_once(
             let (body, code) = response.stdout.rsplit_once('\n').ok_or("xenia-observe-unreachable")?;
             let status: u16 = code.trim().parse().map_err(|_| "xenia-observe-unreachable")?;
             let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-            if !(allow_fallback && matches!(status, 404 | 405)) {
-                if status >= 500 { return Err("xenia-observe-unreachable".into()); }
-                let schema_matches = value.get("schema").and_then(Value::as_str) == Some("caduceus.xenia.verdict.v1")
-                    || crate::atoms::ask::beam::staff_receipt_matches_path(&value, path);
-                if (400..500).contains(&status) || !schema_matches
-                    || value.get("ok").and_then(Value::as_bool) != Some(true)
-                    || value.get("verdict").and_then(Value::as_str) != Some("admissible") {
-                    let check = value.get("check").or_else(|| value.get("verdict"))
-                        .and_then(Value::as_str).unwrap_or("invalid-verdict");
-                    return Err(format!("xenia-observe-refused {check}"));
-                }
-                if status != 200 { return Err("xenia-observe-unreachable".into()); }
+            if status >= 500 { return Err("xenia-observe-unreachable".into()); }
+            let schema_matches = value.get("schema").and_then(Value::as_str) == Some("caduceus.xenia.verdict.v1")
+                || crate::atoms::ask::beam::staff_receipt_matches_path(&value, path);
+            if (400..500).contains(&status) || !schema_matches
+                || value.get("ok").and_then(Value::as_bool) != Some(true)
+                || value.get("verdict").and_then(Value::as_str) != Some("admissible") {
+                let check = value.get("check").or_else(|| value.get("verdict"))
+                    .and_then(Value::as_str).unwrap_or("invalid-verdict");
+                return Err(format!("xenia-observe-refused {check}"));
             }
-            answer = Some((status, value));
+            if status != 200 { return Err("xenia-observe-unreachable".into()); }
+            answer = Some(value);
             Ok(Value::Null)
         }, |_, _, _| Ok(()),
     )?;
@@ -203,18 +201,11 @@ pub(crate) fn execute_routine_child(
                 .as_secs();
             installed["proved_at"] = json!(proved_at);
             discovered["at"] = json!(proved_at);
-            let legacy_path = format!("/api/v1/xenia/{id}/observe");
             let named_path = "/api/v1/appliance/xenia-guest-register/set-one-guest-xenos-installed-or-discovered-snapshot-by-its-id";
             let post_observation = |name: &str, wanted: &Value, fields: &[&str]| -> Result<bool, String> {
-                let payload = json!({(name): wanted});
-                let mut named_payload = payload.clone();
-                named_payload.as_object_mut().ok_or("xenia-observe-payload-invalid")?
-                    .insert("id".into(), json!(id));
+                let payload = json!({"id": id, (name): wanted});
                 let observed = entry.get(name).unwrap_or(&Value::Null);
-                let response = post_once(named_path, &named_payload, invocation_key, true, observed, wanted, fields)?;
-                let (_, value) = if matches!(response.0, 404 | 405) {
-                    post_once(&legacy_path, &payload, invocation_key, false, observed, wanted, fields)?
-                } else { response };
+                let value = post_once(named_path, &payload, invocation_key, observed, wanted, fields)?;
                 Ok(value.get("changed").and_then(Value::as_bool).unwrap_or(false))
             };
             let installed_changed = if installed_due {
