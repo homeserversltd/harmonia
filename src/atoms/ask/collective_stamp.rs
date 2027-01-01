@@ -5,6 +5,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
 use super::http;
 use std::sync::OnceLock;
 
@@ -35,6 +38,7 @@ const HISTORICAL_MEMBERS_10: [&str; 10] = [
 const MAX_HTTP_BODY: usize = 2 * 1024 * 1024;
 const MAX_STAMP_BYTES: usize = 16 * 1024;
 const MAX_KEY_LINE_BYTES: usize = 4096;
+const MAX_SEAL_BUNDLE_BYTES: usize = 2 * (MAX_STAMP_BYTES + MAX_KEY_LINE_BYTES) + 4;
 const MAX_CANDIDATES: usize = 32;
 const MAX_KEY_CANDIDATES: usize = 32;
 const MAX_RELEASE_PAGES: usize = 5;
@@ -50,6 +54,8 @@ pub(crate) struct FireSealObservation {
     pub(crate) source: Option<String>,
     pub(crate) signal: String,
     pub(crate) terms: std::collections::BTreeMap<String, String>,
+    legacy: bool,
+    evidence: Option<String>,
 }
 
 impl FireSealObservation {
@@ -223,11 +229,19 @@ struct CachedSourceObservation {
     unbound_candidates: Vec<(bool, UnboundFireSeal)>,
     deferred_external: Vec<StampCandidate>,
     fire_seal: OnceLock<FireSealObservation>,
+    cache_key_sets: Vec<KeyCandidates>,
+    seal_discovery_unknown: bool,
 }
 
 struct StampCandidate {
     locator: String,
-    key_candidates: Vec<String>,
+    key_candidates: KeyCandidates,
+}
+
+#[derive(Clone, PartialEq)]
+struct KeyCandidates {
+    pinned: bool,
+    lines: Vec<String>,
 }
 
 static OBSERVATION: OnceLock<CachedSourceObservation> = OnceLock::new();
@@ -238,11 +252,15 @@ fn source_observation() -> &'static CachedSourceObservation {
         let mut verified_candidates = Vec::new();
         let mut unbound_candidates = Vec::new();
         let mut deferred_external = Vec::new();
+        let mut cache_key_sets = Vec::new();
+        let mut seal_discovery_unknown = false;
         let stamp = observe_uncached(
             own_profile.as_deref(),
             &mut verified_candidates,
             &mut unbound_candidates,
             &mut deferred_external,
+            &mut cache_key_sets,
+            &mut seal_discovery_unknown,
         );
         CachedSourceObservation {
             stamp,
@@ -251,6 +269,8 @@ fn source_observation() -> &'static CachedSourceObservation {
             unbound_candidates,
             deferred_external,
             fire_seal: OnceLock::new(),
+            cache_key_sets,
+            seal_discovery_unknown,
         }
     })
 }
@@ -292,7 +312,9 @@ fn observe_candidate_fire_seals(
     cached: &CachedSourceObservation,
     profile: &str,
 ) -> FireSealObservation {
-    let mut best = None;
+    let mut best = cached.seal_discovery_unknown.then(|| fire_seal_failure(
+        profile, None, "UNKNOWN", "wukong-fire-seal-source-unknown",
+    ));
     for (_, candidate) in cached.verified_candidates.iter().take_while(|(house, _)| *house) {
         keep_better_fire_seal(&mut best, observe_bound_candidate(candidate, profile));
     }
@@ -300,7 +322,7 @@ fn observe_candidate_fire_seals(
         keep_better_fire_seal(&mut best, candidate.observe(profile));
     }
     if let Some(seal) = best.take_if(|seal| seal.status == "VALID") {
-        return seal;
+        return cache_live_fire_seal(seal);
     }
 
     // The collective stamp and its receipts are already fixed; only the seal
@@ -322,14 +344,27 @@ fn observe_candidate_fire_seals(
             Ok(fetched) => {
                 keep_better_fire_seal(&mut best, observe_bound_candidate(&fetched, profile));
             }
-            Err(_) => {
+            Err(failure) => {
                 if let Some(candidate) = unbound {
                     keep_better_fire_seal(&mut best, candidate.observe(profile));
+                } else if failure.signal == "wukong-staff-release-list-malformed"
+                    || failure.signal == "wukong-staff-source-candidate-invalid"
+                {
+                    keep_better_fire_seal(&mut best, fire_seal_failure(
+                        profile, Some(&candidate.locator), "UNKNOWN", "wukong-fire-seal-source-unknown",
+                    ));
                 }
             }
         }
     }
-    best.unwrap_or_else(|| unavailable_fire_seal(profile, "wukong-fire-stamp-unavailable", None))
+    let live = best.unwrap_or_else(|| unavailable_fire_seal(profile, "wukong-fire-stamp-unavailable", None));
+    match live.status.as_str() {
+        "VALID" => cache_live_fire_seal(live),
+        "UNAVAILABLE" if !cached.cache_key_sets.is_empty() => {
+            observe_cached_fire_seal(profile, &cached.cache_key_sets).unwrap_or(live)
+        }
+        _ => live,
+    }
 }
 
 pub(crate) fn target_sha(member: &str) -> Option<String> {
@@ -341,6 +376,8 @@ fn observe_uncached(
     verified_candidates: &mut Vec<(bool, FetchedStamp)>,
     unbound_candidates: &mut Vec<(bool, UnboundFireSeal)>,
     deferred_external: &mut Vec<StampCandidate>,
+    cache_key_sets: &mut Vec<KeyCandidates>,
+    seal_discovery_unknown: &mut bool,
 ) -> StampObservation {
     let config_path = crate::atoms::ask::device_config::appliance_config_path();
     let config_bytes = match std::fs::read(&config_path) {
@@ -412,6 +449,24 @@ fn observe_uncached(
         .flat_map(inline_candidate_strings)
         .take(MAX_KEY_CANDIDATES)
         .collect::<Vec<_>>();
+    let pinned = !source_inline_keys.is_empty() || candidates.iter().any(|candidate| {
+        key_values(candidate).flat_map(inline_candidate_strings).next().is_some()
+    });
+    let source_locators = key_values(source).flat_map(locator_candidate_strings)
+        .take(MAX_KEY_CANDIDATES).collect::<Vec<_>>();
+    let candidate_keys = |candidate| {
+        stamp_candidate_keys(candidate, &source_inline_keys,
+            if pinned { &source_locators } else { &key_candidates }, pinned)
+    };
+    *seal_discovery_unknown = candidates.is_empty();
+    for candidate in &candidates {
+        if configured_locator(candidate).and_then(safe_locator).is_some() {
+            let keys = candidate_keys(candidate);
+            if !cache_key_sets.contains(&keys) {
+                cache_key_sets.push(keys);
+            }
+        }
+    }
     let mut observation = StampObservation {
         declared: true,
         signal: if candidates.is_empty() {
@@ -445,6 +500,7 @@ fn observe_uncached(
     // Stable within each tier; keep original indices for receipts and failure ties.
     walk.sort_by_key(|&(_, _, house)| !house);
     let mut walk = walk.into_iter();
+    *seal_discovery_unknown |= walk.as_slice().iter().any(|(_, candidate, _)| candidate_locator(candidate).is_none());
     while let Some((index, candidate, house)) = walk.next() {
         if !house && selected.is_some() {
             deferred_external.extend(
@@ -453,9 +509,7 @@ fn observe_uncached(
                     .filter_map(|candidate| {
                         Some(StampCandidate {
                             locator: candidate_locator(candidate)?,
-                            key_candidates: stamp_candidate_keys(
-                                candidate, &source_inline_keys, &key_candidates,
-                            ),
+                            key_candidates: candidate_keys(candidate),
                         })
                     }),
             );
@@ -487,7 +541,7 @@ fn observe_uncached(
             continue;
         };
 
-        let configured_key_candidates = stamp_candidate_keys(candidate, &source_inline_keys, &key_candidates);
+        let configured_key_candidates = candidate_keys(candidate);
         let mut release_pages_read = None;
         let mut unbound = None;
         match fetch_candidate_stamp(
@@ -520,6 +574,10 @@ fn observe_uncached(
             Err(failure) => {
                 if let Some(candidate) = unbound {
                     unbound_candidates.push((house, candidate));
+                } else if matches!(failure.signal.as_str(),
+                    "wukong-staff-release-list-malformed" | "wukong-staff-source-candidate-invalid" | "wukong-staff-local-file-invalid")
+                {
+                    *seal_discovery_unknown = true;
                 }
                 let disposition = failure.verdict.to_ascii_lowercase();
                 receipt["final_state"] = json!({
@@ -563,27 +621,30 @@ fn observe_uncached(
     observation
 }
 
+fn key_values(value: &Value) -> impl Iterator<Item = &Value> {
+    value.get("key_line").into_iter().chain(value.get("key_line_candidates"))
+}
+
 fn stamp_candidate_keys(
     candidate: &Value,
     source_inline_keys: &[String],
     key_candidates: &[String],
-) -> Vec<String> {
-    let keys = || {
-        candidate.get("key_line").into_iter().chain(candidate.get("key_line_candidates"))
+    pinned: bool,
+) -> KeyCandidates {
+    // One candidate cannot reopen bare-key mode when another declares a pin.
+    // Candidate-local pins still authorize only their own candidate.
+    let lines = if pinned {
+        source_inline_keys.iter().cloned()
+            .chain(key_values(candidate).flat_map(inline_candidate_strings))
+            .take(MAX_KEY_CANDIDATES)
+            .chain(key_values(candidate).flat_map(locator_candidate_strings)
+                .chain(key_candidates.iter().cloned()).take(MAX_KEY_CANDIDATES))
+            .collect()
+    } else {
+        key_values(candidate).flat_map(candidate_strings)
+            .chain(key_candidates.iter().cloned()).take(MAX_KEY_CANDIDATES).collect()
     };
-    let inline_keys = source_inline_keys.iter()
-        .cloned()
-        .chain(keys().flat_map(inline_candidate_strings))
-        .take(MAX_KEY_CANDIDATES)
-        .collect::<Vec<_>>();
-    if !inline_keys.is_empty() {
-        return inline_keys;
-    }
-    keys()
-        .flat_map(candidate_strings)
-        .chain(key_candidates.iter().cloned())
-        .take(MAX_KEY_CANDIDATES)
-        .collect()
+    KeyCandidates { pinned, lines }
 }
 
 fn unavailable(signal: &str) -> StampObservation {
@@ -653,10 +714,7 @@ fn is_house_locator(locator: &str) -> bool {
 }
 
 fn candidate_locator(candidate: &Value) -> Option<String> {
-    let url = configured_locator(candidate)?;
-    safe_https_url(url).or_else(|| {
-        safe_local_directory_root(url).map(|_| url.trim().to_owned())
-    })
+    configured_locator(candidate).and_then(safe_locator)
 }
 
 fn key_candidate_locator(candidate: &Value) -> Option<String> {
@@ -699,14 +757,6 @@ fn local_file_url_path(locator: &str) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-fn safe_local_directory_root(locator: &str) -> Option<std::path::PathBuf> {
-    let path = local_file_url_path(locator)?;
-    validate_local_path_components(&path).ok()?;
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
-    (!metadata.file_type().is_symlink() && metadata.is_dir()).then_some(path)
-}
-
-
 fn safe_https_url(url: &str) -> Option<String> {
     let url = url.trim();
     let rest = url.strip_prefix("https://")?;
@@ -725,27 +775,31 @@ fn safe_https_url(url: &str) -> Option<String> {
 }
 
 fn candidate_strings(value: &Value) -> Vec<String> {
-    candidate_strings_matching(value, false)
+    candidate_strings_matching(value, |_| true, true)
 }
 
 fn inline_candidate_strings(value: &Value) -> Vec<String> {
-    candidate_strings_matching(value, true)
+    candidate_strings_matching(value, is_inline_key, false)
+}
+
+fn locator_candidate_strings(value: &Value) -> Vec<String> {
+    candidate_strings_matching(value, |candidate| safe_locator(candidate).is_some(), true)
 }
 
 fn is_inline_key(candidate: &str) -> bool {
     trim_extraction_padding(candidate.as_bytes()).is_some_and(|line| line.starts_with("MGLA-KEY1|"))
 }
 
-fn candidate_strings_matching(value: &Value, inline_only: bool) -> Vec<String> {
-    fn collect(value: &Value, output: &mut Vec<String>, inline_only: bool) {
+fn candidate_strings_matching(value: &Value, matches: fn(&str) -> bool, locators: bool) -> Vec<String> {
+    fn collect(value: &Value, output: &mut Vec<String>, matches: fn(&str) -> bool, locators: bool) {
         if output.len() >= MAX_KEY_CANDIDATES {
             return;
         }
         match value {
-            Value::String(text) if !inline_only || is_inline_key(text) => output.push(text.clone()),
+            Value::String(text) if matches(text) => output.push(text.clone()),
             Value::Array(values) => {
                 for value in values {
-                    collect(value, output, inline_only);
+                    collect(value, output, matches, locators);
                     if output.len() >= MAX_KEY_CANDIDATES {
                         break;
                     }
@@ -753,13 +807,13 @@ fn candidate_strings_matching(value: &Value, inline_only: bool) -> Vec<String> {
             }
             Value::Object(object) if object.contains_key("candidates") => {
                 if let Some(candidates) = object.get("candidates") {
-                    collect(candidates, output, inline_only);
+                    collect(candidates, output, matches, locators);
                 }
             }
             Value::Object(object) => {
                 if let Some(line) = object.get("line").or_else(|| object.get("key_line")) {
-                    collect(line, output, inline_only);
-                } else if !inline_only {
+                    collect(line, output, matches, locators);
+                } else if locators {
                     if let Some(locator) = key_candidate_locator(value) {
                         output.push(locator);
                     }
@@ -769,7 +823,7 @@ fn candidate_strings_matching(value: &Value, inline_only: bool) -> Vec<String> {
         }
     }
     let mut output = Vec::new();
-    collect(value, &mut output, inline_only);
+    collect(value, &mut output, matches, locators);
     output
 }
 
@@ -876,8 +930,9 @@ struct FetchedStamp {
     stamp_source: String,
     selected_release: String,
     key_attempts: Vec<Value>,
-    key_candidates: Vec<String>,
-    fire_asset_urls: std::collections::BTreeMap<String, String>,
+    key_candidates: KeyCandidates,
+    stamp_rotation: Option<String>,
+    fire_assets: BTreeMap<String, FireAsset>,
     mirror_base: MirrorBase,
 }
 
@@ -892,16 +947,21 @@ enum MirrorBase {
     },
 }
 
-struct UnboundFireSeal {
+struct FireAsset {
     locator: String,
     mirror_base: MirrorBase,
-    key_candidates: Vec<String>,
+    key_assets: BTreeMap<String, String>,
+}
+
+struct UnboundFireSeal {
+    asset: FireAsset,
+    key_candidates: KeyCandidates,
 }
 
 impl UnboundFireSeal {
     fn observe(&self, profile: &str) -> FireSealObservation {
         observe_fire_seal(
-            &self.locator, &self.mirror_base, &self.key_candidates, None, profile,
+            &self.asset, &self.key_candidates, None, profile,
         )
     }
 }
@@ -921,25 +981,14 @@ fn failure_rank(verdict: &str) -> u8 {
     }
 }
 
-impl FetchedStamp {
-    fn fire_seal_locator(&self, profile: &str) -> Option<String> {
-        let asset = format!("fire-{profile}.mgla");
-        match &self.mirror_base {
-            MirrorBase::Forgejo { .. } => self.fire_asset_urls.get(&asset).cloned(),
-            mirror => mirror.sibling_fire_seal(profile),
-        }
-    }
-}
-
 impl MirrorBase {
-    fn sibling_fire_seal(&self, profile: &str) -> Option<String> {
-        match self {
-            Self::HttpsFile(stamp_url) => https_sibling(stamp_url, &format!("fire-{profile}.mgla")),
-            Self::LocalRoot(root) => Some(local_file_url(
-                &root.join("fire").join(profile).join("latest.mgla"),
-            )),
-            Self::Forgejo { .. } => None,
-        }
+    fn sibling_fire_seal(&self, profile: &str) -> Option<FireAsset> {
+        let locator = match self {
+            Self::HttpsFile(stamp_url) => https_sibling(stamp_url, &format!("fire-{profile}.mgla"))?,
+            Self::LocalRoot(root) => local_file_url(&root.join("fire").join(profile).join("latest.mgla")),
+            Self::Forgejo { .. } => return None,
+        };
+        Some(FireAsset { locator, mirror_base: self.clone(), key_assets: BTreeMap::new() })
     }
 }
 
@@ -958,206 +1007,235 @@ fn unavailable_fire_seal(
     }
 }
 
+fn fire_seal_failure(profile: &str, source: Option<&str>, status: &str, signal: &str) -> FireSealObservation {
+    FireSealObservation {
+        profile: profile.to_owned(),
+        source: source.map(str::to_owned),
+        status: status.to_owned(),
+        signal: signal.to_owned(),
+        ..FireSealObservation::default()
+    }
+}
+
 fn observe_bound_candidate(fetched: &FetchedStamp, profile: &str) -> FireSealObservation {
-    let Some(locator) = fetched.fire_seal_locator(profile) else {
-        return unavailable_fire_seal(
-            profile,
-            "wukong-fire-seal-absent",
-            Some(fetched.stamp_source.clone()),
-        );
+    let sibling;
+    let asset = match &fetched.mirror_base {
+        MirrorBase::Forgejo { .. } => fetched.fire_assets.get(&format!("fire-{profile}.mgla")),
+        mirror => {
+            sibling = mirror.sibling_fire_seal(profile);
+            sibling.as_ref()
+        }
     };
-    observe_fire_seal(
-        &locator,
-        &fetched.mirror_base,
-        &fetched.key_candidates,
-        Some(&fetched.parsed.stamp_sha),
-        profile,
-    )
+    let Some(asset) = asset else {
+        return unavailable_fire_seal(profile, "wukong-fire-seal-absent", Some(fetched.stamp_source.clone()));
+    };
+    observe_fire_seal(asset, &fetched.key_candidates,
+        Some((&fetched.parsed, fetched.stamp_rotation.as_deref())), profile)
 }
 
 fn observe_fire_seal(
-    locator: &str,
-    mirror_base: &MirrorBase,
-    key_candidates: &[String],
-    verified_stamp_band: Option<&str>,
+    asset: &FireAsset,
+    key_candidates: &KeyCandidates,
+    parent: Option<(&ParsedStamp, Option<&str>)>,
     profile: &str,
 ) -> FireSealObservation {
-    let response = match read_locator(locator, MAX_STAMP_BYTES) {
+    let source = safe_source_label(&asset.locator);
+    let response = match read_locator(&asset.locator, MAX_STAMP_BYTES) {
         Ok(response) => response,
-        Err(_) => {
-            return unavailable_fire_seal(
-                profile,
-                "wukong-fire-seal-unreachable",
-                Some(locator.to_owned()),
-            );
-        }
+        Err(signal) if signal == "wukong-staff-local-file-invalid" => return fire_seal_failure(
+            profile, Some(&source), "UNKNOWN", "wukong-fire-seal-source-unknown",
+        ),
+        Err(_) => return unavailable_fire_seal(profile, "wukong-fire-seal-unreachable", Some(source)),
     };
     if response.oversized {
-        return FireSealObservation {
-            profile: profile.to_owned(),
-            status: "INVALID".into(),
-            source: Some(safe_source_label(locator)),
-            signal: "wukong-fire-seal-response-oversized".into(),
-            ..FireSealObservation::default()
-        };
+        return fire_seal_failure(profile, Some(&source), "INVALID", "wukong-fire-seal-response-oversized");
     }
     if !(200..300).contains(&response.status) {
-        return unavailable_fire_seal(
-            profile,
-            if response.status == 404 {
-                "wukong-fire-seal-absent"
-            } else {
-                "wukong-fire-seal-unreachable"
-            },
-            Some(locator.to_owned()),
-        );
+        let signal = if response.status == 404 { "wukong-fire-seal-absent" } else { "wukong-fire-seal-unreachable" };
+        return unavailable_fire_seal(profile, signal, Some(source));
     }
-    let (parsed, grant) = match parse_mgla(&response.body) {
-        Ok(parsed) => parsed,
-        Err((status, signal)) => {
-            return FireSealObservation {
-                profile: profile.to_owned(),
-                status,
-                source: Some(safe_source_label(locator)),
-                signal,
-                ..FireSealObservation::default()
-            };
-        }
-    };
-    // An eight-term seal can be E2 or legacy; only the frozen collective prefix is legacy.
-    let legacy = matches!(parsed.ordered_terms.len(), 8 | 9)
-        && parsed
-            .ordered_terms
-            .iter()
-            .zip(HISTORICAL_MEMBERS_10)
-            .all(|((name, value), member)| name == member && lower_hex(value, 40));
-    let release_terms = if legacy {
-        Some(parsed.ordered_terms.as_slice())
-    } else {
-        valid_e2_fire_terms(&parsed.ordered_terms)
-    };
-    let Some(release_terms) = release_terms else {
-        return FireSealObservation {
-            profile: profile.to_owned(),
-            status: "INVALID".into(),
-            source: Some(safe_source_label(locator)),
-            signal: "wukong-staff-stamp-terms-invalid".into(),
-            ..FireSealObservation::default()
-        };
-    };
-    let expected_product = format!("wukong-fire-{profile}");
-    if parsed.product != expected_product {
-        return FireSealObservation {
-            profile: profile.to_owned(),
-            status: "INVALID".into(),
-            band: Some(parsed.stamp_sha),
-            licensee: Some(parsed.licensee),
-            issued: Some(parsed.issued),
-            source: Some(safe_source_label(locator)),
-            signal: "wukong-fire-product-invalid".into(),
-            ..FireSealObservation::default()
-        };
-    }
-    if !legacy && parsed.stamp_sha != format!("{:x}", Sha256::digest(grant.as_bytes())) {
-        return FireSealObservation {
-            profile: profile.to_owned(),
-            status: "INVALID".into(),
-            band: Some(parsed.stamp_sha),
-            licensee: Some(parsed.licensee),
-            issued: Some(parsed.issued),
-            source: Some(safe_source_label(locator)),
-            signal: "wukong-fire-band-mismatch".into(),
-            ..FireSealObservation::default()
-        };
-    }
-
-    let pinned_inline = key_candidates.iter().any(|candidate| is_inline_key(candidate));
-    let mut key_inputs = key_candidates.iter()
-        .filter(|candidate| !pinned_inline || is_inline_key(candidate))
-        .cloned()
-        .map(|candidate| (candidate, "declared-key-line"))
-        .collect::<Vec<_>>();
-    if !pinned_inline {
-        if let Some(mirror) = mirror_base_key_url(mirror_base, &parsed.key_id) {
-            key_inputs.push((mirror, "source-mirror-key"));
-        }
-    }
-    let mut seen = Vec::<String>::new();
-    key_inputs.retain(|(candidate, _)| {
-        if seen.iter().any(|previous| previous == candidate) {
-            false
-        } else {
-            seen.push(candidate.clone());
-            true
-        }
+    let mut rotation = None;
+    let mut observation = verify_fire_seal(&response.body, profile, &source, parent.map(|(stamp, _)| stamp), |stamp| {
+        let release_key = key_candidates.pinned.then(|| asset.key_assets.get(&stamp.key_id)).flatten();
+        let verified = verify_parsed_stamp(stamp, key_candidates,
+            release_key.map(String::as_str), &asset.mirror_base)?;
+        rotation = verified.rotation;
+        Ok(())
     });
-    let mut last_invalid = None;
-    let mut last_unknown = None;
-    let mut last_unavailable = "wukong-fire-key-line-unavailable".to_string();
-    for (key_candidate, _) in key_inputs.into_iter().take(MAX_KEY_CANDIDATES + 1) {
-        match read_key_candidate(&key_candidate) {
-            Ok(key_line) => match verify_collective_stamp(&parsed, &key_line) {
-                Ok((_, _, _)) => {
-                    if legacy && verified_stamp_band.is_none() {
-                        return unavailable_fire_seal(
-                            profile, "wukong-fire-stamp-unavailable", Some(locator.to_owned()),
-                        );
-                    }
-                    if legacy && verified_stamp_band != Some(parsed.stamp_sha.as_str()) {
-                        return FireSealObservation {
-                            profile: profile.to_owned(),
-                            status: "INVALID".into(),
-                            band: Some(parsed.stamp_sha.clone()),
-                            licensee: Some(parsed.licensee),
-                            issued: Some(parsed.issued),
-                            source: Some(safe_source_label(locator)),
-                            signal: format!(
-                                "wukong-fire-band-mismatch {profile} fire_band={}",
-                                parsed.stamp_sha
-                            ),
-                            ..FireSealObservation::default()
-                        };
-                    }
-                    // The whole grant binds the band, but only the Release section supplies pins.
-                    let terms = release_terms.iter().cloned().collect();
-                    return FireSealObservation {
-                        profile: profile.to_owned(),
-                        status: "VALID".into(),
-                        band: Some(parsed.stamp_sha),
-                        licensee: Some(parsed.licensee),
-                        issued: Some(parsed.issued),
-                        source: Some(safe_source_label(locator)),
-                        signal: "none".into(),
-                        terms,
-                    };
-                }
-                Err((verdict, signal)) if verdict == "INVALID" => last_invalid = Some(signal),
-                Err((_, signal)) => last_unknown = Some(signal),
-            },
-            Err(KeyReadFailure::Unavailable(signal)) => last_unavailable = signal,
-            Err(KeyReadFailure::Unknown(signal)) => {
-                last_unknown = Some(signal)
+    if observation.status == "VALID" {
+        let line = trim_extraction_padding(&response.body).expect("verified seal line");
+        let mut bundle = format!("{line}\n");
+        if let Some(cert) = rotation.as_deref() {
+            bundle.push_str(cert);
+            bundle.push('\n');
+        }
+        if observation.legacy {
+            let (stamp, cert) = parent.expect("verified legacy parent");
+            if let Some(cert) = cert.filter(|cert| Some(*cert) != rotation.as_deref()) {
+                bundle.push_str(cert);
+                bundle.push('\n');
+            }
+            bundle.push_str(&stamp.line);
+            bundle.push('\n');
+        }
+        observation.evidence = Some(bundle);
+    }
+    observation
+}
+
+fn verify_fire_seal(
+    bytes: &[u8],
+    profile: &str,
+    source: &str,
+    parent: Option<&ParsedStamp>,
+    verify: impl FnOnce(&ParsedStamp) -> Result<(), CandidateFailure>,
+) -> FireSealObservation {
+    let (parsed, grant) = match parse_mgla(bytes) {
+        Ok(parsed) => parsed,
+        Err((status, signal)) => return fire_seal_failure(profile, Some(source), &status, &signal),
+    };
+    let legacy = matches!(parsed.ordered_terms.len(), 8 | 9)
+        && parsed.ordered_terms.iter().zip(HISTORICAL_MEMBERS_10)
+            .all(|((name, value), member)| name == member && lower_hex(value, 40));
+    let release_terms = if legacy { Some(parsed.ordered_terms.as_slice()) }
+        else { valid_e2_fire_terms(&parsed.ordered_terms) };
+    let Some(release_terms) = release_terms else {
+        return fire_seal_failure(profile, Some(source), "INVALID", "wukong-staff-stamp-terms-invalid");
+    };
+    let mut observation = FireSealObservation {
+        profile: profile.to_owned(),
+        band: Some(parsed.stamp_sha.clone()),
+        licensee: Some(parsed.licensee.clone()),
+        issued: Some(parsed.issued.clone()),
+        source: Some(source.to_owned()),
+        ..FireSealObservation::default()
+    };
+    let (status, signal) = if parsed.product != format!("wukong-fire-{profile}") {
+        ("INVALID", "wukong-fire-product-invalid".to_owned())
+    } else if !legacy && parsed.stamp_sha != format!("{:x}", Sha256::digest(grant.as_bytes())) {
+        ("INVALID", "wukong-fire-band-mismatch".to_owned())
+    } else if let Err(failure) = verify(&parsed) {
+        observation.status = failure.verdict;
+        observation.signal = failure.signal;
+        return observation;
+    } else if legacy && parent.is_none() {
+        ("UNAVAILABLE", "wukong-fire-stamp-unavailable".to_owned())
+    } else if legacy && parent.is_some_and(|stamp| stamp.stamp_sha != parsed.stamp_sha) {
+        ("INVALID", format!("wukong-fire-band-mismatch {profile} fire_band={}", parsed.stamp_sha))
+    } else {
+        observation.terms = release_terms.iter().cloned().collect();
+        observation.legacy = legacy;
+        ("VALID", "none".to_owned())
+    };
+    observation.status = status.to_owned();
+    observation.signal = signal;
+    observation
+}
+
+fn fire_seal_cache_path(profile: &str) -> Option<PathBuf> {
+    if !matches!(profile, "homeserver" | "homesi" | "hometv") {
+        return None;
+    }
+    let root = std::env::var_os("HARMONIA_STATE_DIR").map(PathBuf::from)
+        .or_else(|| crate::atoms::attest::ledger_store::database_path().parent().map(Path::to_path_buf))?;
+    root.is_absolute().then(|| root.join("fire-seal-cache").join(format!("{profile}.mgla")))
+}
+
+fn read_seal_bundle(path: &Path) -> std::io::Result<Vec<u8>> {
+    validate_local_path_components(path).map_err(std::io::Error::other)?;
+    let file = std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("fire seal cache is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_SEAL_BUNDLE_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn cache_live_fire_seal(mut seal: FireSealObservation) -> FireSealObservation {
+    if let (Some(bundle), Some(path)) = (seal.evidence.take(), fire_seal_cache_path(&seal.profile)) {
+        if !read_seal_bundle(&path).is_ok_and(|bytes| bytes == bundle.as_bytes()) {
+            let write = || -> std::io::Result<()> {
+                let dir = path.parent().expect("cache parent");
+                crate::atoms::attest::ensure_engine_dir(dir)?;
+                crate::atoms::attest::put_engine_file_owned(&path, bundle.as_bytes(), 0o644,
+                    crate::atoms::os::effective_uid(), crate::atoms::os::effective_gid())
+            };
+            let _ = write();
+        }
+    }
+    seal
+}
+
+fn observe_cached_fire_seal(profile: &str, key_sets: &[KeyCandidates]) -> Option<FireSealObservation> {
+    let path = fire_seal_cache_path(profile)?;
+    let bytes = read_seal_bundle(&path).ok()?;
+    let source = format!("cache:{}", path.display());
+    let invalid = |signal| fire_seal_failure(profile, Some(&source), "INVALID", signal);
+    let parse = || -> Option<_> {
+        if bytes.len() > MAX_SEAL_BUNDLE_BYTES { return None; }
+        let mut lines = std::str::from_utf8(&bytes).ok()?.split_terminator('\n');
+        let seal = lines.next()?;
+        if seal.len() > MAX_STAMP_BYTES || !seal.starts_with("MGLA1|")
+            || trim_extraction_padding(seal.as_bytes()) != Some(seal) { return None; }
+        let mut certs = Vec::new();
+        let mut parent = None;
+        for line in lines {
+            if parent.is_some() || trim_extraction_padding(line.as_bytes()) != Some(line) { return None; }
+            if line.starts_with("MGLA-KEY-ROTATE1|") && line.len() <= MAX_KEY_LINE_BYTES
+                && certs.len() < 2 && !certs.contains(&line)
+            {
+                certs.push(line);
+            } else if line.starts_with("MGLA1|") && line.len() <= MAX_STAMP_BYTES {
+                parent = Some(parse_collective_stamp(line.as_bytes()).ok()?);
+            } else {
+                return None;
             }
         }
+        Some((seal, certs, parent))
+    };
+    let Some((seal, certs, parent)) = parse() else {
+        return Some(invalid("wukong-fire-cache-bundle-invalid"));
+    };
+    let mut failure = invalid("wukong-fire-cache-trust-unproved");
+    // Both artifacts must verify under a single configured candidate's trust policy.
+    for candidates in key_sets {
+        let pins = inline_pins(&candidates.lines);
+        let Ok(rotations) = certs.iter().map(|cert| verify_rotation(cert, &pins)).collect::<Result<Vec<_>, _>>() else {
+            failure = invalid("wukong-staff-key-rotation-invalid");
+            continue;
+        };
+        let verify = |stamp: &ParsedStamp| {
+            if let Some(keys) = pins.get(&stamp.key_id) {
+                keys.iter().any(|key| signature_valid(stamp, key))
+            } else if candidates.pinned {
+                rotations.iter().any(|(id, key)| verify_signer(stamp, id, key).is_ok())
+            } else {
+                // Legacy unpinned configurations can re-use an available,
+                // explicitly configured key locator, never a key from disk cache.
+                candidates.lines.iter().any(|candidate| read_key_candidate(candidate)
+                    .is_ok_and(|line| verify_key_line(stamp, &line).is_ok()))
+            }
+        };
+        if parent.as_ref().is_some_and(|stamp| !verify(stamp)) {
+            failure = invalid("wukong-fire-cache-parent-signature-invalid");
+            continue;
+        }
+        let checked = verify_fire_seal(seal.as_bytes(), profile, &source, parent.as_ref(), |stamp| {
+            if verify(stamp) { Ok(()) }
+            else { Err(key_failure("INVALID", "wukong-fire-cache-signature-unproved")) }
+        });
+        if checked.status == "VALID" {
+            if !checked.legacy && parent.is_some() {
+                return Some(invalid("wukong-fire-cache-unexpected-parent"));
+            }
+            return Some(checked);
+        }
+        failure = if checked.status == "UNAVAILABLE" { invalid("wukong-fire-cache-parent-missing") }
+            else { checked };
     }
-    FireSealObservation {
-        profile: profile.to_owned(),
-        status: if last_invalid.is_some() {
-            "INVALID".into()
-        } else if last_unknown.is_some() {
-            "UNKNOWN".into()
-        } else {
-            "UNAVAILABLE".into()
-        },
-        band: Some(parsed.stamp_sha),
-        licensee: Some(parsed.licensee),
-        issued: Some(parsed.issued),
-        source: Some(safe_source_label(locator)),
-        signal: last_invalid
-            .or(last_unknown)
-            .unwrap_or(last_unavailable),
-        ..FireSealObservation::default()
-    }
+    Some(failure)
 }
 
 fn valid_e2_fire_terms(terms: &[(String, String)]) -> Option<&[(String, String)]> {
@@ -1234,7 +1312,7 @@ fn https_sibling(locator: &str, filename: &str) -> Option<String> {
 
 fn fetch_candidate_stamp(
     locator: &str,
-    configured_key_candidates: &[String],
+    configured_key_candidates: &KeyCandidates,
     release_pages_read: &mut Option<usize>,
     seal_fallback: Option<(&str, &mut Option<UnboundFireSeal>)>,
 ) -> Result<FetchedStamp, CandidateFailure> {
@@ -1252,9 +1330,9 @@ fn fetch_candidate_stamp(
     let local_path = local_file_url_path(&safe_locator);
     let (stamp_locator, mirror_base, selected_release): (String, MirrorBase, String) =
         if let Some(path) = local_path.as_ref() {
-            validate_local_path_components(path).map_err(|_| CandidateFailure {
-                verdict: "UNKNOWN".into(),
-                signal: "wukong-staff-local-file-invalid".into(),
+            validate_local_path_components(path).map_err(|signal| CandidateFailure {
+                verdict: if signal == "wukong-staff-local-file-invalid" { "UNKNOWN" } else { "UNAVAILABLE" }.into(),
+                signal,
                 selected_release: "local-file".into(),
                 http_status: None,
             })?;
@@ -1293,10 +1371,9 @@ fn fetch_candidate_stamp(
             )
         };
     if let Some((profile, fallback)) = seal_fallback {
-        *fallback = mirror_base.sibling_fire_seal(profile).map(|locator| UnboundFireSeal {
-            locator,
-            mirror_base: mirror_base.clone(),
-            key_candidates: configured_key_candidates.to_vec(),
+        *fallback = mirror_base.sibling_fire_seal(profile).map(|asset| UnboundFireSeal {
+            asset,
+            key_candidates: configured_key_candidates.clone(),
         });
     }
     let response = read_locator(&stamp_locator, MAX_STAMP_BYTES).map_err(|_| CandidateFailure {
@@ -1327,7 +1404,7 @@ fn fetch_candidate_stamp(
         selected_release: selected_release.clone(),
         http_status: None,
     })?;
-    let key_attempts = verify_parsed_stamp(
+    let verified = verify_parsed_stamp(
         &parsed,
         configured_key_candidates,
         None,
@@ -1341,9 +1418,10 @@ fn fetch_candidate_stamp(
         parsed,
         stamp_source: stamp_locator,
         selected_release,
-        key_attempts,
-        key_candidates: configured_key_candidates.to_vec(),
-        fire_asset_urls: std::collections::BTreeMap::new(),
+        key_attempts: verified.attempts,
+        stamp_rotation: verified.rotation,
+        key_candidates: configured_key_candidates.clone(),
+        fire_assets: BTreeMap::new(),
         mirror_base,
     })
 }
@@ -1352,7 +1430,7 @@ fn fetch_release_stamp(
     api: &str,
     authority: &str,
     repo_path: &str,
-    configured_key_candidates: &[String],
+    configured_key_candidates: &KeyCandidates,
     release_pages_read: &mut Option<usize>,
     seal_fallback: Option<(&str, &mut Option<UnboundFireSeal>)>,
 ) -> Result<FetchedStamp, CandidateFailure> {
@@ -1423,7 +1501,6 @@ fn fetch_release_stamp(
     for (release_index, release) in releases.iter().enumerate() {
         let selected_release = release_tag(release).unwrap_or("unknown-tag").to_owned();
         let commit = eligible_release(release).unwrap_or_default().to_owned();
-        let assets = release.get("assets").and_then(Value::as_array);
         let Some(stamp_asset) = stamp_asset(release) else {
             last_failure = CandidateFailure {
                 verdict: "UNAVAILABLE".into(),
@@ -1484,21 +1561,16 @@ fn fetch_release_stamp(
                 continue;
             }
         };
-        let key_asset_name = format!("keys/{}.txt", parsed.key_id);
-        let key_asset_url = assets.and_then(|assets| {
-            assets.iter().find(|asset| {
-                asset.get("name").and_then(Value::as_str) == Some(key_asset_name.as_str())
-            })
-        }).and_then(release_asset_url);
+        let keys = release_key_assets(release);
         let mirror_base = MirrorBase::Forgejo {
             authority: authority.to_owned(),
             repo_path: repo_path.to_owned(),
             commit,
         };
-        let key_attempts = match verify_parsed_stamp(
+        let verified = match verify_parsed_stamp(
             &parsed,
             configured_key_candidates,
-            key_asset_url.as_deref(),
+            keys.get(&parsed.key_id).map(String::as_str),
             &mirror_base,
         ) {
             Ok(attempts) => attempts,
@@ -1512,26 +1584,23 @@ fn fetch_release_stamp(
         };
         // The eligible listing is newest first. Fill missing profile assets
         // from older releases without replacing a newer locator.
-        let mut fire_asset_urls = std::collections::BTreeMap::new();
-        for asset in releases[release_index..].iter()
-            .filter_map(|release| release.get("assets").and_then(Value::as_array))
-            .flatten()
-        {
-            if let Some(name) = asset.get("name").and_then(Value::as_str)
-                .filter(|name| name.starts_with("fire-") && name.ends_with(".mgla"))
+        let mut fire_assets = BTreeMap::new();
+        if let Some((profile, _)) = seal_fallback.as_ref() {
+            let name = format!("fire-{profile}.mgla");
+            if let Some(asset) = releases[release_index..].iter()
+                .find_map(|release| release_fire_asset(release, &name, authority, repo_path))
             {
-                if let Some(url) = release_asset_url(asset) {
-                    fire_asset_urls.entry(name.to_owned()).or_insert(url);
-                }
+                fire_assets.insert(name, asset);
             }
         }
         return Ok(FetchedStamp {
             parsed,
             stamp_source: stamp_url,
             selected_release,
-            key_attempts,
-            key_candidates: configured_key_candidates.to_vec(),
-            fire_asset_urls,
+            key_attempts: verified.attempts,
+            stamp_rotation: verified.rotation,
+            key_candidates: configured_key_candidates.clone(),
+            fire_assets,
             mirror_base,
         });
     }
@@ -1539,121 +1608,102 @@ fn fetch_release_stamp(
     // Its mirror key, if needed, comes from the commit that advertised the seal.
     if let Some((profile, fallback)) = seal_fallback {
         let name = format!("fire-{profile}.mgla");
-        *fallback = releases.iter().find_map(|release| {
-            let locator = release.get("assets")?.as_array()?.iter().find_map(|asset| {
-                if asset.get("name")?.as_str()? == name {
-                    release_asset_url(asset)
-                } else {
-                    None
-                }
-            })?;
-            Some(UnboundFireSeal {
-                locator,
-                mirror_base: MirrorBase::Forgejo {
-                    authority: authority.to_owned(),
-                    repo_path: repo_path.to_owned(),
-                    commit: eligible_release(release)?.to_owned(),
-                },
-                key_candidates: configured_key_candidates.to_vec(),
-            })
-        });
+        *fallback = releases.iter()
+            .find_map(|release| release_fire_asset(release, &name, authority, repo_path))
+            .map(|asset| UnboundFireSeal { asset, key_candidates: configured_key_candidates.clone() });
     }
     Err(last_failure)
 }
 
+fn release_key_assets(release: &Value) -> BTreeMap<String, String> {
+    release.get("assets").and_then(Value::as_array).into_iter().flatten().filter_map(|asset| {
+        let key_id = asset.get("name")?.as_str()?.strip_prefix("keys/")?.strip_suffix(".txt")?;
+        lower_hex(key_id, 16).then_some(())?;
+        Some((key_id.to_owned(), release_asset_url(asset)?))
+    }).collect()
+}
+
+fn release_fire_asset(release: &Value, name: &str, authority: &str, repo_path: &str) -> Option<FireAsset> {
+    let locator = release.get("assets")?.as_array()?.iter().find_map(|asset| {
+        (asset.get("name")?.as_str()? == name).then(|| release_asset_url(asset)).flatten()
+    })?;
+    Some(FireAsset {
+        locator,
+        mirror_base: MirrorBase::Forgejo {
+            authority: authority.to_owned(),
+            repo_path: repo_path.to_owned(),
+            commit: eligible_release(release)?.to_owned(),
+        },
+        key_assets: release_key_assets(release),
+    })
+}
+
+struct VerifiedKeys {
+    attempts: Vec<Value>,
+    rotation: Option<String>,
+}
+
+fn key_failure(verdict: &str, signal: &str) -> CandidateFailure {
+    CandidateFailure { verdict: verdict.into(), signal: signal.into(), selected_release: "stamp".into(), http_status: None }
+}
+
 fn verify_parsed_stamp(
     parsed: &ParsedStamp,
-    configured_key_candidates: &[String],
+    configured_key_candidates: &KeyCandidates,
     release_key_asset: Option<&str>,
     mirror_base: &MirrorBase,
-) -> Result<Vec<Value>, CandidateFailure> {
-    let mut key_inputs = Vec::<(String, &'static str)>::new();
-    let pinned_inline = configured_key_candidates.iter().any(|candidate| is_inline_key(candidate));
-    if !pinned_inline {
-        if let Some(asset_url) = release_key_asset {
-            key_inputs.push((asset_url.to_owned(), "release-key-asset"));
-        }
-    }
-    key_inputs.extend(configured_key_candidates.iter()
-        .filter(|candidate| !pinned_inline || is_inline_key(candidate))
-        .cloned()
-        .map(|candidate| (candidate, "declared-key-line")));
-    if !pinned_inline {
-        if let Some(mirror_url) = mirror_base_key_url(mirror_base, &parsed.key_id) {
-            key_inputs.push((mirror_url, "source-mirror-key"));
-        }
-    }
-    let mut seen = Vec::new();
-    key_inputs.retain(|(candidate, _)| {
-        if seen.iter().any(|previous| previous == candidate) {
-            false
-        } else {
-            seen.push(candidate.clone());
-            true
-        }
-    });
-    let mut key_attempts = Vec::new();
-    let mut last_invalid = None;
-    let mut last_unknown = None;
-    let mut last_unavailable = "wukong-staff-key-line-unavailable".to_string();
-    for (key_candidate, source_kind) in key_inputs.into_iter().take(MAX_KEY_CANDIDATES + 2) {
-        match read_key_candidate(&key_candidate) {
-            Ok(key_line) => match verify_collective_stamp(parsed, &key_line) {
-                Ok(_) => {
-                    key_attempts.push(json!({
-                        "source":source_kind,
-                        "disposition":"verified",
-                    }));
-                    return Ok(key_attempts);
-                }
-                Err((verdict, signal)) if verdict == "INVALID" => {
-                    key_attempts.push(json!({
-                        "source":source_kind,
-                        "disposition":"invalid",
-                        "signal":signal,
-                    }));
-                    last_invalid = Some(signal);
-                }
-                Err((_, signal)) => {
-                    key_attempts.push(json!({
-                        "source":source_kind,
-                        "disposition":"unknown",
-                        "signal":signal,
-                    }));
-                    last_unknown = Some(signal);
-                }
-            },
-            Err(KeyReadFailure::Unavailable(signal)) => {
-                key_attempts.push(json!({
-                    "source":source_kind,
-                    "disposition":"unavailable",
-                    "signal":signal,
-                }));
-                last_unavailable = signal;
+) -> Result<VerifiedKeys, CandidateFailure> {
+    let pinned = configured_key_candidates.pinned;
+    let pins = inline_pins(&configured_key_candidates.lines);
+    let mut attempts = Vec::new();
+    if pinned {
+        // A directly pinned signer is authoritative; a bad signature may not be retried under a successor.
+        if let Some(keys) = pins.get(&parsed.key_id) {
+            if !keys.iter().any(|key| signature_valid(parsed, key)) {
+                return Err(key_failure("INVALID", "wukong-staff-signature-invalid"));
             }
-            Err(KeyReadFailure::Unknown(signal)) => {
-                key_attempts.push(json!({
-                    "source":source_kind,
-                    "disposition":"unknown",
-                    "signal":signal,
-                }));
-                last_unknown = Some(signal);
+            attempts.push(json!({"source":"declared-key-line", "disposition":"verified"}));
+            return Ok(VerifiedKeys { attempts, rotation: None });
+        }
+        if pins.is_empty() {
+            return Err(key_failure("UNKNOWN", "wukong-staff-key-line-foreign"));
+        }
+        attempts.push(json!({"source":"declared-key-line", "disposition":"unknown", "signal":"wukong-staff-key-id-unavailable"}));
+    }
+    let mirror = mirror_base_key_url(mirror_base, &parsed.key_id);
+    let inputs = release_key_asset.into_iter().map(|url| (url, "release-key-asset"))
+        .chain(configured_key_candidates.lines.iter().filter(|key| !pinned || !is_inline_key(key))
+            .map(|key| (key.as_str(), "declared-key-line")))
+        .chain(mirror.as_deref().map(|url| (url, "source-mirror-key")));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut best = key_failure("UNAVAILABLE", "wukong-staff-key-line-unavailable");
+    for (candidate, kind) in inputs.filter(|(candidate, _)| seen.insert(*candidate)).take(MAX_KEY_CANDIDATES + 2) {
+        let result = match read_key_candidate(candidate) {
+            Ok(line) if pinned && !line.starts_with("MGLA-KEY-ROTATE1|") => {
+                Err(key_failure("UNKNOWN", "wukong-staff-key-rotation-required"))
+            }
+            Ok(line) if pinned => verify_rotation(&line, &pins).and_then(|(id, key)| {
+                verify_signer(parsed, &id, &key)?;
+                Ok(Some(line))
+            }),
+            Ok(line) => verify_key_line(parsed, &line).map(|()| None),
+            Err(KeyReadFailure::Unavailable(signal)) => Err(key_failure("UNAVAILABLE", &signal)),
+            Err(KeyReadFailure::Unknown(signal)) => Err(key_failure("UNKNOWN", &signal)),
+        };
+        match result {
+            Ok(rotation) => {
+                attempts.push(json!({"source":kind, "disposition":"verified"}));
+                return Ok(VerifiedKeys { attempts, rotation });
+            }
+            Err(failure) => {
+                attempts.push(json!({"source":kind, "disposition":failure.verdict.to_ascii_lowercase(), "signal":failure.signal}));
+                if failure_rank(&failure.verdict) >= failure_rank(&best.verdict) {
+                    best = failure;
+                }
             }
         }
     }
-    let (verdict, signal) = if let Some(signal) = last_invalid {
-        ("INVALID", signal)
-    } else if let Some(signal) = last_unknown {
-        ("UNKNOWN", signal)
-    } else {
-        ("UNAVAILABLE", last_unavailable)
-    };
-    Err(CandidateFailure {
-        verdict: verdict.into(),
-        signal,
-        selected_release: "stamp".into(),
-        http_status: None,
-    })
+    Err(best)
 }
 
 fn mirror_base_key_url(mirror_base: &MirrorBase, key_id: &str) -> Option<String> {
@@ -1808,6 +1858,7 @@ fn parse_collective_stamp(bytes: &[u8]) -> Result<ParsedStamp, (String, String)>
 }
 
 struct ParsedStamp {
+    line: String,
     body: String,
     signature: Signature,
     key_id: String,
@@ -1887,6 +1938,7 @@ fn parse_mgla(bytes: &[u8]) -> Result<(ParsedStamp, &str), (String, String)> {
     }
     Ok((
         ParsedStamp {
+            line: line.to_owned(),
             body: body.to_owned(),
             signature,
             key_id: key_id.to_owned(),
@@ -1901,21 +1953,64 @@ fn parse_mgla(bytes: &[u8]) -> Result<(ParsedStamp, &str), (String, String)> {
     ))
 }
 
-fn verify_collective_stamp(
-    stamp: &ParsedStamp,
-    key_line: &str,
-) -> Result<(String, std::collections::BTreeMap<String, String>, String), (String, String)> {
-    let (key_id, public_key) = parse_key_line(key_line)
-        .map_err(|_| ("UNKNOWN".into(), "wukong-staff-key-line-foreign".into()))?;
-    if stamp.key_id != key_id {
-        return Err(("UNKNOWN".into(), "wukong-staff-key-id-unavailable".into()));
+type InlinePins = BTreeMap<String, Vec<VerifyingKey>>;
+
+fn inline_pins(candidates: &[String]) -> InlinePins {
+    let mut pins = InlinePins::new();
+    for (id, bytes) in candidates.iter().filter(|line| is_inline_key(line)).filter_map(|line| parse_key_line(line).ok()) {
+        if let Ok(key) = VerifyingKey::from_bytes(&bytes) {
+            pins.entry(id).or_default().push(key);
+        }
     }
-    let verifier = VerifyingKey::from_bytes(&public_key)
-        .map_err(|_| ("UNKNOWN".into(), "wukong-staff-key-line-foreign".into()))?;
-    verifier
-        .verify_strict(stamp.body.as_bytes(), &stamp.signature)
-        .map_err(|_| ("INVALID".into(), "wukong-staff-signature-invalid".into()))?;
-    Ok((stamp.stamp_sha.clone(), stamp.terms.clone(), key_id))
+    pins
+}
+
+fn signature_valid(stamp: &ParsedStamp, key: &VerifyingKey) -> bool {
+    key.verify_strict(stamp.body.as_bytes(), &stamp.signature).is_ok()
+}
+
+fn verify_signer(stamp: &ParsedStamp, id: &str, key: &VerifyingKey) -> Result<(), CandidateFailure> {
+    if stamp.key_id != id {
+        return Err(key_failure("UNKNOWN", "wukong-staff-key-id-unavailable"));
+    }
+    if !signature_valid(stamp, key) {
+        return Err(key_failure("INVALID", "wukong-staff-signature-invalid"));
+    }
+    Ok(())
+}
+
+fn verify_key_line(stamp: &ParsedStamp, line: &str) -> Result<(), CandidateFailure> {
+    let foreign = || key_failure("UNKNOWN", "wukong-staff-key-line-foreign");
+    let (id, bytes) = parse_key_line(line).map_err(|_| foreign())?;
+    let key = VerifyingKey::from_bytes(&bytes).map_err(|_| foreign())?;
+    verify_signer(stamp, &id, &key)
+}
+
+fn verify_rotation(line: &str, pins: &InlinePins) -> Result<(String, VerifyingKey), CandidateFailure> {
+    let invalid = || key_failure("INVALID", "wukong-staff-key-rotation-invalid");
+    let (body, encoded_signature) = line.rsplit_once('|').ok_or_else(invalid)?;
+    let fields: Vec<_> = body.split('|').collect();
+    let ["MGLA-KEY-ROTATE1", from, to, public, issued, key] = fields.as_slice() else { return Err(invalid()); };
+    let from = from.strip_prefix("from=").ok_or_else(invalid)?;
+    let to = to.strip_prefix("to=").ok_or_else(invalid)?;
+    let public = public.strip_prefix("ed25519=").ok_or_else(invalid)?;
+    let issued = issued.strip_prefix("issued=").ok_or_else(invalid)?;
+    if key.strip_prefix("key=") != Some(from) || !lower_hex(from, 16) || !lower_hex(to, 16)
+        || super::rfc3339::order_key(issued).is_none()
+    {
+        return Err(invalid());
+    }
+    let bytes: [u8; 32] = decode_base64url(public).ok_or_else(invalid)?.try_into().map_err(|_| invalid())?;
+    if &format!("{:x}", Sha256::digest(bytes))[..16] != to {
+        return Err(invalid());
+    }
+    let successor = VerifyingKey::from_bytes(&bytes).map_err(|_| invalid())?;
+    let signature = Signature::from_slice(&decode_base64url(encoded_signature).ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    if !pins.get(from).is_some_and(|anchors| anchors.iter().any(|anchor| anchor.verify_strict(body.as_bytes(), &signature).is_ok())) {
+        return Err(invalid());
+    }
+    Ok((to.to_owned(), successor))
 }
 
 enum KeyReadFailure {
