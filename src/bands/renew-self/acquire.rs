@@ -540,7 +540,10 @@ pub(crate) fn run_engine_preflight(
     let mut release_candidate_receipts = Vec::new();
     let mut artifact_failure = None;
 
-    match resolution.source_policy.as_str() {
+    let ring_pin = crate::atoms::ask::collective_stamp::active_pinned_stamp()
+        .and_then(|stamp| stamp.pinned_target(&component));
+    let acquisition_policy = if ring_pin.is_some() { "artifact" } else { resolution.source_policy.as_str() };
+    match acquisition_policy {
         "artifact" => {
             lane = Some("artifact".into());
             let source_plan = crate::bands::source_authority::bridge_acquisition_plan(
@@ -658,7 +661,7 @@ pub(crate) fn run_engine_preflight(
                 "harmonia-x86_64",
                 "harmonia-x86_64.sha256",
                 None,
-                None,
+                ring_pin,
                 ReleaseCandidateReceiptMode::Engine,
                 None,
                 observation.as_ref(),
@@ -948,5 +951,8 @@ pub(crate) fn run_engine_preflight(
         |plan, authorization, invocation| crate::tools::files::internal_replace_process(plan, authorization, invocation),
     )?;
     update_engine_release_candidate_receipts(&preflight_dir, &release_candidate_receipts)?;
+    if execution.first_missing_signal.as_deref() == Some(PINNED_STAMP_ENGINE_UNSUPPORTED) {
+        return Err(PINNED_STAMP_ENGINE_UNSUPPORTED.into());
+    }
     Ok(execution)
 }

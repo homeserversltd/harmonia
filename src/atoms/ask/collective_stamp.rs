@@ -88,6 +88,7 @@ pub(crate) struct StampObservation {
     list_unreadable: Option<&'static str>,
     pub(crate) attempts: Vec<Value>,
     pub(crate) fire_seal: Option<FireSealObservation>,
+    pinned_stamp: bool,
 }
 
 impl StampObservation {
@@ -114,6 +115,9 @@ impl StampObservation {
     }
 
     pub(crate) fn stamp_target(&self, member: &str) -> Option<&str> {
+        if self.pinned_stamp {
+            return self.pinned_target(member);
+        }
         if member == "hermes-agent"
             || self.member_mode(member) != "safe"
             || self.verdict.as_deref() != Some("VALID")
@@ -127,11 +131,23 @@ impl StampObservation {
         self.terms.get(member).map(String::as_str)
     }
 
-    pub(crate) fn target(&self, member: &str) -> Option<&str> {
-        if self.fire_seal.is_some() {
-            self.seal_target(member)
+    pub(crate) fn is_pinned_stamp(&self) -> bool {
+        self.pinned_stamp
+    }
+
+    pub(crate) fn pinned_target(&self, member: &str) -> Option<&str> {
+        if self.pinned_stamp && self.declared_members.iter().any(|declared| declared == member) {
+            self.terms.get(member).map(String::as_str)
         } else {
+            None
+        }
+    }
+
+    pub(crate) fn target(&self, member: &str) -> Option<&str> {
+        if self.pinned_stamp || self.fire_seal.is_none() {
             self.stamp_target(member)
+        } else {
+            self.seal_target(member)
         }
     }
 
@@ -245,6 +261,53 @@ struct KeyCandidates {
 }
 
 static OBSERVATION: OnceLock<CachedSourceObservation> = OnceLock::new();
+static PINNED_STAMP: OnceLock<StampObservation> = OnceLock::new();
+
+pub(crate) fn active_pinned_stamp() -> Option<&'static StampObservation> {
+    PINNED_STAMP.get()
+}
+
+/// Admit a press-supplied line before any update observation. Only the inline
+/// keys from the local staff declaration can authorize it; no locator is read.
+pub(crate) fn set_pinned_stamp_line(line: &str) -> Result<(), String> {
+    if line.len() > MAX_STAMP_BYTES || line.contains(['\r', '\n']) {
+        return Err("pinned-stamp-invalid".into());
+    }
+    let parsed = parse_collective_stamp(line.as_bytes()).map_err(|_| "pinned-stamp-invalid")?;
+    let path = crate::atoms::ask::device_config::appliance_config_path();
+    let config = crate::atoms::ask::device_config::read_device_config_at(&path)
+        .ok().flatten().ok_or("pinned-stamp-config-unreadable")?;
+    let source = config.pointer("/sources/wukong-staff")
+        .ok_or("pinned-stamp-signature-invalid")?;
+    if !key_values(source).flat_map(inline_candidate_strings)
+        .take(MAX_KEY_CANDIDATES).any(|key| verify_key_line(&parsed, &key).is_ok())
+    {
+        return Err("pinned-stamp-signature-invalid".into());
+    }
+    let declared_members = syzygy_members(&config)
+        .filter(|members| !members.is_empty())
+        .and_then(|members| members.iter().map(|member| {
+            member.as_str().filter(|member| safe_repo_segment(member)).map(str::to_owned)
+        }).collect::<Option<Vec<_>>>())
+        .ok_or("pinned-stamp-members-invalid")?;
+    let safe_modules = match config.pointer("/harmonia/safe_modules") {
+        Some(Value::Array(modules)) => modules.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        Some(_) => return Err("safe-modules-not-a-list".into()),
+        None => Vec::new(),
+    };
+    PINNED_STAMP.set(StampObservation {
+        declared: true,
+        verdict: Some("VALID".into()),
+        signal: "none".into(),
+        stamp_sha: Some(parsed.stamp_sha),
+        key_id: Some(parsed.key_id),
+        terms: parsed.terms,
+        declared_members,
+        safe_modules,
+        pinned_stamp: true,
+        ..StampObservation::default()
+    }).map_err(|_| "pinned-stamp-already-set".into())
+}
 
 fn source_observation() -> &'static CachedSourceObservation {
     OBSERVATION.get_or_init(|| {
@@ -282,6 +345,9 @@ pub(crate) fn current() -> StampObservation {
 
 /// Resolve the sold profile's fire seal independently of collective stamp selection.
 pub(crate) fn current_with_fire_seal() -> StampObservation {
+    if let Some(pinned) = PINNED_STAMP.get() {
+        return pinned.clone();
+    }
     let cached = source_observation();
     let mut observation = cached.stamp.clone();
     if let Some(profile) = cached.own_profile.as_deref() {
@@ -659,13 +725,15 @@ fn is_known_member(member: &str) -> bool {
     MEMBERS.contains(&member) || HISTORICAL_MEMBERS_10.contains(&member)
 }
 
-fn declared_members(config: &Value) -> Vec<String> {
-    let Some(members) = config
-        .get("syzygy")
+fn syzygy_members(config: &Value) -> Option<&Vec<Value>> {
+    config.get("syzygy")
         .filter(|value| value.get("schema").and_then(Value::as_str) == Some("appliance.syzygy.v1"))
         .and_then(|value| value.get("members"))
         .and_then(Value::as_array)
-    else {
+}
+
+fn declared_members(config: &Value) -> Vec<String> {
+    let Some(members) = syzygy_members(config) else {
         return Vec::new();
     };
     members

@@ -86,6 +86,7 @@ pub(super) fn cli_parts(route: &str, args: &[String]) -> Result<(Value, Value), 
             continue;
         }
         let (key, value_field, boolean) = match (route, arg) {
+            ("update", "--pin-stamp") => ("pin_stamp", false, false),
             ("update" | "update-module" | "capsule/install" | "renew-self", "--apply") => ("apply", false, true),
             ("update" | "update-module" | "plan-run" | "renew-self" | "molt", "--receipt-dir") => ("receipt_dir", false, false),
             ("validate-ladder" | "plan-run", "--require-categories") => ("require_categories", false, true),

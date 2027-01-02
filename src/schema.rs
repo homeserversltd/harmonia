@@ -78,7 +78,10 @@ pub fn cli_options(route: &str, face: &str) -> Vec<String> {
     if let Some(seat) = command(route) {
         if let Some(flags) = seat.pointer("/flags/fields").and_then(Value::as_object) {
             for (name, field) in flags {
-                if cli_option_visible(field, face) { options.insert(name.clone()); }
+                if cli_option_visible(field, face) {
+                    let option = field.pointer("/argv/0").and_then(Value::as_str).unwrap_or(name);
+                    options.insert(option.to_owned());
+                }
             }
         }
         if let Some(targets) = seat.pointer("/target/fields").and_then(Value::as_object) {

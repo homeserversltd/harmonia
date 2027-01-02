@@ -868,7 +868,8 @@ fn resolve_appliance_config_source(
         result.mode = Some(mode);
         return result;
     }
-    let requested_ref = if source_policy == "developer" && mode != "safe" {
+    let ring_pinned = observation.is_pinned_stamp() && stamped_ref.is_some();
+    let requested_ref = if source_policy == "developer" && mode != "safe" && !ring_pinned {
         "main".to_owned()
     } else {
         stamped_ref.clone().unwrap_or_else(|| configured_ref.to_owned())
@@ -923,7 +924,9 @@ fn resolve_appliance_config_source(
         None,
         Some(resolution),
     );
-    if result.source_policy == "developer" && mode != "safe" {
+    if ring_pinned {
+        result.followed = Some("stamp");
+    } else if result.source_policy == "developer" && mode != "safe" {
         result.followed = Some("newest");
         result.blessed_ref = valid_commit(stamped_ref.as_deref())
             .or_else(|| valid_commit(Some(configured_ref)));

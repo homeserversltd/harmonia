@@ -28,6 +28,13 @@
       "--debug"
     ],
     "fields": {
+      "pin_stamp": {
+        "type": ["string", "null"],
+        "default": null,
+        "argv": ["--pin-stamp"],
+        "value": "<MGLA1_LINE>",
+        "meaning": "Verify a signed collective stamp locally and use its exact member commits for this update."
+      },
       "--apply": {
         "type": "boolean",
         "default": false,

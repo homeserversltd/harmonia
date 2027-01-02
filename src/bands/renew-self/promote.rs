@@ -468,6 +468,20 @@ pub(super) fn post_stage_preflight(
                 }
             },
         };
+        let staged_digest = staged_digest.filter(|digest| {
+            if crate::atoms::ask::collective_stamp::active_pinned_stamp().is_none() {
+                return true;
+            }
+            operation_count += 1;
+            if staged_engine_accepts_ring_pin(staged)
+                && sha256_file(staged).as_ref() == Ok(digest)
+            {
+                true
+            } else {
+                first_missing_signal = PINNED_STAMP_ENGINE_UNSUPPORTED.into();
+                false
+            }
+        });
         if let Some(staged_digest) = staged_digest {
             let proof =
                 crate::check_health::proof_battery(&crate::check_health::ProofBatteryRequest {

@@ -9,6 +9,21 @@ const HANDOFF_V1: &str = "harmonia.engine.self_update_reexec_handoff.v1";
 const PRIOR_BINARY: &str = "prior-binary";
 pub(super) const PRESS_CONTINUATION_ENV: &str = "HARMONIA_SELF_UPDATE_PRESS_CONTINUATION";
 const PRESS_CONTINUATION_FILE: &str = "self-update-press.json";
+pub(super) const PINNED_STAMP_ENGINE_UNSUPPORTED: &str = "pinned-stamp-engine-unsupported";
+
+/// Probe the staged, authenticated successor before installing it. Running the
+/// option's help does not receive the stamp, acquire the press lock, or apply.
+pub(super) fn staged_engine_accepts_ring_pin(staged: &Path) -> bool {
+    let Some(program) = staged.to_str() else { return false; };
+    let help = crate::atoms::ask::read_only_command_with_timeout_and_limit(
+        program, &["update".into(), "--help".into()], std::time::Duration::from_secs(5), 8192,
+    );
+    help.ok && help.stdout.lines().any(|line| {
+        line.strip_prefix("Options: ").is_some_and(|options| {
+            options.split_ascii_whitespace().any(|option| option == "--pin-stamp")
+        })
+    })
+}
 
 fn press_continuation_active() -> bool {
     self_update_reexec_guard_active() && env::var(PRESS_CONTINUATION_ENV).as_deref() == Ok("1")

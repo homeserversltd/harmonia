@@ -80,7 +80,8 @@ fn execute_for_release_staging_inner(
         return Err(cause.into());
     }
     let safe_pinned = stamp.as_ref().is_some_and(|stamp| stamp.member_mode(component) == "safe");
-    let artifact_acquisition = source_policy == "artifact" || safe_pinned;
+    let ring_pin = stamp.as_ref().and_then(|stamp| stamp.pinned_target(component));
+    let artifact_acquisition = source_policy == "artifact" || safe_pinned || ring_pin.is_some();
     let stamped_release_sha = stamp.as_ref().and_then(|stamp| stamp.target(component));
     if let Some(stamp) = stamp.as_ref().filter(|_| safe_pinned && stamped_release_sha.is_none()) {
         return Err(crate::bands::source_authority::safe_member_pin_blocker(stamp, component));
@@ -230,7 +231,7 @@ fn execute_for_release_staging_inner(
             module_artifact_exhaustion: None,
         });
     }
-    if source_policy == "developer" && !safe_pinned {
+    if source_policy == "developer" && !safe_pinned && ring_pin.is_none() {
         let source_reference = args
             .get("source_reference")
             .and_then(Value::as_str)
@@ -318,7 +319,7 @@ fn execute_for_release_staging_inner(
             .resolution
             .as_ref()
             .ok_or("fetch-artifact-source-resolution-missing")?;
-        if resolution.source_policy != "artifact" && !safe_pinned {
+        if resolution.source_policy != "artifact" && !safe_pinned && ring_pin.is_none() {
             return Err(format!(
                 "fetch-artifact-source-policy-mismatch component={component} configured={}",
                 resolution.source_policy

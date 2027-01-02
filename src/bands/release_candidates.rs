@@ -973,7 +973,9 @@ pub(super) fn probe_engine_release_candidates(
                                 };
                                 let source_sha = download.manifest.source_sha.clone();
                                 let digest = download.manifest.sha256.clone();
-                                if valid_sha {
+                                let ring_match = stamp.pinned_target(component)
+                                    .is_none_or(|pin| pin == source_sha);
+                                if valid_sha && ring_match {
                                     selected_download = Some(download);
                                     (
                                         "completed",
@@ -983,7 +985,9 @@ pub(super) fn probe_engine_release_candidates(
                                         Some(digest),
                                     )
                                 } else {
-                                    let signal = if matches!(mode, ReleaseCandidateReceiptMode::Engine) {
+                                    let signal = if !ring_match {
+                                        "pinned-stamp-release-sha-mismatch"
+                                    } else if matches!(mode, ReleaseCandidateReceiptMode::Engine) {
                                         "engine-artifact-source-sha-invalid"
                                     } else {
                                         "module-release-source-sha-invalid"

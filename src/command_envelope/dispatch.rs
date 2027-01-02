@@ -198,6 +198,11 @@ fn update_envelope(envelope: &Value, command: &str) -> Result<(Value, Result<(),
     } else {
         PathBuf::from("/var/lib/harmonia/receipts/update-latest")
     };
+    if command == "update" {
+        if let Some(line) = envelope.pointer("/flags/pin_stamp").and_then(Value::as_str) {
+            crate::atoms::ask::collective_stamp::set_pinned_stamp_line(line)?;
+        }
+    }
     let face = if command == "update" && profile.is_some() { "run-profile" } else { command };
     let invocation = crate::invocation_face::mint_for(face, apply);
     let run_id = invocation.context().map(|context| context.run_id.clone())
