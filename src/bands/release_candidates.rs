@@ -85,13 +85,6 @@ impl EngineReleaseProvider {
             Self::GitHub => "github",
         }
     }
-
-    fn release_target(self, locator: &str) -> String {
-        match self {
-            Self::Forgejo => format!("{locator}@newest-sha-release"),
-            Self::GitHub => format!("{locator}@releases/tags/latest"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,22 +270,18 @@ struct MemberReleaseCandidateAttempt {
 fn member_release_candidate_target(
     source: &EngineReleaseSource,
     pinned_release_sha: Option<&str>,
-) -> String {
+) -> Result<String, String> {
     let root = source.api_root.trim_end_matches('/');
-    if let Some(sha) = pinned_release_sha {
-        let tag = match source.provider {
-            EngineReleaseProvider::GitHub => crate::atoms::ask::fetch_artifact::pinned_github_release_tag(),
-            EngineReleaseProvider::Forgejo => format!("sha-{sha}"),
-        };
-        return format!("{root}/repos/{}/releases/tags/{tag}", source.repository);
-    }
-    match source.provider {
-        EngineReleaseProvider::GitHub => {
-            format!("{root}/repos/{}/releases/tags/latest", source.repository)
+    let repository = &source.repository;
+    match (source.provider, pinned_release_sha) {
+        (EngineReleaseProvider::GitHub, _) => {
+            let tag = crate::atoms::ask::fetch_artifact::estate_github_release_tag()?;
+            Ok(format!("{root}/repos/{repository}/releases/tags/{tag}"))
         }
-        EngineReleaseProvider::Forgejo => {
-            format!("{root}/repos/{}/releases", source.repository)
+        (EngineReleaseProvider::Forgejo, Some(sha)) => {
+            Ok(format!("{root}/repos/{repository}/releases/tags/sha-{sha}"))
         }
+        (EngineReleaseProvider::Forgejo, None) => Ok(format!("{root}/repos/{repository}/releases")),
     }
 }
 
@@ -349,7 +338,7 @@ fn attempt_member_release_candidate(
     };
 
     let provider = source.provider.name();
-    let target_url = member_release_candidate_target(source, pinned_release_sha);
+    let target_url = attempted_target.clone().unwrap_or_else(|| candidate_locator.to_owned());
     let credential = if source.provider == EngineReleaseProvider::Forgejo {
         match crate::atoms::ask::fetch_artifact::credential_state_for_url(&source.api_root) {
             Ok(state) => state,
@@ -426,16 +415,13 @@ fn attempt_member_release_candidate(
             };
         }
     };
-    let pinned_tag = pinned_release_sha.map(|pinned| match source.provider {
-        EngineReleaseProvider::Forgejo => format!("sha-{pinned}"),
-        EngineReleaseProvider::GitHub => crate::atoms::ask::fetch_artifact::pinned_github_release_tag(),
-    });
-    let pinned_tag_matches = |tag: &str| {
-        pinned_tag.as_deref() == Some(tag)
-            || (source.provider == EngineReleaseProvider::GitHub && tag == "latest")
-    };
-    if pinned_tag.is_some() {
-        candidates.retain(|candidate| pinned_tag_matches(&candidate.tag_name));
+    // The GitHub flag reader has already required the exact SKU tag. Keep
+    // the independent SHA-tag binding for pinned Forgejo flag candidates.
+    let pinned_forgejo_tag = pinned_release_sha
+        .filter(|_| source.provider == EngineReleaseProvider::Forgejo)
+        .map(|pinned| format!("sha-{pinned}"));
+    if let Some(tag) = &pinned_forgejo_tag {
+        candidates.retain(|candidate| &candidate.tag_name == tag);
     }
     if candidates.is_empty() {
         let blocker = format!("release-flag-no-published-candidates provider={provider} url={target_url}");
@@ -482,7 +468,7 @@ fn attempt_member_release_candidate(
         };
         let target_sha = pinned_release_sha.unwrap_or(release.target_commitish.as_str());
         let tag_binding_valid = if let Some(pinned) = pinned_release_sha {
-            pinned_tag_matches(&release.tag_name)
+            pinned_forgejo_tag.as_ref().is_none_or(|tag| tag == &release.tag_name)
                 && release.target_commitish == pinned
                 && flag.get("source_sha").and_then(Value::as_str) == Some(pinned)
                 && validate_source_sha(pinned)
@@ -542,19 +528,11 @@ fn attempt_member_release_candidate(
             .and_then(Value::as_str)
             .map(str::to_owned);
         if let Some(asset) = asset {
-            let release_tag = if source.provider == EngineReleaseProvider::GitHub
-                && pinned_release_sha.is_none()
-            {
-                "latest"
-            } else {
-                &release.tag_name
-            };
             let fetched = download_member_release_binary(
                 provider,
                 component,
                 &source.repository,
                 &source.api_root,
-                release_tag,
                 &release.tag_name,
                 &flag,
                 asset,
@@ -829,7 +807,16 @@ pub(super) fn probe_engine_release_candidates(
         let mut target = Some(format!("{}@release-source", candidate.locator));
         let mut release_refusals = Vec::new();
         let (attempt_state, disposition, blocker, source_sha, digest) =
-            match engine_release_source_for_candidate(candidate) {
+            match engine_release_source_for_candidate(candidate).and_then(|source| {
+                let target = if !member_flag_mode && source.provider == EngineReleaseProvider::Forgejo
+                    && effective_pinned_sha.is_none()
+                {
+                    format!("{}@newest-sha-release", candidate.locator)
+                } else {
+                    member_release_candidate_target(&source, effective_pinned_sha)?
+                };
+                Ok((source, target))
+            }) {
                 Err(error) => {
                     let (attempt_state, disposition) = match mode {
                         ReleaseCandidateReceiptMode::Engine
@@ -873,13 +860,10 @@ pub(super) fn probe_engine_release_candidates(
                     }
                     (attempt_state, disposition, Some(error), None, None)
                 }
-                Ok(source) => {
+                Ok((source, release_target)) => {
                     provider_name = Some(source.provider.name());
+                    target = Some(release_target);
                     if member_flag_mode {
-                        target = Some(member_release_candidate_target(
-                            &source,
-                            effective_pinned_sha,
-                        ));
                         match member_flag_seat {
                             Some(seat) => {
                                 let attempt = attempt_member_release_candidate(
@@ -931,11 +915,6 @@ pub(super) fn probe_engine_release_candidates(
                             }
                         }
                     } else {
-                        target = Some(if let Some(pinned_release_sha) = effective_pinned_sha {
-                            member_release_candidate_target(&source, Some(pinned_release_sha))
-                        } else {
-                            source.provider.release_target(&candidate.locator)
-                        });
                         let fetched = match mode {
                             ReleaseCandidateReceiptMode::Engine => download_engine_release_for_preflight(
                                 component,
@@ -1257,6 +1236,7 @@ fn download_engine_release_for_preflight(
                 &source.repository,
                 &source.api_root,
                 observation,
+                attempted_target,
             )
         }
     }

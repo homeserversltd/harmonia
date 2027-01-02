@@ -112,7 +112,6 @@ fn candidate_flags(
     repo: &str,
     component: &str,
     seat: &crate::atoms::ask::mint_seats::Seat,
-    sold_pin_profile: Option<&str>,
 ) -> Result<Vec<Flag>, String> {
     let mut flags = Vec::new();
     match provider {
@@ -129,17 +128,13 @@ fn candidate_flags(
             if !complete { return Err("update-check-release-list-incomplete".into()); }
         }
         ReleaseProvider::GitHub => {
-            let url = format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/latest");
-            let sku_release = if let Some(profile) = sold_pin_profile {
-                get_optional(&format!("{url}-{profile}"), 4 * 1024 * 1024, provider)?
-            } else {
-                None
-            };
-            let bytes = match sku_release {
-                Some(bytes) => bytes,
-                None => get(&url, 4 * 1024 * 1024, provider)?,
-            };
+            let tag = crate::atoms::ask::fetch_artifact::estate_github_release_tag()?;
+            let url = format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}");
+            let bytes = get(&url, 4 * 1024 * 1024, provider)?;
             let release: Value = serde_json::from_slice(&bytes).map_err(|_| "update-check-release-list-invalid")?;
+            if release.get("tag_name").and_then(Value::as_str) != Some(tag.as_str()) {
+                return Err("update-check-release-tag-mismatch".into());
+            }
             collect_release_flags(&release, provider, component, seat, &mut flags)?;
         }
     }
@@ -200,12 +195,11 @@ pub(crate) fn binary(step: &ValidatedStep, surface: &str, releases_newer: &mut V
     };
     let seat = crate::atoms::ask::mint_seats::Seat::load(crate::atoms::ask::mint_seats::RELEASE_FLAG)
         .map_err(|_| "update-check-release-schema-unavailable")?;
-    let sold_pin_profile = pinned_sha.and_then(|_| crate::device_profile::own_sold_profile());
     let mut last_error = "update-check-source-unavailable".to_owned();
     let mut selected = None;
     for candidate in &source_resolution.candidates {
         let Some((provider, owner, repo)) = repository(&candidate.kind, &candidate.locator) else { continue; };
-        let flags = match candidate_flags(provider, owner, repo, component, &seat, sold_pin_profile.as_deref()) {
+        let flags = match candidate_flags(provider, owner, repo, component, &seat) {
             Ok(flags) => flags,
             Err(error) => { last_error = error; continue; }
         };

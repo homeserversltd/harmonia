@@ -725,7 +725,7 @@ pub(crate) fn read_pinned_member_release_flag(
         attempted_target.clone_from(&lookup_url);
     }
     result.map_err(|error| {
-        if error.contains(" url=") {
+        if (provider == "github" && lookup_url.is_none()) || error.contains(" url=") {
             error
         } else {
             format!(
@@ -733,7 +733,7 @@ pub(crate) fn read_pinned_member_release_flag(
                 release_flag_refusal(provider, &error),
                 lookup_url.unwrap_or_else(|| release_metadata_url_for_request(
                     &release_api(&request), &request.owner, &request.repo,
-                    &if provider == "github" { pinned_github_release_tag() } else { format!("sha-{pinned_source_sha}") },
+                    &format!("sha-{pinned_source_sha}"),
                 ))
             )
         }
@@ -741,7 +741,7 @@ pub(crate) fn read_pinned_member_release_flag(
 }
 
 /// Read only release.flag assets for one configured repository candidate.
-/// GitHub uses its exact anonymous `/releases/tags/latest` resource; Forgejo is
+/// GitHub uses the body's exact SKU tag anonymously; Forgejo is
 /// bounded to its SHA-tagged releases and retains the complete raw flag.
 pub(crate) fn read_member_release_flags(
     provider: &str,
@@ -780,17 +780,18 @@ pub(crate) fn read_member_release_flags(
         credential_scope_found,
         cache_dir: stage.0.clone(),
     };
+    let github_tag = (provider == "github").then(estate_github_release_tag).transpose()?;
     let result: Result<Vec<ReleaseFlagCandidate>, String> = (|| {
-        if provider == "github" {
-            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, "latest", true, true)? else {
+        if let Some(tag) = github_tag.as_deref() {
+            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, tag, true, true)? else {
                 let metadata_url = release_metadata_url_for_request(
                     &release_api(&request),
                     &request.owner,
                     &request.repo,
-                    "latest",
+                    tag,
                 );
                 return Ok(vec![ReleaseFlagCandidate {
-                    tag_name: "latest".into(),
+                    tag_name: tag.into(),
                     target_commitish: String::new(),
                     metadata_url,
                     flag: Err(format!(
@@ -798,18 +799,17 @@ pub(crate) fn read_member_release_flags(
                     )),
                 }]);
             };
-            if metadata.tag_name.as_deref() != Some("latest") {
-                return Err(format!("release-flag-selected-release-changed provider={provider} tag=latest"));
+            if metadata.tag_name.as_deref() != Some(tag) {
+                return Err(format!("release-flag-selected-release-changed provider={provider} tag={tag}"));
             }
-            let tag = "latest".to_owned();
             let metadata_url = metadata.url.clone();
             let flag = match optional_release_asset_url(&metadata, "release.flag") {
                 Some(url) => download_release_identity(&request, &url, "release.flag", true)
-                    .and_then(|bytes| decode_release_flag(bytes, provider, &tag)),
+                    .and_then(|bytes| decode_release_flag(bytes, provider, tag)),
                 None => Err(format!("release-flag-asset-missing provider={provider} tag={tag}")),
             };
             return Ok(vec![ReleaseFlagCandidate {
-                tag_name: tag,
+                tag_name: tag.into(),
                 target_commitish: metadata.target_commitish,
                 metadata_url,
                 flag,
@@ -885,13 +885,8 @@ pub(crate) fn read_member_release_flags(
         }
         Ok(candidates)
     })();
-    let target_url = if provider == "github" {
-        format!(
-            "{}/repos/{}/{}/releases/latest",
-            release_api(&request),
-            request.owner,
-            request.repo
-        )
+    let target_url = if let Some(tag) = github_tag.as_deref() {
+        release_metadata_url_for_request(&release_api(&request), &request.owner, &request.repo, tag)
     } else {
         format!(
             "{}/repos/{}/{}/releases",
@@ -912,7 +907,6 @@ pub(crate) fn read_member_release_flags(
 fn fetch_release_asset_set_for_inspection(
     request: &ReleaseRequest,
     tag: &str,
-    selected_tag: &str,
     selection: &ModuleReleaseSelection<'_>,
     observation: Option<&ReleaseObservation>,
 ) -> Result<Option<FetchedModuleRelease>, String> {
@@ -923,9 +917,9 @@ fn fetch_release_asset_set_for_inspection(
     {
         return Err("release-declaration-incomplete".into());
     }
-    let observation = observation.filter(|seen| selected_tag == seen.tag);
+    let observation = observation.filter(|seen| tag == seen.tag);
     let metadata = if let Some(seen) = observation { seen.metadata.clone() } else {
-        let metadata = if request.kind == "github-release" && tag == "latest" {
+        let metadata = if request.kind == "github-release" {
             lookup_release_metadata_with_tag_mode(request, tag, true, true)?
         } else {
             lookup_release_metadata_inner(request, tag, true)?
@@ -933,10 +927,10 @@ fn fetch_release_asset_set_for_inspection(
         let Some(metadata) = metadata else { return Ok(None); };
         metadata
     };
-    if request.kind == "github-release" && tag == "latest"
-        && metadata.tag_name.as_deref() != Some("latest")
+    if request.kind == "github-release"
+        && metadata.tag_name.as_deref() != Some(tag)
     {
-        return Err("fetch-artifact-pinned-release-tag-mismatch".into());
+        return Err("fetch-artifact-release-tag-mismatch".into());
     }
     fetch_release_asset_set_from_metadata(request, tag, &metadata, selection, observation, None).map(Some)
 }
@@ -1059,18 +1053,27 @@ fn release_metadata_url_for_request(api: &str, owner: &str, repo: &str, tag: &st
     format!("{api}/repos/{owner}/{repo}/releases/tags/{tag}")
 }
 
-pub(crate) fn pinned_github_release_tag() -> String {
-    // Select the body's SKU, not the profile axis of a particular binary asset.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EstateGitHubSoldProfileMissing;
+
+impl From<EstateGitHubSoldProfileMissing> for String {
+    fn from(_: EstateGitHubSoldProfileMissing) -> Self {
+        "github-release-sold-profile-unresolved".into()
+    }
+}
+
+pub(crate) fn estate_github_release_tag() -> Result<String, EstateGitHubSoldProfileMissing> {
+    // The certificate's sold lineage, not the requested asset's profile axis.
     crate::device_profile::own_sold_profile()
-        .filter(|profile| safe_release_segment(profile))
-        .map_or_else(|| "latest".into(), |profile| format!("latest-{profile}"))
+        .map(|profile| format!("latest-{profile}"))
+        .ok_or(EstateGitHubSoldProfileMissing)
 }
 
 fn lookup_pinned_release_metadata(
     request: &ReleaseRequest,
     source_sha: &str,
     inspection_bounds: bool,
-    mut attempted_target: Option<&mut Option<String>>,
+    attempted_target: Option<&mut Option<String>>,
 ) -> Result<Option<(ReleaseMetadata, String)>, String> {
     if request.kind != "github-release" {
         let tag = format!("sha-{source_sha}");
@@ -1078,23 +1081,14 @@ fn lookup_pinned_release_metadata(
             .map(|metadata| metadata.map(|metadata| (metadata, tag)));
     }
 
-    let preferred = pinned_github_release_tag();
-    let fallback = (preferred != "latest").then_some("latest");
-    for tag in std::iter::once(preferred.as_str()).chain(fallback) {
-        let url = release_metadata_url_for_request(
-            &release_api(request), &request.owner, &request.repo, tag,
-        );
-        if let Some(target) = attempted_target.as_deref_mut() {
-            *target = Some(url.clone());
-        }
-        // Only a confirmed HTTP 404 returns None and allows the next tag.
-        if let Some(metadata) = lookup_release_metadata_with_tag_mode(request, tag, inspection_bounds, true)
-            .map_err(|error| format!("{error} url={url}"))?
-        {
-            return Ok(Some((metadata, tag.to_owned())));
-        }
+    let tag = estate_github_release_tag()?;
+    let url = release_metadata_url_for_request(&release_api(request), &request.owner, &request.repo, &tag);
+    if let Some(target) = attempted_target {
+        *target = Some(url.clone());
     }
-    Ok(None)
+    lookup_release_metadata_with_tag_mode(request, &tag, inspection_bounds, true)
+        .map(|metadata| metadata.map(|metadata| (metadata, tag)))
+        .map_err(|error| format!("{error} url={url}"))
 }
 
 pub(crate) fn release_tag_for_source_sha(source_sha: &str) -> Option<String> {
@@ -2026,13 +2020,11 @@ pub(crate) fn observe_module_release_identity(
             }
             (metadata, tag)
         } else if provider == "github" {
-            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, "latest", true, true)? else {
+            let tag = estate_github_release_tag()?;
+            let Some(metadata) = lookup_release_metadata_with_tag_mode(&request, &tag, true, true)? else {
                 return Ok(None);
             };
-            if metadata.tag_name.as_deref() != Some("latest") {
-                return Err("release-tag-mismatch".into());
-            }
-            (metadata, "latest".to_owned())
+            (metadata, tag)
         } else {
             let mut releases = lookup_published_releases(&request)?;
             releases.sort_by(|a, b| b.created_at_order.cmp(&a.created_at_order).then_with(|| b.id.cmp(&a.id)));
@@ -2099,8 +2091,8 @@ pub(crate) fn observe_module_release_identity(
     result
 }
 
-/// Module Release path: same bounded release-list and exact-latest machinery as
-/// the engine, with asset names selected by the module/profile declaration.
+/// Module Forgejo Release path: bounded SHA history with assets selected by
+/// the module/profile declaration.
 pub(crate) fn download_latest_engine_release_for_assets(
     component: &str,
     release_repo: &str,
@@ -2166,7 +2158,7 @@ pub(crate) fn download_latest_engine_release_for_assets(
                 continue;
             }
             if source_sha_from_release_tag(&candidate.tag_name).is_none() { continue; }
-            let release = match fetch_release_asset_set_for_inspection(&request, &candidate.tag_name, &candidate.tag_name, &selection, observation) {
+            let release = match fetch_release_asset_set_for_inspection(&request, &candidate.tag_name, &selection, observation) {
                 Ok(Some(release)) => release,
                 Ok(None) => continue,
                 Err(error) if module_release_candidate_refusal(&error) => continue,
@@ -2192,8 +2184,7 @@ pub(crate) fn download_latest_engine_release_for_assets(
     }
 }
 
-/// GitHub Release source candidates are intentionally exact `latest` tags;
-/// this generic form keeps the same rule while accepting module/profile assets.
+/// Resolve the body's exact GitHub SKU tag while accepting module/profile assets.
 pub(crate) fn download_github_latest_engine_release_for_assets(
     component: &str,
     release_repo: &str,
@@ -2239,9 +2230,11 @@ pub(crate) fn download_github_latest_engine_release_for_assets(
         let (download, _) = release.into_download(component, None, false, component)?;
         return Ok(Some(download));
     }
-    // Retain the concrete release observation behind the rolling alias.
-    let selected_tag = observation.map(|seen| seen.tag.as_str()).unwrap_or("latest");
-    let Some(release) = fetch_release_asset_set_for_inspection(&request, "latest", selected_tag, &selection, observation)? else {
+    let tag = estate_github_release_tag()?;
+    if let Some(target) = attempted_target {
+        *target = Some(release_metadata_url_for_request(&release_api(&request), owner, repo, &tag));
+    }
+    let Some(release) = fetch_release_asset_set_for_inspection(&request, &tag, &selection, observation)? else {
         return Ok(None);
     };
     if release.created_at.as_deref().is_none_or(|time| time.trim().is_empty()) {
@@ -2278,7 +2271,6 @@ pub(crate) fn download_member_release_binary(
     component: &str,
     release_repo: &str,
     api_root: &str,
-    release_tag: &str,
     expected_tag: &str,
     expected_flag: &Value,
     asset_name: &str,
@@ -2318,7 +2310,14 @@ pub(crate) fn download_member_release_binary(
         cache_dir: stage.0.clone(),
     };
     let mut lookup_url = None;
+    let github_tag = (provider == "github").then(estate_github_release_tag).transpose()?;
     let result = (|| {
+        if let Some(tag) = github_tag.as_deref() {
+            if expected_tag != tag {
+                return Err("fetch-artifact-release-tag-mismatch".into());
+            }
+            lookup_url = Some(release_metadata_url_for_request(&release_api(&request), owner, repo, tag));
+        }
         let expected_source_sha = expected_flag
             .get("source_sha")
             .and_then(Value::as_str)
@@ -2334,7 +2333,7 @@ pub(crate) fn download_member_release_binary(
         if github_pin.is_some()
             || (stamped_exact_pin
                 && (expected_tag == format!("sha-{expected_source_sha}")
-                    || (provider == "github" && expected_tag == "latest"))) {
+                    || github_tag.is_some())) {
             let sidecar_name = format!("{asset_name}.sha256");
             let asset_set = module_release_asset_set(component, asset_name, &sidecar_name, None);
             let selection = ModuleReleaseSelection { component, asset: asset_name, pairs: &asset_set };
@@ -2351,7 +2350,7 @@ pub(crate) fn download_member_release_binary(
             }
             return Ok(Some(download));
         }
-        let metadata_tag = if provider == "github" { "latest" } else { release_tag };
+        let metadata_tag = expected_tag;
         let metadata = if provider == "github" {
             lookup_release_metadata_with_tag_mode(&request, metadata_tag, true, true)?
         } else {
@@ -2398,16 +2397,13 @@ pub(crate) fn download_member_release_binary(
         let target_url = if let Some(url) = lookup_url.filter(|_| provider == "github") {
             url
         } else if provider == "github" {
-            format!(
-                "{}/repos/{owner}/{repo}/releases/tags/latest",
-                release_api(&request)
-            )
+            return error;
         } else {
             release_metadata_url_for_request(
                 &release_api(&request),
                 &request.owner,
                 &request.repo,
-                release_tag,
+                expected_tag,
             )
         };
         if error.contains(" url=") {
@@ -2474,14 +2470,13 @@ pub(crate) fn download_latest_engine_release(
     )
 }
 
-/// Read the explicitly configured GitHub rolling release as a public fallback.
-/// Its fixed `latest` tag is resolved exactly, never by selecting an arbitrary
-/// newest release from the repository's history.
+/// Read the body's exact GitHub SKU release from the configured public source.
 pub(crate) fn download_github_latest_engine_release(
     component: &str,
     release_repo: &str,
     api_root: &str,
     observation: Option<&ReleaseObservation>,
+    attempted_target: &mut Option<String>,
 ) -> Result<Option<Download>, String> {
     download_github_latest_engine_release_for_assets(
         component,
@@ -2492,7 +2487,7 @@ pub(crate) fn download_github_latest_engine_release(
         None,
         None,
         observation,
-        None,
+        Some(attempted_target),
     )
 }
 
