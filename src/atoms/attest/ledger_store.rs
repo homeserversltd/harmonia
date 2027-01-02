@@ -51,51 +51,11 @@ fn enable_foreign_keys(connection: &Connection) -> Result<(), String> {
     if enabled { Ok(()) } else { Err("harmonia-state-foreign-keys-disabled".into()) }
 }
 
-fn enable_wal(connection: &Connection) -> Result<(), String> {
-    let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+fn enable_delete_journal(connection: &Connection) -> Result<(), String> {
+    let mode: String = connection.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
         .map_err(database_error)?;
-    if mode.eq_ignore_ascii_case("wal") { Ok(()) }
-    else { Err(format!("harmonia-state-wal-unavailable mode={mode}")) }
-}
-
-fn persist_wal_files(connection: &Connection) -> Result<(), String> {
-    // SQLite documents that this setting keeps both -wal and -shm after the
-    // last close; read-only clients need those files when they cannot create
-    // directory entries. It cannot repair missing or unreadable sidecars.
-    let mut enabled = 1i32;
-    // The live connection owns the handle throughout these synchronous calls.
-    let handle = unsafe { connection.handle() };
-    let result = unsafe {
-        rusqlite::ffi::sqlite3_file_control(
-            handle,
-            b"main\0".as_ptr().cast(),
-            rusqlite::ffi::SQLITE_FCNTL_PERSIST_WAL,
-            (&mut enabled as *mut i32).cast(),
-        )
-    };
-    if result != rusqlite::ffi::SQLITE_OK || enabled != 1 {
-        let detail = unsafe {
-            let message = rusqlite::ffi::sqlite3_errmsg(handle);
-            if message.is_null() { "SQLite returned no error detail".to_owned() }
-            else { std::ffi::CStr::from_ptr(message).to_string_lossy().into_owned() }
-        };
-        return Err(format!("harmonia-state-wal-persist-failed code={result} enabled={enabled}: {detail}"));
-    }
-    Ok(())
-}
-
-fn public_wal_sidecar_modes(database: &Path) -> Result<(), String> {
-    for suffix in ["-wal", "-shm"] {
-        let mut name = database.as_os_str().to_owned();
-        name.push(suffix);
-        let path = PathBuf::from(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => public_mode(&path, 0o644)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => return Err(format!("harmonia-state-sidecar-observe-failed: {error}")),
-        }
-    }
-    Ok(())
+    if mode.eq_ignore_ascii_case("delete") { Ok(()) }
+    else { Err(format!("harmonia-state-journal-mode-unavailable mode={mode}")) }
 }
 
 pub(crate) fn database_path() -> PathBuf {
@@ -104,12 +64,7 @@ pub(crate) fn database_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DATABASE))
 }
 
-fn is_cantopen(error: &rusqlite::Error) -> bool {
-    matches!(error, rusqlite::Error::SqliteFailure(code, _)
-        if code.code == rusqlite::ErrorCode::CannotOpen)
-}
-
-fn database_uri(database: &Path, read_only: bool, protect_shm: bool) -> Result<String, String> {
+fn database_uri(database: &Path, read_only: bool) -> Result<String, String> {
     use std::fmt::Write as _;
     use std::os::unix::ffi::OsStrExt as _;
     let absolute = std::path::absolute(database)
@@ -122,43 +77,10 @@ fn database_uri(database: &Path, read_only: bool, protect_shm: bool) -> Result<S
             write!(uri, "%{byte:02X}").map_err(|error| error.to_string())?;
         }
     }
-    // Only pass readonly_shm=1 when -shm already exists: SQLite's Unix VFS
-    // returns SQLITE_CANTOPEN when -shm is absent under readonly_shm=1.
-    // Never use immutable=1, which would bypass concurrent WAL changes.
+    // Never use immutable=1, which would bypass concurrent changes; under
+    // journal_mode=DELETE, plain ?mode=ro needs only read access on the DB.
     uri.push_str(if read_only { "?mode=ro" } else { "?mode=rw" });
-    if protect_shm { uri.push_str("&readonly_shm=1"); }
     Ok(uri)
-}
-
-fn open_reader_connection(database: &Path, protect_shm: bool) -> Result<Result<Option<Connection>, rusqlite::Error>, String> {
-    let uri = database_uri(database, true, protect_shm)?;
-    let connection = match Connection::open_with_flags(
-        uri, OpenFlags::SQLITE_OPEN_READ_ONLY
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI,
-    ) {
-        Ok(connection) => connection,
-        Err(error) => return Ok(Err(error)),
-    };
-    if let Err(error) = connection.busy_timeout(Duration::from_secs(5)) { return Ok(Err(error)); }
-    if let Err(error) = connection.pragma_update(None, "foreign_keys", "ON") { return Ok(Err(error)); }
-    let enabled: bool = match connection.pragma_query_value(None, "foreign_keys", |row| row.get(0)) {
-        Ok(enabled) => enabled,
-        Err(error) => return Ok(Err(error)),
-    };
-    if !enabled { return Err("harmonia-state-foreign-keys-disabled".into()); }
-    // An incomplete store is absence, not a failed convergence run.
-    for query in [
-        "SELECT ledger_sequence,run_id,module_id,profile_id,module_version,ok,changed,operation_count,first_missing_signal,recorded_at,receipt_ref,profile_identity,step,error FROM ledger LIMIT 0",
-        "SELECT feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run FROM proposals LIMIT 0",
-        "SELECT id FROM migrations LIMIT 0",
-    ] {
-        match connection.prepare(query) {
-            Ok(_) => (),
-            Err(error) if missing_schema(&error) => return Ok(Ok(None)),
-            Err(error) => return Ok(Err(error)),
-        }
-    }
-    Ok(Ok(Some(connection)))
 }
 
 pub(crate) fn reader() -> Result<Option<Connection>, String> {
@@ -169,17 +91,25 @@ pub(crate) fn reader() -> Result<Option<Connection>, String> {
         Ok(Some(crate::atoms::ask::PathKind::RegularFile)) => {}
         Ok(Some(_)) => return Err("harmonia-state-not-regular".into()),
     }
-    let shm_exists = database_identity(&suffixed(&database, "-shm"))?.is_some();
-    if shm_exists {
-        match open_reader_connection(&database, true)? {
-            Ok(connection) => return Ok(connection),
-            Err(error) if is_cantopen(&error) => {}
+    let connection = Connection::open_with_flags(
+        database_uri(&database, true)?, OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI,
+    ).map_err(database_error)?;
+    connection.busy_timeout(Duration::from_secs(5)).map_err(database_error)?;
+    enable_foreign_keys(&connection)?;
+    // An incomplete store is absence, not a failed convergence run.
+    for query in [
+        "SELECT ledger_sequence,run_id,module_id,profile_id,module_version,ok,changed,operation_count,first_missing_signal,recorded_at,receipt_ref,profile_identity,step,error FROM ledger LIMIT 0",
+        "SELECT feed_id,id,module_id,kind,target_path,reference_source_path,live_sha,reference_sha,silenced,has_run FROM proposals LIMIT 0",
+        "SELECT id FROM migrations LIMIT 0",
+    ] {
+        match connection.prepare(query) {
+            Ok(_) => (),
+            Err(error) if missing_schema(&error) => return Ok(None),
             Err(error) => return Err(database_error(error)),
         }
     }
-    let connection = open_reader_connection(&database, false)?.map_err(database_error)?;
-    let _ = public_wal_sidecar_modes(&database);
-    Ok(connection)
+    Ok(Some(connection))
 }
 
 fn public_mode(path: &Path, mode: u32) -> Result<(), String> {
@@ -258,9 +188,7 @@ pub(crate) fn writer() -> Result<Connection, String> {
         }
         Some(pin)
     } else { None };
-    enable_wal(&connection)?;
-    persist_wal_files(&connection)?;
-    public_wal_sidecar_modes(&database)?;
+    enable_delete_journal(&connection)?;
     if let Some(pin) = pin {
         initialize_schema(&mut connection)?;
         if database_identity(&database)? != Some(identity) {
@@ -268,7 +196,6 @@ pub(crate) fn writer() -> Result<Connection, String> {
         }
         initialized.insert(database.clone(), InitializedDatabase { identity, _pin: pin });
     }
-    public_wal_sidecar_modes(&database)?;
     Ok(connection)
 }
 
@@ -326,12 +253,10 @@ fn rename_without_replacing(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-// Keep the typed SQLite result until the repair decision. In particular, check
-// user_version before WAL enable or schema inspection can fail on a newer DB.
+// Keep the typed SQLite result until the repair decision. Check user_version
+// first so a newer schema fails closed, then verify sqlite_schema and run
+// PRAGMA quick_check to catch inner B-tree or index corruption before apply.
 fn probe_state(uri: &str) -> rusqlite::Result<i64> {
-    // A writable SQLite connection can truncate/rebuild the existing shm
-    // during its first query. Protect existing sidecars via readonly_shm and
-    // no close checkpoint, but let SQLite open a new WAL when none exists.
     let connection = Connection::open_with_flags(uri,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI)?;
@@ -341,11 +266,28 @@ fn probe_state(uri: &str) -> rusqlite::Result<i64> {
         ));
     }
     connection.busy_timeout(Duration::from_secs(5))?;
-    connection.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version <= SCHEMA_VERSION {
         connection.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))?;
-        connection.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
+        let mut statement = connection.prepare("PRAGMA quick_check")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut saw_row = false;
+        for row in rows {
+            let status = row?;
+            saw_row = true;
+            if !status.eq_ignore_ascii_case("ok") {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    Some(format!("quick_check failed: {status}")),
+                ));
+            }
+        }
+        if !saw_row {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some("quick_check returned no rows".to_owned()),
+            ));
+        }
     }
     Ok(version)
 }
@@ -361,7 +303,7 @@ pub(crate) fn quarantine_corrupt_state_if_needed() -> Result<Option<PathBuf>, St
     let identity = database_identity(&database)?;
     let observe_sidecars = || {
         let mut sidecars = Vec::new();
-        for (live, saved) in [("-wal", ".wal"), ("-shm", ".shm")] {
+        for (live, saved) in [("-wal", ".wal"), ("-shm", ".shm"), ("-journal", ".journal")] {
             let path = suffixed(&database, live);
             if let Some(identity) = database_identity(&path)? {
                 sidecars.push((path, saved, identity));
@@ -371,28 +313,21 @@ pub(crate) fn quarantine_corrupt_state_if_needed() -> Result<Option<PathBuf>, St
     };
     let mut sidecars = observe_sidecars()?;
     let (stamp, backup) = if let Some(identity) = identity {
-        let has_shm = sidecars.iter().any(|(_, suffix, _)| *suffix == ".shm");
-        let probe = match probe_state(&database_uri(&database, false, has_shm)?) {
-            Err(error) if has_shm && is_cantopen(&error) => probe_state(&database_uri(&database, false, false)?),
-            result => result,
-        };
-        match probe {
+        match probe_state(&database_uri(&database, false)?) {
             Ok(version) if version > SCHEMA_VERSION => return Err(format!("harmonia-state-schema-newer version={version}")),
-            Ok(_) => {
-                if !has_shm { let _ = public_wal_sidecar_modes(&database); }
-                return Ok(None);
-            }
+            Ok(_) => return Ok(None),
             Err(rusqlite::Error::SqliteFailure(code, _)) if matches!(code.code,
                 rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {},
             Err(error) => return Err(database_error(error)),
         }
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map_err(quarantine_error)?.as_secs();
-        if latest_quarantine_backup(&database)?.is_some_and(|(previous, _)| previous >= stamp) {
-            return Err("harmonia-state-quarantine-timestamp-not-newer".into());
-        }
+        let stamp = match latest_quarantine_backup(&database)? {
+            Some((previous, _)) => now.max(previous.saturating_add(1)),
+            None => now,
+        };
         let backup = suffixed(&database, &format!(".corrupt.{stamp}"));
-        for suffix in ["", ".wal", ".shm"] {
+        for suffix in ["", ".wal", ".shm", ".journal"] {
             if database_identity(&suffixed(&backup, suffix))?.is_some() {
                 return Err("harmonia-state-quarantine-backup-exists".into());
             }
@@ -407,7 +342,7 @@ pub(crate) fn quarantine_corrupt_state_if_needed() -> Result<Option<PathBuf>, St
         }
         sidecars = observe_sidecars()?;
         rename_without_replacing(&database, &backup)?;
-        // Persist the restart witness before moving either sidecar. An absent
+        // Persist the restart witness before moving any sidecar. An absent
         // live name plus this backup is resumable without a second state file.
         crate::atoms::attest::sync_engine_dir(parent).map_err(quarantine_error)?;
         (stamp, backup)
@@ -422,7 +357,7 @@ pub(crate) fn quarantine_corrupt_state_if_needed() -> Result<Option<PathBuf>, St
         }
         rename_without_replacing(&path, &suffixed(&backup, suffix))?;
     }
-    for suffix in ["-wal", "-shm"] {
+    for suffix in ["-wal", "-shm", "-journal"] {
         if database_identity(&suffixed(&database, suffix))?.is_some() {
             return Err("harmonia-state-sidecar-reappeared-during-quarantine".into());
         }
@@ -439,6 +374,7 @@ pub(crate) fn quarantine_corrupt_state_if_needed() -> Result<Option<PathBuf>, St
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW)
             .map_err(database_error)?;
         enable_foreign_keys(&connection)?;
+        enable_delete_journal(&connection)?;
         initialize_schema(&mut connection)?;
         connection.execute("INSERT INTO state_quarantine(id,quarantined_at,backup_path,active) VALUES(1,?1,?2,1)",
             params![stamp, backup.as_os_str().as_bytes()]).map_err(database_error)?;

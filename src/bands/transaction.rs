@@ -385,17 +385,23 @@ pub(super) fn rolling_update_run(
             return Err(reason);
         }
     };
-    let recover_shadow = || {
-        let recovery = (|| {
-            let started = std::time::Instant::now();
-            if crate::atoms::attest::ledger_store::quarantine_corrupt_state_if_needed()?.is_some() {
+    if apply {
+        let started = std::time::Instant::now();
+        match crate::atoms::attest::ledger_store::quarantine_corrupt_state_if_needed() {
+            Ok(Some(_)) => {
                 let _ = crate::deeds::record("state-db-quarantined", &profile.id, true, true,
                     Some(started.elapsed().as_millis()), Some(&requested_run_id), None,
                     Some("harmonia-state-db-quarantined"), None);
             }
-            crate::atoms::r#do::ritual::recover_dead_shadow(mode.invocation(), &profile.id)
-        })();
-        if let Err(reason) = recovery {
+            Ok(None) => {}
+            Err(reason) => {
+                write_run_refusal_receipt(receipt_dir, profile, apply, &reason)?;
+                return Err(reason);
+            }
+        }
+    }
+    let recover_shadow = || {
+        if let Err(reason) = crate::atoms::r#do::ritual::recover_dead_shadow(mode.invocation(), &profile.id) {
             write_run_refusal_receipt(receipt_dir, profile, apply, &reason)?;
             return Err(reason);
         }
