@@ -267,8 +267,8 @@ pub(crate) fn active_pinned_stamp() -> Option<&'static StampObservation> {
     PINNED_STAMP.get()
 }
 
-/// Admit a press-supplied line before any update observation. Only the inline
-/// keys from the local staff declaration can authorize it; no locator is read.
+/// Admit a press-supplied line before any update observation. Inline keys are
+/// authoritative when declared; otherwise only declared key locators are read.
 pub(crate) fn set_pinned_stamp_line(line: &str) -> Result<(), String> {
     if line.len() > MAX_STAMP_BYTES || line.contains(['\r', '\n']) {
         return Err("pinned-stamp-invalid".into());
@@ -279,9 +279,25 @@ pub(crate) fn set_pinned_stamp_line(line: &str) -> Result<(), String> {
         .ok().flatten().ok_or("pinned-stamp-config-unreadable")?;
     let source = config.pointer("/sources/wukong-staff")
         .ok_or("pinned-stamp-signature-invalid")?;
-    if !key_values(source).flat_map(inline_candidate_strings)
-        .take(MAX_KEY_CANDIDATES).any(|key| verify_key_line(&parsed, &key).is_ok())
-    {
+    let inline_keys = key_values(source)
+        .flat_map(inline_candidate_strings)
+        .take(MAX_KEY_CANDIDATES)
+        .collect::<Vec<_>>();
+    let verified = if inline_keys.is_empty() {
+        let mut locators = key_values(source)
+            .flat_map(locator_candidate_strings)
+            .take(MAX_KEY_CANDIDATES)
+            .collect::<Vec<_>>();
+        // Preserve declaration order within each tier, trying the house first.
+        locators.sort_by_key(|locator| !is_house_locator(locator));
+        locators.iter().any(|locator| {
+            read_key_candidate(locator)
+                .is_ok_and(|key| verify_key_line(&parsed, &key).is_ok())
+        })
+    } else {
+        inline_keys.iter().any(|key| verify_key_line(&parsed, key).is_ok())
+    };
+    if !verified {
         return Err("pinned-stamp-signature-invalid".into());
     }
     let declared_members = syzygy_members(&config)
