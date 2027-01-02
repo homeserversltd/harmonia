@@ -183,7 +183,8 @@
       "args": {
         "source_root": "files_root/fastfetch-logo",
         "target_path": "/home/owner/.config/fastfetch/logo.txt",
-        "backup_existing": true
+        "backup_existing": true,
+        "overlay_replaces": true
       },
       "on_failure": "stop"
     },

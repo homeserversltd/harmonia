@@ -218,7 +218,7 @@ pub(crate) fn compile_fragments(
     platform: &str,
     behavioral_pool: &str,
 ) -> Result<Vec<u8>, String> {
-    compile_fragments_with_overlays(source_root, platform, behavioral_pool, &[])
+    compile_fragments_with_overlays(source_root, platform, behavioral_pool, &[], false)
 }
 
 fn compile_fragments_with_overlays(
@@ -226,6 +226,7 @@ fn compile_fragments_with_overlays(
     platform: &str,
     behavioral_pool: &str,
     overlay_pools: &[String],
+    overlay_replaces: bool,
 ) -> Result<Vec<u8>, String> {
     validate_fragment_path_component(platform, "platform")?;
     validate_fragment_path_component(behavioral_pool, "behavioral-pool")?;
@@ -271,20 +272,29 @@ fn compile_fragments_with_overlays(
             );
         }
     }
-    let directory = source_root.join(behavioral_pool);
-    for path in fragment_files(&directory)? {
-        bytes.extend(
-            crate::atoms::ask::bytes(&path)
-                .map_err(|error| format!("compile-fragments-read-{}: {error}", path.display()))?,
-        );
-    }
-    for pool in overlay_pools {
-        for path in fragment_files(&source_root.join(pool))? {
+    let mut append_fragments = |paths: Vec<PathBuf>| -> Result<(), String> {
+        for path in paths {
             bytes.extend(
                 crate::atoms::ask::bytes(&path)
                     .map_err(|error| format!("compile-fragments-read-{}: {error}", path.display()))?,
             );
         }
+        Ok(())
+    };
+    let mut overlays = overlay_pools.iter();
+    let mut replacement_paths = Vec::new();
+    if overlay_replaces {
+        for pool in overlays.by_ref() {
+            replacement_paths.extend(fragment_files(&source_root.join(pool))?);
+        }
+    }
+    if replacement_paths.is_empty() {
+        append_fragments(fragment_files(&source_root.join(behavioral_pool))?)?;
+    } else {
+        append_fragments(replacement_paths)?;
+    }
+    for pool in overlays {
+        append_fragments(fragment_files(&source_root.join(pool))?)?;
     }
     Ok(bytes)
 }
@@ -424,6 +434,11 @@ pub(crate) fn compile_fragments_step(
     if step.args.get("backup_existing").and_then(Value::as_bool) != Some(true) {
         return Err("compile-fragments-backup-existing-required".into());
     }
+    let overlay_replaces = match step.args.get("overlay_replaces") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err("compile-fragments-overlay-replaces-invalid".into()),
+    };
     let target_class = crate::atoms::files::classify_target(&target);
     if let crate::atoms::files::TargetClass::Refused(reason) = &target_class {
         return Err(reason.clone());
@@ -434,7 +449,13 @@ pub(crate) fn compile_fragments_step(
     } else {
         None
     };
-    let bytes = compile_fragments_with_overlays(&source_root, &platform, &behavioral_pool, &overlay_pools)?;
+    let bytes = compile_fragments_with_overlays(
+        &source_root,
+        &platform,
+        &behavioral_pool,
+        &overlay_pools,
+        overlay_replaces,
+    )?;
     if bytes.is_empty() {
         crate::place_file::write_compile_fragments_no_claim_projection(
             module_dir,

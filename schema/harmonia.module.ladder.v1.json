@@ -1845,6 +1845,17 @@
               "pattern": "^\\$constants\\.[A-Za-z0-9_.-]+$"
             }
           ]
+        },
+        "overlay_replaces": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$constants\\.[A-Za-z0-9_.-]+$"
+            }
+          ]
         }
       },
       "required": [

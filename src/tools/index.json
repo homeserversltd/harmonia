@@ -798,7 +798,8 @@
             {"name": "mode", "kind": "integer", "required": false},
             {"name": "uid", "kind": "integer", "required": false},
             {"name": "gid", "kind": "integer", "required": false},
-            {"name": "backup_existing", "kind": "bool", "required": true}
+            {"name": "backup_existing", "kind": "bool", "required": true},
+            {"name": "overlay_replaces", "kind": "bool", "required": false}
           ],
           "placement": "ManagedFiles",
           "touches": {"paths": [{"arg": "target_path"}], "operations": []}
