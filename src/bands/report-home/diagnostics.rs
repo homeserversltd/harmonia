@@ -60,6 +60,7 @@ pub(crate) fn ruyi_show_value() -> Result<serde_json::Value, String> {
 
 pub(crate) fn ruyi_announce_value(invocation: Option<&crate::Invocation>) -> Result<serde_json::Value, String> {
     use crate::atoms::attest::ruyi::{self, RuyiPreparation, RuyiPutStage};
+    crate::atoms::attest::ledger_store::recover_hot_journal_if_needed();
     let key = invocation.and_then(crate::Invocation::key).copied();
     let row = match ruyi::prepare_announce(crate::bands::stage_profile::resolve_certificate_profile)? {
         RuyiPreparation::Terminal(value) => value,

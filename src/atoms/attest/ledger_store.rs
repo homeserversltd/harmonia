@@ -51,11 +51,48 @@ fn enable_foreign_keys(connection: &Connection) -> Result<(), String> {
     if enabled { Ok(()) } else { Err("harmonia-state-foreign-keys-disabled".into()) }
 }
 
+fn switch_journal_mode_delete(connection: &Connection) -> rusqlite::Result<String> {
+    let mut last = String::new();
+    for attempt in 0..8 {
+        last = connection.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
+        if last.eq_ignore_ascii_case("delete") {
+            return Ok(last);
+        }
+        if attempt + 1 < 8 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(last)
+}
+
 fn enable_delete_journal(connection: &Connection) -> Result<(), String> {
-    let mode: String = connection.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
-        .map_err(database_error)?;
+    let mode = switch_journal_mode_delete(connection).map_err(database_error)?;
     if mode.eq_ignore_ascii_case("delete") { Ok(()) }
     else { Err(format!("harmonia-state-journal-mode-unavailable mode={mode}")) }
+}
+
+/// Best-effort root-only open at boot (`harmonia ruyi announce`) so any hot
+/// `-journal` left by a mid-write power loss is rolled back before unprivileged
+/// readers (`caduceus`) arrive, and any legacy WAL DB transitions to DELETE.
+pub(crate) fn recover_hot_journal_if_needed() {
+    if unsafe { libc::geteuid() } != 0 { return; }
+    let database = database_path();
+    if !matches!(crate::atoms::ask::path_kind(&database), Ok(Some(crate::atoms::ask::PathKind::RegularFile))) {
+        return;
+    }
+    let Ok(uri) = database_uri(&database, false) else { return; };
+    let Ok(connection) = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_URI,
+    ) else { return; };
+    let _ = connection.busy_timeout(Duration::from_secs(5));
+    if let Ok(version) = connection.pragma_query_value::<i64, _>(None, "user_version", |row| row.get(0)) {
+        if version <= SCHEMA_VERSION {
+            let _ = connection.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()));
+            let _ = switch_journal_mode_delete(&connection);
+        }
+    }
 }
 
 pub(crate) fn database_path() -> PathBuf {
@@ -288,6 +325,7 @@ fn probe_state(uri: &str) -> rusqlite::Result<i64> {
                 Some("quick_check returned no rows".to_owned()),
             ));
         }
+        let _ = switch_journal_mode_delete(&connection);
     }
     Ok(version)
 }
